@@ -79,8 +79,18 @@ impl TincApp {
             .window
             .as_ref()
             .is_some_and(|w| w.fullscreen().is_some());
-        let x = if cfg!(target_os = "macos") && !fullscreen && self.traffic_lights_end > 0.0 {
-            self.traffic_lights_end + LEFT_BUTTONS_GAP - (BUTTON - crate::icons::SIDEBAR_WIDTH) / 2.0
+        #[cfg(target_os = "macos")]
+        let lights_end = if !fullscreen
+            && self.traffic_lights.as_ref().is_none_or(|l| l.windowed())
+        {
+            crate::layout::traffic_lights_end()
+        } else {
+            0.0
+        };
+        #[cfg(not(target_os = "macos"))]
+        let lights_end = 0.0;
+        let x = if lights_end > 0.0 {
+            lights_end + LEFT_BUTTONS_GAP - (BUTTON - crate::icons::SIDEBAR_WIDTH) / 2.0
         } else {
             8.0
         };

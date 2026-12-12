@@ -65,7 +65,7 @@ use winit::window::{CursorIcon, Theme, UserAttentionType, Window};
 use crate::field::{TextField, Unit as FieldUnit};
 use crate::menu::MenuCommand;
 use crate::theme::{
-    Palette, TAB_HEIGHT, TERMINAL_FONT, TOP_BAR, TRAFFIC_LIGHTS_END, Themes, ViewFonts,
+    Palette, TAB_HEIGHT, TERMINAL_FONT, TOP_BAR, Themes, ViewFonts,
 };
 use terminal::{
     Point, SETTLE, Selection, ShellChoice, TabEnd, TermTab, Unit, ViewRow, col_at, insert_pane,
@@ -577,8 +577,9 @@ pub struct TincApp {
     display_link_running: bool,
     /// 是否有尚未在下一 VSync 帧绘制的 PTY 输出变更。
     pty_pending_redraw: bool,
-    /// macOS 窗口模式下红绿灯按钮右边缘距窗口左边缘的逻辑像素距离（全屏时为 0）。
-    traffic_lights_end: f32,
+    /// macOS 窗口红绿灯管理器（复用 `winc-app/src/macos/window.rs`，含全屏过渡恢复）。
+    #[cfg(target_os = "macos")]
+    pub(crate) traffic_lights: Option<crate::macos::TrafficLights>,
 }
 
 impl TincApp {
@@ -736,7 +737,8 @@ impl TincApp {
             #[cfg(target_os = "macos")]
             display_link_running: false,
             pty_pending_redraw: false,
-            traffic_lights_end: TRAFFIC_LIGHTS_END,
+            #[cfg(target_os = "macos")]
+            traffic_lights: None,
         }
     }
 
@@ -767,6 +769,16 @@ impl TincApp {
         }
         self.window = Some(window.clone());
         self.apply_window_appearance();
+        #[cfg(target_os = "macos")]
+        {
+            let lights_win = Arc::clone(&window);
+            self.traffic_lights = crate::macos::TrafficLights::new(
+                &window,
+                f64::from(TOP_BAR),
+                14.0,
+                move || lights_win.request_redraw(),
+            );
+        }
         self.place_traffic_lights();
         self.note_window_frame();
         self.start_helper();

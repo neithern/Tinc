@@ -933,7 +933,7 @@ fn read_clipboard_files() -> Vec<PathBuf> {
 fn read_clipboard_image_png() -> Option<Vec<u8>> {
     #[cfg(target_os = "macos")]
     {
-        crate::macos::clipboard_image_png()
+        crate::macos::pasteboard_png()
     }
     #[cfg(not(target_os = "macos"))]
     {

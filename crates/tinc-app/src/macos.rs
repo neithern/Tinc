@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, Imp, Sel};
 use objc2::{Encode, class, ffi, msg_send, sel};
@@ -218,53 +219,6 @@ pub fn clipboard_files() -> Vec<PathBuf> {
     }
 }
 
-/// 读取系统通用剪贴板中的位图图像并编码为 PNG 字节（支持原生 PNG 及 macOS 截图常用的 TIFF）。
-pub fn clipboard_image_png() -> Option<Vec<u8>> {
-    let png_type = ns_string("public.png")?;
-    let tiff_type = ns_string("public.tiff")?;
-    // SAFETY: 主线程调用 AppKit `NSPasteboard` 与 `NSBitmapImageRep` 公开 API，所有指针均判空后使用。
-    unsafe {
-        let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
-        let pb = pb.as_ref()?;
-        let png_data: *mut AnyObject = msg_send![pb, dataForType: &*png_type];
-        if let Some(bytes) = png_data.as_ref().and_then(|d| ns_data_bytes(d)) {
-            return Some(bytes);
-        }
-        let tiff_data: *mut AnyObject = msg_send![pb, dataForType: &*tiff_type];
-        let tiff_data = tiff_data.as_ref()?;
-        let rep: *mut AnyObject = msg_send![class!(NSBitmapImageRep), imageRepWithData: tiff_data];
-        let rep = rep.as_ref()?;
-        let empty_props: *mut AnyObject = msg_send![class!(NSDictionary), dictionary];
-        let empty_props = empty_props.as_ref()?;
-        // NSBitmapImageFileTypePNG = 4
-        let converted: *mut AnyObject = msg_send![
-            rep,
-            representationUsingType: 4usize,
-            properties: empty_props
-        ];
-        converted.as_ref().and_then(|d| ns_data_bytes(d))
-    }
-}
-
-/// 拷贝 `NSData` 的原始字节内容。
-///
-/// # Safety
-///
-/// `data` 必须是有效的 `NSData` 对象。
-unsafe fn ns_data_bytes(data: &AnyObject) -> Option<Vec<u8>> {
-    // SAFETY: `length` 与 `bytes` 是 `NSData` 公开方法；仅在长度非零且指针非空时拷贝。
-    unsafe {
-        let len: usize = msg_send![data, length];
-        if len == 0 {
-            return None;
-        }
-        let ptr: *const u8 = msg_send![data, bytes];
-        if ptr.is_null() {
-            return None;
-        }
-        Some(std::slice::from_raw_parts(ptr, len).to_vec())
-    }
-}
 
 /// Tinc 的默认 Bundle ID（开发态直接运行二进制时作兜底）。
 const TINC_BUNDLE_ID: &str = "com.deeix.tinc";
@@ -627,26 +581,6 @@ pub fn rebuild_menus() {
     }
 }
 
-/// 禁止系统在透明标题栏区域直接劫持按下拖动窗口，使顶栏标签可自由拖动排序。
-///
-/// 顶栏空白处的窗口拖动由 `TincApp` 主动调用 `window.drag_window()` 处理。
-pub fn keep_title_bar_drags(window: &Window) {
-    type CanMoveWindow = extern "C-unwind" fn(*mut AnyObject, Sel) -> Bool;
-
-    extern "C-unwind" fn cannot_move_window(_this: *mut AnyObject, _cmd: Sel) -> Bool {
-        Bool::NO
-    }
-
-    let Some(view) = ns_view(window) else {
-        return;
-    };
-    let types = CString::new(format!("{}@:", Bool::ENCODING)).unwrap_or_default();
-    // SAFETY: `CanMoveWindow` 签名与类型编码（返回 BOOL，参数 self、_cmd）一致。
-    unsafe {
-        let imp = std::mem::transmute::<CanMoveWindow, Imp>(cannot_move_window);
-        add_raw_method(view.class(), sel!(mouseDownCanMoveWindow), imp, &types);
-    }
-}
 
 /// 在窗口逻辑坐标 `(x, y)` 处弹出原生 macOS 右键菜单（支持 macOS 14.4+ 第二行小字 `subtitle`）。
 pub fn popup_context_menu(window: &Window, x: f32, y: f32, items: &[Option<ContextItem>]) {
@@ -1383,52 +1317,6 @@ fn ns_window(window: &Window) -> Option<&AnyObject> {
     }
 }
 
-/// 处理双击顶栏：按系统「连按窗口标题栏」偏好（`AppleActionOnDoubleClick`）缩放或最小化窗口。
-///
-/// 通过 `performSelector:withObject:afterDelay:0.0` 在当前事件回调返回后开始动画，避免阻塞
-/// `winit` 的逐帧重绘派发。
-pub fn title_bar_double_click(window: &Window) {
-    let action = match action_on_double_click().as_deref() {
-        Some("Minimize") => sel!(miniaturize:),
-        Some("None") => return,
-        _ => sel!(zoom:),
-    };
-    let Some(ns_window) = ns_window(window) else {
-        return;
-    };
-    // SAFETY: `ns_window` 为主线程上有效的 `NSWindow`；`zoom:` / `miniaturize:` 为公开动作方法。
-    unsafe {
-        let sender: *mut AnyObject = std::ptr::null_mut();
-        let () = msg_send![
-            ns_window,
-            performSelector: action,
-            withObject: sender,
-            afterDelay: 0.0f64
-        ];
-    }
-}
-
-fn action_on_double_click() -> Option<String> {
-    // SAFETY: `NSUserDefaults.standardUserDefaults` 与 `NSString` 类方法为公开 API。
-    unsafe {
-        let defaults: *mut AnyObject = msg_send![class!(NSUserDefaults), standardUserDefaults];
-        let defaults = defaults.as_ref()?;
-        let key = ns_string("AppleActionOnDoubleClick")?;
-        let value: *mut AnyObject = msg_send![defaults, stringForKey: &*key];
-        files::rust_string(value.as_ref()?)
-    }
-}
-
-/// 用户是否在系统辅助功能中开启了「减弱动态效果」。
-pub fn reduce_motion() -> bool {
-    // SAFETY: `NSWorkspace.sharedWorkspace` 与 `accessibilityDisplayShouldReduceMotion` 为公开 API。
-    unsafe {
-        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
-        workspace
-            .as_ref()
-            .is_some_and(|w| msg_send![w, accessibilityDisplayShouldReduceMotion])
-    }
-}
 
 /// 查询本地路径在 macOS 上的默认关联应用 Bundle ID（如 `com.deeix.winc`）。
 pub fn default_app_bundle_id(path: &Path) -> Option<String> {
@@ -1449,80 +1337,6 @@ pub fn default_app_bundle_id(path: &Path) -> Option<String> {
     }
 }
 
-/// 窗口模式下将红绿灯按钮垂直居中放入高 `bar_height`（逻辑像素）的顶栏中，返回最后一个按钮右边缘
-/// 距窗口左边缘的距离（逻辑像素）；全屏模式下跳过调整并返回 `Some(0.0)`。
-pub fn place_traffic_lights(
-    window: &Window,
-    bar_height: f64,
-    left: f64,
-    zoom: f64,
-) -> Option<f32> {
-    const STYLE_FULL_SCREEN: usize = 1 << 14;
-    const BUTTONS: [usize; 3] = [0, 1, 2];
-
-    let ns_window = ns_window(window)?;
-    let zoom = if zoom.is_finite() && zoom > 0.0 {
-        zoom
-    } else {
-        1.0
-    };
-    // SAFETY: `ns_window` 为主线程上有效的 `NSWindow`，所有方法均为 AppKit 公开视图布局接口。
-    unsafe {
-        let style: usize = msg_send![ns_window, styleMask];
-        if style & STYLE_FULL_SCREEN != 0 {
-            return Some(0.0);
-        }
-        let buttons = BUTTONS.map(|kind| {
-            let button: *mut AnyObject = msg_send![ns_window, standardWindowButton: kind];
-            button.as_ref()
-        });
-        let [Some(close), Some(minimize), Some(maximize)] = buttons else {
-            return None;
-        };
-        let container = titlebar_container(close)?;
-
-        let (scaled_bar, scaled_left) = (bar_height * zoom, left * zoom);
-        let window_frame: CGRect = msg_send![ns_window, frame];
-        let mut frame: CGRect = msg_send![container, frame];
-        frame.size.height = scaled_bar;
-        frame.origin.y = window_frame.size.height - scaled_bar;
-        let () = msg_send![container, setFrame: frame];
-
-        let close_frame: CGRect = msg_send![close, frame];
-        let minimize_frame: CGRect = msg_send![minimize, frame];
-        let spacing = minimize_frame.origin.x - close_frame.origin.x;
-
-        let mut end = scaled_left;
-        for (i, button) in [close, minimize, maximize].into_iter().enumerate() {
-            let size: CGRect = msg_send![button, frame];
-            let origin = CGPoint::new(
-                scaled_left + i as f64 * spacing,
-                ((scaled_bar - size.size.height) / 2.0).round(),
-            );
-            let () = msg_send![button, setFrameOrigin: origin];
-            end = origin.x + size.size.width;
-        }
-        Some((end / zoom) as f32)
-    }
-}
-
-unsafe fn titlebar_container(view: &AnyObject) -> Option<&AnyObject> {
-    let mut current = view;
-    for _ in 0..4 {
-        // SAFETY: 调用方保证 `view` 为主线程上有效的 `NSView`。
-        let parent: *mut AnyObject = unsafe { msg_send![current, superview] };
-        current = unsafe { parent.as_ref()? };
-        if current
-            .class()
-            .name()
-            .to_bytes()
-            .ends_with(b"TitlebarContainerView")
-        {
-            return Some(current);
-        }
-    }
-    None
-}
 
 unsafe fn add_raw_method(class: &AnyClass, sel: Sel, imp: Imp, types: &CStr) -> bool {
     let class = (class as *const AnyClass).cast_mut();
@@ -1566,6 +1380,23 @@ pub use text_input::with_inserted_text;
 mod display_link;
 
 pub use display_link::DisplayLink;
+
+/// 直接零拷贝挂载 `winc-app` 的 macOS 剪贴板图片读写模块（通过符号链接支持 `pasteboard/tests.rs` 解析）。
+mod pasteboard;
+
+#[allow(unused_imports)]
+pub use pasteboard::{pasteboard_has_image, pasteboard_png, set_pasteboard_png};
+
+/// 直接零拷贝挂载 `winc-app` 的 macOS 窗口红绿灯、标题栏交互与系统偏好模块。
+#[path = "../../winc-app/src/macos/window.rs"]
+#[allow(dead_code)]
+mod window;
+
+#[allow(unused_imports)]
+pub use window::{
+    TrafficLights, keep_title_bar_drags, mouse_location, reduce_motion, title_bar_double_click,
+    window_corner_radii,
+};
 
 #[cfg(test)]
 #[path = "../../winc-app/src/macos/tests.rs"]
