@@ -240,6 +240,8 @@ impl TincApp {
                     self.connect_ssh_host(host);
                 }
             }
+            MenuCommand::PickSearchHistory(i) => self.pick_search_history(i),
+            MenuCommand::ClearSearchHistory => self.clear_search_history(),
         }
     }
 
@@ -403,6 +405,52 @@ impl TincApp {
 
     #[cfg(not(target_os = "macos"))]
     pub(super) fn show_connect_menu(&mut self, _x: f32, _y: f32) {}
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn show_search_history_menu(&mut self, x: f32, y: f32) {
+        use crate::menu::ContextItem;
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let mut items: Vec<Option<ContextItem>> = self
+            .search_history
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let single_line = entry.replace('\n', "↵");
+                let label = if single_line.chars().count() > 48 {
+                    let mut s: String = single_line.chars().take(48).collect();
+                    s.push('…');
+                    s
+                } else {
+                    single_line
+                };
+                Some(ContextItem::new(
+                    label,
+                    MenuCommand::PickSearchHistory(i),
+                    true,
+                ))
+            })
+            .collect();
+        if items.is_empty() {
+            items.push(Some(ContextItem::new(
+                tr("暂无搜索历史", "No Search History"),
+                MenuCommand::ClearSearchHistory,
+                false,
+            )));
+        } else {
+            items.push(None);
+            items.push(Some(ContextItem::new(
+                tr("清空搜索历史", "Clear Search History"),
+                MenuCommand::ClearSearchHistory,
+                true,
+            )));
+        }
+        crate::macos::popup_context_menu(&window, x, y, &items);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn show_search_history_menu(&mut self, _x: f32, _y: f32) {}
 
     #[cfg(target_os = "macos")]
     pub(super) fn show_context_menu(&mut self, x: f32, y: f32) {

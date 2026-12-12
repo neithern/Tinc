@@ -783,6 +783,8 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         | MenuCommand::RemoteHcMachinesMenu
         | MenuCommand::NewHcTabOnMachine(_)
         | MenuCommand::ConnectSshHost(_)
+        | MenuCommand::PickSearchHistory(_)
+        | MenuCommand::ClearSearchHistory
         | MenuCommand::TogglePinTab(_)
         | MenuCommand::CloseOtherTabs(_) => ("", 0),
     }

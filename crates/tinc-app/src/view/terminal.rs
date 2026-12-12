@@ -1070,12 +1070,23 @@ fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
     frame.rounded(bar, RADIUS_TAB, p.popup_bg);
 
     let inset = (bar.h - BUTTON_SMALL) / 2.0;
+    let history = Rect::new(bar.x + inset, bar.y + inset, BUTTON_SMALL, BUTTON_SMALL);
     let button = |i: f32| {
         let x = bar.right() - inset - BUTTON_SMALL - i * (BUTTON_SMALL + BUTTON_GAP);
         Rect::new(x, bar.y + inset, BUTTON_SMALL, BUTTON_SMALL)
     };
     let (close, next, previous) = (button(0.0), button(1.0), button(2.0));
     let hovered = |hit: HeaderHit| app.hover == Some(hit);
+    let history_hovered = hovered(HeaderHit::FindHistory);
+    draw_button(frame, p, history, bar, history_hovered, false);
+    let history_color = if history_hovered {
+        p.text
+    } else if app.search_history.is_empty() {
+        p.text_dim
+    } else {
+        p.text_muted
+    };
+    icons::history(frame, center(history), history_color, bar);
     let can_step = !find.matches.is_empty();
     let step = if can_step { p.text_muted } else { p.text_dim };
     draw_button(
@@ -1158,7 +1169,7 @@ fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
     } else {
         count_x - 10.0
     };
-    let left = bar.x + 12.0;
+    let left = history.right() + 4.0;
     let field_rect = Rect::new(left, bar.y, (text_right - left).max(0.0), bar.h);
     let caret = draw_bar_field(app, frame, field_rect, &mut find.field, tr("查找", "Find"), focused);
     if focused && caret.is_some() {
@@ -1173,6 +1184,7 @@ fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
         .map(|(rect, _, hit)| (rect, hit))
         .collect();
     hits.extend([
+        (history, HeaderHit::FindHistory),
         (previous, HeaderHit::FindPrev),
         (next, HeaderHit::FindNext),
         (close, HeaderHit::FindClose),

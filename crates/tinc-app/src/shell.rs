@@ -28,6 +28,8 @@ pub enum TincEvent {
     NewWindow,
     /// 指定窗口修改了配置，需同步到其他窗口。
     ConfigChanged(u32),
+    /// 指定窗口更新了查找条搜索历史，需同步到其他窗口并写回 `state.json`。
+    SearchHistoryChanged(u32),
     /// 汇总所有普通窗口状态并写回 `state.json`。
     SaveState,
     /// 顶部菜单栏或右键菜单触发的命令。
@@ -134,6 +136,7 @@ pub struct TincShell {
     themes: Arc<Themes>,
     font_system: Option<FontSystem>,
     pending_windows: Vec<SavedWindow>,
+    search_history: Vec<String>,
     initial_focused: usize,
     show_welcome_help: bool,
 }
@@ -159,6 +162,7 @@ impl TincShell {
         }
         let initial_focused = state.focused;
         let pending_windows = state.windows;
+        let search_history = state.search_history;
         Self {
             proxy,
             windows: Vec::new(),
@@ -171,6 +175,7 @@ impl TincShell {
             themes,
             font_system: None,
             pending_windows,
+            search_history,
             initial_focused,
             show_welcome_help,
         }
@@ -208,6 +213,7 @@ impl TincShell {
             last_version: Some(winc_version::VERSION.to_owned()),
             focused: focused.min(saved.len().saturating_sub(1)),
             windows: saved,
+            search_history: self.search_history.clone(),
         };
         state.save();
     }
@@ -256,6 +262,10 @@ impl TincShell {
         let notify_config = Arc::new(move || {
             let _ = cfg_proxy.send_event(TincEvent::ConfigChanged(key));
         });
+        let history_proxy = self.proxy.clone();
+        let notify_search_history = Arc::new(move || {
+            let _ = history_proxy.send_event(TincEvent::SearchHistoryChanged(key));
+        });
         let save_proxy = self.proxy.clone();
         let save_state_cb = Arc::new(move || {
             let _ = save_proxy.send_event(TincEvent::SaveState);
@@ -282,10 +292,12 @@ impl TincShell {
             wake,
             open_window,
             notify_config,
+            notify_search_history,
             save_state_cb,
             #[cfg(target_os = "macos")]
             notify_shell_command,
             restored,
+            self.search_history.clone(),
         );
         app.is_quick_terminal = quick;
         app.prefs = self.prefs.clone();
@@ -381,6 +393,24 @@ impl TincShell {
             #[cfg(target_os = "macos")]
             let _ = self.proxy.send_event(TincEvent::RepositionTrafficLights(slot.key));
         }
+    }
+
+    fn sync_search_history_from(&mut self, from_key: u32) {
+        let Some(history) = self
+            .windows
+            .iter()
+            .find(|s| s.key == from_key)
+            .map(|s| s.app.search_history.clone())
+        else {
+            return;
+        };
+        self.search_history = history.clone();
+        for slot in &mut self.windows {
+            if slot.key != from_key {
+                slot.app.adopt_search_history(history.clone());
+            }
+        }
+        self.save_all_windows(false);
     }
 
     #[cfg(target_os = "macos")]
@@ -912,6 +942,9 @@ impl ApplicationHandler<TincEvent> for TincShell {
             }
             TincEvent::ConfigChanged(key) => {
                 self.sync_config_from(key);
+            }
+            TincEvent::SearchHistoryChanged(key) => {
+                self.sync_search_history_from(key);
             }
             TincEvent::SaveState => {
                 self.save_all_windows(false);

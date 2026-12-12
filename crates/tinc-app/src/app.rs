@@ -137,7 +137,7 @@ const REQUEST_LINES: u64 = 10_000;
 /// 双击/三击判定最大间隔。
 const MULTI_CLICK: Duration = Duration::from_millis(400);
 /// 查找条宽度（逻辑像素）。
-const FIND_W: f32 = 360.0;
+const FIND_W: f32 = 384.0;
 /// 首次查找的时间片预算（3 ms，保证按键输入零卡顿）。
 const FIRST_FIND_SLICE: Duration = Duration::from_millis(3);
 /// 后续每帧增量查找的时间片预算（8 ms）。
@@ -212,6 +212,8 @@ pub(crate) enum HeaderHit {
     Find,
     /// 终端退出后的「重新启动」按钮。
     Restart,
+    /// 查找条搜索历史下拉按钮。
+    FindHistory,
     /// 查找条上一处。
     FindPrev,
     /// 查找条下一处。
@@ -494,6 +496,8 @@ pub struct TincApp {
     pub(crate) rename: Option<(u16, TextField)>,
     /// 查找条状态。
     pub(crate) find: Option<TermFind>,
+    /// 跨窗口共享的最近搜索词列表（最新的在前）。
+    pub(crate) search_history: Vec<String>,
     /// 下一个终端编号。
     next_id: u16,
     /// 下一个历史行请求编号。
@@ -558,6 +562,8 @@ pub struct TincApp {
     open_window: Arc<dyn Fn() + Send + Sync>,
     /// 通知外壳配置已变更（广播给其他窗口）。
     notify_config: Arc<dyn Fn() + Send + Sync>,
+    /// 通知外壳搜索历史已变更（同步给其他窗口并写回 `state.json`）。
+    notify_search_history: Arc<dyn Fn() + Send + Sync>,
     /// 通知外壳汇总所有窗口状态并写回 `state.json`。
     save_state_cb: Arc<dyn Fn() + Send + Sync>,
     /// 通知外壳命令行入口授权安装/卸载已完成。
@@ -605,11 +611,13 @@ impl TincApp {
         wake: Arc<dyn Fn() + Send + Sync>,
         open_window: Arc<dyn Fn() + Send + Sync>,
         notify_config: Arc<dyn Fn() + Send + Sync>,
+        notify_search_history: Arc<dyn Fn() + Send + Sync>,
         save_state_cb: Arc<dyn Fn() + Send + Sync>,
         #[cfg(target_os = "macos")] notify_shell_command: Arc<
             dyn Fn(crate::shell_command::Done) + Send + Sync,
         >,
         restore_state: Option<state::SavedWindow>,
+        search_history: Vec<String>,
     ) -> Self {
         let fonts = ViewFonts::of(&config);
         let metrics = TextMetrics::of(&font_system, &fonts, 1.0);
@@ -706,6 +714,7 @@ impl TincApp {
             welcome_replay: None,
             rename: None,
             find: None,
+            search_history,
             next_id: 0,
             next_request: 0,
             requests: Vec::new(),
@@ -738,6 +747,7 @@ impl TincApp {
             wake,
             open_window,
             notify_config,
+            notify_search_history,
             save_state_cb,
             #[cfg(target_os = "macos")]
             notify_shell_command,

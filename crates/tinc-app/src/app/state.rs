@@ -16,6 +16,8 @@ pub(crate) const DEFAULT_HEIGHT: f64 = 768.0;
 pub(crate) const MIN_WIDTH: f64 = 360.0;
 /// 最小窗口逻辑高度。
 pub(crate) const MIN_HEIGHT: f64 = 240.0;
+/// 搜索历史最多保留的条数（对齐 Winc `state.rs`）。
+pub(crate) const MAX_SEARCH_HISTORY: usize = 30;
 
 /// 单个拆分窗格的持久化信息。
 #[derive(Debug, Clone)]
@@ -67,6 +69,8 @@ pub(crate) struct SavedWindow {
 pub(crate) struct TincState {
     /// 上次启动并展示过版本欢迎帮助的 Tinc 版本号。
     pub last_version: Option<String>,
+    /// 最近使用过的终端查找搜索词（最新的在前，跨窗口共用，重启后保留）。
+    pub search_history: Vec<String>,
     /// 最后聚焦的窗口在 `windows` 中的下标。
     pub focused: usize,
     /// 所有打开的普通终端窗口快照（不含下拉终端）。
@@ -76,6 +80,20 @@ pub(crate) struct TincState {
 /// 返回 Tinc 独立会话状态文件 `state.json` 的存放路径。
 pub(crate) fn state_path() -> Option<PathBuf> {
     crate::paths::state_path()
+}
+
+/// 将非空搜索词 `query` 记为最新一条：去重并移至队首，超过上限时丢弃最旧条目。
+pub(crate) fn remember_search_in(history: &mut Vec<String>, query: &str) -> bool {
+    if query.is_empty() {
+        return false;
+    }
+    if history.first().map(String::as_str) == Some(query) {
+        return false;
+    }
+    history.retain(|q| q != query);
+    history.insert(0, query.to_owned());
+    history.truncate(MAX_SEARCH_HISTORY);
+    true
 }
 
 impl TincState {
@@ -93,6 +111,16 @@ impl TincState {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
+        let search_history: Vec<String> = obj
+            .get("searchHistory")
+            .and_then(Json::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Json::as_str)
+            .filter(|s| !s.is_empty())
+            .take(MAX_SEARCH_HISTORY)
+            .map(str::to_owned)
+            .collect();
         if let Some(win_arr) = obj.get("windows").and_then(Json::as_array) {
             let mut windows = Vec::new();
             for item in win_arr {
@@ -110,6 +138,7 @@ impl TincState {
                 .min(windows.len().saturating_sub(1));
             return Self {
                 last_version,
+                search_history,
                 focused,
                 windows,
             };
@@ -123,6 +152,7 @@ impl TincState {
         };
         Self {
             last_version,
+            search_history,
             focused: 0,
             windows,
         }
@@ -144,6 +174,16 @@ impl TincState {
         let mut out = String::from("{\n");
         if let Some(ver) = self.last_version.as_deref().filter(|s| !s.is_empty()) {
             out.push_str(&format!("  \"lastVersion\": {},\n", json_string(ver)));
+        }
+        if !self.search_history.is_empty() {
+            out.push_str("  \"searchHistory\": [");
+            for (i, q) in self.search_history.iter().take(MAX_SEARCH_HISTORY).enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                out.push_str(&json_string(q));
+            }
+            out.push_str("],\n");
         }
         let focused = self.focused.min(self.windows.len().saturating_sub(1));
         out.push_str(&format!("  \"focused\": {focused},\n"));
@@ -414,6 +454,7 @@ mod tests {
     fn multi_window_and_pinned_tab_roundtrip() {
         let state = TincState {
             last_version: Some("0.1.0".to_owned()),
+            search_history: vec!["error".to_owned(), "panic".to_owned()],
             focused: 1,
             windows: vec![
                 SavedWindow {
@@ -464,6 +505,7 @@ mod tests {
         };
         let parsed = TincState::parse_str(&state.to_json_string());
         assert_eq!(parsed.last_version.as_deref(), Some("0.1.0"));
+        assert_eq!(parsed.search_history, vec!["error", "panic"]);
         assert_eq!(parsed.focused, 1);
         assert_eq!(parsed.windows.len(), 2);
         assert!(parsed.windows[0].agent_sidebar_open);
@@ -492,5 +534,22 @@ mod tests {
         assert_eq!(parsed.focused, 0);
         assert_eq!(parsed.windows[0].tabs[0].name, "dev");
         assert!(!parsed.windows[0].tabs[0].pinned);
+        assert!(parsed.search_history.is_empty());
+    }
+
+    #[test]
+    fn search_history_dedupes_and_caps() {
+        let mut h = Vec::new();
+        assert!(!remember_search_in(&mut h, ""));
+        assert!(remember_search_in(&mut h, "warn"));
+        assert!(remember_search_in(&mut h, "error"));
+        assert!(!remember_search_in(&mut h, "error"));
+        assert!(remember_search_in(&mut h, "warn"));
+        assert_eq!(h, vec!["warn", "error"]);
+        for i in 0..40 {
+            remember_search_in(&mut h, &format!("q{i}"));
+        }
+        assert_eq!(h.len(), MAX_SEARCH_HISTORY);
+        assert_eq!(h[0], "q39");
     }
 }

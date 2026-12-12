@@ -11,9 +11,11 @@ impl TincApp {
         let (id, history) = (tab.id, tab.history);
         if self.find.as_ref().is_none_or(|f| f.tab != id) {
             let loaded = history.0 >= history.1;
+            let mut field = TextField::default();
+            field.set_history(self.search_history.iter().rev().cloned());
             self.find = Some(TermFind {
                 tab: id,
-                field: TextField::default(),
+                field,
                 chunks: Vec::new(),
                 loaded,
                 case_sensitive: false,
@@ -32,6 +34,10 @@ impl TincApp {
             }
         }
         if let Some(find) = &mut self.find {
+            if !find.field.recalling() {
+                find.field
+                    .set_history(self.search_history.iter().rev().cloned());
+            }
             find.field.select_all();
         }
         self.ime.field_preedit.clear();
@@ -43,11 +49,82 @@ impl TincApp {
 
     /// 关闭查找条。
     pub(super) fn close_find(&mut self) {
+        self.remember_current_find();
         self.find = None;
         self.ime.field_preedit.clear();
         self.requests.retain(|r| r.2 != ReqKind::Find);
         self.settle_focus();
         self.request_redraw();
+    }
+
+    /// 把当前查找框中的非空搜索词记入历史并同步持久化。
+    pub(super) fn remember_current_find(&mut self) {
+        let Some(query) = self.find.as_mut().map(|f| {
+            f.field.remember();
+            f.field.text().to_owned()
+        }) else {
+            return;
+        };
+        self.record_search_history(&query);
+    }
+
+    /// 记录非空搜索词到共享历史，同步到查找框并通知外壳持久化。
+    pub(super) fn record_search_history(&mut self, query: &str) {
+        if !state::remember_search_in(&mut self.search_history, query) {
+            return;
+        }
+        self.sync_find_field_history();
+        (self.notify_search_history)();
+    }
+
+    /// 从搜索历史下拉菜单选择第 `index` 条历史词并立即执行查找。
+    pub(super) fn pick_search_history(&mut self, index: usize) {
+        let Some(query) = self.search_history.get(index).cloned() else {
+            return;
+        };
+        if self.find.is_none() {
+            self.open_find();
+        }
+        if let Some(find) = &mut self.find {
+            find.field.set_text(&query);
+            find.field.set_caret(query.len(), false);
+            find.field.remember();
+        }
+        self.record_search_history(&query);
+        self.ime.field_preedit.clear();
+        self.set_focus(Focus::Find);
+        self.reset_blink();
+        self.recompute_find();
+        self.request_redraw();
+    }
+
+    /// 清空全部终端搜索历史并同步到所有窗口与 `state.json`。
+    pub(super) fn clear_search_history(&mut self) {
+        if self.search_history.is_empty() {
+            return;
+        }
+        self.search_history.clear();
+        if let Some(find) = &mut self.find {
+            find.field.set_history(std::iter::empty());
+        }
+        (self.notify_search_history)();
+        self.request_redraw();
+    }
+
+    /// 采用其他窗口广播过来的搜索历史。
+    pub(crate) fn adopt_search_history(&mut self, history: Vec<String>) {
+        self.search_history = history;
+        self.sync_find_field_history();
+        self.request_redraw();
+    }
+
+    fn sync_find_field_history(&mut self) {
+        if let Some(find) = &mut self.find
+            && !find.field.recalling()
+        {
+            find.field
+                .set_history(self.search_history.iter().rev().cloned());
+        }
     }
 
     /// 重新计算查找条的全部匹配（先跑 3ms 初始时间片，剩余部分在后续帧增量扫描）。
@@ -226,6 +303,7 @@ impl TincApp {
 
     /// 切换上一处（`older`）或下一处匹配。
     pub(super) fn step_find(&mut self, older: bool) {
+        self.remember_current_find();
         let Some(find) = &mut self.find else {
             return;
         };

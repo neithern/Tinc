@@ -677,6 +677,18 @@ impl TincApp {
             Key::Named(NamedKey::Enter) => {
                 self.step_find(!self.modifiers.shift_key());
             }
+            Key::Named(NamedKey::ArrowUp) | Key::Named(NamedKey::ArrowDown) => {
+                let back = event.logical_key == Key::Named(NamedKey::ArrowUp);
+                let changed = self
+                    .find
+                    .as_mut()
+                    .is_some_and(|find| find.field.recall(back));
+                if changed {
+                    self.recompute_find();
+                }
+                self.reset_blink();
+                self.request_redraw();
+            }
             _ => {
                 let mut changed = false;
                 if let Some(find) = &mut self.find {

@@ -24,6 +24,7 @@ impl TincApp {
             HeaderHit::Find => (tr("查找", "Find"), Some(if mac { "⌘F" } else { "Ctrl+Shift+F" })),
             HeaderHit::Close(_) => (tr("关闭标签", "Close Tab"), Some(if mac { "⌘W" } else { "Ctrl+Shift+W" })),
             HeaderHit::Unpin(_) => (tr("取消固定", "Unpin"), None),
+            HeaderHit::FindHistory => (tr("搜索历史", "Search History"), None),
             HeaderHit::FindPrev => (tr("上一处", "Previous Match"), Some("⇧↩")),
             HeaderHit::FindNext => (tr("下一处", "Next Match"), Some("↩")),
             HeaderHit::FindClose => (tr("关闭", "Close"), Some("Esc")),
@@ -433,7 +434,10 @@ impl TincApp {
     fn is_deferred_header_hit(hit: HeaderHit) -> bool {
         !matches!(
             hit,
-            HeaderHit::Tab(_) | HeaderHit::ConnectMenu | HeaderHit::FindBar
+            HeaderHit::Tab(_)
+                | HeaderHit::ConnectMenu
+                | HeaderHit::FindHistory
+                | HeaderHit::FindBar
         )
     }
 
@@ -491,7 +495,10 @@ impl TincApp {
             HeaderHit::CancelUpload => {
                 self.cancel_upload();
             }
-            HeaderHit::Tab(_) | HeaderHit::ConnectMenu | HeaderHit::FindBar => {}
+            HeaderHit::Tab(_)
+            | HeaderHit::ConnectMenu
+            | HeaderHit::FindHistory
+            | HeaderHit::FindBar => {}
         }
     }
 
@@ -822,6 +829,9 @@ impl TincApp {
                         }
                     }
                     HeaderHit::ConnectMenu => self.show_connect_menu(rect.x, rect.bottom() + 2.0),
+                    HeaderHit::FindHistory => {
+                        self.show_search_history_menu(rect.x, rect.bottom() + 2.0);
+                    }
                     HeaderHit::FindBar => {
                         self.set_focus(Focus::Find);
                         self.reset_blink();

@@ -125,6 +125,10 @@ pub enum MenuCommand {
     NewHcTabOnMachine(usize),
     /// 连接到本机 SSH 配置缓存中指定下标的主机。
     ConnectSshHost(usize),
+    /// 从查找条搜索历史下拉菜单选择指定下标的历史词。
+    PickSearchHistory(usize),
+    /// 清空全部终端搜索历史。
+    ClearSearchHistory,
 }
 
 const RENAME_BASE: isize = 10_000;
@@ -145,6 +149,7 @@ const CONNECT_SSH_BASE: isize = 1_100_000;
 const SEND_BLOCK_AGENT_BASE: isize = 1_200_000;
 const PIN_TAB_BASE: isize = 1_300_000;
 const CLOSE_OTHER_TABS_BASE: isize = 1_400_000;
+const SEARCH_HISTORY_BASE: isize = 1_500_000;
 
 impl MenuCommand {
     /// 编码为 `NSMenuItem.tag` 使用的整数编号。
@@ -163,6 +168,7 @@ impl MenuCommand {
             Self::ToggleAgentPanel => 41,
             Self::ToggleLockPane => 42,
             Self::SendToAgent => 43,
+            Self::ClearSearchHistory => 44,
             Self::ClosePane => 7,
             Self::CloseWindow => 8,
             Self::Copy => 9,
@@ -211,11 +217,15 @@ impl MenuCommand {
             Self::SendBlockToAgent(id) => SEND_BLOCK_AGENT_BASE + id as isize,
             Self::TogglePinTab(i) => PIN_TAB_BASE + i as isize,
             Self::CloseOtherTabs(i) => CLOSE_OTHER_TABS_BASE + i as isize,
+            Self::PickSearchHistory(i) => SEARCH_HISTORY_BASE + i as isize,
         }
     }
 
     /// 从 `NSMenuItem.tag` 解码命令。
     pub fn from_tag(tag: isize) -> Option<Self> {
+        if tag >= SEARCH_HISTORY_BASE {
+            return Some(Self::PickSearchHistory((tag - SEARCH_HISTORY_BASE) as usize));
+        }
         if tag >= CLOSE_OTHER_TABS_BASE {
             return Some(Self::CloseOtherTabs((tag - CLOSE_OTHER_TABS_BASE) as usize));
         }
@@ -318,6 +328,7 @@ impl MenuCommand {
             41 => Self::ToggleAgentPanel,
             42 => Self::ToggleLockPane,
             43 => Self::SendToAgent,
+            44 => Self::ClearSearchHistory,
             _ => return None,
         })
     }
