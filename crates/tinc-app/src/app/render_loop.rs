@@ -218,6 +218,8 @@ impl TincApp {
         }
         self.send_visible_credits();
         #[cfg(target_os = "macos")]
+        self.publish_selection();
+        #[cfg(target_os = "macos")]
         if self.display_link_running && !pty_tick && !self.has_active_animation() {
             self.set_display_link_running(false);
         }

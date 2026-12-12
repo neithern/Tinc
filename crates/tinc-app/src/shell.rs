@@ -317,6 +317,7 @@ impl TincShell {
                 #[cfg(target_os = "macos")]
                 {
                     crate::macos::keep_title_bar_drags(&window);
+                    crate::macos::expose_selection(&window);
                     if quick {
                         crate::macos::configure_quick_window(&window);
                     }

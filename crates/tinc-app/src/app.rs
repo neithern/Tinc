@@ -580,6 +580,18 @@ pub struct TincApp {
     /// macOS 窗口红绿灯管理器（复用 `winc-app/src/macos/window.rs`，含全屏过渡恢复）。
     #[cfg(target_os = "macos")]
     pub(crate) traffic_lights: Option<crate::macos::TrafficLights>,
+    /// 最近一次已公开给 macOS 辅助功能接口的选区键（避免每帧重复发送通知）。
+    #[cfg(target_os = "macos")]
+    published_selection: Option<PublishedSelection>,
+}
+
+/// 已公开给 macOS 辅助功能接口的选区标识（与 Winc `selected::Picked` 一致）。
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PublishedSelection {
+    Nothing,
+    Terminal { id: u16, from: Point, to: Point },
+    Field { focus: Focus, len: usize, start: usize, end: usize },
 }
 
 impl TincApp {
@@ -739,6 +751,8 @@ impl TincApp {
             pty_pending_redraw: false,
             #[cfg(target_os = "macos")]
             traffic_lights: None,
+            #[cfg(target_os = "macos")]
+            published_selection: None,
         }
     }
 
@@ -1137,6 +1151,8 @@ impl TincApp {
             self.wheel_zoom_acc = 0.0;
             self.wheel_zooming = false;
             self.pinch_acc = 0.0;
+            #[cfg(target_os = "macos")]
+            self.withdraw_selection();
         }
         self.reset_blink();
         if focused {
@@ -1157,6 +1173,99 @@ impl TincApp {
             }
         }
         self.request_redraw();
+    }
+
+    /// 选区变化后把选中的内容公开给 macOS 辅助功能接口（查词、朗读、翻译等系统服务）。
+    #[cfg(target_os = "macos")]
+    pub(super) fn publish_selection(&mut self) {
+        if !self.focused {
+            return;
+        }
+        let picked = self.picked_selection();
+        if self.published_selection == Some(picked) {
+            return;
+        }
+        self.published_selection = Some(picked);
+        let selected = self.selected_for_accessibility(picked).map(|(range, text)| {
+            let getter: crate::macos::SelectedText = Box::new(move || text.clone());
+            (range, getter)
+        });
+        if let Some(window) = &self.window {
+            crate::macos::publish_selection(window, selected);
+        }
+    }
+
+    /// 窗口失去焦点时撤下已公开的辅助功能选区。
+    #[cfg(target_os = "macos")]
+    fn withdraw_selection(&mut self) {
+        if self.published_selection.take().is_some()
+            && let Some(window) = &self.window
+        {
+            crate::macos::publish_selection(window, None);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn active_text_field(&self) -> Option<&TextField> {
+        match self.focus {
+            Focus::Find => self.find.as_ref().map(|f| &f.field),
+            Focus::Rename => self.rename.as_ref().map(|(_, f)| f),
+            Focus::SettingsSearch => self.settings.open.then_some(&self.settings.search),
+            Focus::Terminal | Focus::AgentPanel => None,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn picked_selection(&self) -> PublishedSelection {
+        match self.focus {
+            Focus::Terminal => {
+                let tab = self.tabs.get(self.active);
+                match tab.and_then(|t| Some((t.id, t.selection_range()?))) {
+                    Some((id, (from, to))) => PublishedSelection::Terminal { id, from, to },
+                    None => PublishedSelection::Nothing,
+                }
+            }
+            Focus::Find | Focus::Rename | Focus::SettingsSearch => {
+                let Some(field) = self.active_text_field() else {
+                    return PublishedSelection::Nothing;
+                };
+                let (start, end) = field.selection();
+                if start < end {
+                    PublishedSelection::Field {
+                        focus: self.focus,
+                        len: field.text().len(),
+                        start,
+                        end,
+                    }
+                } else {
+                    PublishedSelection::Nothing
+                }
+            }
+            Focus::AgentPanel => PublishedSelection::Nothing,
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn selected_for_accessibility(&self, picked: PublishedSelection) -> Option<((usize, usize), String)> {
+        match picked {
+            PublishedSelection::Nothing => None,
+            PublishedSelection::Terminal { .. } => {
+                let text = self.tabs.get(self.active)?.selected_text_lossy()?;
+                let len = text.encode_utf16().count();
+                Some(((0, len), text))
+            }
+            PublishedSelection::Field { start, end, .. } => {
+                let field = self.active_text_field()?;
+                let full = field.text();
+                if end > full.len() || start >= end {
+                    return None;
+                }
+                let selected = field.selected_text().to_owned();
+                let loc = full[..start].encode_utf16().count();
+                let len = selected.encode_utf16().count();
+                Some(((loc, len), selected))
+            }
+        }
     }
 }
 
