@@ -1,18 +1,19 @@
 //! Agent 面板左侧边栏绘制（参考 Winc `view/workspace/sidebar.rs`）：
-//! 全高贴左停靠在窗口左侧，使用 `p.frame_bg` 底色与 `1px` 右边线，顶部 `TOP_BAR` 留给红绿灯与
-//! 固定边栏开关按钮，其下为紧凑头部与双行紧凑窗格列表（行内浮动动作以图标按钮 + 工具提示呈现）。
+//! 全高贴左停靠在窗口左侧，使用 `p.frame_bg` 底色与 `1px` 右边线，顶部 `TOP_BAR` 右侧放置
+//! 「全部 / 仅 Agent」筛选按钮与边栏开关按钮，其下直接为双行紧凑窗格列表（选目标发送模式下
+//! 显示紧凑提示头，行内浮动动作以图标按钮 + 工具提示呈现）。
 
-use crate::i18n::{is_en, tr};
+use crate::i18n::tr;
 use std::f32::consts::PI;
 
-use cpui_render::{Color, Font, Frame, Rect, Stroke};
+use cpui_render::{Color, Frame, Rect, Stroke};
 use winc_pty::protocol::StatusState;
 
 use super::*;
 use crate::app::agent_panel::{AgentPanelEntry, AgentPanelHit};
 use crate::app::{App, Drag, Focus};
 use crate::icons;
-use crate::theme::{BUTTON_SMALL, RADIUS_ROW, SIDEBAR_HEADER, TOP_BAR};
+use crate::theme::{BUTTON, BUTTON_SMALL, RADIUS_ROW, SIDEBAR_HEADER, TOP_BAR};
 
 const PAD_X: f32 = 10.0;
 const ROW_H: f32 = 50.0;
@@ -50,13 +51,50 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     frame.within(clip, |frame| {
         frame.surface_clipped(panel, 0.0, p.frame_bg, clip);
 
-        // 边栏头部（紧贴 TOP_BAR 下方，高度对齐 Winc SIDEBAR_HEADER = 32px）。
-        let header = Rect::new(panel.x, TOP_BAR, panel.w, SIDEBAR_HEADER);
-        let mut right_x = header.right() - PAD_X;
+        // 面板顶栏：普通模式下将「全部 / 仅 Agent」切换按钮放在边栏开关按钮左侧，避开红绿灯区域。
+        if !picking_target {
+            let lights_end = app.traffic_lights_right();
+            let min_x = if lights_end > 0.0 {
+                lights_end + crate::theme::LEFT_BUTTONS_GAP
+            } else {
+                PAD_X
+            };
+            let btn_left = app.sidebar_button_rect().x;
+            let gap = crate::theme::TAB_GAP;
+            let top_safe = Rect::new(min_x, 0.0, (btn_left - gap - min_x).max(0.0), TOP_BAR)
+                .intersect(clip);
+            if top_safe.w > 1.0 {
+                let filter_btn = Rect::new(
+                    btn_left - gap - BUTTON,
+                    (TOP_BAR - BUTTON) / 2.0,
+                    BUTTON,
+                    BUTTON,
+                );
+                let hovered = app.agent_panel.hover == Some(AgentPanelHit::FilterAgents);
+                let on = app.agent_panel.agents_only;
+                draw_toggle(frame, p, filter_btn, top_safe, hovered, on);
+                let fg = if on {
+                    p.accent
+                } else if hovered {
+                    p.text
+                } else {
+                    p.text_muted
+                };
+                icons::sparkle(frame, center(filter_btn), fg, top_safe);
+                let hit = filter_btn.intersect(top_safe);
+                if hit.w > 0.0 && hit.h > 0.0 {
+                    app.agent_panel
+                        .hits
+                        .push((hit, AgentPanelHit::FilterAgents));
+                }
+            }
+        }
 
-        if picking_target {
+        // 仅在「选择目标发送」模式下保留紧凑提示头与关闭按钮；普通模式直接展示窗格列表。
+        let list_top = if picking_target {
+            let header = Rect::new(panel.x, TOP_BAR, panel.w, SIDEBAR_HEADER);
             let close = Rect::new(
-                right_x - BUTTON_SMALL,
+                header.right() - PAD_X - BUTTON_SMALL,
                 header.y + (header.h - BUTTON_SMALL) / 2.0,
                 BUTTON_SMALL,
                 BUTTON_SMALL,
@@ -74,119 +112,44 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             if hit.w > 0.0 && hit.h > 0.0 {
                 app.agent_panel.hits.push((hit, AgentPanelHit::Close));
             }
-            right_x = close.x - 6.0;
-        } else {
-            let filter_label = if app.agent_panel.agents_only {
-                tr("仅 Agent", "Agents")
-            } else {
-                tr("全部", "All")
-            };
-            let fw = frame.measure(Font::ui(app.fonts.ui_small), filter_label);
-            let pill_w = (fw + 12.0).ceil();
-            let pill_h = 20.0;
-            let filter_btn = Rect::new(
-                right_x - pill_w,
-                header.y + (header.h - pill_h) / 2.0,
-                pill_w,
-                pill_h,
-            );
-            let hovered = app.agent_panel.hover == Some(AgentPanelHit::FilterAgents);
-            let on = app.agent_panel.agents_only;
-            let fill = if on {
-                if hovered {
-                    p.accent.alpha(0.26)
-                } else {
-                    p.selected
-                }
-            } else if hovered {
-                p.hover
-            } else {
-                p.selected_inactive
-            };
-            let fg = if on { p.accent } else { p.text_muted };
-            frame.rect_clipped(filter_btn, RADIUS_ROW, fill, clip);
-            let tx = (filter_btn.x + (filter_btn.w - fw) / 2.0).round();
-            ui_text_small(frame, app, tx, filter_btn, filter_label, fg, clip);
-            let hit = filter_btn.intersect(clip);
-            if hit.w > 0.0 && hit.h > 0.0 {
-                app.agent_panel
-                    .hits
-                    .push((hit, AgentPanelHit::FilterAgents));
-            }
-            right_x = filter_btn.x - 6.0;
-        }
-
-        let title = if picking_target {
-            tr("选择目标发送", "Select Target")
-        } else {
-            tr("Agent 面板", "Agent Panel")
-        };
-        let title_clip = Rect::new(
-            header.x + PAD_X,
-            header.y,
-            (right_x - (header.x + PAD_X)).max(0.0),
-            header.h,
-        )
-        .intersect(clip);
-        let end_x = ui_text(
-            frame,
-            app,
-            header.x + PAD_X,
-            header,
-            title,
-            if picking_target { p.accent } else { p.text },
-            title_clip,
-        );
-
-        let blocked_cnt = entries
-            .iter()
-            .filter(|e| e.state == Some(StatusState::Blocked))
-            .count();
-        let working_cnt = entries
-            .iter()
-            .filter(|e| e.state == Some(StatusState::Working))
-            .count();
-        let badge_text = if blocked_cnt > 0 && !picking_target {
-            if is_en() { format!("{blocked_cnt} pending") } else { format!("{blocked_cnt} 待处理") }
-        } else if working_cnt > 0 && !picking_target {
-            if is_en() { format!("{working_cnt} active") } else { format!("{working_cnt} 运行") }
-        } else {
-            format!("{}", entries.len())
-        };
-        let bw = frame.measure(Font::ui(app.fonts.ui_small), &badge_text);
-        if end_x + 8.0 + bw <= right_x {
-            ui_text_small(
+            let right_x = close.x - 6.0;
+            let title_clip = Rect::new(
+                header.x + PAD_X,
+                header.y,
+                (right_x - (header.x + PAD_X)).max(0.0),
+                header.h,
+            )
+            .intersect(clip);
+            ui_text(
                 frame,
                 app,
-                end_x + 8.0,
+                header.x + PAD_X,
                 header,
-                &badge_text,
-                if blocked_cnt > 0 && !picking_target {
-                    p.warning
-                } else {
-                    p.text_dim
-                },
+                tr("选择目标发送", "Select Target"),
+                p.accent,
                 title_clip,
             );
-        }
-
-        frame.rect_clipped(
-            Rect::new(
-                panel.x + PAD_X,
-                header.bottom() - 1.0,
-                (panel.w - PAD_X * 2.0).max(0.0),
-                1.0,
-            ),
-            0.0,
-            p.separator,
-            clip,
-        );
+            frame.rect_clipped(
+                Rect::new(
+                    panel.x + PAD_X,
+                    header.bottom() - 1.0,
+                    (panel.w - PAD_X * 2.0).max(0.0),
+                    1.0,
+                ),
+                0.0,
+                p.separator,
+                clip,
+            );
+            header.bottom() + 6.0
+        } else {
+            TOP_BAR + 4.0
+        };
 
         let list_rect = Rect::new(
             panel.x + 6.0,
-            header.bottom() + 6.0,
+            list_top,
             (panel.w - 12.0).max(60.0),
-            (panel.bottom() - header.bottom() - 14.0).max(40.0),
+            (panel.bottom() - list_top - 8.0).max(40.0),
         );
 
         let total_h = if entries.is_empty() {

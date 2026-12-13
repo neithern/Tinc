@@ -64,27 +64,41 @@ impl TincApp {
     }
 
 
-    /// 顶栏左侧固定边栏开关按钮矩形（参考 Winc `layout.rs` 的 `sidebar_button`）。
-    pub(crate) fn sidebar_button_rect(&self) -> Rect {
-        use crate::theme::{BUTTON, LEFT_BUTTONS_GAP};
+    /// 窗口模式下 macOS 红绿灯右沿（全屏或非 macOS 为 `0.0`）。
+    pub(crate) fn traffic_lights_right(&self) -> f32 {
         let fullscreen = self
             .window
             .as_ref()
             .is_some_and(|w| w.fullscreen().is_some());
         #[cfg(target_os = "macos")]
-        let lights_end = if !fullscreen
-            && self.traffic_lights.as_ref().is_none_or(|l| l.windowed())
-        {
+        if !fullscreen && self.traffic_lights.as_ref().is_none_or(|l| l.windowed()) {
             crate::layout::traffic_lights_end()
         } else {
             0.0
-        };
+        }
         #[cfg(not(target_os = "macos"))]
-        let lights_end = 0.0;
-        let x = if lights_end > 0.0 {
+        {
+            let _ = fullscreen;
+            0.0
+        }
+    }
+
+    /// 顶栏边栏开关按钮矩形：
+    /// - Agent 面板收起时停在红绿灯右侧（参考 Winc `layout.rs` 的 `sidebar_button`）；
+    /// - Agent 面板展开时移至面板顶栏右侧（距离面板右边缘 8px，避开 6px 拖拽分隔线）。
+    pub(crate) fn sidebar_button_rect(&self) -> Rect {
+        use crate::theme::{BUTTON, LEFT_BUTTONS_GAP};
+        let lights_end = self.traffic_lights_right();
+        let collapsed_x = if lights_end > 0.0 {
             lights_end + LEFT_BUTTONS_GAP - (BUTTON - crate::icons::SIDEBAR_WIDTH) / 2.0
         } else {
             8.0
+        };
+        let visible_w = self.agent_sidebar_visible_w();
+        let x = if visible_w > 0.0 {
+            (visible_w - 8.0 - BUTTON).max(collapsed_x)
+        } else {
+            collapsed_x
         };
         Rect::new(x, (TOP_BAR - BUTTON) / 2.0, BUTTON, BUTTON)
     }
