@@ -649,7 +649,7 @@ pub(crate) enum HitEffect {
     /// 点击了版本号，需要复制版本信息到剪贴板。
     CopyVersion,
     /// 需要异步刷新「集成」页的 `herdr-core`、系统集成与 AI Agent 状态。
-    RefreshIntegration,
+    RefreshIntegration { force: bool },
 }
 
 /// 设置「集成」页后台探测的结果快照（避免在 UI 线程同步阻塞文件系统 / PATH / LaunchServices）。
@@ -669,6 +669,8 @@ pub(crate) const ABOUT_LOGO_INTRO_MS: f32 = 550.0;
 pub(crate) const ABOUT_LOGO_CYCLE_MS: f32 = 2800.0;
 /// 「关于」页图标变形阶段的帧间隔（约 30 fps）。
 pub(crate) const ABOUT_LOGO_FRAME_MS: u64 = 33;
+/// 设置「集成」页后台探测结果的缓存有效期（TTL），避免反复切页重复扫描。
+const INTEGRATION_PROBE_TTL: Duration = Duration::from_secs(30);
 
 /// 设置浮层状态。
 pub(crate) struct SettingsUi {
@@ -720,6 +722,8 @@ pub(crate) struct SettingsUi {
     probe_rx: Option<mpsc::Receiver<SettingsProbeResult>>,
     /// 是否正在后台探测系统集成与 AI Agent 状态。
     pub probe_in_flight: bool,
+    /// 最近一次后台探测完成时刻（用于 TTL 缓存）。
+    probe_at: Option<Instant>,
 }
 
 impl Default for SettingsUi {
@@ -751,6 +755,7 @@ impl Default for SettingsUi {
             mcp_copied: false,
             probe_rx: None,
             probe_in_flight: false,
+            probe_at: None,
         }
     }
 }
@@ -771,17 +776,26 @@ impl SettingsUi {
         self.agent_notice = None;
         self.backdrop = None;
         self.about_logo_at = (self.page == Page::About).then(Instant::now);
-        // 后台预热已安装字体列表，避免首次打开「界面字体」菜单时卡顿。
-        std::thread::spawn(cpui_render::installed_fonts);
     }
 
     /// 在后台线程异步探测 `herdr-core`、AI Agent 与系统集成状态，完成后唤醒主线程。
+    ///
+    /// `force` 为 `false` 且探测正在进行或结果仍在 TTL 有效期内时直接复用缓存。
     pub(crate) fn spawn_integration_probe(
         &mut self,
         hc: HcConfig,
         wake: Arc<dyn Fn() + Send + Sync>,
         clear_notices: bool,
+        force: bool,
     ) {
+        if !force
+            && (self.probe_in_flight
+                || self
+                    .probe_at
+                    .is_some_and(|at| at.elapsed() < INTEGRATION_PROBE_TTL))
+        {
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         self.probe_rx = Some(rx);
         self.probe_in_flight = true;
@@ -836,6 +850,7 @@ impl SettingsUi {
             }
             self.probe_in_flight = false;
             self.probe_rx = None;
+            self.probe_at = Some(Instant::now());
             return true;
         }
         if disconnected {
@@ -1217,7 +1232,7 @@ pub(crate) fn apply_hit(
                 if page == Page::Integration {
                     ui.agent_notice = None;
                     ui.mcp_copied = false;
-                    return HitEffect::RefreshIntegration;
+                    return HitEffect::RefreshIntegration { force: false };
                 }
             }
             HitEffect::None
@@ -1479,7 +1494,7 @@ pub(crate) fn apply_hit(
         Hit::InstallAgent(kind) => HitEffect::InstallAgent(kind),
         Hit::RefreshAgents => {
             ui.agent_notice = None;
-            HitEffect::RefreshIntegration
+            HitEffect::RefreshIntegration { force: true }
         }
         Hit::CopyMcpConfig => {
             ui.mcp_copied = true;

@@ -460,6 +460,11 @@ impl TincShell {
         if !any_closing {
             return;
         }
+        for slot in &mut self.windows {
+            if slot.app.should_close {
+                slot.app.flush_pending_config_saves();
+            }
+        }
         self.save_all_windows(true);
         for slot in &mut self.windows {
             if slot.app.should_close {
@@ -1122,6 +1127,9 @@ impl ApplicationHandler<TincEvent> for TincShell {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        for slot in &mut self.windows {
+            slot.app.flush_pending_config_saves();
+        }
         self.save_all_windows(true);
     }
 }
@@ -1129,6 +1137,11 @@ impl ApplicationHandler<TincEvent> for TincShell {
 /// 启动 Tinc 事件循环。
 pub fn run() {
     crate::shell_command::enter_real_path();
+    let _ = std::thread::Builder::new()
+        .name("tinc-fonts-warmup".to_owned())
+        .spawn(|| {
+            let _ = cpui_render::installed_fonts();
+        });
     let config = crate::paths::config_path()
         .and_then(|path| Config::reload_from(&path).map(|(c, _)| c))
         .unwrap_or_default();

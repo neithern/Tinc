@@ -549,7 +549,7 @@ impl TincApp {
         }
         self.invalidate_agent_panel_cache();
         self.sync_terminal_sizes();
-        self.save_state();
+        self.mark_state_dirty();
         self.request_redraw();
     }
 

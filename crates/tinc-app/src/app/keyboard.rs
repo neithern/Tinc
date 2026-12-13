@@ -553,25 +553,27 @@ impl TincApp {
         }
     }
 
-    /// 打开设置浮层，仅当当前停留在「集成」页时才触发后台异步探测。
+    /// 打开设置浮层，仅当当前停留在「集成」页时才触发后台异步探测（遵守 TTL 缓存）。
     pub(super) fn open_settings(&mut self) {
         self.dismiss_tooltip();
         self.settings.open();
         if self.settings.page == settings::Page::Integration {
-            self.spawn_settings_probe(true);
+            self.spawn_settings_probe(true, false);
         }
     }
 
     /// 在后台线程异步刷新设置「集成」页所需的 `herdr-core`、系统集成与 AI Agent 状态。
-    pub(super) fn spawn_settings_probe(&mut self, clear_notices: bool) {
+    pub(super) fn spawn_settings_probe(&mut self, clear_notices: bool, force: bool) {
         self.settings.spawn_integration_probe(
             self.hc_config.clone(),
             Arc::clone(&self.wake),
             clear_notices,
+            force,
         );
     }
 
     pub(super) fn close_settings(&mut self) {
+        self.flush_pending_config_saves();
         self.settings.close();
         self.ime.field_preedit.clear();
         self.settle_focus();

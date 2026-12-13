@@ -150,6 +150,8 @@ const BLINK: Duration = Duration::from_millis(530);
 const FRAME_SETTLE: Duration = Duration::from_millis(500);
 /// 会话状态变更后延迟防抖写回 `state.json` 的时长（防强杀/断电丢失工作区）。
 const STATE_SAVE_DELAY: Duration = Duration::from_millis(1500);
+/// 配置与偏好变更后延迟防抖写回 `config.json` / `prefs.json` 的时长（合并连续缩放/步进点击）。
+const CONFIG_SAVE_DELAY: Duration = Duration::from_millis(400);
 /// 按钮悬停工具提示淡入淡出时长（与 Winc 一致）。
 pub(crate) const TOOLTIP_FADE: Duration = Duration::from_millis(120);
 /// 外部 Agent 写入窗格后的边框与角标高亮持续时长。
@@ -406,6 +408,10 @@ pub struct TincApp {
     frame_due: Option<Instant>,
     /// 会话状态变更后的防抖自动保存截止时刻。
     state_save_due: Option<Instant>,
+    /// 配置变更后的防抖写回 `config.json` 截止时刻。
+    config_save_due: Option<Instant>,
+    /// 偏好变更后的防抖写回 `prefs.json` 截止时刻。
+    prefs_save_due: Option<Instant>,
     /// 当前鼠标位置（逻辑像素）。
     pub mouse: (f32, f32),
     /// 当前键盘修饰键状态。
@@ -671,6 +677,8 @@ impl TincApp {
             window_frame,
             frame_due: None,
             state_save_due: None,
+            config_save_due: None,
+            prefs_save_due: None,
             mouse: (0.0, 0.0),
             modifiers: ModifiersState::empty(),
             option_side: (false, false),
@@ -1097,17 +1105,30 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 将本窗口的配置变更增量写回 Tinc 独立的 `config.json` 并广播给其他窗口。
+    /// 应用本窗口的配置变更并广播给其他窗口，同时防抖写回 Tinc 独立的 `config.json`。
     fn save_config(&mut self) {
-        if let Some(path) = crate::paths::config_path()
-            && let Ok(saved) = self.config.save_to(&path, &self.saved_config)
-        {
-            self.saved_config = saved.config.clone();
-            self.config = saved.config;
-        }
         let cfg = self.config.clone();
         self.adopt_config(cfg);
+        self.config_save_due = Some(Instant::now() + CONFIG_SAVE_DELAY);
         (self.notify_config)();
+    }
+
+    /// 标记 Tinc 独立偏好已变更，延迟防抖写回 `prefs.json`。
+    pub(super) fn schedule_prefs_save(&mut self) {
+        self.prefs_save_due = Some(Instant::now() + CONFIG_SAVE_DELAY);
+    }
+
+    /// 立即将挂起的防抖配置（`config.json`）与偏好（`prefs.json`）写回磁盘。
+    pub(crate) fn flush_pending_config_saves(&mut self) {
+        if self.config_save_due.take().is_some()
+            && let Some(path) = crate::paths::config_path()
+            && let Ok(saved) = self.config.save_to(&path, &self.saved_config)
+        {
+            self.saved_config = saved.config;
+        }
+        if self.prefs_save_due.take().is_some() {
+            self.prefs.save();
+        }
     }
 
     /// 设置新版本首次启动时待写入活动终端窗格的帮助输出。

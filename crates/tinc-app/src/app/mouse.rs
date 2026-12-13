@@ -677,21 +677,21 @@ impl TincApp {
                                 self.set_focus(Focus::Terminal);
                             }
                             self.hc_config.save();
-                            self.spawn_settings_probe(true);
+                            self.spawn_settings_probe(true, true);
                             self.request_redraw();
                         }
-                        settings::HitEffect::RefreshIntegration => {
+                        settings::HitEffect::RefreshIntegration { force } => {
                             if self.focus == Focus::SettingsSearch {
                                 self.set_focus(Focus::Terminal);
                             }
-                            self.spawn_settings_probe(true);
+                            self.spawn_settings_probe(true, force);
                             self.request_redraw();
                         }
                         settings::HitEffect::PrefsChanged => {
                             if self.focus == Focus::SettingsSearch {
                                 self.set_focus(Focus::Terminal);
                             }
-                            self.prefs.save();
+                            self.schedule_prefs_save();
                             self.apply_window_appearance();
                             self.place_traffic_lights();
                             (self.notify_config)();

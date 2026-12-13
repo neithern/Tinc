@@ -315,6 +315,28 @@ impl TincApp {
             }
         }
 
+        if let Some(at) = self.config_save_due {
+            if now >= at {
+                self.config_save_due = None;
+                if let Some(path) = crate::paths::config_path()
+                    && let Ok(saved) = self.config.save_to(&path, &self.saved_config)
+                {
+                    self.saved_config = saved.config;
+                }
+            } else {
+                due = Some(due.map_or(at, |d| d.min(at)));
+            }
+        }
+
+        if let Some(at) = self.prefs_save_due {
+            if now >= at {
+                self.prefs_save_due = None;
+                self.prefs.save();
+            } else {
+                due = Some(due.map_or(at, |d| d.min(at)));
+            }
+        }
+
         if matches!(self.drag, Drag::Select)
             && let Some(at) = self.auto_scroll_at
         {
