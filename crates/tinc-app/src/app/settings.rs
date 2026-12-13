@@ -514,8 +514,10 @@ impl SettingKey {
 /// 设置浮层内可点击部件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hit {
-    /// 关闭浮层按钮或外部遮罩。
+    /// 右上角关闭按钮（`×`）。
     Close,
+    /// 卡片外的全屏半透明遮罩（点击关闭设置，但不触发关闭按钮的工具提示）。
+    Backdrop,
     /// 左侧顶部搜索框。
     Search,
     /// 左侧分类栏切换页。
@@ -1086,7 +1088,7 @@ pub(crate) fn apply_hit(
     themes: &Themes,
 ) -> HitEffect {
     match hit {
-        Hit::Close => {
+        Hit::Close | Hit::Backdrop => {
             ui.close();
             HitEffect::None
         }

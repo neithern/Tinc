@@ -170,7 +170,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 
     // 卡片本体与遮罩兜底命中。
     app.settings.hits.push((card, Hit::Card));
-    app.settings.hits.push((full, Hit::Close));
+    app.settings.hits.push((full, Hit::Backdrop));
 }
 
 /// 左侧搜索框（对齐 Winc `draw_search`）。

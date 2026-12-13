@@ -65,7 +65,7 @@ use winit::window::{CursorIcon, Theme, UserAttentionType, Window};
 use crate::field::{TextField, Unit as FieldUnit};
 use crate::menu::MenuCommand;
 use crate::theme::{
-    Palette, TAB_HEIGHT, TERMINAL_FONT, TOP_BAR, Themes, ViewFonts,
+    Palette, TAB_HEIGHT, TERMINAL_FONT, TOOLTIP_DELAY, TOP_BAR, Themes, ViewFonts,
 };
 use terminal::{
     Point, SETTLE, Selection, ShellChoice, TabEnd, TermTab, Unit, ViewRow, col_at, insert_pane,
@@ -150,24 +150,22 @@ const BLINK: Duration = Duration::from_millis(530);
 const FRAME_SETTLE: Duration = Duration::from_millis(500);
 /// 会话状态变更后延迟防抖写回 `state.json` 的时长（防强杀/断电丢失工作区）。
 const STATE_SAVE_DELAY: Duration = Duration::from_millis(1500);
-/// 按钮悬停工具提示延迟显示时长（与 Winc 一致）。
-pub(crate) const TOOLTIP_DELAY: Duration = Duration::from_millis(500);
 /// 按钮悬停工具提示淡入淡出时长（与 Winc 一致）。
 pub(crate) const TOOLTIP_FADE: Duration = Duration::from_millis(120);
 /// 外部 Agent 写入窗格后的边框与角标高亮持续时长。
 pub(crate) const EXTERNAL_WRITE_FLASH: Duration = Duration::from_millis(1400);
 
-/// 按钮悬停工具提示状态（延迟显示、淡入与离开淡出，与 Winc 一致）。
+/// 悬停工具提示状态（延迟显示、淡入与离开淡出，与 Winc 一致）。
 #[derive(Debug, Default)]
 pub(crate) struct TooltipState {
-    /// 当前悬停在可提示按钮上的开始时刻。
+    /// 当前悬停在可提示目标上的开始时刻。
     pub(crate) since: Option<Instant>,
     /// 是否已越过延迟并进入显示状态。
     pub(crate) shown: bool,
-    /// 上一帧记录的正在显示的提示 `(按钮矩形, 文案, 快捷键)`，用于离开时淡出。
-    pub(crate) last: Option<(Rect, &'static str, Option<&'static str>)>,
-    /// 离开后正在淡出的提示 `(按钮矩形, 文案, 快捷键, 开始淡出时刻)`。
-    pub(crate) leaving: Option<(Rect, &'static str, Option<&'static str>, Instant)>,
+    /// 上一帧记录的正在显示的提示 `(锚点矩形, 文案, 快捷键)`，用于离开时淡出。
+    pub(crate) last: Option<(Rect, Cow<'static, str>, Option<&'static str>)>,
+    /// 离开后正在淡出的提示 `(锚点矩形, 文案, 快捷键, 开始淡出时刻)`。
+    pub(crate) leaving: Option<(Rect, Cow<'static, str>, Option<&'static str>, Instant)>,
 }
 
 /// 键盘焦点位置。

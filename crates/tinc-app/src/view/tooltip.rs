@@ -1,18 +1,18 @@
 //! 悬停工具提示模块（独立于编辑器业务，对齐 Winc `view/tooltip.rs` 样式与动画节奏）：
-//! 统一处理顶栏按钮、设置页按钮的延迟淡入与离开平滑淡出，以及 `⌘+悬停` 链接地址与标签状态提示卡。
+//! 统一处理顶栏按钮、Agent 面板按钮、设置页按钮与 OSC 7501 标签状态的延迟淡入与离开平滑淡出，
+//! 以及 `⌘+悬停` 链接地址提示卡。
 
 use crate::i18n::tr;
 use cpui_render::{Font, Frame, Rect};
-use winc_pty::protocol::{ProgramStatus, StatusKind, StatusState};
 
 use super::*;
-use crate::app::{App, Drag, HeaderHit};
+use crate::app::{App, Drag};
 use crate::theme::RADIUS_ROW;
 
 /// 工具提示单行高度（逻辑像素，与 Winc `view/tooltip.rs::TIP_LINE` 一致）。
 pub(in crate::view) const TIP_LINE: f32 = 18.0;
 
-/// 统一绘制当前活动层（设置浮层或主窗口）的悬停工具提示。
+/// 统一绘制当前活动层（设置浮层、Agent 侧栏或主窗口）的悬停工具提示。
 pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     if !matches!(app.drag, Drag::None) {
         return;
@@ -33,85 +33,25 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         return;
     }
 
-    // 鼠标离开按钮后在原位置平滑淡出。
-    if let Some((rect, label, shortcut, at)) = app.tooltip.leaving {
-        let opacity = app.tooltip_fade_out(at);
+    // 鼠标离开目标后在原位置平滑淡出。
+    if let Some((rect, label, shortcut, at)) = &app.tooltip.leaving {
+        let opacity = app.tooltip_fade_out(*at);
         if opacity > 0.01 {
-            draw_card(app, frame, rect, label, shortcut, opacity);
+            draw_card(app, frame, *rect, label, *shortcut, opacity);
         }
     }
 
-    // 主窗口标签的 OSC 7501 状态即时提示。
-    if !app.settings.open
-        && let Some(HeaderHit::Tab(i)) = app.hover
-        && let Some(status) = app.tabs.get(i).and_then(terminal::group_status)
-        && let Some(&rect) = app.tab_rects.get(i)
-    {
-        let tip = format_status_tip(status);
-        draw_card(app, frame, rect, &tip, None, 1.0);
-        return;
-    }
-
-    // 按钮延迟淡入提示（顶栏与设置页共用同一套状态机）。
+    // 按钮与 OSC 7501 标签状态统一走同一套延迟淡入状态机。
     let opacity = app.tooltip_opacity();
     if opacity <= 0.01 {
         return;
     }
-    let Some((rect, label, shortcut)) = active_button_tip(app) else {
+    let Some((rect, label, shortcut)) = app.active_tooltip() else {
         return;
     };
     app.tooltip.shown = true;
+    draw_card(app, frame, rect, &label, shortcut, opacity);
     app.tooltip.last = Some((rect, label, shortcut));
-    draw_card(app, frame, rect, label, shortcut, opacity);
-}
-
-/// 解析当前悬停按钮对应的 `(锚点矩形, 文案, 可选快捷键)`。
-fn active_button_tip(app: &App) -> Option<(Rect, &'static str, Option<&'static str>)> {
-    if app.settings.open {
-        let hit = app.settings.hover?;
-        let (label, shortcut) = App::settings_tooltip_spec(hit)?;
-        let rect = app.settings.rect_of(hit)?;
-        Some((rect, label, shortcut))
-    } else if let Some(hit) = app.agent_panel.hover {
-        let (label, shortcut) = app.agent_panel_tooltip_spec(hit)?;
-        let rect = app.agent_panel.rect_of(hit)?;
-        Some((rect, label, shortcut))
-    } else {
-        let hit = app.hover?;
-        let (label, shortcut) = App::tooltip_spec(hit)?;
-        let &(rect, _) = app.header_hits.iter().find(|&&(_, h)| h == hit)?;
-        Some((rect, label, shortcut))
-    }
-}
-
-/// 将 OSC 7501 状态格式化为标签悬停提示文案。
-fn format_status_tip(status: &ProgramStatus) -> String {
-    let mut parts = Vec::new();
-    if let Some(app) = status.app.as_deref().filter(|v| !v.is_empty()) {
-        parts.push(app.to_owned());
-    }
-    let state_text = match (status.state, status.kind) {
-        (StatusState::Blocked, Some(StatusKind::Permission)) => tr("等待批准", "Waiting for approval"),
-        (StatusState::Blocked, Some(StatusKind::Question)) => tr("等待回答", "Waiting for answer"),
-        (StatusState::Blocked, Some(StatusKind::Auth)) => tr("等待认证", "Waiting for auth"),
-        (StatusState::Blocked, None) => tr("等待处理", "Waiting for action"),
-        (StatusState::Error, _) => tr("出错", "Error"),
-        (StatusState::Working, _) => tr("运行中", "Running"),
-        (StatusState::Done, _) => tr("已完成", "Done"),
-        (StatusState::Idle, _) => tr("空闲", "Idle"),
-    };
-    if let Some(pct) = status.progress {
-        parts.push(format!("{state_text} {pct}%"));
-    } else {
-        parts.push(state_text.to_owned());
-    }
-    if let Some(title) = status.title.as_deref().filter(|v| !v.is_empty()) {
-        parts.push(title.to_owned());
-    }
-    if let Some(msg) = status.msg.as_deref().filter(|v| !v.is_empty()) {
-        parts.push(msg.to_owned());
-    }
-    parts.join(" · ")
 }
 
 /// 绘制单个工具提示卡片：单行高 26px、左右留白 10px、快捷键右对齐间距 16px，居中贴在锚点下方 6px

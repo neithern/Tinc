@@ -9,15 +9,59 @@ const ZOOM_WHEEL_PIXELS: f32 = 48.0;
 /// 双指捏合调整字号时，每调整一档所需的相对缩放量（对齐 Winc）。
 const FONT_PINCH_STEP: f32 = 0.1;
 
+/// 将 OSC 7501 程序状态格式化为单行悬浮提示文案。
+fn format_status_tip(status: &ProgramStatus) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(app) = status.app.as_deref().filter(|v| !v.is_empty()) {
+        parts.push(app.to_owned());
+    }
+    let state_text = match (status.state, status.kind) {
+        (StatusState::Blocked, Some(StatusKind::Permission)) => tr("等待批准", "Waiting for approval"),
+        (StatusState::Blocked, Some(StatusKind::Question)) => tr("等待回答", "Waiting for answer"),
+        (StatusState::Blocked, Some(StatusKind::Auth)) => tr("等待认证", "Waiting for auth"),
+        (StatusState::Blocked, None) => tr("等待处理", "Waiting for action"),
+        (StatusState::Error, _) => tr("出错", "Error"),
+        (StatusState::Working, _) => tr("运行中", "Running"),
+        (StatusState::Done, _) => tr("已完成", "Done"),
+        (StatusState::Idle, _) => tr("空闲", "Idle"),
+    };
+    if let Some(pct) = status.progress {
+        parts.push(format!("{state_text} {pct}%"));
+    } else {
+        parts.push(state_text.to_owned());
+    }
+    if let Some(title) = status.title.as_deref().filter(|v| !v.is_empty()) {
+        parts.push(title.to_owned());
+    }
+    if let Some(msg) = status.msg.as_deref().filter(|v| !v.is_empty()) {
+        parts.push(msg.to_owned());
+    }
+    parts.join(" · ")
+}
+
 impl TincApp {
     /// 返回顶栏或查找条按钮对应的工具提示文案与快捷键（与 Winc 保持一致）。
-    pub(crate) fn tooltip_spec(hit: HeaderHit) -> Option<(&'static str, Option<&'static str>)> {
+    fn tooltip_spec(&self, hit: HeaderHit) -> Option<(&'static str, Option<&'static str>)> {
         let mac = cfg!(target_os = "macos");
         Some(match hit {
             HeaderHit::New => (tr("新建终端", "New Terminal"), Some(if mac { "⌘T" } else { "Ctrl+Shift+T" })),
             HeaderHit::ConnectMenu => (tr("连接到 SSH 主机", "Connect to SSH Host"), None),
-            HeaderHit::AgentPanel => (tr("Agent 面板", "Agent Panel"), Some(if mac { "⇧⌘A" } else { "Ctrl+Shift+A" })),
-            HeaderHit::Split => (tr("向右拆分终端（⇧⌘D 向下拆分）", "Split Right (⇧⌘D to Split Down)"), Some(if mac { "⌘D" } else { "Ctrl+Shift+D" })),
+            HeaderHit::AgentPanel => (
+                if self.agent_panel.open {
+                    tr("隐藏 Agent 面板", "Hide Agent Panel")
+                } else {
+                    tr("显示 Agent 面板", "Show Agent Panel")
+                },
+                Some(if mac { "⇧⌘A" } else { "Ctrl+Shift+A" }),
+            ),
+            HeaderHit::Split => (
+                if mac {
+                    tr("向右拆分终端（⇧⌘D 向下拆分）", "Split Right (⇧⌘D to Split Down)")
+                } else {
+                    tr("向右拆分终端", "Split Right")
+                },
+                Some(if mac { "⌘D" } else { "Ctrl+Shift+D" }),
+            ),
             HeaderHit::ZoomPane => (tr("还原分屏布局", "Restore Split Layout"), Some(if mac { "⇧⌘↩" } else { "Ctrl+Shift+Enter" })),
             HeaderHit::BroadcastInput => (tr("关闭广播输入", "Stop Broadcasting Input"), Some(if mac { "⌥⌘I" } else { "Alt+Ctrl+Shift+I" })),
             HeaderHit::LockPane(_) => (tr("已锁定，点击解锁", "Locked — click to unlock"), Some(if mac { "⇧⌘L" } else { "Ctrl+Shift+L" })),
@@ -38,17 +82,18 @@ impl TincApp {
     }
 
     /// 返回设置页按钮对应的工具提示文案与快捷键（与 Winc 保持一致）。
-    pub(crate) fn settings_tooltip_spec(
+    fn settings_tooltip_spec(
         hit: settings::Hit,
     ) -> Option<(&'static str, Option<&'static str>)> {
         Some(match hit {
+            settings::Hit::Close => (tr("关闭", "Close"), Some("Esc")),
             settings::Hit::RefreshAgents => (tr("重新检测", "Refresh"), None),
             _ => return None,
         })
     }
 
     /// 返回 Agent 面板内按钮对应的工具提示文案与快捷键。
-    pub(crate) fn agent_panel_tooltip_spec(
+    fn agent_panel_tooltip_spec(
         &self,
         hit: agent_panel::AgentPanelHit,
     ) -> Option<(&'static str, Option<&'static str>)> {
@@ -75,6 +120,41 @@ impl TincApp {
         })
     }
 
+    /// 统一查询当前活动层（设置页、Agent 面板、顶栏/查找条按钮或 OSC 7501 标签状态）对应的工具提示。
+    pub(crate) fn active_tooltip(
+        &self,
+    ) -> Option<(Rect, Cow<'static, str>, Option<&'static str>)> {
+        if self.settings.open {
+            let hit = self.settings.hover?;
+            let (label, shortcut) = Self::settings_tooltip_spec(hit)?;
+            let rect = self.settings.rect_of(hit)?;
+            return Some((rect, Cow::Borrowed(label), shortcut));
+        }
+        if let Some(hit) = self.agent_panel.hover {
+            let (label, shortcut) = self.agent_panel_tooltip_spec(hit)?;
+            let rect = self.agent_panel.rect_of(hit)?;
+            return Some((rect, Cow::Borrowed(label), shortcut));
+        }
+        let hit = self.hover?;
+        if let Some((label, shortcut)) = self.tooltip_spec(hit) {
+            let rect = self
+                .header_hits
+                .iter()
+                .find(|(_, h)| *h == hit)
+                .map(|&(rect, _)| rect)?;
+            return Some((rect, Cow::Borrowed(label), shortcut));
+        }
+        if let HeaderHit::Tab(i) = hit
+            && !self.is_renaming_tab(i)
+            && let Some(tab) = self.tabs.get(i)
+            && let Some(status) = crate::view::terminal::group_status(tab)
+            && let Some(&rect) = self.tab_rects.get(i)
+        {
+            return Some((rect, Cow::Owned(format_status_tip(status)), None));
+        }
+        None
+    }
+
     /// 当前工具提示的淡入不透明度（0–1，与 Winc 一致）。
     pub(crate) fn tooltip_opacity(&self) -> f32 {
         let Some(since) = self.tooltip.since else {
@@ -99,38 +179,16 @@ impl TincApp {
         1.0 - t * t * (3.0 - 2.0 * t)
     }
 
-    fn update_tooltip_active(&mut self, has_tip: bool) {
-        if !has_tip {
-            if self.tooltip.shown
-                && let Some((rect, label, shortcut)) = self.tooltip.last.take()
-                && self.animations_enabled()
-            {
-                self.tooltip.leaving = Some((rect, label, shortcut, Instant::now()));
-            }
-            self.tooltip.since = None;
-            self.tooltip.shown = false;
-            return;
+    /// 悬停目标变化时统一刷新工具提示状态机（对齐 Winc `set_hover`：旧提示平滑淡出，新目标重新计时）。
+    pub(super) fn refresh_tooltip_target(&mut self) {
+        if self.tooltip.shown
+            && let Some((rect, label, shortcut)) = self.tooltip.last.take()
+            && self.animations_enabled()
+        {
+            self.tooltip.leaving = Some((rect, label, shortcut, Instant::now()));
         }
-        self.tooltip.leaving = None;
-        if !self.tooltip.shown {
-            self.tooltip.since = Some(Instant::now());
-        }
-    }
-
-    pub(super) fn update_tooltip_hover(&mut self, next: Option<HeaderHit>) {
-        self.update_tooltip_active(next.and_then(Self::tooltip_spec).is_some());
-    }
-
-    pub(super) fn update_settings_tooltip_hover(&mut self, next: Option<settings::Hit>) {
-        self.update_tooltip_active(next.and_then(Self::settings_tooltip_spec).is_some());
-    }
-
-    pub(super) fn update_agent_panel_tooltip_hover(
-        &mut self,
-        next: Option<agent_panel::AgentPanelHit>,
-    ) {
-        let has_tip = next.and_then(|h| self.agent_panel_tooltip_spec(h)).is_some();
-        self.update_tooltip_active(has_tip);
+        self.tooltip.shown = false;
+        self.tooltip.since = self.active_tooltip().is_some().then(Instant::now);
     }
 
     pub(super) fn dismiss_tooltip(&mut self) {
@@ -158,7 +216,7 @@ impl TincApp {
             self.hover_band = None;
             self.hover_sticky = false;
             self.hover_link = None;
-            self.update_tooltip_active(false);
+            self.refresh_tooltip_target();
             self.update_cursor_icon();
             self.request_redraw();
         }
@@ -177,7 +235,7 @@ impl TincApp {
         } else if self.settings.open {
             match self.settings.hover {
                 Some(settings::Hit::Search) => CursorIcon::Text,
-                Some(settings::Hit::Card) | None => CursorIcon::Default,
+                Some(settings::Hit::Card | settings::Hit::Backdrop) | None => CursorIcon::Default,
                 Some(_) => CursorIcon::Pointer,
             }
         } else if matches!(self.drag, Drag::AgentSidebar { .. }) {
@@ -238,8 +296,8 @@ impl TincApp {
             }
             let hit = self.settings.hit_at(x, y);
             if hit != self.settings.hover {
-                self.update_settings_tooltip_hover(hit);
                 self.settings.hover = hit;
+                self.refresh_tooltip_target();
                 self.update_cursor_icon();
                 self.request_redraw();
             }
@@ -388,16 +446,13 @@ impl TincApp {
                 self.hover_sticky = false;
                 self.hover_link = None;
                 self.agent_panel.hover = hit;
-                self.update_agent_panel_tooltip_hover(hit);
+                self.refresh_tooltip_target();
                 self.update_cursor_icon();
                 self.request_redraw_with(perf::RedrawCause::MouseMove);
             }
             return;
         }
         let sidebar_hover_cleared = self.agent_panel.hover.take().is_some();
-        if sidebar_hover_cleared {
-            self.update_tooltip_active(false);
-        }
 
         let hit = self
             .header_hits
@@ -427,14 +482,15 @@ impl TincApp {
             || sticky != self.hover_sticky
             || link != self.hover_link
         {
-            if hit != self.hover {
-                self.update_tooltip_hover(hit);
-            }
+            let tip_target_changed = sidebar_hover_cleared || hit != self.hover;
             self.hover = hit;
             self.hover_split = split;
             self.hover_band = band;
             self.hover_sticky = sticky;
             self.hover_link = link;
+            if tip_target_changed {
+                self.refresh_tooltip_target();
+            }
             self.update_cursor_icon();
             self.request_redraw_with(perf::RedrawCause::MouseMove);
         }

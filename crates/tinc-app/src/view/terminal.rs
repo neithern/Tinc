@@ -1194,7 +1194,7 @@ fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
 }
 
 /// 返回标签组内最紧要的 OSC 7501 程序状态（优先级：Blocked > Error > Working/带进度 > Done）。
-pub(in crate::view) fn group_status(tab: &TermTab) -> Option<&ProgramStatus> {
+pub(crate) fn group_status(tab: &TermTab) -> Option<&ProgramStatus> {
     tab.panes()
         .filter_map(|p| p.status.as_ref())
         .filter(|s| s.state != StatusState::Idle || s.progress.is_some())

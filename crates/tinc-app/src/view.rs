@@ -30,7 +30,7 @@ pub(in crate::view) mod agent_icons;
 pub(in crate::view) mod agent_panel;
 pub(in crate::view) mod confirm;
 pub(in crate::view) mod settings;
-pub(in crate::view) mod terminal;
+pub(crate) mod terminal;
 pub(in crate::view) mod tooltip;
 
 /// 供零拷贝挂载的 `winc-app/src/view/controls.rs` 引用的最小颜色适配层。

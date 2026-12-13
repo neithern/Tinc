@@ -98,6 +98,7 @@ impl TincApp {
             if self
                 .tooltip
                 .leaving
+                .as_ref()
                 .is_some_and(|(_, _, _, at)| at.elapsed() < TOOLTIP_FADE)
             {
                 return true;
@@ -409,8 +410,8 @@ impl TincApp {
                     }
                 }
             }
-            if let Some((_, _, _, at)) = self.tooltip.leaving {
-                if !animations || now.duration_since(at) >= TOOLTIP_FADE {
+            if let Some((_, _, _, at)) = &self.tooltip.leaving {
+                if !animations || now.duration_since(*at) >= TOOLTIP_FADE {
                     self.tooltip.leaving = None;
                     redraw = true;
                 } else if use_display_link {
