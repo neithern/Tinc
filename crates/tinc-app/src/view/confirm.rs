@@ -8,7 +8,7 @@ use winc_i18n::t;
 
 use super::*;
 use crate::app::{App, ConfirmHit};
-use crate::theme::{RADIUS_CARD, RADIUS_ROW, SETTINGS_CONTROL_H, SETTINGS_PAD};
+use crate::theme::{RADIUS_CARD, SETTINGS_CONTROL_H, SETTINGS_PAD};
 
 /// 卡片内边距（逻辑像素）。
 const PAD: f32 = SETTINGS_PAD;
@@ -116,7 +116,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     } else {
         base_fill
     };
-    frame.rect_clipped(confirm_rect, RADIUS_ROW, confirm_fill, card);
+    frame.rect_clipped(confirm_rect, confirm_rect.h / 2.0, confirm_fill, card);
     let tw = frame.measure(Font::ui(detail_size), &action_label);
     let tx = (confirm_rect.x + (confirm_rect.w - tw) / 2.0).round();
     ui_text_small(frame, app, tx, confirm_rect, &action_label, p.text_on_accent, card);
@@ -127,7 +127,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     } else {
         p.hover
     };
-    frame.rect_clipped(cancel_rect, RADIUS_ROW, cancel_fill, card);
+    frame.rect_clipped(cancel_rect, cancel_rect.h / 2.0, cancel_fill, card);
     let cw = frame.measure(Font::ui(detail_size), cancel_label);
     let cx = (cancel_rect.x + (cancel_rect.w - cw) / 2.0).round();
     ui_text_small(frame, app, cx, cancel_rect, cancel_label, p.text, card);

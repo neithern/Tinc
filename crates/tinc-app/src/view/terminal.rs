@@ -101,7 +101,7 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
         let hovered = app.hover == Some(HeaderHit::BroadcastInput);
         let fill = if hovered { p.warning } else { p.warning.alpha(0.24) };
         let fg = if hovered { p.editor_bg } else { p.warning };
-        frame.rect_clipped(pill, RADIUS_ROW, fill, header);
+        frame.rect_clipped(pill, pill.h / 2.0, fill, header);
         ui_text_small(frame, app, pill.x + 7.0, pill, &text, fg, header);
         hits.push((pill, HeaderHit::BroadcastInput));
     }
@@ -110,7 +110,7 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
         let hovered = app.hover == Some(HeaderHit::ZoomPane);
         let fill = if hovered { p.accent } else { p.accent.alpha(0.18) };
         let fg = if hovered { p.editor_bg } else { p.accent };
-        frame.rect_clipped(pill, RADIUS_ROW, fill, header);
+        frame.rect_clipped(pill, pill.h / 2.0, fill, header);
         ui_text_small(frame, app, pill.x + 7.0, pill, &text, fg, header);
         hits.push((pill, HeaderHit::ZoomPane));
     }
@@ -532,7 +532,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
                 let hit = Rect::new(cx - 9.0, cy - 9.0, 18.0, 18.0).intersect(rect);
                 if hovered {
                     let bg = Rect::new(cx - 8.0, cy - 8.0, 16.0, 16.0);
-                    frame.rect_clipped(bg, RADIUS_ROW, p.warning.alpha(0.22), rect);
+                    frame.rect_clipped(bg, bg.h / 2.0, p.warning.alpha(0.22), rect);
                 }
                 draw_solid_lock_icon(frame, (cx, cy), p.warning, rect);
                 if hit.w > 0.0 && hit.h > 0.0 {
@@ -546,7 +546,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
                 let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
                 let bw = (tw + 14.0).ceil();
                 let badge = Rect::new(badge_right - bw, badge_y, bw, badge_h);
-                frame.rect_clipped(badge, RADIUS_ROW, p.accent.alpha(0.24 * flash_alpha), rect);
+                frame.rect_clipped(badge, badge.h / 2.0, p.accent.alpha(0.24 * flash_alpha), rect);
                 ui_text_small(
                     frame,
                     app,
@@ -891,7 +891,7 @@ fn draw_fold(
     let pad = 8.0;
     let w = pad * 2.0 + widths.iter().sum::<f32>() + gaps.iter().sum::<f32>();
     let pill = Rect::new(row.x, row.y + 2.0, w, (row.h - 4.0).max(1.0));
-    frame.rect_clipped(pill, RADIUS_ROW, fill, clip);
+    frame.rect_clipped(pill, pill.h / 2.0, fill, clip);
     let mut x = row.x + pad;
     for ((part, width), gap) in parts.iter().zip(widths).zip(gaps) {
         ui_text(frame, app, x, row, part, color, clip);
@@ -1040,7 +1040,7 @@ fn draw_end_notice(
     );
     let hovered = is_active_pane && app.hover == Some(HeaderHit::Restart);
     let fill = if hovered { p.hover } else { p.tab_fill };
-    frame.rect_clipped(button, RADIUS_ROW, fill, clip);
+    frame.rect_clipped(button, button.h / 2.0, fill, clip);
     let icon = (
         button.x + 6.0 + icons::RETURN_KEY_WIDTH / 2.0,
         button.y + button.h / 2.0,

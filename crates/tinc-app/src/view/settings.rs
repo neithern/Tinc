@@ -1218,7 +1218,7 @@ fn draw_agent_integration_row(
     } else {
         p.selected_inactive
     };
-    frame.rect_clipped(btn, RADIUS_ROW, fill, clip);
+    frame.rect_clipped(btn, btn.h / 2.0, fill, clip);
     let text_color = if primary { p.editor_bg } else { p.text };
     let tx = (btn.x + (btn.w - tw) / 2.0).round();
     ui_text_small(frame, app, tx, btn, btn_label, text_color, clip);
@@ -1255,7 +1255,7 @@ fn draw_mcp_server_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Re
     }
     let hovered = app.settings.hover == Some(Hit::CopyMcpConfig);
     let fill = if hovered { p.hover } else { p.selected_inactive };
-    frame.rect_clipped(btn, RADIUS_ROW, fill, clip);
+    frame.rect_clipped(btn, btn.h / 2.0, fill, clip);
     let tx = (btn.x + (btn.w - tw) / 2.0).round();
     ui_text_small(frame, app, tx, btn, btn_label, p.text, clip);
     let hit = btn.intersect(clip);
@@ -1326,7 +1326,7 @@ fn draw_hc_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rec
     } else {
         p.selected_inactive
     };
-    frame.rect_clipped(btn, RADIUS_ROW, fill, clip);
+    frame.rect_clipped(btn, btn.h / 2.0, fill, clip);
     let text_color = if primary {
         p.editor_bg
     } else if clickable {
@@ -1382,7 +1382,7 @@ fn draw_default_terminal_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, cl
     } else {
         p.selected_inactive
     };
-    frame.rect_clipped(btn, RADIUS_ROW, fill, clip);
+    frame.rect_clipped(btn, btn.h / 2.0, fill, clip);
     let text_color = if !is_default { p.editor_bg } else { p.text };
     let tx = (btn.x + (btn.w - tw) / 2.0).round();
     ui_text_small(frame, app, tx, btn, btn_label, text_color, clip);
@@ -1455,7 +1455,7 @@ fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip:
     } else {
         p.selected_inactive
     };
-    frame.rect_clipped(btn, RADIUS_ROW, fill, clip);
+    frame.rect_clipped(btn, btn.h / 2.0, fill, clip);
     let text_color = if primary {
         p.editor_bg
     } else if clickable {

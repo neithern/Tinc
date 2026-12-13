@@ -275,7 +275,7 @@ pub(in crate::view) fn center(rect: Rect) -> (f32, f32) {
     (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
 }
 
-/// 绘制按钮底色：按下（`on`）时用中性的选中色，悬停时再叠加一层浅色。
+/// 绘制按钮底色：按下（`on`）时用中性的选中色，悬停时再叠加一层浅色（正圆/全胶囊圆角）。
 pub(in crate::view) fn draw_button(
     frame: &mut Frame<'_>,
     p: &Palette,
@@ -284,15 +284,16 @@ pub(in crate::view) fn draw_button(
     hovered: bool,
     on: bool,
 ) {
+    let radius = rect.h / 2.0;
     if on {
-        frame.rect_clipped(rect, RADIUS_ROW, p.selected_inactive, clip);
+        frame.rect_clipped(rect, radius, p.selected_inactive, clip);
     }
     if hovered {
-        frame.rect_clipped(rect, RADIUS_ROW, p.hover, clip);
+        frame.rect_clipped(rect, radius, p.hover, clip);
     }
 }
 
-/// 绘制选项开关（`Aa`、`ab`、`.*`）的底色：打开时用淡强调色，悬停时再叠加一层浅色。
+/// 绘制选项开关（`Aa`、`ab`、`.*` 等）的底色：打开时用淡强调色，悬停时再叠加一层浅色（正圆/全胶囊圆角）。
 pub(in crate::view) fn draw_toggle(
     frame: &mut Frame<'_>,
     p: &Palette,
@@ -302,7 +303,7 @@ pub(in crate::view) fn draw_toggle(
     on: bool,
 ) {
     if on {
-        frame.rect_clipped(rect, RADIUS_ROW, p.selected, clip);
+        frame.rect_clipped(rect, rect.h / 2.0, p.selected, clip);
     }
     draw_button(frame, p, rect, clip, hovered, false);
 }

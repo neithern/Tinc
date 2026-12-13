@@ -310,7 +310,7 @@ fn draw_entry_row(
             p.accent.alpha(0.16)
         };
         let fg = if on { p.text_on_accent } else { p.accent };
-        frame.rect_clipped(btn, RADIUS_ROW, fill, clip);
+        frame.rect_clipped(btn, btn.h / 2.0, fill, clip);
         icons::return_key(frame, center(btn), fg, clip);
         let hit_rect = btn.intersect(clip);
         if hit_rect.w > 0.0 && hit_rect.h > 0.0 {
@@ -330,7 +330,7 @@ fn draw_entry_row(
                     p.warning.alpha(0.20)
                 };
                 let fg = if on { p.editor_bg } else { p.warning };
-                frame.rect_clipped(btn, RADIUS_ROW, fill, clip);
+                frame.rect_clipped(btn, btn.h / 2.0, fill, clip);
                 draw_lock_icon(frame, center(btn), true, fg, clip);
             } else {
                 draw_button(frame, p, btn, clip, on, false);
@@ -354,7 +354,7 @@ fn draw_entry_row(
                 p.accent.alpha(0.18)
             };
             let fg = if on { p.text_on_accent } else { p.accent };
-            frame.rect_clipped(btn, RADIUS_ROW, fill, clip);
+            frame.rect_clipped(btn, btn.h / 2.0, fill, clip);
             icons::check(frame, center(btn), 10.5, fg, clip);
             let hit_rect = btn.intersect(clip);
             if hit_rect.w > 0.0 && hit_rect.h > 0.0 {
