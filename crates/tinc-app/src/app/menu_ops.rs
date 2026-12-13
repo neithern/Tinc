@@ -18,25 +18,19 @@ impl TincApp {
                 if self.settings.open {
                     self.close_settings();
                 } else {
-                    self.dismiss_tooltip();
-                    self.settings.open(&self.hc_config);
-                    self.hc_available = self.settings.hc_bin_path.is_some();
+                    self.open_settings();
                 }
                 self.request_redraw();
             }
             MenuCommand::Shortcuts => {
-                self.dismiss_tooltip();
                 self.settings.page = settings::Page::Shortcuts;
-                self.settings.open(&self.hc_config);
-                self.hc_available = self.settings.hc_bin_path.is_some();
+                self.open_settings();
                 self.request_redraw();
             }
             MenuCommand::About => {
-                self.dismiss_tooltip();
                 self.settings.search.set_text("");
                 self.settings.page = settings::Page::About;
-                self.settings.open(&self.hc_config);
-                self.hc_available = self.settings.hc_bin_path.is_some();
+                self.open_settings();
                 self.request_redraw();
             }
             MenuCommand::NewTab => self.new_tab(self.active_cwd()),

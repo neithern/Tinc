@@ -1074,12 +1074,17 @@ fn draw_integration_page(
     draw_separator(frame, p, x, ry, w, clip);
     if installed.is_empty() {
         let empty_row = Rect::new(x, ry, w, SETTINGS_ROW);
+        let empty_text = if app.settings.probe_in_flight {
+            tr("正在检测已安装的 AI Agent…", "Detecting installed AI Agents…")
+        } else {
+            tr("未检测到已安装的 AI Agent", "No installed AI Agents detected")
+        };
         ui_text(
             frame,
             app,
             empty_row.x + SETTINGS_INSET,
             empty_row,
-            tr("未检测到已安装的 AI Agent", "No installed AI Agents detected"),
+            empty_text,
             p.text_muted,
             clip,
         );

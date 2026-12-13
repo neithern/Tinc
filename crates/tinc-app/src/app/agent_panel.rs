@@ -74,6 +74,16 @@ pub(crate) struct AgentPanelUi {
     pub hover: Option<AgentPanelHit>,
     /// 本帧绘制的命中区域列表（先加入的优先命中）。
     pub hits: Vec<(Rect, AgentPanelHit)>,
+    /// 缓存的窗格总览列表，避免悬停/滚动/侧边栏动画帧重复扫描终端行并排序分配。
+    pub(crate) cached_entries: Vec<AgentPanelEntry>,
+    /// `cached_entries` 是否需要重建。
+    cache_dirty: bool,
+    /// 上次构建 `cached_entries` 时的视图键 `(active, active_pane_id, agents_only, picking_target)`。
+    cached_key: (usize, Option<u16>, bool, bool),
+    /// `cached_attention` 是否需要重建。
+    attention_dirty: bool,
+    /// 缓存的顶栏边栏按钮状态指示点。
+    cached_attention: Option<StatusState>,
 }
 
 impl Default for AgentPanelUi {
@@ -90,6 +100,11 @@ impl Default for AgentPanelUi {
             pending_payload: None,
             hover: None,
             hits: Vec::new(),
+            cached_entries: Vec::new(),
+            cache_dirty: true,
+            cached_key: (usize::MAX, None, false, false),
+            attention_dirty: true,
+            cached_attention: None,
         }
     }
 }
@@ -118,6 +133,37 @@ impl AgentPanelUi {
 }
 
 impl TincApp {
+    /// 使 Agent 面板条目与顶栏状态指示点缓存失效（窗格内容/状态/标签/锁/顺序变化时调用）。
+    pub(crate) fn invalidate_agent_panel_cache(&mut self) {
+        self.agent_panel.cache_dirty = true;
+        self.agent_panel.attention_dirty = true;
+    }
+
+    /// 返回已缓存的 Agent 面板窗格列表，仅在数据失效或视图键变化时重新扫描与排序。
+    pub(crate) fn ensure_agent_panel_entries(&mut self) -> &[AgentPanelEntry] {
+        let key = (
+            self.active,
+            self.tabs.get(self.active).map(|t| t.id),
+            self.agent_panel.agents_only,
+            self.agent_panel.pending_payload.is_some(),
+        );
+        if self.agent_panel.cache_dirty || self.agent_panel.cached_key != key {
+            self.agent_panel.cached_entries = self.agent_panel_entries();
+            self.agent_panel.cached_key = key;
+            self.agent_panel.cache_dirty = false;
+        }
+        &self.agent_panel.cached_entries
+    }
+
+    /// 返回已缓存的顶栏边栏按钮状态指示点，仅在数据失效时重新扫描。
+    pub(crate) fn agent_panel_attention_level_cached(&mut self) -> Option<StatusState> {
+        if self.agent_panel.attention_dirty {
+            self.agent_panel.cached_attention = self.agent_panel_attention_level();
+            self.agent_panel.attention_dirty = false;
+        }
+        self.agent_panel.cached_attention
+    }
+
     /// 构建按紧急度排序的窗格总览列表（Blocked > Error > Working > Done > Agent Idle > 普通 Shell）。
     pub(crate) fn agent_panel_entries(&self) -> Vec<AgentPanelEntry> {
         let mut out = Vec::new();
@@ -498,8 +544,7 @@ impl TincApp {
 
     /// 处理焦点位于 Agent 面板（选目标模式）时的键盘导航事件。
     pub(super) fn on_key_agent_panel(&mut self, event: &KeyEvent) {
-        let entries = self.agent_panel_entries();
-        let count = entries.len();
+        let count = self.ensure_agent_panel_entries().len();
         if count > 0 && self.agent_panel.selected >= count {
             self.agent_panel.selected = count - 1;
         }
@@ -529,10 +574,14 @@ impl TincApp {
                 }
             }
             Key::Named(NamedKey::Enter) => {
-                let Some(entry) = entries.get(self.agent_panel.selected) else {
+                let selected = self.agent_panel.selected;
+                let Some(pane_id) = self
+                    .ensure_agent_panel_entries()
+                    .get(selected)
+                    .map(|e| e.pane_id)
+                else {
                     return;
                 };
-                let pane_id = entry.pane_id;
                 if let Some(payload) = self.agent_panel.pending_payload.clone() {
                     self.send_payload_to_pane(pane_id, &payload);
                 } else {

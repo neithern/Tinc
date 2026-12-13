@@ -32,12 +32,14 @@ impl TincApp {
     /// 收取辅助进程发来的全部待处理消息。
     pub fn poll_terminal(&mut self) {
         let mut changed = false;
+        let mut any_msg = false;
         loop {
             let Some(client) = &self.client else {
                 break;
             };
             match client.poll() {
                 Poll::Message(msg) => {
+                    any_msg = true;
                     if self.perf.is_some()
                         && let Some((tab_id, is_frame)) = pty_msg_meta(&msg)
                     {
@@ -52,6 +54,7 @@ impl TincApp {
                 }
                 Poll::Empty => break,
                 Poll::Closed => {
+                    any_msg = true;
                     self.client = None;
                     self.ready = false;
                     self.crashed = true;
@@ -60,10 +63,17 @@ impl TincApp {
                 }
             }
         }
+        if any_msg {
+            self.invalidate_agent_panel_cache();
+        }
         if self.poll_hc_events() {
             changed = true;
         }
         if self.poll_paste_events() {
+            changed = true;
+        }
+        if self.settings.poll_probe() {
+            self.hc_available = self.settings.hc_bin_path.is_some();
             changed = true;
         }
         if changed {

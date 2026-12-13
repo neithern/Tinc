@@ -298,9 +298,7 @@ impl TincApp {
             if self.settings.open {
                 self.close_settings();
             } else {
-                self.dismiss_tooltip();
-                self.settings.open(&self.hc_config);
-                self.hc_available = self.settings.hc_bin_path.is_some();
+                self.open_settings();
             }
             self.request_redraw();
             return;
@@ -553,6 +551,24 @@ impl TincApp {
             }
             self.send_input(bytes);
         }
+    }
+
+    /// 打开设置浮层，仅当当前停留在「集成」页时才触发后台异步探测。
+    pub(super) fn open_settings(&mut self) {
+        self.dismiss_tooltip();
+        self.settings.open();
+        if self.settings.page == settings::Page::Integration {
+            self.spawn_settings_probe(true);
+        }
+    }
+
+    /// 在后台线程异步刷新设置「集成」页所需的 `herdr-core`、系统集成与 AI Agent 状态。
+    pub(super) fn spawn_settings_probe(&mut self, clear_notices: bool) {
+        self.settings.spawn_integration_probe(
+            self.hc_config.clone(),
+            Arc::clone(&self.wake),
+            clear_notices,
+        );
     }
 
     pub(super) fn close_settings(&mut self) {

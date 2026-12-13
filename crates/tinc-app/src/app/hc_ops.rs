@@ -546,6 +546,7 @@ impl TincApp {
             }
             self.error = Some(if is_en() { format!("Failed to attach herdr-core terminal {addr}") } else { format!("附加 herdr-core 终端 {addr} 失败") });
         }
+        self.invalidate_agent_panel_cache();
         self.sync_terminal_sizes();
         self.save_state();
         self.request_redraw();
@@ -632,6 +633,7 @@ impl TincApp {
             self.hc_tx.clone(),
             Arc::clone(&self.wake),
         );
+        self.invalidate_agent_panel_cache();
         self.sync_terminal_sizes();
         self.request_redraw();
     }
@@ -664,6 +666,7 @@ impl TincApp {
             self.hc_tx.clone(),
             Arc::clone(&self.wake),
         );
+        self.invalidate_agent_panel_cache();
         self.sync_terminal_sizes();
         self.request_redraw();
     }

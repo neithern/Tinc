@@ -42,6 +42,7 @@ impl TincApp {
         } else {
             self.pane_tags.insert(target_id, cleaned.to_owned());
         }
+        self.invalidate_agent_panel_cache();
         self.request_redraw();
         Ok(target_id)
     }

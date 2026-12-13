@@ -157,7 +157,7 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let sidebar_color = if sidebar_hovered { p.text } else { p.text_muted };
     icons::sidebar(frame, center(sidebar_btn), app.agent_panel.open, sidebar_color, header);
     if !app.agent_panel.open
-        && let Some(level) = app.agent_panel_attention_level()
+        && let Some(level) = app.agent_panel_attention_level_cached()
     {
         let dot_color = match level {
             StatusState::Blocked => p.warning,

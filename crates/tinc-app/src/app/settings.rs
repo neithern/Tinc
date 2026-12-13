@@ -4,6 +4,7 @@
 
 #[cfg(target_os = "macos")]
 use std::borrow::Cow;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use cpui_render::Rect;
@@ -647,6 +648,19 @@ pub(crate) enum HitEffect {
     CopyMcpConfig,
     /// 点击了版本号，需要复制版本信息到剪贴板。
     CopyVersion,
+    /// 需要异步刷新「集成」页的 `herdr-core`、系统集成与 AI Agent 状态。
+    RefreshIntegration,
+}
+
+/// 设置「集成」页后台探测的结果快照（避免在 UI 线程同步阻塞文件系统 / PATH / LaunchServices）。
+pub(crate) struct SettingsProbeResult {
+    pub hc_bin_path: Option<String>,
+    pub installed_agents: Vec<(crate::agent_setup::AgentKind, crate::agent_setup::AgentStatus)>,
+    #[cfg(target_os = "macos")]
+    pub default_terminal: bool,
+    #[cfg(target_os = "macos")]
+    pub shell_command_status: crate::shell_command::InstallStatus,
+    pub clear_notices: bool,
 }
 
 /// 「关于」页图标首次入场时长（毫秒）。
@@ -702,6 +716,10 @@ pub(crate) struct SettingsUi {
     pub agent_notice: Option<(crate::agent_setup::AgentKind, String, bool)>,
     /// MCP Server JSON 配置刚被复制的反馈提示。
     pub mcp_copied: bool,
+    /// 后台异步探测结果通道（仅在进入「集成」页或显式刷新时触发）。
+    probe_rx: Option<mpsc::Receiver<SettingsProbeResult>>,
+    /// 是否正在后台探测系统集成与 AI Agent 状态。
+    pub probe_in_flight: bool,
 }
 
 impl Default for SettingsUi {
@@ -731,6 +749,8 @@ impl Default for SettingsUi {
             installed_agents: Vec::new(),
             agent_notice: None,
             mcp_copied: false,
+            probe_rx: None,
+            probe_in_flight: false,
         }
     }
 }
@@ -741,8 +761,8 @@ impl SettingsUi {
         self.backdrop = None;
     }
 
-    /// 打开设置浮层，并刷新系统集成与 `herdr-core` 安装状态。
-    pub(crate) fn open(&mut self, hc: &HcConfig) {
+    /// 打开设置浮层（不阻塞 UI 线程，系统集成与 Agent 探测按需在后台执行）。
+    pub(crate) fn open(&mut self) {
         self.open = true;
         self.scroll = 0.0;
         self.hover = None;
@@ -753,16 +773,75 @@ impl SettingsUi {
         self.about_logo_at = (self.page == Page::About).then(Instant::now);
         // 后台预热已安装字体列表，避免首次打开「界面字体」菜单时卡顿。
         std::thread::spawn(cpui_render::installed_fonts);
-        self.refresh_hc_status(hc, true);
-        self.refresh_agent_statuses();
-        #[cfg(target_os = "macos")]
-        {
-            self.default_terminal = crate::macos::is_default_terminal();
-            self.shell_command_status = crate::shell_command::current_status();
-            if !self.shell_command_busy {
-                self.shell_command_notice = None;
+    }
+
+    /// 在后台线程异步探测 `herdr-core`、AI Agent 与系统集成状态，完成后唤醒主线程。
+    pub(crate) fn spawn_integration_probe(
+        &mut self,
+        hc: HcConfig,
+        wake: Arc<dyn Fn() + Send + Sync>,
+        clear_notices: bool,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        self.probe_rx = Some(rx);
+        self.probe_in_flight = true;
+        let _ = std::thread::Builder::new()
+            .name("tinc-settings-probe".to_owned())
+            .spawn(move || {
+                let result = SettingsProbeResult {
+                    hc_bin_path: crate::app::hc::resolve_hc_bin(&hc),
+                    installed_agents: crate::agent_setup::detect_installed_agents(),
+                    #[cfg(target_os = "macos")]
+                    default_terminal: crate::macos::is_default_terminal(),
+                    #[cfg(target_os = "macos")]
+                    shell_command_status: crate::shell_command::current_status(),
+                    clear_notices,
+                };
+                let _ = tx.send(result);
+                wake();
+            });
+    }
+
+    /// 非阻塞消费后台探测结果，若有更新返回 `true`。
+    pub(crate) fn poll_probe(&mut self) -> bool {
+        let Some(rx) = &self.probe_rx else {
+            return false;
+        };
+        let mut latest = None;
+        let mut disconnected = false;
+        loop {
+            match rx.try_recv() {
+                Ok(res) => latest = Some(res),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
             }
         }
+        if let Some(res) = latest {
+            self.hc_bin_path = res.hc_bin_path;
+            self.installed_agents = res.installed_agents;
+            if res.clear_notices && !self.hc_installing {
+                self.hc_install_notice = None;
+            }
+            #[cfg(target_os = "macos")]
+            {
+                self.default_terminal = res.default_terminal;
+                self.shell_command_status = res.shell_command_status;
+                if res.clear_notices && !self.shell_command_busy {
+                    self.shell_command_notice = None;
+                }
+            }
+            self.probe_in_flight = false;
+            self.probe_rx = None;
+            return true;
+        }
+        if disconnected {
+            self.probe_in_flight = false;
+            self.probe_rx = None;
+        }
+        false
     }
 
     /// 刷新本机已安装的 AI Agent 及其 Hooks/Skill 本地集成状态。
@@ -1135,18 +1214,9 @@ pub(crate) fn apply_hit(
                 ui.version_copied = false;
                 ui.about_logo_at = (page == Page::About).then(Instant::now);
                 if page == Page::Integration {
-                    ui.refresh_hc_status(hc, true);
-                    ui.refresh_agent_statuses();
                     ui.agent_notice = None;
                     ui.mcp_copied = false;
-                    #[cfg(target_os = "macos")]
-                    {
-                        ui.default_terminal = crate::macos::is_default_terminal();
-                        ui.shell_command_status = crate::shell_command::current_status();
-                        if !ui.shell_command_busy {
-                            ui.shell_command_notice = None;
-                        }
-                    }
+                    return HitEffect::RefreshIntegration;
                 }
             }
             HitEffect::None
@@ -1295,7 +1365,6 @@ pub(crate) fn apply_hit(
         }
         Hit::TerminalBackend(choice) => {
             hc.backend = choice;
-            ui.refresh_hc_status(hc, true);
             HitEffect::HcConfigChanged
         }
         Hit::HcShowInHerdr => {
@@ -1368,7 +1437,6 @@ pub(crate) fn apply_hit(
                 SettingKey::ConfirmClose => config.terminal_confirm_close = None,
                 SettingKey::TerminalBackend => {
                     hc.backend = TerminalBackend::Local;
-                    ui.refresh_hc_status(hc, true);
                     return HitEffect::HcConfigChanged;
                 }
                 SettingKey::HcShowInHerdr => {
@@ -1409,9 +1477,8 @@ pub(crate) fn apply_hit(
         Hit::InstallHerdrCore => HitEffect::InstallHerdrCore,
         Hit::InstallAgent(kind) => HitEffect::InstallAgent(kind),
         Hit::RefreshAgents => {
-            ui.refresh_agent_statuses();
             ui.agent_notice = None;
-            HitEffect::None
+            HitEffect::RefreshIntegration
         }
         Hit::CopyMcpConfig => {
             ui.mcp_copied = true;

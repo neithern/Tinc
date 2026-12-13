@@ -367,6 +367,7 @@ impl TincApp {
                         }
                         index -= 1;
                         self.active = index;
+                        self.invalidate_agent_panel_cache();
                         self.mark_state_dirty();
                     } else if index + 1 < self.tabs.len()
                         && self.is_tab_pinned(index) == self.is_tab_pinned(index + 1)
@@ -379,6 +380,7 @@ impl TincApp {
                         }
                         index += 1;
                         self.active = index;
+                        self.invalidate_agent_panel_cache();
                         self.mark_state_dirty();
                     }
                 }
@@ -675,7 +677,14 @@ impl TincApp {
                                 self.set_focus(Focus::Terminal);
                             }
                             self.hc_config.save();
-                            self.hc_available = hc::is_available(&self.hc_config);
+                            self.spawn_settings_probe(true);
+                            self.request_redraw();
+                        }
+                        settings::HitEffect::RefreshIntegration => {
+                            if self.focus == Focus::SettingsSearch {
+                                self.set_focus(Focus::Terminal);
+                            }
+                            self.spawn_settings_probe(true);
                             self.request_redraw();
                         }
                         settings::HitEffect::PrefsChanged => {
@@ -873,8 +882,11 @@ impl TincApp {
                     }
                     Some(agent_panel::AgentPanelHit::Row(pane_id))
                     | Some(agent_panel::AgentPanelHit::SendTarget(pane_id)) => {
-                        let entries = self.agent_panel_entries();
-                        if let Some(idx) = entries.iter().position(|e| e.pane_id == pane_id) {
+                        if let Some(idx) = self
+                            .ensure_agent_panel_entries()
+                            .iter()
+                            .position(|e| e.pane_id == pane_id)
+                        {
                             self.agent_panel.selected = idx;
                         }
                         if let Some(payload) = self.agent_panel.pending_payload.clone() {

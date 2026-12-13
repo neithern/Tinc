@@ -26,7 +26,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         return;
     }
 
-    let entries = app.agent_panel_entries();
+    app.ensure_agent_panel_entries();
+    let entries = std::mem::take(&mut app.agent_panel.cached_entries);
     if !entries.is_empty() && app.agent_panel.selected >= entries.len() {
         app.agent_panel.selected = entries.len() - 1;
     }
@@ -248,6 +249,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 
     // 边栏主体兜底命中（阻止点击穿透到终端）。
     app.agent_panel.hits.push((clip, AgentPanelHit::Sidebar));
+    app.agent_panel.cached_entries = entries;
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -115,6 +115,7 @@ impl TincApp {
                 }
             }
         }
+        self.invalidate_agent_panel_cache();
         self.mark_state_dirty();
         self.request_redraw();
     }
@@ -176,6 +177,7 @@ impl TincApp {
                 tag: None,
                 ssh_session: None,
             });
+            self.invalidate_agent_panel_cache();
             self.start_helper();
             self.flush_spawns();
             self.request_redraw();
@@ -251,6 +253,7 @@ impl TincApp {
         self.pane_ssh.remove(&old_id);
         self.external_writes.remove(&old_id);
         self.requests.retain(|&(_, tid, _)| tid != old_id);
+        self.invalidate_agent_panel_cache();
         self.mark_state_dirty();
         self.request_redraw();
     }
@@ -484,6 +487,7 @@ impl TincApp {
         if !self.locked_panes.remove(&id) {
             self.locked_panes.insert(id);
         }
+        self.invalidate_agent_panel_cache();
         self.request_redraw();
     }
 
@@ -652,6 +656,7 @@ impl TincApp {
             self.rename = None;
             self.settle_focus();
         }
+        self.invalidate_agent_panel_cache();
         if self.tabs.is_empty() && self.pending_spawns.is_empty() {
             self.client = None;
             self.ready = false;
@@ -773,6 +778,7 @@ impl TincApp {
             }
         }
         if renamed {
+            self.invalidate_agent_panel_cache();
             self.mark_state_dirty();
         }
         self.ime.field_preedit.clear();
@@ -929,6 +935,7 @@ impl TincApp {
         }
         if !self.tabs.is_empty() {
             self.active = saved.active.min(self.tabs.len() - 1);
+            self.invalidate_agent_panel_cache();
             self.sync_terminal_sizes();
             self.mark_state_dirty();
         }
@@ -1068,6 +1075,7 @@ impl TincApp {
                 self.active = self.tabs.len() - 1;
             }
         }
+        self.invalidate_agent_panel_cache();
         self.sync_terminal_sizes();
         self.mark_state_dirty();
     }

@@ -7,9 +7,18 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+static HOME_DIR: OnceLock<Option<String>> = OnceLock::new();
+
+/// 缓存 `$HOME` 环境变量，避免每次路径缩写或展开都重复查锁与分配。
+fn cached_home() -> Option<&'static str> {
+    HOME_DIR
+        .get_or_init(|| std::env::var("HOME").ok().filter(|h| !h.is_empty()))
+        .as_deref()
+}
 
 /// 原子写入文本文件：先在同目录创建唯一临时文件落盘，再 `rename` 覆盖目标。
 ///
@@ -131,13 +140,11 @@ pub(crate) fn shorten_home(path: &str) -> String {
     if path.is_empty() {
         return String::new();
     }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.is_empty()
-    {
+    if let Some(home) = cached_home() {
         if path == home {
             return "~".to_owned();
         }
-        if let Some(rest) = path.strip_prefix(&home)
+        if let Some(rest) = path.strip_prefix(home)
             && rest.starts_with('/')
         {
             return format!("~{rest}");
@@ -151,13 +158,9 @@ pub(crate) fn shorten_home(path: &str) -> String {
 /// 仅当输入以 `~` / `~/` 开头且环境变量 `HOME` 未设置或为空时返回 `None`。
 pub(crate) fn expand_home(raw: &str) -> Option<PathBuf> {
     if raw == "~" {
-        std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .map(PathBuf::from)
+        cached_home().map(PathBuf::from)
     } else if let Some(rest) = raw.strip_prefix("~/") {
-        std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .map(|h| PathBuf::from(h).join(rest))
+        cached_home().map(|h| PathBuf::from(h).join(rest))
     } else {
         Some(PathBuf::from(raw))
     }
