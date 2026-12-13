@@ -26,6 +26,8 @@ pub enum TincEvent {
     Terminal(u32),
     /// 请求新建一个独立终端窗口（`⌘N`）。
     NewWindow,
+    /// 打开或聚焦独立单例设置窗口（可选指定初始分类页）。
+    OpenSettings(Option<crate::app::settings::Page>),
     /// 指定窗口修改了配置，需同步到其他窗口。
     ConfigChanged(u32),
     /// 指定窗口更新了查找条搜索历史，需同步到其他窗口并写回 `state.json`。
@@ -130,9 +132,11 @@ pub struct TincShell {
     next_key: u32,
     focused_key: Option<u32>,
     quick_key: Option<u32>,
+    settings_key: Option<u32>,
     menus_installed: bool,
     config: Config,
     prefs: crate::app::settings::TincPrefs,
+    hc_config: crate::app::hc::HcConfig,
     themes: Arc<Themes>,
     font_system: Option<FontSystem>,
     pending_windows: Vec<SavedWindow>,
@@ -169,9 +173,11 @@ impl TincShell {
             next_key: 0,
             focused_key: None,
             quick_key: None,
+            settings_key: None,
             menus_installed: false,
             config,
             prefs: crate::app::settings::TincPrefs::load(),
+            hc_config: crate::app::hc::HcConfig::load(),
             themes,
             font_system: None,
             pending_windows,
@@ -183,14 +189,13 @@ impl TincShell {
 
     /// 汇总当前所有普通窗口状态与焦点索引并写回 `state.json`（对齐 Winc `b0c9d1c8` / `797b66f6`）。
     fn save_all_windows(&mut self, flush_outputs: bool) {
-        let has_open_normal = self
-            .windows
-            .iter()
-            .any(|s| !s.app.is_quick_terminal && !s.app.should_close);
+        let has_open_normal = self.windows.iter().any(|s| {
+            !s.app.is_quick_terminal && !s.app.is_settings_window && !s.app.should_close
+        });
         let mut saved = Vec::new();
         let mut focused = 0usize;
         for slot in &mut self.windows {
-            if slot.app.is_quick_terminal {
+            if slot.app.is_quick_terminal || slot.app.is_settings_window {
                 continue;
             }
             if has_open_normal && slot.app.should_close {
@@ -258,6 +263,10 @@ impl TincShell {
         let open_window = Arc::new(move || {
             let _ = new_window_proxy.send_event(TincEvent::NewWindow);
         });
+        let settings_proxy = self.proxy.clone();
+        let open_settings_cb = Arc::new(move |page| {
+            let _ = settings_proxy.send_event(TincEvent::OpenSettings(page));
+        });
         let cfg_proxy = self.proxy.clone();
         let notify_config = Arc::new(move || {
             let _ = cfg_proxy.send_event(TincEvent::ConfigChanged(key));
@@ -291,6 +300,7 @@ impl TincShell {
             font_system,
             wake,
             open_window,
+            open_settings_cb,
             notify_config,
             notify_search_history,
             save_state_cb,
@@ -301,6 +311,7 @@ impl TincShell {
         );
         app.is_quick_terminal = quick;
         app.prefs = self.prefs.clone();
+        app.adopt_hc_config(self.hc_config.clone());
         if !quick && std::mem::take(&mut self.show_welcome_help) {
             app.set_welcome_help_replay(crate::cli::welcome_help_replay());
         }
@@ -361,12 +372,171 @@ impl TincShell {
         }
     }
 
+    /// 打开或聚焦独立单例设置窗口（对齐 Winc `46fedcf85`）。
+    fn open_settings_window(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        page: Option<crate::app::settings::Page>,
+    ) {
+        if let Some(key) = self.settings_key
+            && let Some(slot) = self
+                .windows
+                .iter_mut()
+                .find(|s| s.key == key && !s.app.should_close)
+        {
+            slot.app.open_settings_page(page);
+            self.raise_window(key);
+            return;
+        }
+        if let Some(key) = self.spawn_settings_window(event_loop, page) {
+            self.raise_window(key);
+        }
+    }
+
+    fn spawn_settings_window(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        page: Option<crate::app::settings::Page>,
+    ) -> Option<u32> {
+        let font_system = match &self.font_system {
+            Some(fs) => fs.clone(),
+            None => match FontSystem::new(&build_font_set(&self.config)) {
+                Ok(fs) => {
+                    self.font_system = Some(fs.clone());
+                    fs
+                }
+                Err(err) => {
+                    if crate::i18n::is_en() {
+                        eprintln!("tinc: failed to initialize font system: {err}");
+                    } else {
+                        eprintln!("tinc: 无法初始化字体系统：{err}");
+                    }
+                    return None;
+                }
+            },
+        };
+        let key = self.next_key;
+        self.next_key += 1;
+        let proxy = self.proxy.clone();
+        let wake = Arc::new(move || {
+            let _ = proxy.send_event(TincEvent::Terminal(key));
+        });
+        let new_window_proxy = self.proxy.clone();
+        let open_window = Arc::new(move || {
+            let _ = new_window_proxy.send_event(TincEvent::NewWindow);
+        });
+        let settings_proxy = self.proxy.clone();
+        let open_settings_cb = Arc::new(move |target_page| {
+            let _ = settings_proxy.send_event(TincEvent::OpenSettings(target_page));
+        });
+        let cfg_proxy = self.proxy.clone();
+        let notify_config = Arc::new(move || {
+            let _ = cfg_proxy.send_event(TincEvent::ConfigChanged(key));
+        });
+        let history_proxy = self.proxy.clone();
+        let notify_search_history = Arc::new(move || {
+            let _ = history_proxy.send_event(TincEvent::SearchHistoryChanged(key));
+        });
+        let save_proxy = self.proxy.clone();
+        let save_state_cb = Arc::new(move || {
+            let _ = save_proxy.send_event(TincEvent::SaveState);
+        });
+        #[cfg(target_os = "macos")]
+        let notify_shell_command = {
+            let sc_proxy = self.proxy.clone();
+            Arc::new(move |done| {
+                let _ = sc_proxy.send_event(TincEvent::ShellCommandDone(key, done));
+            })
+        };
+
+        let mut width = f64::from(crate::theme::SETTINGS_W);
+        let mut height = f64::from(crate::theme::SETTINGS_H);
+        if let Some(monitor) = event_loop
+            .primary_monitor()
+            .or_else(|| event_loop.available_monitors().next())
+        {
+            let size = monitor.size();
+            let scale = monitor.scale_factor();
+            width = width.min(f64::from(size.width) / scale).max(560.0);
+            height = height.min(f64::from(size.height) / scale).max(400.0);
+        }
+
+        let mut app = TincApp::new(
+            key,
+            self.config.clone(),
+            Arc::clone(&self.themes),
+            font_system,
+            wake,
+            open_window,
+            open_settings_cb,
+            notify_config,
+            notify_search_history,
+            save_state_cb,
+            #[cfg(target_os = "macos")]
+            notify_shell_command,
+            None,
+            self.search_history.clone(),
+        );
+        app.is_settings_window = true;
+        app.pending_spawns.clear();
+        app.prefs = self.prefs.clone();
+        app.adopt_hc_config(self.hc_config.clone());
+        app.open_settings_page(page);
+
+        #[allow(unused_mut)]
+        let mut attrs = Window::default_attributes()
+            .with_title(crate::i18n::tr("设置", "Settings"))
+            .with_inner_size(LogicalSize::new(width, height))
+            .with_min_inner_size(LogicalSize::new(560.0, 400.0))
+            .with_visible(false);
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::WindowAttributesExtMacOS;
+            attrs = attrs
+                .with_titlebar_transparent(true)
+                .with_title_hidden(true)
+                .with_fullsize_content_view(true);
+        }
+        match event_loop.create_window(attrs) {
+            Ok(window) => {
+                let window = Arc::new(window);
+                window.set_ime_allowed(true);
+                #[cfg(target_os = "macos")]
+                {
+                    crate::macos::keep_title_bar_drags(&window);
+                    crate::macos::expose_selection(&window);
+                    let text_proxy = self.proxy.clone();
+                    crate::macos::hook_text_input(&window, move |text| {
+                        let _ = text_proxy.send_event(TincEvent::NativeText(key, text));
+                    });
+                }
+                app.attach_window(window);
+                self.windows.push(WindowSlot { key, app });
+                self.settings_key = Some(key);
+                self.focused_key = Some(key);
+                Some(key)
+            }
+            Err(err) => {
+                if crate::i18n::is_en() {
+                    eprintln!("tinc: failed to create settings window: {err}");
+                } else {
+                    eprintln!("tinc: 无法创建设置窗口：{err}");
+                }
+                None
+            }
+        }
+    }
+
     fn sync_config_from(&mut self, from_key: u32) {
-        let Some((config, prefs)) = self
+        let Some((config, prefs, hc_config)) = self
             .windows
             .iter()
             .find(|s| s.key == from_key)
-            .map(|s| (s.app.config.clone(), s.app.prefs.clone()))
+            .map(|s| (
+                s.app.config.clone(),
+                s.app.prefs.clone(),
+                s.app.hc_config.clone(),
+            ))
         else {
             return;
         };
@@ -374,6 +544,7 @@ impl TincShell {
         let language_changed = self.config.language != config.language;
         self.config = config.clone();
         self.prefs = prefs.clone();
+        self.hc_config = hc_config.clone();
         if language_changed {
             crate::i18n::apply_choice(config.language);
             #[cfg(target_os = "macos")]
@@ -386,9 +557,16 @@ impl TincShell {
         #[cfg(not(target_os = "macos"))]
         let _ = hotkey_changed;
         for slot in &mut self.windows {
+            if language_changed
+                && slot.app.is_settings_window
+                && let Some(window) = &slot.app.window
+            {
+                window.set_title(crate::i18n::tr("设置", "Settings"));
+            }
             if slot.key != from_key {
                 slot.app.adopt_config(config.clone());
                 slot.app.adopt_prefs(prefs.clone());
+                slot.app.adopt_hc_config(hc_config.clone());
             }
             #[cfg(target_os = "macos")]
             let _ = self.proxy.send_event(TincEvent::RepositionTrafficLights(slot.key));
@@ -448,11 +626,47 @@ impl TincShell {
 
     fn target_window_mut(&mut self) -> Option<&mut TincApp> {
         if let Some(key) = self.focused_key
-            && let Some(pos) = self.windows.iter().position(|s| s.key == key)
+            && let Some(pos) = self
+                .windows
+                .iter()
+                .position(|s| s.key == key && !s.app.should_close)
         {
             return Some(&mut self.windows[pos].app);
         }
-        self.windows.first_mut().map(|s| &mut s.app)
+        self.windows
+            .iter_mut()
+            .find(|s| !s.app.should_close)
+            .map(|s| &mut s.app)
+    }
+
+    fn terminal_window_mut(&mut self) -> Option<&mut TincApp> {
+        if let Some(key) = self.focused_key
+            && let Some(pos) = self
+                .windows
+                .iter()
+                .position(|s| s.key == key && !s.app.is_settings_window && !s.app.should_close)
+        {
+            return Some(&mut self.windows[pos].app);
+        }
+        self.windows
+            .iter_mut()
+            .find(|s| !s.app.is_settings_window && !s.app.should_close)
+            .map(|s| &mut s.app)
+    }
+
+    fn terminal_window(&self) -> Option<&TincApp> {
+        if let Some(key) = self.focused_key
+            && let Some(slot) = self
+                .windows
+                .iter()
+                .find(|s| s.key == key && !s.app.is_settings_window && !s.app.should_close)
+        {
+            return Some(&slot.app);
+        }
+        self.windows
+            .iter()
+            .find(|s| !s.app.is_settings_window && !s.app.should_close)
+            .map(|s| &s.app)
     }
 
     fn drop_closed(&mut self, event_loop: &ActiveEventLoop) {
@@ -463,7 +677,24 @@ impl TincShell {
         for slot in &mut self.windows {
             if slot.app.should_close {
                 slot.app.flush_pending_config_saves();
+                if Some(slot.key) == self.settings_key {
+                    self.settings_key = None;
+                }
             }
+        }
+        // 最后一个终端窗口关闭时，连带关闭独立设置窗口并退出应用。
+        if self
+            .windows
+            .iter()
+            .all(|slot| slot.app.should_close || slot.app.is_settings_window)
+        {
+            for slot in &mut self.windows {
+                if slot.app.is_settings_window && !slot.app.should_close {
+                    slot.app.flush_pending_config_saves();
+                    slot.app.should_close = true;
+                }
+            }
+            self.settings_key = None;
         }
         self.save_all_windows(true);
         for slot in &mut self.windows {
@@ -516,16 +747,23 @@ impl TincShell {
             IpcRequest::List => {
                 let mut panes = Vec::new();
                 for slot in &self.windows {
+                    if slot.app.is_settings_window {
+                        continue;
+                    }
                     let focused = self.focused_key == Some(slot.key);
                     panes.extend(slot.app.ipc_panes_json(slot.key, focused));
                 }
                 let _ = reply.send(format!(r#"{{"ok":true,"panes":[{}]}}"#, panes.join(",")));
             }
             IpcRequest::New { cwd, cmd, tag } => {
-                if self.windows.is_empty() {
+                if !self
+                    .windows
+                    .iter()
+                    .any(|s| !s.app.is_settings_window && !s.app.should_close)
+                {
                     self.spawn_window(event_loop);
                 }
-                let Some(app) = self.target_window_mut() else {
+                let Some(app) = self.terminal_window_mut() else {
                     let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("无可用窗口", "No window available")));
                     return;
                 };
@@ -553,7 +791,7 @@ impl TincShell {
                         .find(|s| s.app.ipc_has_pane(id))
                         .map(|s| &mut s.app)
                 } else {
-                    self.target_window_mut()
+                    self.terminal_window_mut()
                 };
                 let Some(app) = target else {
                     let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("未找到目标窗格", "Target pane not found")));
@@ -592,7 +830,7 @@ impl TincShell {
                         .find(|s| s.app.ipc_has_pane(id))
                         .map(|s| &mut s.app)
                 } else {
-                    self.target_window_mut()
+                    self.terminal_window_mut()
                 };
                 let Some(app) = target else {
                     let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("未找到目标窗格", "Target pane not found")));
@@ -651,7 +889,7 @@ impl TincShell {
                             .find(|s| s.app.ipc_has_pane(id))
                             .map(|s| &mut s.app)
                     } else {
-                        self.target_window_mut()
+                        self.terminal_window_mut()
                     };
                     let Some(app) = target else {
                         let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("未找到目标窗格", "Target pane not found")));
@@ -743,14 +981,8 @@ impl TincShell {
                         .iter()
                         .find(|s| s.app.ipc_has_pane(id))
                         .map(|s| &s.app)
-                } else if let Some(key) = self.focused_key {
-                    self.windows
-                        .iter()
-                        .find(|s| s.key == key)
-                        .or_else(|| self.windows.first())
-                        .map(|s| &s.app)
                 } else {
-                    self.windows.first().map(|s| &s.app)
+                    self.terminal_window()
                 };
                 let Some(app) = target else {
                     let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("未找到目标窗格", "Target pane not found")));
@@ -811,7 +1043,7 @@ impl TincShell {
                         .find(|s| s.app.ipc_has_pane(id))
                         .map(|s| &mut s.app)
                 } else {
-                    self.target_window_mut()
+                    self.terminal_window_mut()
                 };
                 let Some(app) = target else {
                     let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("未找到目标窗格", "Target pane not found")));
@@ -830,7 +1062,7 @@ impl TincShell {
                         .find(|s| s.app.ipc_has_pane(id))
                         .map(|s| &mut s.app)
                 } else {
-                    self.target_window_mut()
+                    self.terminal_window_mut()
                 };
                 let Some(app) = target else {
                     let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("未找到目标窗格", "Target pane not found")));
@@ -875,13 +1107,16 @@ impl TincShell {
     }
 
     fn jump_next_attention(&mut self) {
-        if let Some(app) = self.target_window_mut()
+        if let Some(app) = self.terminal_window_mut()
             && app.jump_next_attention()
         {
             return;
         }
         let mut best: Option<(u8, usize)> = None;
         for (idx, slot) in self.windows.iter().enumerate() {
+            if slot.app.is_settings_window {
+                continue;
+            }
             if let Some(prio) = slot.app.top_attention_priority()
                 && best.is_none_or(|(bp, _)| prio > bp)
             {
@@ -945,6 +1180,9 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     self.raise_window(key);
                 }
             }
+            TincEvent::OpenSettings(page) => {
+                self.open_settings_window(event_loop, page);
+            }
             TincEvent::ConfigChanged(key) => {
                 self.sync_config_from(key);
             }
@@ -960,13 +1198,58 @@ impl ApplicationHandler<TincEvent> for TincShell {
                         self.raise_window(key);
                     }
                 }
+                MenuCommand::Settings => {
+                    if let Some(skey) = self.settings_key
+                        && self.focused_key == Some(skey)
+                        && let Some(slot) = self
+                            .windows
+                            .iter_mut()
+                            .find(|s| s.key == skey && !s.app.should_close)
+                    {
+                        slot.app.close_settings();
+                    } else {
+                        self.open_settings_window(event_loop, None);
+                    }
+                }
+                MenuCommand::Shortcuts => {
+                    self.open_settings_window(event_loop, Some(crate::app::settings::Page::Shortcuts));
+                }
+                MenuCommand::About => {
+                    self.open_settings_window(event_loop, Some(crate::app::settings::Page::About));
+                }
                 MenuCommand::NextAttention => self.jump_next_attention(),
                 MenuCommand::ToggleQuickTerminal => {
                     #[cfg(target_os = "macos")]
                     self.toggle_quick_terminal(event_loop);
                 }
                 other => {
-                    if let Some(app) = self.target_window_mut() {
+                    let window_local = matches!(
+                        other,
+                        MenuCommand::Copy
+                            | MenuCommand::Paste
+                            | MenuCommand::SelectAll
+                            | MenuCommand::ClosePane
+                            | MenuCommand::CloseWindow
+                            | MenuCommand::ZoomIn
+                            | MenuCommand::ZoomOut
+                            | MenuCommand::ZoomReset
+                            | MenuCommand::UiFontDefault
+                            | MenuCommand::UiFont(_)
+                            | MenuCommand::UiFallbackFont(_)
+                            | MenuCommand::TermFontDefault
+                            | MenuCommand::TermFont(_)
+                            | MenuCommand::TermFallbackFont(_)
+                            | MenuCommand::DefaultShellSystem
+                            | MenuCommand::DefaultShell(_)
+                            | MenuCommand::StartFolderDefault
+                            | MenuCommand::StartFolderChoose
+                    );
+                    let target = if window_local {
+                        self.target_window_mut()
+                    } else {
+                        self.terminal_window_mut()
+                    };
+                    if let Some(app) = target {
                         app.execute_menu_command(other);
                     }
                 }
@@ -982,13 +1265,27 @@ impl ApplicationHandler<TincEvent> for TincShell {
             }
             #[cfg(target_os = "macos")]
             TincEvent::OpenTargets(targets) => {
-                if self.windows.is_empty() {
+                if !self
+                    .windows
+                    .iter()
+                    .any(|s| !s.app.is_settings_window && !s.app.should_close)
+                {
                     self.spawn_window(event_loop);
                 }
-                if let Some(key) = self
+                let target_key = self
                     .focused_key
-                    .or_else(|| self.windows.first().map(|s| s.key))
-                {
+                    .filter(|&k| {
+                        self.windows
+                            .iter()
+                            .any(|s| s.key == k && !s.app.is_settings_window && !s.app.should_close)
+                    })
+                    .or_else(|| {
+                        self.windows
+                            .iter()
+                            .find(|s| !s.app.is_settings_window && !s.app.should_close)
+                            .map(|s| s.key)
+                    });
+                if let Some(key) = target_key {
                     if let Some(slot) = self.windows.iter_mut().find(|s| s.key == key) {
                         slot.app.open_targets(&targets);
                     }
@@ -1113,6 +1410,11 @@ impl ApplicationHandler<TincEvent> for TincShell {
         // `windowShouldClose:` 回调栈内析构 NSWindow / NSThemeFrame。
         if self.windows.iter().any(|slot| slot.app.should_close) {
             self.windows.retain(|slot| !slot.app.should_close);
+            if let Some(skey) = self.settings_key
+                && !self.windows.iter().any(|slot| slot.key == skey)
+            {
+                self.settings_key = None;
+            }
             if self.windows.is_empty() {
                 event_loop.exit();
                 return;

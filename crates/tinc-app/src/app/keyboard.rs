@@ -5,6 +5,9 @@ use super::*;
 impl TincApp {
     /// 处理从 Finder 拖入的文件或目录路径：本地粘贴转义路径，SSH 终端自动上传远端并粘贴远端路径。
     pub fn on_dropped_file(&mut self, path: &Path) {
+        if self.is_settings_window {
+            return;
+        }
         self.handle_dropped_file(path);
     }
 
@@ -295,15 +298,36 @@ impl TincApp {
             return;
         }
         if cmd && key_base_char(event, m) == Some(',') {
-            if self.settings.open {
+            if self.is_settings_window || self.settings.open {
                 self.close_settings();
             } else {
-                self.open_settings();
+                (self.open_settings_cb)(None);
             }
             self.request_redraw();
             return;
         }
         if self.settings.open {
+            if cmd && let Some(ch) = key_base_char(event, m) {
+                match ch {
+                    'w' if self.is_settings_window => {
+                        self.close_settings();
+                        return;
+                    }
+                    '=' | '+' => {
+                        self.step_zoom(Some(true));
+                        return;
+                    }
+                    '-' => {
+                        self.step_zoom(Some(false));
+                        return;
+                    }
+                    '0' => {
+                        self.step_zoom(None);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
             if event.logical_key == Key::Named(NamedKey::Escape) {
                 if self.settings.searching() {
                     self.settings.search.set_text("");
@@ -553,13 +577,30 @@ impl TincApp {
         }
     }
 
-    /// 打开设置浮层，仅当当前停留在「集成」页时才触发后台异步探测（遵守 TTL 缓存）。
+    /// 打开设置界面：主窗口委托外壳聚焦单例设置窗口，独立设置窗口则直接激活并按需探测「集成」页。
     pub(super) fn open_settings(&mut self) {
+        if !self.is_settings_window {
+            (self.open_settings_cb)(None);
+            return;
+        }
         self.dismiss_tooltip();
         self.settings.open();
         if self.settings.page == settings::Page::Integration {
             self.spawn_settings_probe(true, false);
         }
+    }
+
+    /// 切换独立设置窗口的目标页面并刷新视图（用于快捷键/关于入口聚焦单例设置窗口）。
+    pub(crate) fn open_settings_page(&mut self, page: Option<settings::Page>) {
+        if let Some(page) = page {
+            if page == settings::Page::About {
+                self.settings.search.set_text("");
+            }
+            self.settings.page = page;
+            self.settings.scroll = 0.0;
+        }
+        self.open_settings();
+        self.request_redraw();
     }
 
     /// 在后台线程异步刷新设置「集成」页所需的 `herdr-core`、系统集成与 AI Agent 状态。
@@ -572,8 +613,12 @@ impl TincApp {
         );
     }
 
-    pub(super) fn close_settings(&mut self) {
+    pub(crate) fn close_settings(&mut self) {
         self.flush_pending_config_saves();
+        if self.is_settings_window {
+            self.should_close = true;
+            return;
+        }
         self.settings.close();
         self.ime.field_preedit.clear();
         self.settle_focus();

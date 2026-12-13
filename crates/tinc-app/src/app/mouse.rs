@@ -655,8 +655,39 @@ impl TincApp {
             }
             if state == ElementState::Pressed && button == MouseButton::Left {
                 self.dismiss_tooltip();
+                let hit = self.settings.hit_at(x, y);
+                let header_h = if cfg!(target_os = "macos") {
+                    crate::theme::SETTINGS_STANDALONE_HEADER
+                } else {
+                    crate::theme::SETTINGS_HEADER
+                };
+                if self.is_settings_window
+                    && matches!(hit, None | Some(settings::Hit::Card))
+                    && y < header_h
+                {
+                    if self.focus == Focus::SettingsSearch {
+                        self.set_focus(Focus::Terminal);
+                    }
+                    let now = Instant::now();
+                    let is_double = self
+                        .title_click
+                        .is_some_and(|at| now.duration_since(at) <= MULTI_CLICK);
+                    self.title_click = if is_double { None } else { Some(now) };
+                    if let Some(window) = &self.window {
+                        if is_double {
+                            #[cfg(target_os = "macos")]
+                            crate::macos::title_bar_double_click(window);
+                            #[cfg(not(target_os = "macos"))]
+                            window.set_maximized(!window.is_maximized());
+                        } else {
+                            let _ = window.drag_window();
+                        }
+                    }
+                    self.request_redraw();
+                    return;
+                }
                 let count = self.next_click_count(x, y);
-                if let Some(hit) = self.settings.hit_at(x, y) {
+                if let Some(hit) = hit {
                     let effect = settings::apply_hit(
                         &mut self.settings,
                         hit,
@@ -678,6 +709,7 @@ impl TincApp {
                             }
                             self.hc_config.save();
                             self.spawn_settings_probe(true, true);
+                            (self.notify_config)();
                             self.request_redraw();
                         }
                         settings::HitEffect::RefreshIntegration { force } => {

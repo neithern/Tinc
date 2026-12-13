@@ -22,12 +22,14 @@ use crate::theme::{
     BUTTON, CODE_FONT, Palette, RADIUS_CARD, RADIUS_ROW, RADIUS_TAB, SETTINGS_BOTTOM,
     SETTINGS_CONTROL_H, SETTINGS_GLYPH_PAD, SETTINGS_GROUP_GAP, SETTINGS_H, SETTINGS_HEADER,
     SETTINGS_INSET, SETTINGS_LOGO, SETTINGS_MARGIN, SETTINGS_NAV_GAP, SETTINGS_NAV_ROW,
-    SETTINGS_NAV_W, SETTINGS_PAD, SETTINGS_ROW, SETTINGS_STEP_W, SETTINGS_SWITCH_H,
-    SETTINGS_SWITCH_W, SETTINGS_TITLE, SETTINGS_VALUE_W, SETTINGS_W, UI_FONT,
+    SETTINGS_NAV_W, SETTINGS_PAD, SETTINGS_ROW, SETTINGS_STANDALONE_HEADER, SETTINGS_STEP_W,
+    SETTINGS_SWITCH_H, SETTINGS_SWITCH_W, SETTINGS_TITLE, SETTINGS_VALUE_W, SETTINGS_W, UI_FONT,
 };
 
 /// 分段控件内滑块与底槽之间的间距（逻辑像素，与 Winc `layout/workspace/sidebar.rs` 一致）。
 const SEGMENT_SPACING: f32 = 2.0;
+/// 独立设置窗口右侧正文区的最大阅读宽度（逻辑像素，对齐 Winc `46fedcf85`）。
+const STANDALONE_CONTENT_MAX_W: f32 = 680.0;
 /// 主题网格列数与间距（与 Winc `layout/settings` 一致）。
 const THEME_COLUMNS: usize = 4;
 const THEME_GRID_GAP: f32 = 14.0;
@@ -39,35 +41,67 @@ const CHIP_H: f32 = 20.0;
 /// 名称下方还有一行说明文字时的行高（逻辑像素，与 Winc `SETTINGS_ROW_TALL` 一致）。
 const SETTINGS_ROW_TALL: f32 = 54.0;
 
-/// 绘制设置浮层并更新命中列表与最大滚动量。
+/// 绘制设置界面（支持独立全窗口模式与弹窗卡片模式）并更新命中列表与最大滚动量。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     app.settings.hits.clear();
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
+    let standalone = app.is_settings_window;
     let full = Rect::new(0.0, 0.0, app.window_size.0, app.window_size.1);
-    if draw_scrim {
+    if !standalone && draw_scrim {
         frame.rect(full, p.scrim_strong);
     }
 
-    let card_w = SETTINGS_W.min((app.window_size.0 - SETTINGS_MARGIN * 2.0).max(500.0));
-    let card_h = SETTINGS_H.min((app.window_size.1 - SETTINGS_MARGIN * 2.0).max(360.0));
-    let card = Rect::new(
-        ((app.window_size.0 - card_w) / 2.0).round(),
-        ((app.window_size.1 - card_h) / 2.0).round(),
-        card_w,
-        card_h,
-    );
-    draw_card_frame(frame, p, card, RADIUS_CARD);
-
-    // 两栏底色：右侧 `editor_bg`，左侧 `group_bg`（左上下圆角），中间无硬分隔线。
-    frame.rounded(card, RADIUS_CARD, p.editor_bg);
+    let card = if standalone {
+        full
+    } else {
+        let card_w = SETTINGS_W.min((app.window_size.0 - SETTINGS_MARGIN * 2.0).max(500.0));
+        let card_h = SETTINGS_H.min((app.window_size.1 - SETTINGS_MARGIN * 2.0).max(360.0));
+        Rect::new(
+            ((app.window_size.0 - card_w) / 2.0).round(),
+            ((app.window_size.1 - card_h) / 2.0).round(),
+            card_w,
+            card_h,
+        )
+    };
     let nav_w = SETTINGS_NAV_W.min(card.w * 0.30);
     let nav = Rect::new(card.x, card.y, nav_w, card.h);
-    let r = RADIUS_CARD;
-    frame.rect_clipped(nav, [r, 0.0, 0.0, r], p.group_bg, card);
 
-    // 左侧顶部搜索框（对齐 Winc `draw_search`）。
-    let search = Rect::new(nav.x + 12.0, nav.y + 12.0, nav.w - 24.0, SETTINGS_CONTROL_H);
+    if standalone {
+        frame.rect(card, p.editor_bg);
+        frame.rect(nav, p.group_bg);
+        frame.rect(
+            Rect::new(nav.right() - 1.0, nav.y, 1.0, nav.h),
+            p.separator,
+        );
+    } else {
+        draw_card_frame(frame, p, card, RADIUS_CARD);
+        frame.rounded(card, RADIUS_CARD, p.editor_bg);
+        let r = RADIUS_CARD;
+        frame.rect_clipped(nav, [r, 0.0, 0.0, r], p.group_bg, card);
+    }
+
+    // 左侧顶部搜索框（独立窗口在 macOS 非全屏时下移至红绿灯下方，对齐 Winc `46fedcf85`）。
+    let is_fullscreen = app
+        .window
+        .as_ref()
+        .is_some_and(|w| w.fullscreen().is_some());
+    let (search_inset, search_top) = if standalone {
+        let top = if cfg!(target_os = "macos") && !is_fullscreen {
+            SETTINGS_STANDALONE_HEADER
+        } else {
+            12.0
+        };
+        (10.0, top)
+    } else {
+        (12.0, 12.0)
+    };
+    let search = Rect::new(
+        nav.x + search_inset,
+        nav.y + search_top,
+        nav.w - search_inset * 2.0,
+        SETTINGS_CONTROL_H,
+    );
     let search_caret = draw_search(app, frame, search);
     if search_caret.is_some() {
         app.ime_cursor = search_caret;
@@ -99,9 +133,14 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         ny += SETTINGS_NAV_ROW + SETTINGS_NAV_GAP;
     }
 
-    // 右侧标题栏：「设置 › 分类名」+ 关闭按钮，下方不画横线（与 Winc 一致）。
+    // 右侧标题栏：「设置 › 分类名」；独立窗口在 macOS 使用 46px 顶栏高度，无内置关闭按钮，滚动后显露 1px 底线。
     let right = Rect::new(nav.right(), card.y, card.right() - nav.right(), card.h);
-    let header = Rect::new(right.x, right.y, right.w, SETTINGS_HEADER);
+    let header_h = if standalone && cfg!(target_os = "macos") {
+        SETTINGS_STANDALONE_HEADER
+    } else {
+        SETTINGS_HEADER
+    };
+    let header = Rect::new(right.x, right.y, right.w, header_h);
     let hx = ui_text(
         frame,
         app,
@@ -120,25 +159,39 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     };
     ui_text(frame, app, hx + 20.0, header, page_title, p.text, header);
 
-    let close = Rect::new(
-        header.right() - SETTINGS_PAD - BUTTON,
-        header.y + (header.h - BUTTON) / 2.0,
-        BUTTON,
-        BUTTON,
-    );
-    draw_button(frame, p, close, card, app.settings.hover == Some(Hit::Close), false);
-    icons::close(frame, center(close), 7.0, p.text_muted, close);
-    app.settings.hits.push((close, Hit::Close));
+    if standalone {
+        if app.settings.scroll > 0.5 {
+            frame.rect(
+                Rect::new(header.x, header.bottom() - 1.0, header.w, 1.0),
+                p.separator,
+            );
+        }
+    } else {
+        let close = Rect::new(
+            header.right() - SETTINGS_PAD - BUTTON,
+            header.y + (header.h - BUTTON) / 2.0,
+            BUTTON,
+            BUTTON,
+        );
+        draw_button(frame, p, close, card, app.settings.hover == Some(Hit::Close), false);
+        icons::close(frame, center(close), 7.0, p.text_muted, close);
+        app.settings.hits.push((close, Hit::Close));
+    }
 
-    // 右侧正文区（裁剪到标题下方）。
+    // 右侧正文区（裁剪到标题下方；独立窗口在宽屏下居中限制内容最大宽度）。
     let body = Rect::new(
         right.x,
         header.bottom(),
         right.w,
         (right.bottom() - header.bottom()).max(0.0),
     );
-    let x = body.x + SETTINGS_PAD;
-    let w = (body.w - SETTINGS_PAD * 2.0).max(200.0);
+    let avail_w = (body.w - SETTINGS_PAD * 2.0).max(200.0);
+    let (x, w) = if standalone {
+        let w = avail_w.min(STANDALONE_CONTENT_MAX_W);
+        (body.x + ((body.w - w) / 2.0).round(), w)
+    } else {
+        (body.x + SETTINGS_PAD, avail_w)
+    };
     let start_y = body.y - app.settings.scroll;
 
     let end_y = frame.within(body, |frame| {
@@ -170,22 +223,18 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         frame.rounded(thumb, 2.0, p.scrollbar);
     }
 
-    // 卡片本体与遮罩兜底命中。
+    // 卡片本体与（浮层模式下的）遮罩兜底命中。
     app.settings.hits.push((card, Hit::Card));
-    app.settings.hits.push((full, Hit::Backdrop));
+    if !standalone {
+        app.settings.hits.push((full, Hit::Backdrop));
+    }
 }
 
-/// 左侧搜索框（对齐 Winc `draw_search`）。
+/// 左侧搜索框（对齐 Winc `46fedcf85` `draw_search_box`，复用 `field_box`）。
 fn draw_search(app: &mut App, frame: &mut Frame<'_>, search: Rect) -> Option<Rect> {
     let p = &*app.palette;
     let focused = app.focused && app.focus == Focus::SettingsSearch;
-    if focused {
-        frame.rounded(search.inset(-1.5, -1.5), RADIUS_ROW + 1.5, p.accent);
-    }
-    frame.rounded(search, RADIUS_ROW, p.editor_bg);
-    if !focused {
-        outline(frame, p.border, search, RADIUS_ROW, search);
-    }
+    field_box(app, frame, search, p.group_bg, focused, false);
     let cy = search.y + search.h / 2.0;
     icons::magnifier(frame, (search.x + 14.0, cy), p.text_dim, search);
     let x = search.x + 26.0;

@@ -532,6 +532,8 @@ pub struct TincApp {
     pub(crate) rect_select: Option<u16>,
     /// 当前窗口是否为全局下拉终端（Quick Terminal）。
     pub(crate) is_quick_terminal: bool,
+    /// 当前窗口是否为独立单例设置窗口。
+    pub(crate) is_settings_window: bool,
     /// 当前环境是否检测到可用的 `hc` 可执行文件。
     pub(crate) hc_available: bool,
     /// 由 `herdr-core` 托管的窗格旁路状态表（按窗格编号索引）。
@@ -568,6 +570,8 @@ pub struct TincApp {
     wake: Arc<dyn Fn() + Send + Sync>,
     /// 请求外壳新建窗口的回调。
     open_window: Arc<dyn Fn() + Send + Sync>,
+    /// 请求外壳打开或聚焦单例设置窗口的回调。
+    open_settings_cb: Arc<dyn Fn(Option<settings::Page>) + Send + Sync>,
     /// 通知外壳配置已变更（广播给其他窗口）。
     notify_config: Arc<dyn Fn() + Send + Sync>,
     /// 通知外壳搜索历史已变更（同步给其他窗口并写回 `state.json`）。
@@ -618,6 +622,7 @@ impl TincApp {
         font_system: FontSystem,
         wake: Arc<dyn Fn() + Send + Sync>,
         open_window: Arc<dyn Fn() + Send + Sync>,
+        open_settings_cb: Arc<dyn Fn(Option<settings::Page>) + Send + Sync>,
         notify_config: Arc<dyn Fn() + Send + Sync>,
         notify_search_history: Arc<dyn Fn() + Send + Sync>,
         save_state_cb: Arc<dyn Fn() + Send + Sync>,
@@ -739,6 +744,7 @@ impl TincApp {
             pending_click_move: None,
             rect_select: None,
             is_quick_terminal: false,
+            is_settings_window: false,
             hc_available,
             hc_panes: HashMap::new(),
             hc_tx,
@@ -757,6 +763,7 @@ impl TincApp {
             should_close: false,
             wake,
             open_window,
+            open_settings_cb,
             notify_config,
             notify_search_history,
             save_state_cb,
@@ -807,16 +814,23 @@ impl TincApp {
         #[cfg(target_os = "macos")]
         {
             let lights_win = Arc::clone(&window);
+            let bar_h = if self.is_settings_window {
+                f64::from(crate::theme::SETTINGS_STANDALONE_HEADER)
+            } else {
+                f64::from(TOP_BAR)
+            };
             self.traffic_lights = crate::macos::TrafficLights::new(
                 &window,
-                f64::from(TOP_BAR),
+                bar_h,
                 14.0,
                 move || lights_win.request_redraw(),
             );
         }
         self.place_traffic_lights();
         self.note_window_frame();
-        self.start_helper();
+        if !self.is_settings_window {
+            self.start_helper();
+        }
         // 先在窗口显示前绘制首帧再显示，避免最大化启动或首帧丢失导致白屏/全空（对齐 Winc）。
         self.redraw();
         if !self.is_quick_terminal {
@@ -1086,10 +1100,15 @@ impl TincApp {
         #[cfg(target_os = "macos")]
         if let Some(window) = &self.window {
             let follow_system = self.config.theme.unwrap_or(ThemeChoice::Auto) == ThemeChoice::Auto;
+            let (opacity, vibrancy) = if self.is_settings_window {
+                (100, false)
+            } else {
+                (self.prefs.window_opacity, self.prefs.window_vibrancy)
+            };
             crate::macos::apply_window_appearance(
                 window,
-                self.prefs.window_opacity,
-                self.prefs.window_vibrancy,
+                opacity,
+                vibrancy,
                 follow_system,
                 self.palette.dark,
             );
@@ -1102,6 +1121,13 @@ impl TincApp {
         self.settings.invalidate_backdrop();
         self.apply_window_appearance();
         self.place_traffic_lights();
+        self.request_redraw();
+    }
+
+    /// 采用同步过来的 `herdr-core` 后端配置。
+    pub(crate) fn adopt_hc_config(&mut self, hc_config: hc::HcConfig) {
+        self.hc_config = hc_config;
+        self.hc_available = hc::is_available(&self.hc_config);
         self.request_redraw();
     }
 

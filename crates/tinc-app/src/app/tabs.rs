@@ -5,7 +5,7 @@ use super::*;
 impl TincApp {
     /// 标记会话状态已变更，延迟防抖后自动写回 `state.json`（防强杀/断电丢失工作区）。
     pub(crate) fn mark_state_dirty(&mut self) {
-        if self.is_quick_terminal || self.tabs.is_empty() {
+        if self.is_quick_terminal || self.is_settings_window || self.tabs.is_empty() {
             return;
         }
         self.state_save_due = Some(Instant::now() + STATE_SAVE_DELAY);
@@ -14,7 +14,7 @@ impl TincApp {
     /// 采集当前窗口的会话快照（供多窗口外壳汇总写入 `state.json`）。
     pub(crate) fn snapshot_state(&mut self) -> Option<state::SavedWindow> {
         self.state_save_due = None;
-        if self.is_quick_terminal {
+        if self.is_quick_terminal || self.is_settings_window {
             return None;
         }
         let window = self.window_frame_now();
@@ -64,7 +64,7 @@ impl TincApp {
     /// 通知外壳汇总所有窗口状态并写回 `state.json`。
     pub fn save_state(&mut self) {
         self.state_save_due = None;
-        if self.is_quick_terminal {
+        if self.is_quick_terminal || self.is_settings_window {
             return;
         }
         (self.save_state_cb)();
@@ -513,6 +513,11 @@ impl TincApp {
 
     /// 请求关闭当前窗口；若仍有程序在运行且启用了关闭前确认，则弹出窗口内确认浮层。
     pub fn request_close_window(&mut self) {
+        if self.is_settings_window {
+            self.flush_pending_config_saves();
+            self.should_close = true;
+            return;
+        }
         if self.is_quick_terminal {
             #[cfg(target_os = "macos")]
             if let Some(window) = &self.window {

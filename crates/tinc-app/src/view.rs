@@ -140,10 +140,21 @@ pub(in crate::view) mod editor {
     }
 }
 
-/// 绘制一帧 Tinc 主窗口：左侧 Agent 边栏、顶栏标签、终端窗格、查找条、设置浮层及统一悬停工具提示。
+/// 绘制一帧 Tinc 窗口：独立设置窗口只绘制设置界面；主窗口绘制左侧 Agent 边栏、顶栏标签、终端窗格、查找条及统一悬停工具提示。
 pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let full = Rect::new(0.0, 0.0, app.window_size.0, app.window_size.1);
     app.ime_cursor = None;
+    if app.is_settings_window {
+        app.settings.backdrop = None;
+        frame.surface(full, app.palette.editor_bg);
+        settings::draw(app, frame, false);
+        if app.confirm.is_some() {
+            confirm::draw(app, frame);
+        } else {
+            tooltip::draw(app, frame);
+        }
+        return;
+    }
     let bg_animating = app.agent_panel.motion.is_some()
         || !app.external_writes.is_empty()
         || app.upload_progress.is_some();

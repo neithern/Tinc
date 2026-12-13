@@ -131,7 +131,9 @@ impl TincApp {
         if let Some(lights) = &self.traffic_lights {
             let zoom = f64::from(self.config.ui_zoom.unwrap_or(100)) / 100.0;
             lights.set_zoom(zoom);
-            if let Some(end) = lights.place() {
+            if let Some(end) = lights.place()
+                && !self.is_settings_window
+            {
                 crate::layout::set_traffic_lights_end(end as f32);
             }
         }

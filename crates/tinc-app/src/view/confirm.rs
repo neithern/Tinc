@@ -109,23 +109,23 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         BUTTON_H,
     );
 
-    // 确认按钮（危险操作使用错误色，普通确认使用强调色）。
-    let base_fill = if destructive { p.error } else { p.accent };
+    // 确认按钮（危险操作使用错误色，普通确认使用强调填充色，与 Winc 3a42b8c74 一致）。
+    let base_fill = if destructive { p.error } else { p.accent_fill };
     let confirm_fill = if hover == Some(ConfirmHit::Confirm) {
-        base_fill.alpha(0.88)
+        base_fill.alpha(0.85)
     } else {
         base_fill
     };
     frame.rect_clipped(confirm_rect, RADIUS_ROW, confirm_fill, card);
     let tw = frame.measure(Font::ui(detail_size), &action_label);
     let tx = (confirm_rect.x + (confirm_rect.w - tw) / 2.0).round();
-    ui_text_small(frame, app, tx, confirm_rect, &action_label, p.editor_bg, card);
+    ui_text_small(frame, app, tx, confirm_rect, &action_label, p.text_on_accent, card);
 
-    // 取消按钮。
+    // 取消按钮（默认 hover 底色，悬停加深为 selected_inactive，与 Winc ButtonRole::Normal 一致）。
     let cancel_fill = if hover == Some(ConfirmHit::Cancel) {
-        p.hover
-    } else {
         p.selected_inactive
+    } else {
+        p.hover
     };
     frame.rect_clipped(cancel_rect, RADIUS_ROW, cancel_fill, card);
     let cw = frame.measure(Font::ui(detail_size), cancel_label);

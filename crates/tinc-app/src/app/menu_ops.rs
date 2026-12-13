@@ -15,23 +15,18 @@ impl TincApp {
     pub fn execute_menu_command(&mut self, cmd: MenuCommand) {
         match cmd {
             MenuCommand::Settings => {
-                if self.settings.open {
+                if self.is_settings_window || self.settings.open {
                     self.close_settings();
                 } else {
-                    self.open_settings();
+                    (self.open_settings_cb)(None);
                 }
                 self.request_redraw();
             }
             MenuCommand::Shortcuts => {
-                self.settings.page = settings::Page::Shortcuts;
-                self.open_settings();
-                self.request_redraw();
+                (self.open_settings_cb)(Some(settings::Page::Shortcuts));
             }
             MenuCommand::About => {
-                self.settings.search.set_text("");
-                self.settings.page = settings::Page::About;
-                self.open_settings();
-                self.request_redraw();
+                (self.open_settings_cb)(Some(settings::Page::About));
             }
             MenuCommand::NewTab => self.new_tab(self.active_cwd()),
             MenuCommand::NewTabWithShell(idx) => {
@@ -49,7 +44,13 @@ impl TincApp {
             MenuCommand::ToggleAgentPanel => self.toggle_agent_panel(),
             MenuCommand::ToggleLockPane => self.toggle_lock_active_pane(),
             MenuCommand::SendToAgent => self.send_to_agent_auto(),
-            MenuCommand::ClosePane => self.close_active_pane(),
+            MenuCommand::ClosePane => {
+                if self.is_settings_window {
+                    self.close_settings();
+                } else {
+                    self.close_active_pane();
+                }
+            }
             MenuCommand::CloseWindow => self.request_close_window(),
             MenuCommand::Copy => match self.focus {
                 Focus::SettingsSearch => {
