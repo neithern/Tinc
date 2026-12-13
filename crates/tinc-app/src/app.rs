@@ -65,7 +65,8 @@ use winit::window::{CursorIcon, Theme, UserAttentionType, Window};
 use crate::field::{TextField, Unit as FieldUnit};
 use crate::menu::MenuCommand;
 use crate::theme::{
-    Palette, TAB_HEIGHT, TERMINAL_FONT, TOOLTIP_DELAY, TOP_BAR, Themes, ViewFonts,
+    ISLAND_MARGIN, Palette, TAB_HEIGHT, TERMINAL_FONT, TOOLTIP_DELAY, TOP_BAR, TOP_BAR_END, Themes,
+    ViewFonts,
 };
 use terminal::{
     Point, SETTLE, Selection, ShellChoice, TabEnd, TermTab, Unit, ViewRow, col_at, insert_pane,
@@ -814,15 +815,10 @@ impl TincApp {
         #[cfg(target_os = "macos")]
         {
             let lights_win = Arc::clone(&window);
-            let bar_h = if self.is_settings_window {
-                f64::from(crate::theme::SETTINGS_STANDALONE_HEADER)
-            } else {
-                f64::from(TOP_BAR)
-            };
             self.traffic_lights = crate::macos::TrafficLights::new(
                 &window,
-                bar_h,
-                14.0,
+                f64::from(2.0 * crate::theme::ISLAND_MARGIN + TOP_BAR),
+                f64::from(crate::theme::TRAFFIC_LIGHT_LEFT),
                 move || lights_win.request_redraw(),
             );
         }

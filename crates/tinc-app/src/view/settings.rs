@@ -22,8 +22,8 @@ use crate::theme::{
     BUTTON, CODE_FONT, Palette, RADIUS_CARD, RADIUS_ROW, RADIUS_TAB, SETTINGS_BOTTOM,
     SETTINGS_CONTROL_H, SETTINGS_GLYPH_PAD, SETTINGS_GROUP_GAP, SETTINGS_H, SETTINGS_HEADER,
     SETTINGS_INSET, SETTINGS_LOGO, SETTINGS_MARGIN, SETTINGS_NAV_GAP, SETTINGS_NAV_ROW,
-    SETTINGS_NAV_W, SETTINGS_PAD, SETTINGS_ROW, SETTINGS_STANDALONE_HEADER, SETTINGS_STEP_W,
-    SETTINGS_SWITCH_H, SETTINGS_SWITCH_W, SETTINGS_TITLE, SETTINGS_VALUE_W, SETTINGS_W, UI_FONT,
+    SETTINGS_NAV_W, SETTINGS_PAD, SETTINGS_ROW, SETTINGS_STEP_W, SETTINGS_SWITCH_H,
+    SETTINGS_SWITCH_W, SETTINGS_TITLE, SETTINGS_VALUE_W, SETTINGS_W, UI_FONT,
 };
 
 /// 分段控件内滑块与底槽之间的间距（逻辑像素，与 Winc `layout/workspace/sidebar.rs` 一致）。
@@ -88,7 +88,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         .is_some_and(|w| w.fullscreen().is_some());
     let (search_inset, search_top) = if standalone {
         let top = if cfg!(target_os = "macos") && !is_fullscreen {
-            SETTINGS_STANDALONE_HEADER
+            SETTINGS_HEADER
         } else {
             12.0
         };
@@ -133,13 +133,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         ny += SETTINGS_NAV_ROW + SETTINGS_NAV_GAP;
     }
 
-    // 右侧标题栏：「设置 › 分类名」；独立窗口在 macOS 使用 46px 顶栏高度，无内置关闭按钮，滚动后显露 1px 底线。
+    // 右侧标题栏：「设置 › 分类名」；独立窗口在 macOS 使用 52px 顶栏高度以与红绿灯垂直居中对齐，无内置关闭按钮，滚动后显露 1px 底线。
     let right = Rect::new(nav.right(), card.y, card.right() - nav.right(), card.h);
-    let header_h = if standalone && cfg!(target_os = "macos") {
-        SETTINGS_STANDALONE_HEADER
-    } else {
-        SETTINGS_HEADER
-    };
+    let header_h = SETTINGS_HEADER;
     let header = Rect::new(right.x, right.y, right.w, header_h);
     let hx = ui_text(
         frame,

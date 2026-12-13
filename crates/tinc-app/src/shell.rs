@@ -21,7 +21,7 @@ const VISIBLE_MARGIN: f64 = 128.0;
 
 /// 发往 Tinc 事件循环的自定义事件。
 #[derive(Debug)]
-pub enum TincEvent {
+pub(crate) enum TincEvent {
     /// 指定窗口的终端辅助进程 `winc-pty` 有新消息到达。
     Terminal(u32),
     /// 请求新建一个独立终端窗口（`⌘N`）。

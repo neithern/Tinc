@@ -8,13 +8,13 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: macOS runner image (switch to macos-15-intel or macos-26 if macos-15 arm64 is congested)
+        description: macOS runner image (switch to macos-15 or macos-15-intel if macos-26 is congested)
         required: false
-        default: macos-15
+        default: macos-26
         type: choice
         options:
-          - macos-15
           - macos-26
+          - macos-15
           - macos-15-intel
 
 permissions:
@@ -78,7 +78,7 @@ jobs:
     name: Package Tinc macOS (arm64 + x86_64)
     needs: version
     environment: AppStore Connect
-    runs-on: ${{ inputs.runner || 'macos-15' }}
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: 0

@@ -28,8 +28,8 @@ use crate::app::{App, Focus, HeaderHit, TermFind};
 use crate::field::TextField;
 use crate::icons;
 use crate::theme::{
-    BUTTON, BUTTON_GAP, BUTTON_SMALL, Palette, RADIUS_BAR, RADIUS_ROW, RADIUS_TAB, TAB_HEIGHT,
-    TOGGLE_W, TOP_BAR,
+    BUTTON, BUTTON_GAP, BUTTON_SMALL, ISLAND_MARGIN, Palette, RADIUS_BAR, RADIUS_ROW, RADIUS_TAB,
+    TAB_HEIGHT, TOGGLE_W, TOP_BAR,
 };
 use grid::{Colors, draw_cursor, draw_line, draw_preedit, preedit_x, width_at};
 
@@ -60,9 +60,9 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let width = app.window_size.0;
-    let header = Rect::new(0.0, 0.0, width, TOP_BAR);
-    let y = (TOP_BAR - TAB_HEIGHT) / 2.0;
-    let button_y = (TOP_BAR - BUTTON) / 2.0;
+    let header = Rect::new(0.0, ISLAND_MARGIN, width, TOP_BAR);
+    let y = ISLAND_MARGIN + (TOP_BAR - TAB_HEIGHT) / 2.0;
+    let button_y = ISLAND_MARGIN + (TOP_BAR - BUTTON) / 2.0;
     let sidebar_btn = app.sidebar_button_rect();
     let visible_w = app.agent_sidebar_visible_w();
     let left = if visible_w > 0.0 {

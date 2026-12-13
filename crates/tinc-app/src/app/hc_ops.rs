@@ -459,7 +459,7 @@ impl TincApp {
             if mx > 0.0 && my > 0.0 && mx < self.window_size.0 && my < self.window_size.1 {
                 (mx, my)
             } else {
-                (self.tab_left_inset().max(16.0), TOP_BAR + menu_ops::MENU_BELOW_OFFSET)
+                (self.tab_left_inset().max(16.0), TOP_BAR_END + menu_ops::MENU_BELOW_OFFSET)
             }
         })
     }

@@ -13,7 +13,9 @@ use super::*;
 use crate::app::agent_panel::{AgentPanelEntry, AgentPanelHit};
 use crate::app::{App, Drag, Focus};
 use crate::icons;
-use crate::theme::{BUTTON, BUTTON_SMALL, RADIUS_ROW, SIDEBAR_HEADER, TOP_BAR};
+use crate::theme::{
+    BUTTON, BUTTON_SMALL, ISLAND_MARGIN, RADIUS_ROW, SIDEBAR_HEADER, TOP_BAR, TOP_BAR_END,
+};
 
 const PAD_X: f32 = 10.0;
 const ROW_H: f32 = 50.0;
@@ -61,12 +63,17 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             };
             let btn_left = app.sidebar_button_rect().x;
             let gap = crate::theme::TAB_GAP;
-            let top_safe = Rect::new(min_x, 0.0, (btn_left - gap - min_x).max(0.0), TOP_BAR)
-                .intersect(clip);
+            let top_safe = Rect::new(
+                min_x,
+                ISLAND_MARGIN,
+                (btn_left - gap - min_x).max(0.0),
+                TOP_BAR,
+            )
+            .intersect(clip);
             if top_safe.w > 1.0 {
                 let filter_btn = Rect::new(
                     btn_left - gap - BUTTON,
-                    (TOP_BAR - BUTTON) / 2.0,
+                    ISLAND_MARGIN + (TOP_BAR - BUTTON) / 2.0,
                     BUTTON,
                     BUTTON,
                 );
@@ -92,7 +99,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 
         // 仅在「选择目标发送」模式下保留紧凑提示头与关闭按钮；普通模式直接展示窗格列表。
         let list_top = if picking_target {
-            let header = Rect::new(panel.x, TOP_BAR, panel.w, SIDEBAR_HEADER);
+            let header = Rect::new(panel.x, TOP_BAR_END, panel.w, SIDEBAR_HEADER);
             let close = Rect::new(
                 header.right() - PAD_X - BUTTON_SMALL,
                 header.y + (header.h - BUTTON_SMALL) / 2.0,
@@ -142,7 +149,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             );
             header.bottom() + 6.0
         } else {
-            TOP_BAR + 4.0
+            TOP_BAR_END + 4.0
         };
 
         let list_rect = Rect::new(

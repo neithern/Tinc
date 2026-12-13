@@ -541,7 +541,7 @@ impl TincApp {
             self.popup_menu_at(x, y, &entries);
             return;
         }
-        if y < TOP_BAR || self.in_agent_sidebar(x, y) {
+        if y < TOP_BAR_END || self.in_agent_sidebar(x, y) {
             return;
         }
         if let Some(tab) = self.tabs.get(self.active) {

@@ -265,7 +265,7 @@ impl TincApp {
             || self.hover_link.is_some()
         {
             CursorIcon::Pointer
-        } else if self.mouse.1 >= TOP_BAR && !self.in_agent_sidebar(self.mouse.0, self.mouse.1) {
+        } else if self.mouse.1 >= TOP_BAR_END && !self.in_agent_sidebar(self.mouse.0, self.mouse.1) {
             CursorIcon::Text
         } else {
             CursorIcon::Default
@@ -656,11 +656,7 @@ impl TincApp {
             if state == ElementState::Pressed && button == MouseButton::Left {
                 self.dismiss_tooltip();
                 let hit = self.settings.hit_at(x, y);
-                let header_h = if cfg!(target_os = "macos") {
-                    crate::theme::SETTINGS_STANDALONE_HEADER
-                } else {
-                    crate::theme::SETTINGS_HEADER
-                };
+                let header_h = crate::theme::SETTINGS_HEADER;
                 if self.is_settings_window
                     && matches!(hit, None | Some(settings::Hit::Card))
                     && y < header_h
@@ -934,7 +930,7 @@ impl TincApp {
                         self.toggle_lock_pane(pane_id);
                     }
                     Some(agent_panel::AgentPanelHit::Sidebar) | None => {
-                        if y < TOP_BAR {
+                        if y < TOP_BAR_END {
                             let is_double = self
                                 .title_click
                                 .is_some_and(|at| now.duration_since(at) <= MULTI_CLICK);
@@ -1024,7 +1020,7 @@ impl TincApp {
                 }
                 return;
             }
-            if y < TOP_BAR {
+            if y < TOP_BAR_END {
                 self.finish_rename(true);
                 let is_double = self
                     .title_click
@@ -1195,7 +1191,7 @@ impl TincApp {
                 return;
             }
             if button == MouseButton::Right {
-                if y >= TOP_BAR
+                if y >= TOP_BAR_END
                     && self.config.terminal_right_click == Some(TerminalRightClick::CopyOrPaste)
                     && !self.modifiers.alt_key()
                 {
@@ -1221,7 +1217,7 @@ impl TincApp {
             self.pinch_acc = 0.0;
             return;
         }
-        if self.mouse.1 < TOP_BAR || self.in_agent_sidebar(self.mouse.0, self.mouse.1) {
+        if self.mouse.1 < TOP_BAR_END || self.in_agent_sidebar(self.mouse.0, self.mouse.1) {
             self.pinch_acc = 0.0;
             return;
         }
@@ -1246,7 +1242,7 @@ impl TincApp {
             && primary
             && !keys.shift_key()
             && !keys.alt_key();
-        let in_terminal = self.mouse.1 >= TOP_BAR && !self.in_agent_sidebar(self.mouse.0, self.mouse.1);
+        let in_terminal = self.mouse.1 >= TOP_BAR_END && !self.in_agent_sidebar(self.mouse.0, self.mouse.1);
         let amount = match delta {
             MouseScrollDelta::LineDelta(_, y) => {
                 if !held || !in_terminal {

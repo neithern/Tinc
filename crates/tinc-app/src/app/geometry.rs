@@ -100,7 +100,7 @@ impl TincApp {
         } else {
             collapsed_x
         };
-        Rect::new(x, (TOP_BAR - BUTTON) / 2.0, BUTTON, BUTTON)
+        Rect::new(x, ISLAND_MARGIN + (TOP_BAR - BUTTON) / 2.0, BUTTON, BUTTON)
     }
 
     /// 左侧 Agent 总览边栏当前展开比例 `0.0..=1.0`（含平滑滑动动画）。
@@ -187,7 +187,12 @@ impl TincApp {
     pub(crate) fn body_rect(&self) -> Rect {
         let (w, h) = self.window_size;
         let left = self.agent_sidebar_visible_w();
-        Rect::new(left, TOP_BAR, (w - left).max(0.0), (h - TOP_BAR).max(0.0))
+        Rect::new(
+            left,
+            TOP_BAR_END,
+            (w - left).max(0.0),
+            (h - TOP_BAR_END).max(0.0),
+        )
     }
 
     /// 计算第 `index` 个标签各窗格的可选矩形（放大模式下隐藏窗格为 `None`）。
