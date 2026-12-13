@@ -210,38 +210,14 @@ fn authorized_script(command: &str, prompt: Option<&str>) -> String {
 
 #[cfg(any(target_os = "macos", test))]
 fn authorized_command(placement: &Placement, installing: bool) -> String {
-    let link = shell_quote(&placement.link);
+    let link = crate::paths::shell_quote_path(&placement.link);
     if !installing {
         return format!("/bin/rm -f {link}");
     }
-    let target = shell_quote(&placement.target);
+    let target = crate::paths::shell_quote_path(&placement.target);
     let dir = placement.link.parent().unwrap_or(&placement.link);
-    let dir = shell_quote(dir);
+    let dir = crate::paths::shell_quote_path(dir);
     format!("/bin/mkdir -p {dir} && /bin/ln -sfn {target} {link}")
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn shell_quote(path: &Path) -> String {
-    let text = path.to_string_lossy();
-    if !text.is_empty()
-        && text.bytes().all(|b| {
-            b.is_ascii_alphanumeric()
-                || matches!(b, b'/' | b'.' | b'_' | b'-' | b'+' | b':' | b'@')
-        })
-    {
-        return text.into_owned();
-    }
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('\'');
-    for ch in text.chars() {
-        if ch == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
-    out
 }
 
 /// 通过符号链接启动 GUI 时切换到真实路径重新执行，确保 `.app` 资源与同目录 `winc-pty` 解析正确。

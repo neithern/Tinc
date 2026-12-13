@@ -848,7 +848,6 @@ fn cmd_preview(args: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let home = std::env::var_os("HOME").map(PathBuf::from);
     let mut resolved: Vec<String> = Vec::with_capacity(raw_paths.len());
     for (idx, raw) in raw_paths.iter().enumerate() {
         if raw == "-" {
@@ -885,14 +884,8 @@ fn cmd_preview(args: &[String]) -> ExitCode {
             resolved.push(tmp.to_string_lossy().into_owned());
             continue;
         }
-        let path = if let Some(rest) = raw.strip_prefix("~/")
-            && let Some(home) = &home
-        {
-            home.join(rest)
-        } else {
-            let p = PathBuf::from(raw);
-            if p.is_absolute() { p } else { cwd.join(p) }
-        };
+        let p = crate::paths::expand_home(raw).unwrap_or_else(|| PathBuf::from(raw));
+        let path = if p.is_absolute() { p } else { cwd.join(p) };
         let canonical = std::fs::canonicalize(&path).unwrap_or(path);
         if !canonical.is_file() {
             if crate::i18n::is_en() {

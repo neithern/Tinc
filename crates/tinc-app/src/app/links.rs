@@ -339,18 +339,12 @@ fn resolve_local_candidate(raw: &str, cwd: &[u8]) -> Option<PathBuf> {
         return None;
     }
     let resolve = |s: &str| -> Option<PathBuf> {
-        let candidate = if s == "~" {
-            std::env::var_os("HOME").map(PathBuf::from)?
-        } else if let Some(rest) = s.strip_prefix("~/") {
-            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest))?
+        let p = crate::paths::expand_home(s)?;
+        let candidate = if p.is_absolute() {
+            p
         } else {
-            let p = PathBuf::from(s);
-            if p.is_absolute() {
-                p
-            } else {
-                let base = std::str::from_utf8(cwd).ok().filter(|d| !d.is_empty())?;
-                Path::new(base).join(p)
-            }
+            let base = std::str::from_utf8(cwd).ok().filter(|d| !d.is_empty())?;
+            Path::new(base).join(p)
         };
         candidate
             .exists()

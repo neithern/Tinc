@@ -723,7 +723,7 @@ fn upload_to_remote(
                 r#"printf "%s" "$f"' _ {file} {size}"#
             ),
             cleanup = cleanup,
-            file = shell_quote_remote_arg(&remote_file),
+            file = crate::paths::shell_quote_single(&remote_file),
             size = item.size,
         );
 
@@ -891,20 +891,6 @@ fn upload_to_remote(
     (host, Some(UploadOutcome::Done(uploaded)))
 }
 
-fn shell_quote_remote_arg(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for ch in s.chars() {
-        if ch == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
-    out
-}
-
 pub(crate) fn format_size(bytes: u64) -> String {
     const MIB: f64 = (1 << 20) as f64;
     const KIB: f64 = (1 << 10) as f64;
@@ -1032,7 +1018,7 @@ impl TincApp {
         if !files.is_empty() {
             let text = files
                 .iter()
-                .map(|p| shell_quote_path(p))
+                .map(|p| crate::paths::shell_quote_path(p))
                 .collect::<Vec<_>>()
                 .join(" ");
             self.paste_text_to_active(&text);
@@ -1072,7 +1058,7 @@ impl TincApp {
             self.start_remote_upload(pane_id, target, UploadPayload::Files(vec![path.to_path_buf()]));
             return;
         }
-        let quoted = format!("{} ", shell_quote_path(path));
+        let quoted = format!("{} ", crate::paths::shell_quote_path(path));
         self.paste_text_to_active(&quoted);
     }
 
@@ -1176,7 +1162,7 @@ impl TincApp {
                     }
                     match result {
                         Ok(path) => {
-                            let text = shell_quote_path(&path);
+                            let text = crate::paths::shell_quote_path(&path);
                             if self.tabs.get(self.active).is_some_and(|t| t.id == pane) {
                                 self.paste_text_to_active(&text);
                             } else {
@@ -1231,7 +1217,7 @@ impl TincApp {
                         UploadOutcome::Done(paths) => {
                             let text = paths
                                 .iter()
-                                .map(|p| shell_quote_path(Path::new(p)))
+                                .map(|p| crate::paths::shell_quote_path(Path::new(p)))
                                 .collect::<Vec<_>>()
                                 .join(" ");
                             if self.tabs.get(self.active).is_some_and(|t| t.id == pane) {
@@ -1247,7 +1233,7 @@ impl TincApp {
                         UploadOutcome::FallbackLocalFiles(files) => {
                             let text = files
                                 .iter()
-                                .map(|p| shell_quote_path(p))
+                                .map(|p| crate::paths::shell_quote_path(p))
                                 .collect::<Vec<_>>()
                                 .join(" ");
                             if self.tabs.get(self.active).is_some_and(|t| t.id == pane) {
@@ -1268,28 +1254,6 @@ impl TincApp {
         }
         changed
     }
-}
-
-fn shell_quote_path(path: &Path) -> String {
-    let s = path.to_string_lossy();
-    if !s.is_empty()
-        && s.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-' | b'+' | b':' | b'@')
-        })
-    {
-        return s.into_owned();
-    }
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('\'');
-    for ch in s.chars() {
-        if ch == '\'' {
-            out.push_str("'\\''");
-        } else {
-            out.push(ch);
-        }
-    }
-    out.push('\'');
-    out
 }
 
 
@@ -1346,8 +1310,8 @@ mod tests {
 
     #[test]
     fn shell_quote_path_escapes_spaces_and_single_quotes() {
-        assert_eq!(shell_quote_path(Path::new("/tmp/a_b-1.txt")), "/tmp/a_b-1.txt");
-        assert_eq!(shell_quote_path(Path::new("/tmp/my file's.txt")), "'/tmp/my file'\\''s.txt'");
+        assert_eq!(crate::paths::shell_quote_path(Path::new("/tmp/a_b-1.txt")), "/tmp/a_b-1.txt");
+        assert_eq!(crate::paths::shell_quote_path(Path::new("/tmp/my file's.txt")), "'/tmp/my file'\\''s.txt'");
     }
 }
 

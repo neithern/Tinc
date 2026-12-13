@@ -125,3 +125,106 @@ pub fn ssh_control_dir() -> Option<PathBuf> {
     let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     Some(dir)
 }
+
+/// 将路径中的 `$HOME` 前缀缩短为 `~`，便于在标签、列表和设置项中紧凑展示。
+pub(crate) fn shorten_home(path: &str) -> String {
+    if path.is_empty() {
+        return String::new();
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        if path == home {
+            return "~".to_owned();
+        }
+        if let Some(rest) = path.strip_prefix(&home)
+            && rest.starts_with('/')
+        {
+            return format!("~{rest}");
+        }
+    }
+    path.to_owned()
+}
+
+/// 将 `~` 或 `~/` 前缀展开为 `$HOME` 对应的路径；非波浪号路径原样转为 [`PathBuf`]。
+///
+/// 仅当输入以 `~` / `~/` 开头且环境变量 `HOME` 未设置或为空时返回 `None`。
+pub(crate) fn expand_home(raw: &str) -> Option<PathBuf> {
+    if raw == "~" {
+        std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from)
+    } else if let Some(rest) = raw.strip_prefix("~/") {
+        std::env::var_os("HOME")
+            .filter(|h| !h.is_empty())
+            .map(|h| PathBuf::from(h).join(rest))
+    } else {
+        Some(PathBuf::from(raw))
+    }
+}
+
+/// 始终使用 POSIX 单引号包裹参数，并将内部 `'` 转义为 `'\''`。
+pub(crate) fn shell_quote_single(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// 对路径做 POSIX Shell 安全转义：仅含安全字符时原样返回，否则交由 [`shell_quote_single`] 包裹。
+pub(crate) fn shell_quote_path(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if !text.is_empty()
+        && text.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'/' | b'.' | b'_' | b'-' | b'+' | b':' | b'@')
+        })
+    {
+        return text.into_owned();
+    }
+    shell_quote_single(&text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_quote_helpers_escape_safely() {
+        assert_eq!(shell_quote_single("abc"), "'abc'");
+        assert_eq!(shell_quote_single("a'b"), "'a'\\''b'");
+        assert_eq!(
+            shell_quote_path(Path::new("/usr/local/bin/tinc")),
+            "/usr/local/bin/tinc"
+        );
+        assert_eq!(
+            shell_quote_path(Path::new("/tmp/my file's.txt")),
+            "'/tmp/my file'\\''s.txt'"
+        );
+    }
+
+    #[test]
+    fn shorten_and_expand_home_roundtrip() {
+        assert_eq!(shorten_home(""), "");
+        assert_eq!(expand_home("/tmp/demo"), Some(PathBuf::from("/tmp/demo")));
+        if let Ok(home) = std::env::var("HOME")
+            && !home.is_empty()
+        {
+            assert_eq!(shorten_home(&home), "~");
+            assert_eq!(shorten_home(&format!("{home}/sub")), "~/sub");
+            assert_eq!(
+                shorten_home(&format!("{home}extra")),
+                format!("{home}extra")
+            );
+            assert_eq!(expand_home("~"), Some(PathBuf::from(&home)));
+            assert_eq!(expand_home("~/sub"), Some(PathBuf::from(&home).join("sub")));
+        }
+    }
+}

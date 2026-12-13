@@ -945,13 +945,7 @@ impl TincApp {
         else {
             return Vec::new();
         };
-        let expanded = if raw == "~" {
-            std::env::var_os("HOME").map(PathBuf::from)
-        } else if let Some(rest) = raw.strip_prefix("~/") {
-            std::env::var_os("HOME").map(|h| PathBuf::from(h).join(rest))
-        } else {
-            Some(PathBuf::from(raw))
-        };
+        let expanded = crate::paths::expand_home(raw);
         let Some(path) = expanded.filter(|p| p.is_dir()) else {
             return Vec::new();
         };

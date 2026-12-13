@@ -1228,7 +1228,7 @@ fn draw_hc_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rec
     } else if let Some((msg, is_err)) = &app.settings.hc_install_notice {
         (msg.clone(), if *is_err { p.error } else { p.accent })
     } else if let Some(path) = installed_path {
-        let short = hc::shorten_home(path);
+        let short = crate::paths::shorten_home(path);
         (if is_en() { format!("Installed ({short})") } else { format!("已安装（{short}）") }, p.text_dim)
     } else if can_install {
         (tr("未安装，可一键安装至 ~/.local/bin", "Not installed; one-click install to ~/.local/bin").to_owned(), p.text_dim)
@@ -1461,23 +1461,7 @@ fn draw_start_folder_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: 
         .filter(|s| !s.is_empty())
     {
         None => t!("settings-terminal-start-folder-default").to_owned(),
-        Some(raw) => {
-            if let Ok(home) = std::env::var("HOME")
-                && !home.is_empty()
-            {
-                if raw == home {
-                    "~".to_owned()
-                } else if let Some(rest) = raw.strip_prefix(&home)
-                    && rest.starts_with('/')
-                {
-                    format!("~{rest}")
-                } else {
-                    raw.to_owned()
-                }
-            } else {
-                raw.to_owned()
-            }
-        }
+        Some(raw) => crate::paths::shorten_home(raw),
     };
     draw_popup_row(
         app,

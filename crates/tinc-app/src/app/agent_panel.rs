@@ -158,7 +158,7 @@ impl TincApp {
                         (!parts.is_empty()).then(|| parts.join(" · "))
                     })
                     .unwrap_or_else(|| last_nonempty_line(pane));
-                let cwd = shorten_home_path(&String::from_utf8_lossy(&pane.cwd));
+                let cwd = crate::paths::shorten_home(&String::from_utf8_lossy(&pane.cwd));
                 out.push(AgentPanelEntry {
                     pane_id: pane.id,
                     tab_idx,
@@ -555,22 +555,3 @@ fn last_nonempty_line(tab: &TermTab) -> String {
         .unwrap_or_default()
 }
 
-/// 将主目录前缀替换为 `~` 以便在紧凑列表行中展示。
-fn shorten_home_path(path: &str) -> String {
-    if path.is_empty() {
-        return String::new();
-    }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.is_empty()
-    {
-        if path == home {
-            return "~".to_owned();
-        }
-        if let Some(rest) = path.strip_prefix(&home)
-            && rest.starts_with('/')
-        {
-            return format!("~{rest}");
-        }
-    }
-    path.to_owned()
-}

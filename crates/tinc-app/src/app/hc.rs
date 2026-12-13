@@ -386,22 +386,6 @@ pub(crate) fn hc_local_bin() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".local").join("bin"))
 }
 
-/// 将路径中的 `$HOME` 前缀缩短为 `~`，便于在设置行内展示。
-pub(crate) fn shorten_home(path: &str) -> String {
-    if let Ok(home) = std::env::var("HOME")
-        && !home.is_empty()
-    {
-        if path == home {
-            return "~".to_owned();
-        }
-        if let Some(rest) = path.strip_prefix(&home)
-            && rest.starts_with('/')
-        {
-            return format!("~{rest}");
-        }
-    }
-    path.to_owned()
-}
 
 /// 在后台线程执行 `herdr-core` 官方安装脚本（先完整下载再执行，并校验发布哈希），完成后通知主线程。
 pub(crate) fn spawn_install(tx: Sender<HcEvent>, wake: Arc<dyn Fn() + Send + Sync>) {
@@ -426,7 +410,7 @@ fn run_install() -> Result<String, String> {
         .output()
         .map_err(|e| e.to_string())?;
     if output.status.success() {
-        return Ok(shorten_home(&install_dir.to_string_lossy()));
+        return Ok(crate::paths::shorten_home(&install_dir.to_string_lossy()));
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -920,13 +904,7 @@ fn resolve_custom_path(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    let expanded = if trimmed == "~" {
-        std::env::var("HOME").ok().map(PathBuf::from)?
-    } else if let Some(rest) = trimmed.strip_prefix("~/") {
-        std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(rest))?
-    } else {
-        PathBuf::from(trimmed)
-    };
+    let expanded = crate::paths::expand_home(trimmed)?;
     if !expanded.is_absolute() && expanded.components().count() == 1 {
         return find_in_path(trimmed);
     }

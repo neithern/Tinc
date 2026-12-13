@@ -444,30 +444,21 @@ impl TincApp {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn show_hc_attach_menu(&mut self, anchor: Option<(f32, f32)>) {
-        use crate::menu::PopupEntry;
-        let (x, y) = anchor.unwrap_or_else(|| {
+    fn hc_menu_anchor(&self, anchor: Option<(f32, f32)>) -> (f32, f32) {
+        anchor.unwrap_or_else(|| {
             let (mx, my) = self.mouse;
             if mx > 0.0 && my > 0.0 && mx < self.window_size.0 && my < self.window_size.1 {
                 (mx, my)
             } else {
                 (self.tab_left_inset().max(16.0), TOP_BAR + menu_ops::MENU_BELOW_OFFSET)
             }
-        });
-        let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
-        let short_cwd = |cwd: &str| -> String {
-            if let Some(h) = home.as_deref()
-                && let Some(rest) = cwd.strip_prefix(h)
-            {
-                if rest.is_empty() {
-                    return "~".to_owned();
-                }
-                if rest.starts_with('/') {
-                    return format!("~{rest}");
-                }
-            }
-            cwd.to_owned()
-        };
+        })
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn show_hc_attach_menu(&mut self, anchor: Option<(f32, f32)>) {
+        use crate::menu::PopupEntry;
+        let (x, y) = self.hc_menu_anchor(anchor);
         let mut entries: Vec<PopupEntry> = Vec::new();
         if self.hc_live_cache.is_empty() {
             entries.push(PopupEntry::item(
@@ -479,11 +470,18 @@ impl TincApp {
             for (i, item) in self.hc_live_cache.iter().enumerate() {
                 let attached = self.hc_panes.values().any(|hp| hp.addr == item.address);
                 let label = match (item.name.is_empty(), item.cwd.is_empty()) {
-                    (false, false) => {
-                        format!("{} · {} ({})", item.address, item.name, short_cwd(&item.cwd))
-                    }
+                    (false, false) => format!(
+                        "{} · {} ({})",
+                        item.address,
+                        item.name,
+                        crate::paths::shorten_home(&item.cwd)
+                    ),
                     (false, true) => format!("{} · {}", item.address, item.name),
-                    (true, false) => format!("{} · {}", item.address, short_cwd(&item.cwd)),
+                    (true, false) => format!(
+                        "{} · {}",
+                        item.address,
+                        crate::paths::shorten_home(&item.cwd)
+                    ),
                     (true, true) => item.address.clone(),
                 };
                 entries.push(PopupEntry::checked(
@@ -574,14 +572,7 @@ impl TincApp {
     #[cfg(target_os = "macos")]
     pub(super) fn show_hc_machines_menu(&mut self, anchor: Option<(f32, f32)>) {
         use crate::menu::PopupEntry;
-        let (x, y) = anchor.unwrap_or_else(|| {
-            let (mx, my) = self.mouse;
-            if mx > 0.0 && my > 0.0 && mx < self.window_size.0 && my < self.window_size.1 {
-                (mx, my)
-            } else {
-                (self.tab_left_inset().max(16.0), TOP_BAR + menu_ops::MENU_BELOW_OFFSET)
-            }
-        });
+        let (x, y) = self.hc_menu_anchor(anchor);
         let mut entries: Vec<PopupEntry> = Vec::new();
         if self.hc_machines_cache.is_empty() {
             entries.push(PopupEntry::item(
