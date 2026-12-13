@@ -1,0 +1,131 @@
+# Tinc 开发与架构指南（AGENTS.md）
+
+本文档面向参与 **Tinc** 开发的 AI Agent 与开发者，系统说明 Tinc 的产品定位、核心特性、与上游 **Winc** 的关系、代码复用机制、系统架构以及性能与工程约束。
+
+---
+
+## 1. 产品定位与核心特性
+
+**Tinc** 是构建在 `DEEIX-AI/Winc` 终端与渲染底座之上的 **macOS 优先、轻量、Agent-First 独立终端应用**，剥离了编辑器、LSP、Markdown 预览、Git 与插件等重型功能，专注于多终端协作与 AI Coding Agent 工作流。
+
+### 核心特性
+- **Agent-First 协作闭环**
+  - **可停靠/可缩放左侧 Agent 边栏（`⇧⌘A`）**：实时监控 19 种 CLI Agent（Claude、Codex、Antigravity、DeepSeek、OpenCode 等），支持状态分组、一键批准、外部写入高亮、窗格写入锁定（`⇧⌘L`，拦截外部写入但允许人工输入）以及选中内容/命令块一键发送给 Agent（`⇧⌘E`）。
+  - **内置零依赖 MCP Server（`tinc mcp`）**：通过 stdio 提供标准 JSON-RPC 2.0 MCP 服务，暴露 9 个带 `readOnlyHint`/`destructiveHint` 注解的工具，直接桥接本地 Unix Socket IPC。
+  - **本地 Unix Socket IPC & CLI**：GUI 启动时创建仅当前用户可读写的 Unix Domain Socket，并向每个 PTY 注入 `$TINC_SOCKET`、`$TINC_WINDOW`、`$TINC_PANE`、`TERM_PROGRAM=tinc`，支持 `tinc ls / new / split / send / wait / capture / focus / close / tag / preview`。
+  - **语义协议支持**：支持 OSC 133 命令块结构化提取（命令文本、CWD、退出码、耗时、输出）以及 OSC 7501 任务状态/进度通知（关闭 / 系统通知 / 仅提示音）。
+- **双终端后端**
+  - **内置 `winc-pty` 后端（默认）**：低延迟本地 PTY，支持崩溃/重启输出录制与回放。
+  - **`herdr-core`（`hc`）后端**：采用「PTY 套壳 `hc attach`」方案，无需重写 VT 解析与渲染层即可获得跨窗口重启保活、外部终端附加及远程机器托管能力。
+- **macOS 原生体验**
+  - 原生顶部菜单栏、Dock 菜单、带副标题的原生右键菜单、窗口不透明度与毛玻璃（`NSVisualEffectView`）、`TrafficLights` 全屏适配、Carbon 全局下拉终端（Quick Terminal）、macOS 辅助功能选区暴露。
+  - 剪贴板文件/截图粘贴：本地终端直接转义路径或落盘 PNG；SSH 窗格（含 Tinc 发起的 SSH、`herdr-core` 远端与手动 `ssh`）自动复用 OpenSSH `ControlMaster` 后台流式上传并带进度与取消。
+  - 运行时中英双语切换（`zh-CN` / `en-US`）与多窗口/固定标签会话状态持久化。
+
+---
+
+## 2. 与上游 Winc 的关系（零侵入原则）
+
+本仓库的 `tinc` 分支基于上游 `DEEIX-AI/Winc`（`origin/dev`）演进，核心工程红线是**随时可干净 `git rebase origin/dev`**：
+
+1. **严格修改边界**：所有 Tinc 改动必须限定在以下目录/文件内：
+   - `crates/tinc/`（二进制入口）
+   - `crates/tinc-app/`（应用主体）
+   - `crates/tinc-stub-editor/`、`crates/tinc-stub-backend/`、`crates/tinc-stub-syntax/`（轻量桩 crate）
+   - Tinc 专属的 `xtask` 模块与 CI workflow
+2. **严禁修改上游 crate**：不得改动 `crates/winc-app/`、`crates/winc-config/`、`crates/winc-i18n/`、`crates/winc-pty/`、`crates/winc-core/` 等上游代码。
+3. **警惕符号链接陷阱**：`crates/tinc-app/src/` 下存在指向 `crates/winc-app/src/` 的符号链接（见第 3 节）。**绝不能直接编辑符号链接指向的文件**，否则会实际修改上游 `winc-app`；如需扩展行为，应在 `crates/tinc-app/` 自有模块中补充或包装。
+
+---
+
+## 3. 代码复用优先级与机制
+
+### 复用优先级
+1. **优先复用上游 Winc**：先检查 Winc 是否已有同类实现（crate 导出、符号链接或 `#[path]` 零拷贝挂载）。
+2. **其次复用 Tinc 自身共享抽象**：当无法在不改上游的前提下直接复用 Winc 时，统一收口到 `crates/tinc-app/` 的公共模块，避免复制粘贴。
+
+### 三种零侵入复用方式
+- **Workspace Crate 直接依赖**（见 `crates/tinc-app/Cargo.toml`）：
+  复用 `cpui-render`、`cpui-icons`、`winc-pty`、`winc-core`、`winc-config`、`winc-emoji`、`winc-i18n`、`winc-version`。
+- **轻量桩依赖（Stub Crates）截断重型依赖**：
+  在 `crates/tinc-app/Cargo.toml` 中将 `winc-editor`、`winc-backend`、`winc-syntax` 重映射到 `tinc-stub-*`，在保留挂载源码 crate 名称兼容的同时彻底截断编辑器、LSP、Markdown、Git 与远端服务依赖，保证二进制体积与编译速度。
+- **源码级零拷贝挂载**：
+  - **符号链接**（保留原目录 `tests.rs` 等子模块解析）：`src/field`、`src/icons`、`src/theme`、`src/macos/{accessibility,display_link,pasteboard,text_input}` 等。
+  - **`#[path]` 挂载**：`src/macos.rs` 挂载 `winc-app/src/macos/{files.rs,window.rs}`；`src/view.rs` 挂载 `winc-app/src/view/{shaped.rs,controls.rs,fields.rs}` 及终端渲染核心。
+  - **最小适配层**：在 `src/lib.rs` 中提供轻量 `winc::WindowProxy` 与 `layout::traffic_lights_end` 供挂载模块回写状态。
+
+---
+
+## 4. 系统设计架构与模块布局
+
+### 双入口模型
+- `crates/tinc` → `tinc_app::run()`（`crates/tinc-app/src/lib.rs`）
+  - 命令行命中控制子命令（如 `ls`、`send`、`wait`、`mcp` 等）时，进入 `cli.rs` / `mcp.rs` 以无界面 CLI 模式执行并退出。
+  - 否则进入 `shell.rs` 启动多窗口 `winit` 事件循环。
+
+### `crates/tinc-app/src/` 核心模块划分
+- **窗口与事件循环**：`shell.rs`（多窗口管理、下拉终端、全局热键、启动预热、退出刷盘）。
+- **应用状态与业务（`app/`）**：
+  - `app.rs` / `app/state.rs`：核心 `TincApp` 状态、独立配置/偏好/会话持久化。
+  - `app/render_loop.rs`：驱动渲染帧、防抖定时刷盘、后台通道轮询。
+  - `app/tabs.rs` / `app/layout.rs` / `app/geometry.rs`：多标签、递归分屏树与命中区域计算。
+  - `app/terminal.rs` & `app/terminal/`：终端窗格状态、OSC 133/7501 解析、链接定位、搜索（`app/find.rs`）。
+  - `app/helper.rs` / `app/output.rs`：`winc-pty` 辅助进程通信与崩溃/重启输出录制回放。
+  - `app/hc.rs` / `app/hc_ops.rs`：`herdr-core` 双后端集成、生命周期桥接与断线重连。
+  - `app/agent_panel.rs`：Agent 识别、状态汇总与边栏交互。
+  - `app/paste.rs` / `app/ssh_config.rs`：剪贴板文件/截图处理与 SSH 远端流式上传。
+  - `app/settings.rs` / `app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs`：设置页、输入路由、菜单命令与 IPC 请求分发。
+- **渲染视图层（`view.rs` & `view/`）**：
+  - 基于 `cpui-render` 的自绘 UI：`view/terminal.rs`、`view/agent_panel.rs`、`view/agent_icons.rs`、`view/settings.rs`、`view/confirm.rs`、`view/tooltip.rs`。
+- **控制通道与平台桥接**：
+  - `ipc.rs`（Unix Socket 服务端/客户端）、`mcp.rs`（stdio MCP Server）、`cli.rs`（CLI 子命令）、`agent_setup.rs`（多 Agent Hooks/Skill/MCP 探测安装）。
+  - `macos.rs`（AppKit/Carbon 原生菜单、外观/毛玻璃、热键、剪贴板原始数据与后台转码）、`paths.rs`（Tinc 独立配置与缓存目录）、`i18n.rs`（双语文案）。
+
+---
+
+## 5. 性能与运行时开销约束
+
+为保持 Tinc 极快的启动速度、60–120Hz 流畅渲染与低内存/低 CPU 占用，所有新增或修改代码必须遵守以下准则：
+
+### 渲染热路径（零 I/O、零重复分配）
+- **禁止在 `view::draw` 链路执行磁盘 I/O、子进程调用或全量重算**。
+- **文本截断**：使用 `view::fit()` 的 `O(log N)` 二分查找与单缓冲 `String` 复用，禁止逐 grapheme 测量宽度。
+- **图标与列表缓存**：
+  - Agent SVG 图标光栅化与着色按 `(agent, color, px)` 缓存（`view/agent_icons.rs`）。
+  - Agent 面板条目与展示行预格式化后缓存，仅在窗格/状态变更时失效重建。
+- **设置浮层缓存**：无背景动画时复用静帧 `backdrop` 截图，避免打开设置页时每帧重绘背后完整终端。
+- **搜索正则编译**：正则模式与搜索结果仅在查询或选项变化时重新编译。
+
+### 主线程零阻塞（所有耗时工作下沉后台线程）
+- 系统字体枚举：启动时通过后台线程（`tinc-fonts-warmup`）预热缓存；设置页不阻塞主线程。
+- 集成页探测（CLI/Hooks/MCP/`hc` 状态）：在后台线程执行，并带 **30s TTL 缓存**；手动刷新或安装完成后再失效。
+- 剪贴板截图粘贴：主线程仅通过 `macos::pasteboard_image_raw()` 拷贝原始 `public.png` / `public.tiff` 字节，耗时的 `TIFF → PNG` 编码（`macos::tiff_to_png`）统一放到后台线程（自带 `autoreleasepool`）执行。
+- SSH 远端上传：`ps` 进程探测、文件 `metadata` 检查、`hc` 机器目标解析及 64 KiB 分块流式传输全部在后台线程完成，进度事件按 ~80ms 节流回传。
+
+### 磁盘 I/O 与路径缓存
+- `$HOME` 与 `hc` 可执行文件路径在进程内缓存（`paths::cached_home()`、`hc::resolve_hc_bin()`），避免高频读取环境变量或重复扫描 `PATH`。
+- `config.json`、`prefs.json` 与多窗口会话状态均采用**防抖写盘**（400ms / 脏标记去重），并在关闭设置页、关闭窗口、应用退出前强制刷盘，确保不丢配置也不产生写盘风暴。
+
+### 并发边界与容错
+- **IPC 服务端保护（`ipc.rs`）**：并发连接上限 `MAX_CONCURRENT_IPC = 32`（原子计数 + RAII 守卫，超限返回 `too_many_connections`）；单行请求上限 `MAX_IPC_LINE_BYTES = 1 MiB`（超限返回 `request_too_large`），防止异常客户端耗尽线程或内存。
+- **`herdr-core` 重连退避（`app/hc.rs`、`app/hc_ops.rs`）**：不可达时采用指数退避（2s → 4s → 8s → 16s → 30s 封顶），连接恢复后重置计数，避免断网时高频拉起 `hc` 子进程。
+
+---
+
+## 6. 开发、验证与提交规范
+
+- **构建验证**：
+  ```bash
+  cargo check --offline -p tinc -p tinc-app
+  ```
+- **单元测试**：
+  ```bash
+  cargo test --offline -p tinc-app -p tinc-stub-editor
+  ```
+  如修改了 Tinc 相关 `xtask` 代码，补充运行：
+  ```bash
+  cargo test --offline -p xtask tinc_dmg
+  ```
+- **Git 提交守则**：
+  - 提交前务必检查 `git status -s`，确认没有任何 `crates/winc-*` 改动。
+  - 仅在用户明确要求时执行本地 `git commit`；除非用户明确指示，否则绝不执行 `git push`。
