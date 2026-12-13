@@ -452,48 +452,39 @@ fn fit<'a>(
     max: f32,
     middle: bool,
 ) -> Cow<'a, str> {
-    if text.is_empty() || frame.measure(Font::ui(size), text) <= max {
+    let font = Font::ui(size);
+    if text.is_empty() || frame.measure(font, text) <= max {
         return Cow::Borrowed(text);
     }
-    let chars: Vec<(usize, f32)> = text
-        .grapheme_indices(true)
-        .map(|(i, g)| (i, frame.measure(Font::ui(size), g)))
-        .collect();
-    let n = chars.len();
-    let added = |keep: usize| match (middle, keep % 2) {
-        (true, 1) => chars[n - 1 - keep / 2].1,
-        (true, _) => chars[keep / 2].1,
-        (false, _) => chars[keep].1,
-    };
-    let limit = if middle { n - 1 } else { n };
-    let (mut keep, mut width) = (0, frame.measure(Font::ui(size), "…"));
-    while keep < limit && width + added(keep) <= max {
-        width += added(keep);
-        keep += 1;
-    }
-    let byte = |i: usize| chars.get(i).map_or(text.len(), |c| c.0);
-    let shortened = |keep: usize| {
+    let offsets: Vec<usize> = text.grapheme_indices(true).map(|(i, _)| i).collect();
+    let n = offsets.len();
+    let limit = if middle { n.saturating_sub(1) } else { n };
+    let byte = |i: usize| offsets.get(i).copied().unwrap_or(text.len());
+    let mut buf = String::with_capacity(text.len().min(128) + 3);
+    let build = |keep: usize, buf: &mut String| {
+        buf.clear();
         let (head, tail) = if middle {
             (keep - keep / 2, keep / 2)
         } else {
             (keep, 0)
         };
-        let (head, tail) = (text[..byte(head)].trim_end(), &text[byte(n - tail)..]);
-        format!("{head}…{tail}")
+        buf.push_str(text[..byte(head)].trim_end());
+        buf.push('…');
+        buf.push_str(&text[byte(n - tail)..]);
     };
-    let mut out = shortened(keep);
-    while keep > 0 && frame.measure(Font::ui(size), &out) > max {
-        keep -= 1;
-        out = shortened(keep);
-    }
-    while keep < limit {
-        let longer = shortened(keep + 1);
-        if frame.measure(Font::ui(size), &longer) > max {
-            break;
+
+    let (mut lo, mut hi) = (0usize, limit);
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        build(mid, &mut buf);
+        if frame.measure(font, &buf) <= max {
+            lo = mid;
+        } else {
+            hi = mid - 1;
         }
-        (keep, out) = (keep + 1, longer);
     }
-    Cow::Owned(out)
+    build(lo, &mut buf);
+    Cow::Owned(buf)
 }
 
 /// 绘制横向渐隐：从 `rect` 一端的 `color` 渐变到另一端的透明。

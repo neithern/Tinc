@@ -19,8 +19,19 @@ use winc_config::Json;
 /// 启动等待期间最多缓存的抢跑输入字节数（4 KiB）。
 pub(crate) const PENDING_INPUT_MAX: usize = 4 * 1024;
 
-/// 远端或核心不可达时的自动重连间隔。
-pub(crate) const RETRY_INTERVAL: Duration = Duration::from_secs(5);
+/// 远端或核心不可达时的重连退避基础间隔（2s → 4s → 8s → 16s → 30s 封顶）。
+pub(crate) const RETRY_BASE_INTERVAL: Duration = Duration::from_secs(2);
+
+/// 远端或核心不可达时的最大重连间隔（30 秒）。
+pub(crate) const RETRY_MAX_INTERVAL: Duration = Duration::from_secs(30);
+
+/// 计算第 `attempt` 次（从 0 开始）断线重连的指数退避时长。
+pub(crate) fn retry_delay(attempt: u32) -> Duration {
+    let factor = 1u32.checked_shl(attempt.min(4)).unwrap_or(16);
+    RETRY_BASE_INTERVAL
+        .saturating_mul(factor)
+        .min(RETRY_MAX_INTERVAL)
+}
 
 /// 防秒退重连死循环的最小存活时长。
 pub(crate) const QUICK_EXIT_GUARD: Duration = Duration::from_secs(1);
@@ -161,6 +172,8 @@ pub(crate) struct HcPane {
     pub starting: bool,
     /// 是否因断线/核心不可达而处于等待重连状态。
     pub lost: bool,
+    /// 连续重连失败次数（用于指数退避，成功 attach/恢复后归零）。
+    pub retry_count: u32,
     /// 最近一次发起 `hc attach` 的时间（用于识别 1 秒内秒退）。
     pub attached_at: Instant,
     /// `starting` 期间缓存的用户按键输入，attach 就绪后立即重放。
@@ -177,6 +190,7 @@ impl HcPane {
             mode,
             starting: true,
             lost: false,
+            retry_count: 0,
             attached_at: Instant::now(),
             pending_input: Vec::new(),
             fallback_ssh: None,
@@ -190,6 +204,7 @@ impl HcPane {
             mode,
             starting: true,
             lost: false,
+            retry_count: 0,
             attached_at: Instant::now(),
             pending_input: Vec::new(),
             fallback_ssh: None,
@@ -987,4 +1002,19 @@ fn json_string(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_delay_exponential_backoff_caps_at_30s() {
+        assert_eq!(retry_delay(0), Duration::from_secs(2));
+        assert_eq!(retry_delay(1), Duration::from_secs(4));
+        assert_eq!(retry_delay(2), Duration::from_secs(8));
+        assert_eq!(retry_delay(3), Duration::from_secs(16));
+        assert_eq!(retry_delay(4), Duration::from_secs(30));
+        assert_eq!(retry_delay(10), Duration::from_secs(30));
+    }
 }

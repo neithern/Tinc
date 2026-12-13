@@ -6,12 +6,22 @@
 //! 即可查询窗口状态、拆分窗格、注入命令或抓取终端输出。
 
 #[cfg(unix)]
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read as _, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
+#[cfg(unix)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
+
+/// IPC 服务器允许同时处理的最大并发连接数（避免异常客户端风暴耗尽线程）。
+#[cfg(unix)]
+const MAX_CONCURRENT_IPC: usize = 32;
+
+/// 单条 IPC 请求行的最大字节数（1 MiB），防止恶意或异常长行占满内存。
+#[cfg(unix)]
+const MAX_IPC_LINE_BYTES: usize = 1024 * 1024;
 
 /// `tinc wait` / `tinc send --wait` 的等待目标条件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -288,17 +298,47 @@ pub fn start_server(
     let _ = crate::paths::write_atomic(&pointer_path(), &path.to_string_lossy(), true);
 
     let dispatch = std::sync::Arc::new(dispatch);
+    let active = std::sync::Arc::new(AtomicUsize::new(0));
     std::thread::Builder::new()
         .name("tinc-ipc".to_owned())
         .spawn(move || {
-            for stream in listener.incoming().flatten() {
+            for mut stream in listener.incoming().flatten() {
+                let acquired = active
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                        (n < MAX_CONCURRENT_IPC).then_some(n + 1)
+                    })
+                    .is_ok();
+                if !acquired {
+                    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+                    let resp = json_error("too_many_connections");
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.write_all(b"\n");
+                    let _ = stream.flush();
+                    continue;
+                }
+                let guard = ActiveIpcGuard(std::sync::Arc::clone(&active));
                 let dispatch = std::sync::Arc::clone(&dispatch);
-                std::thread::spawn(move || handle_connection(stream, &*dispatch));
+                let _ = std::thread::Builder::new()
+                    .name("tinc-ipc-conn".to_owned())
+                    .spawn(move || {
+                        let _guard = guard;
+                        handle_connection(stream, &*dispatch);
+                    });
             }
         })
         .ok()?;
 
     Some(IpcGuard { path })
+}
+
+#[cfg(unix)]
+struct ActiveIpcGuard(std::sync::Arc<AtomicUsize>);
+
+#[cfg(unix)]
+impl Drop for ActiveIpcGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 #[cfg(not(unix))]
@@ -317,10 +357,17 @@ fn handle_connection(
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let mut line = String::new();
     {
-        let mut reader = BufReader::new(&stream);
+        let mut reader = BufReader::new((&stream).take((MAX_IPC_LINE_BYTES + 1) as u64));
         if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
             return;
         }
+    }
+    if line.len() > MAX_IPC_LINE_BYTES {
+        let resp = json_error("request_too_large");
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.write_all(b"\n");
+        let _ = stream.flush();
+        return;
     }
     let response = match parse_request(line.trim()) {
         Ok(req) => {

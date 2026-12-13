@@ -1369,6 +1369,70 @@ mod pasteboard;
 #[allow(unused_imports)]
 pub use pasteboard::{pasteboard_has_image, pasteboard_png, set_pasteboard_png};
 
+/// 从系统剪贴板快速读取的原始图片数据（主线程只拷贝字节，不执行编码）。
+pub enum ClipboardImage {
+    /// 剪贴板已包含 PNG 数据，无需转码。
+    Png(Vec<u8>),
+    /// 剪贴板仅提供 TIFF 数据，可移交后台线程转码为 PNG。
+    Tiff(Vec<u8>),
+}
+
+/// 主线程快速读取系统剪贴板中的原始图片字节（优先 `public.png`，其次 `public.tiff`），
+/// 将耗时的 TIFF→PNG 编码留给后台线程执行。
+pub fn pasteboard_image_raw() -> Option<ClipboardImage> {
+    let png_type = ns_string("public.png")?;
+    let tiff_type = ns_string("public.tiff")?;
+    // SAFETY: 主线程调用 AppKit `NSPasteboard.generalPasteboard` 与 `dataForType:` 公开 API，
+    // 返回的 `NSData` 经判空后立即拷贝为 Rust `Vec<u8>`。
+    unsafe {
+        let board: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+        let board = board.as_ref()?;
+        let png: *mut AnyObject = msg_send![board, dataForType: &*png_type];
+        if let Some(png) = png.as_ref() {
+            return Some(ClipboardImage::Png(ns_data_bytes(png)));
+        }
+        let tiff: *mut AnyObject = msg_send![board, dataForType: &*tiff_type];
+        let tiff = tiff.as_ref()?;
+        Some(ClipboardImage::Tiff(ns_data_bytes(tiff)))
+    }
+}
+
+/// 将 TIFF 字节转码为 PNG（线程安全，可在后台线程调用，内部自带自动释放池）。
+pub fn tiff_to_png(tiff: &[u8]) -> Option<Vec<u8>> {
+    const BITMAP_PNG: usize = 4;
+    if tiff.is_empty() {
+        return None;
+    }
+    objc2::rc::autoreleasepool(|_| {
+        // SAFETY: `NSData`、`NSBitmapImageRep` 与 `NSDictionary` 均为公开离屏 API，
+        // 在本自动释放池内创建并立即拷贝结果字节。
+        unsafe {
+            let bytes = tiff.as_ptr().cast::<c_void>();
+            let data: *mut AnyObject =
+                msg_send![class!(NSData), dataWithBytes: bytes, length: tiff.len()];
+            let data = data.as_ref()?;
+            let rep: *mut AnyObject = msg_send![class!(NSBitmapImageRep), imageRepWithData: data];
+            let rep = rep.as_ref()?;
+            let properties: *mut AnyObject = msg_send![class!(NSDictionary), dictionary];
+            let png: *mut AnyObject =
+                msg_send![rep, representationUsingType: BITMAP_PNG, properties: properties];
+            png.as_ref().map(|png| ns_data_bytes(png))
+        }
+    })
+}
+
+unsafe fn ns_data_bytes(data: &AnyObject) -> Vec<u8> {
+    // SAFETY: 调用方保证 `data` 为有效的 `NSData`；长度为 0 或指针为空时返回空切片。
+    unsafe {
+        let length: usize = msg_send![data, length];
+        let bytes: *const c_void = msg_send![data, bytes];
+        if bytes.is_null() || length == 0 {
+            return Vec::new();
+        }
+        std::slice::from_raw_parts(bytes.cast::<u8>(), length).to_vec()
+    }
+}
+
 /// 直接零拷贝挂载 `winc-app` 的 macOS 窗口红绿灯、标题栏交互与系统偏好模块。
 #[path = "../../winc-app/src/macos/window.rs"]
 #[allow(dead_code)]

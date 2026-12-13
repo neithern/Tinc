@@ -103,6 +103,7 @@ impl TincApp {
                                 hp.addr = addr.clone();
                                 hp.starting = false;
                                 hp.lost = false;
+                                hp.retry_count = 0;
                                 hp.attached_at = Instant::now();
                                 std::mem::take(&mut hp.pending_input)
                             } else {
@@ -208,6 +209,7 @@ impl TincApp {
                         let pending = if let Some(hp) = self.hc_panes.get_mut(&pane_id) {
                             hp.starting = false;
                             hp.lost = false;
+                            hp.retry_count = 0;
                             hp.attached_at = Instant::now();
                             std::mem::take(&mut hp.pending_input)
                         } else {
@@ -269,6 +271,7 @@ impl TincApp {
                         hc::HcExitCheck::Live => {
                             if let Some(hp) = self.hc_panes.get_mut(&pane_id) {
                                 hp.lost = false;
+                                hp.retry_count = 0;
                                 hp.attached_at = Instant::now();
                             }
                             if let Some(tab) = self.pane_by_id_mut(pane_id) {
@@ -281,15 +284,20 @@ impl TincApp {
                             self.sync_terminal_sizes();
                         }
                         hc::HcExitCheck::Unreachable(msg) => {
-                            if let Some(hp) = self.hc_panes.get_mut(&pane_id) {
+                            let delay = if let Some(hp) = self.hc_panes.get_mut(&pane_id) {
                                 hp.lost = true;
-                            }
+                                let d = hc::retry_delay(hp.retry_count);
+                                hp.retry_count = hp.retry_count.saturating_add(1);
+                                d
+                            } else {
+                                hc::retry_delay(0)
+                            };
                             self.error = Some(if is_en() { format!("Waiting for herdr-core reconnect ({addr}): {msg}") } else { format!("等待 herdr-core 重连（{addr}）：{msg}") });
                             hc::spawn_check_exit(
                                 self.hc_config.clone(),
                                 pane_id,
                                 addr,
-                                Some(hc::RETRY_INTERVAL),
+                                Some(delay),
                                 self.hc_tx.clone(),
                                 Arc::clone(&self.wake),
                             );
@@ -533,6 +541,7 @@ impl TincApp {
                 mode: hc::HcMode::Attached,
                 starting: false,
                 lost: false,
+                retry_count: 0,
                 attached_at: Instant::now(),
                 pending_input: Vec::new(),
                 fallback_ssh: None,

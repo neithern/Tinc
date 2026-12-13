@@ -127,10 +127,33 @@ impl SshTarget {
     }
 }
 
+/// 剪贴板图片载荷：PNG 直接使用，TIFF 延迟到后台线程转码。
+enum ClipboardImagePayload {
+    Png(Vec<u8>),
+    #[cfg(target_os = "macos")]
+    Tiff(Vec<u8>),
+}
+
+impl ClipboardImagePayload {
+    fn into_png(self) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Png(png) => Ok(png),
+            #[cfg(target_os = "macos")]
+            Self::Tiff(tiff) => crate::macos::tiff_to_png(&tiff).ok_or_else(|| {
+                crate::i18n::tr(
+                    "剪贴板 TIFF 图片转换 PNG 失败",
+                    "Failed to convert clipboard TIFF image to PNG",
+                )
+                .to_owned()
+            }),
+        }
+    }
+}
+
 /// 待上传到远端的内容。
 enum UploadPayload {
     Files(Vec<PathBuf>),
-    ImagePng(Vec<u8>),
+    Image(ClipboardImagePayload),
 }
 
 /// 流式上传的数据源。
@@ -493,7 +516,8 @@ fn remove_old_local_pngs(dir: &Path, cutoff: SystemTime) {
 /// 校验并组装待上传条目列表（不整文件读入内存）。
 fn build_upload_items(payload: UploadPayload) -> Result<(Vec<UploadItem>, u64), String> {
     match payload {
-        UploadPayload::ImagePng(png) => {
+        UploadPayload::Image(img) => {
+            let png = img.into_png()?;
             let size = png.len() as u64;
             if size > MAX_UPLOAD {
                 return Err(if crate::i18n::is_en() {
@@ -611,8 +635,10 @@ fn upload_to_remote(
                 UploadPayload::Files(files) => {
                     return ("SSH".to_owned(), Some(UploadOutcome::FallbackLocalFiles(files)));
                 }
-                UploadPayload::ImagePng(png) => {
-                    let result = save_local_png(&local_png_dir, &png).map_err(|e| e.to_string());
+                UploadPayload::Image(img) => {
+                    let result = img
+                        .into_png()
+                        .and_then(|png| save_local_png(&local_png_dir, &png).map_err(|e| e.to_string()));
                     let _ = ctx.tx.send(PasteEvent::LocalImageSaved {
                         upload_id: Some(ctx.id),
                         pane: pane_id,
@@ -915,11 +941,14 @@ fn read_clipboard_files() -> Vec<PathBuf> {
     }
 }
 
-/// 读取系统剪贴板里的图片 PNG 字节。
-fn read_clipboard_image_png() -> Option<Vec<u8>> {
+/// 读取系统剪贴板里的原始图片数据（主线程不执行 TIFF→PNG 转码）。
+fn read_clipboard_image() -> Option<ClipboardImagePayload> {
     #[cfg(target_os = "macos")]
     {
-        crate::macos::pasteboard_png()
+        crate::macos::pasteboard_image_raw().map(|img| match img {
+            crate::macos::ClipboardImage::Png(png) => ClipboardImagePayload::Png(png),
+            crate::macos::ClipboardImage::Tiff(tiff) => ClipboardImagePayload::Tiff(tiff),
+        })
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -1007,9 +1036,9 @@ impl TincApp {
                 return true;
             }
             if text_empty
-                && let Some(png) = read_clipboard_image_png()
+                && let Some(img) = read_clipboard_image()
             {
-                self.start_remote_upload(pane_id, target, UploadPayload::ImagePng(png));
+                self.start_remote_upload(pane_id, target, UploadPayload::Image(img));
                 return true;
             }
             return false;
@@ -1025,7 +1054,7 @@ impl TincApp {
             return true;
         }
         if text_empty
-            && let Some(png) = read_clipboard_image_png()
+            && let Some(img) = read_clipboard_image()
         {
             let tx = self.paste_tx.clone();
             let wake = Arc::clone(&self.wake);
@@ -1033,7 +1062,9 @@ impl TincApp {
             let _ = std::thread::Builder::new()
                 .name(format!("tinc-paste-img-{pane_id}"))
                 .spawn(move || {
-                    let result = save_local_png(&dir, &png).map_err(|e| e.to_string());
+                    let result = img
+                        .into_png()
+                        .and_then(|png| save_local_png(&dir, &png).map_err(|e| e.to_string()));
                     let _ = tx.send(PasteEvent::LocalImageSaved {
                         upload_id: None,
                         pane: pane_id,
@@ -1063,7 +1094,7 @@ impl TincApp {
     }
 
     fn start_remote_upload(&mut self, pane_id: u16, target: SshTarget, payload: UploadPayload) {
-        // 主线程仅做内存元数据提取，文件 `metadata` / `is_dir` 与 `ps` 探测全部放到后台线程。
+        // 主线程仅做内存元数据提取，文件 `metadata` / `is_dir`、TIFF 转 PNG 与 `ps` 探测全部放到后台线程。
         let (first_name, file_count, initial_total) = match &payload {
             UploadPayload::Files(files) => {
                 let first_name = files
@@ -1074,25 +1105,32 @@ impl TincApp {
                     .to_owned();
                 (first_name, files.len(), 0)
             }
-            UploadPayload::ImagePng(png) => {
-                let size = png.len() as u64;
-                if size > MAX_UPLOAD {
-                    self.show_notice(if crate::i18n::is_en() {
-                        format!(
-                            "Image size ({}) exceeds remote upload limit ({})",
-                            format_size(size),
-                            format_size(MAX_UPLOAD)
-                        )
-                    } else {
-                        format!(
-                            "图片大小（{}）超过远端上传上限（{}）",
-                            format_size(size),
-                            format_size(MAX_UPLOAD)
-                        )
-                    });
-                    return;
-                }
-                ("paste.png".to_owned(), 1, size)
+            UploadPayload::Image(img) => {
+                let initial_size = match img {
+                    ClipboardImagePayload::Png(png) => {
+                        let size = png.len() as u64;
+                        if size > MAX_UPLOAD {
+                            self.show_notice(if crate::i18n::is_en() {
+                                format!(
+                                    "Image size ({}) exceeds remote upload limit ({})",
+                                    format_size(size),
+                                    format_size(MAX_UPLOAD)
+                                )
+                            } else {
+                                format!(
+                                    "图片大小（{}）超过远端上传上限（{}）",
+                                    format_size(size),
+                                    format_size(MAX_UPLOAD)
+                                )
+                            });
+                            return;
+                        }
+                        size
+                    }
+                    #[cfg(target_os = "macos")]
+                    ClipboardImagePayload::Tiff(_) => 0,
+                };
+                ("paste.png".to_owned(), 1, initial_size)
             }
         };
 
