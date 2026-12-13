@@ -1058,7 +1058,7 @@ fn draw_integration_page(
     }
     let y = heading_rect.bottom();
 
-    let installed = app.settings.installed_agents.clone();
+    let installed = std::mem::take(&mut app.settings.installed_agents);
     let notify_h = setting_row_height(SettingKey::AgentNotify);
     let total_rows = installed.len().max(1) + 1;
     let ag = Rect::new(x, y, w, notify_h + SETTINGS_ROW * total_rows as f32);
@@ -1089,7 +1089,7 @@ fn draw_integration_page(
             clip,
         );
     } else {
-        for (idx, (kind, status)) in installed.into_iter().enumerate() {
+        for (idx, &(kind, status)) in installed.iter().enumerate() {
             if idx > 0 {
                 draw_separator(frame, p, x, ry, w, clip);
             }
@@ -1098,6 +1098,7 @@ fn draw_integration_page(
             ry += SETTINGS_ROW;
         }
     }
+    app.settings.installed_agents = installed;
     ag.bottom()
 }
 

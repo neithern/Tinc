@@ -280,7 +280,7 @@ impl AgentStatus {
 }
 
 fn home_dir() -> Result<PathBuf, String> {
-    std::env::var_os("HOME")
+    crate::paths::cached_home()
         .map(PathBuf::from)
         .ok_or_else(|| tr("未找到 HOME 环境变量", "HOME environment variable not set").to_owned())
 }

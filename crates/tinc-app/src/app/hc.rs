@@ -10,8 +10,8 @@ use crate::i18n::{is_en, tr};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use winc_config::Json;
@@ -332,8 +332,33 @@ pub(crate) fn attach_args(addr: &str, with_history: bool) -> Vec<String> {
     }
 }
 
-/// 探测本机可用的 `hc` 可执行文件路径。
+static HC_BIN_CACHE: OnceLock<Mutex<Option<(Option<String>, Option<String>)>>> = OnceLock::new();
+
+/// 使 `hc` 可执行路径缓存失效（在安装 `hc` 或用户显式刷新集成页时调用）。
+pub(crate) fn invalidate_hc_bin_cache() {
+    if let Some(cache) = HC_BIN_CACHE.get() {
+        *cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// 探测本机可用的 `hc` 可执行文件路径（按 `cfg.hc_path` 缓存，避免每次 `hc_run` 重复扫描 PATH）。
 pub(crate) fn resolve_hc_bin(cfg: &HcConfig) -> Option<String> {
+    let cache = HC_BIN_CACHE.get_or_init(|| Mutex::new(None));
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_custom, cached_bin)) = guard.as_ref()
+            && *cached_custom == cfg.hc_path
+        {
+            return cached_bin.clone();
+        }
+    }
+    let found = resolve_hc_bin_uncached(cfg);
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some((cfg.hc_path.clone(), found.clone()));
+    found
+}
+
+fn resolve_hc_bin_uncached(cfg: &HcConfig) -> Option<String> {
     if let Some(custom) = cfg.hc_path.as_deref()
         && let Some(found) = resolve_custom_path(custom)
     {
@@ -342,10 +367,8 @@ pub(crate) fn resolve_hc_bin(cfg: &HcConfig) -> Option<String> {
     if let Some(found) = find_in_path("hc") {
         return Some(found);
     }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.is_empty()
-    {
-        let local_bin = PathBuf::from(&home).join(".local").join("bin");
+    if let Some(home) = crate::paths::cached_home() {
+        let local_bin = PathBuf::from(home).join(".local").join("bin");
         for name in ["hc", "herdr-core"] {
             let p = local_bin.join(name);
             if is_executable(&p) {
@@ -379,10 +402,7 @@ pub(crate) fn can_install() -> bool {
 
 /// 返回官方安装脚本默认写入的本地目录（`~/.local/bin`）。
 pub(crate) fn hc_local_bin() -> Option<PathBuf> {
-    let home = std::env::var("HOME").ok()?;
-    if home.is_empty() {
-        return None;
-    }
+    let home = crate::paths::cached_home()?;
     Some(PathBuf::from(home).join(".local").join("bin"))
 }
 

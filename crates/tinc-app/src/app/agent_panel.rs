@@ -37,14 +37,12 @@ pub(crate) struct AgentPanelEntry {
     pub tab_idx: usize,
     pub is_active: bool,
     pub agent_kind: Option<crate::agent_setup::AgentKind>,
-    pub agent: Option<String>,
-    pub tag: Option<String>,
-    pub label: String,
-    pub cwd: String,
+    pub has_agent: bool,
     pub state: Option<StatusState>,
-    pub kind: Option<StatusKind>,
-    pub progress: Option<u8>,
-    pub summary: String,
+    /// 预格式化的第一行标题（随缓存复用，避免每帧 `format!` / `clone`）。
+    pub heading: String,
+    /// 预格式化的第二行副标题（状态 + 摘要/目录，随缓存复用）。
+    pub subtitle: String,
     pub locked: bool,
     pub ended: bool,
     pub priority: u8,
@@ -78,8 +76,8 @@ pub(crate) struct AgentPanelUi {
     pub(crate) cached_entries: Vec<AgentPanelEntry>,
     /// `cached_entries` 是否需要重建。
     cache_dirty: bool,
-    /// 上次构建 `cached_entries` 时的视图键 `(active, active_pane_id, agents_only, picking_target)`。
-    cached_key: (usize, Option<u16>, bool, bool),
+    /// 上次构建 `cached_entries` 时的视图键 `(active, active_pane_id, agents_only, picking_target, is_en)`。
+    cached_key: (usize, Option<u16>, bool, bool, bool),
     /// `cached_attention` 是否需要重建。
     attention_dirty: bool,
     /// 缓存的顶栏边栏按钮状态指示点。
@@ -102,7 +100,7 @@ impl Default for AgentPanelUi {
             hits: Vec::new(),
             cached_entries: Vec::new(),
             cache_dirty: true,
-            cached_key: (usize::MAX, None, false, false),
+            cached_key: (usize::MAX, None, false, false, false),
             attention_dirty: true,
             cached_attention: None,
         }
@@ -146,6 +144,7 @@ impl TincApp {
             self.tabs.get(self.active).map(|t| t.id),
             self.agent_panel.agents_only,
             self.agent_panel.pending_payload.is_some(),
+            is_en(),
         );
         if self.agent_panel.cache_dirty || self.agent_panel.cached_key != key {
             self.agent_panel.cached_entries = self.agent_panel_entries();
@@ -204,22 +203,42 @@ impl TincApp {
                         (!parts.is_empty()).then(|| parts.join(" · "))
                     })
                     .unwrap_or_else(|| last_nonempty_line(pane));
-                let cwd = crate::paths::shorten_home(&String::from_utf8_lossy(&pane.cwd));
+                let tag = self.pane_tags.get(&pane.id).map(String::as_str);
+                let label = pane.label();
+                let ended = pane.ended.is_some();
+                let heading = match (agent.as_deref(), tag) {
+                    (Some(a), Some(t)) => format!("{a} #{t}"),
+                    (Some(a), None) => format!("{a} · {label}"),
+                    (None, Some(t)) => format!("#{t} · {label}"),
+                    (None, None) => label.to_owned(),
+                };
+                let state_label = format_status_label(ended, is_active, state, kind, progress);
+                let cwd_short = if summary.is_empty() {
+                    crate::paths::shorten_home(&String::from_utf8_lossy(&pane.cwd))
+                } else {
+                    String::new()
+                };
+                let detail = if !summary.is_empty() {
+                    summary.as_str()
+                } else {
+                    cwd_short.as_str()
+                };
+                let subtitle = if detail.is_empty() {
+                    state_label
+                } else {
+                    format!("{state_label} · {detail}")
+                };
                 out.push(AgentPanelEntry {
                     pane_id: pane.id,
                     tab_idx,
                     is_active,
                     agent_kind,
-                    agent,
-                    tag: self.pane_tags.get(&pane.id).cloned(),
-                    label: pane.label().to_owned(),
-                    cwd,
+                    has_agent: agent.is_some(),
                     state,
-                    kind,
-                    progress,
-                    summary,
+                    heading,
+                    subtitle,
                     locked: self.locked_panes.contains(&pane.id),
-                    ended: pane.ended.is_some(),
+                    ended,
                     priority,
                 });
             }
@@ -229,14 +248,14 @@ impl TincApp {
             let active_id = self.tabs.get(self.active).map(|t| t.id);
             let agents_only: Vec<AgentPanelEntry> = out
                 .iter()
-                .filter(|e| !e.ended && e.agent.is_some() && Some(e.pane_id) != active_id)
+                .filter(|e| !e.ended && e.has_agent && Some(e.pane_id) != active_id)
                 .cloned()
                 .collect();
             if !agents_only.is_empty() {
                 out = agents_only;
             }
         } else if self.agent_panel.agents_only {
-            out.retain(|e| e.agent.is_some());
+            out.retain(|e| e.has_agent);
         }
         out.sort_by(|a, b| {
             b.priority
@@ -589,6 +608,51 @@ impl TincApp {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+/// 格式化面板行副标题的状态前缀文本（仅在构建缓存条目时调用）。
+fn format_status_label(
+    ended: bool,
+    is_active: bool,
+    state: Option<StatusState>,
+    kind: Option<StatusKind>,
+    progress: Option<u8>,
+) -> String {
+    if ended {
+        return tr("已退出", "Exited").to_owned();
+    }
+    match (state, kind) {
+        (Some(StatusState::Blocked), Some(StatusKind::Permission)) => {
+            tr("等待批准", "Approval").to_owned()
+        }
+        (Some(StatusState::Blocked), Some(StatusKind::Question)) => {
+            tr("等待回答", "Question").to_owned()
+        }
+        (Some(StatusState::Blocked), Some(StatusKind::Auth)) => {
+            tr("等待认证", "Auth").to_owned()
+        }
+        (Some(StatusState::Blocked), None) => tr("等待处理", "Blocked").to_owned(),
+        (Some(StatusState::Error), _) => tr("出错", "Error").to_owned(),
+        (Some(StatusState::Working), _) => match progress {
+            Some(pct) => {
+                if is_en() {
+                    format!("Running {pct}%")
+                } else {
+                    format!("运行 {pct}%")
+                }
+            }
+            None => tr("运行中", "Running").to_owned(),
+        },
+        (Some(StatusState::Done), _) => tr("已完成", "Done").to_owned(),
+        (Some(StatusState::Idle), _) => tr("空闲", "Idle").to_owned(),
+        (None, _) => {
+            if is_active {
+                tr("当前", "Active").to_owned()
+            } else {
+                tr("终端", "Terminal").to_owned()
+            }
         }
     }
 }

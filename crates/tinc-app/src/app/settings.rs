@@ -788,6 +788,7 @@ impl SettingsUi {
         let _ = std::thread::Builder::new()
             .name("tinc-settings-probe".to_owned())
             .spawn(move || {
+                crate::app::hc::invalidate_hc_bin_cache();
                 let result = SettingsProbeResult {
                     hc_bin_path: crate::app::hc::resolve_hc_bin(&hc),
                     installed_agents: crate::agent_setup::detect_installed_agents(),

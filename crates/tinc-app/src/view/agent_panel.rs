@@ -6,7 +6,7 @@ use crate::i18n::{is_en, tr};
 use std::f32::consts::PI;
 
 use cpui_render::{Color, Font, Frame, Rect, Stroke};
-use winc_pty::protocol::{StatusKind, StatusState};
+use winc_pty::protocol::StatusState;
 
 use super::*;
 use crate::app::agent_panel::{AgentPanelEntry, AgentPanelHit};
@@ -296,7 +296,7 @@ fn draw_entry_row(
         frame.rect_clipped(bar, 1.0, p.accent, clip);
     }
 
-    let (dot_color, state_label) = status_visual(p, entry);
+    let dot_color = status_dot_color(p, entry);
     let top_y = row.y + 4.0;
     let top_h = BUTTON_SMALL;
     if let Some(kind) = entry.agent_kind {
@@ -394,17 +394,11 @@ fn draw_entry_row(
         }
     }
 
-    // 第一行标题：Agent / 语义标签 / 窗格名。
+    // 第一行标题：直接使用缓存中预格式化的 Agent / 语义标签 / 窗格名。
     let text_x = row.x + 26.0;
     let top_w = (right_x - text_x - 2.0).max(24.0);
     let top_row = Rect::new(text_x, top_y, top_w, top_h);
-    let heading = match (&entry.agent, &entry.tag) {
-        (Some(agent), Some(tag)) => format!("{agent} #{tag}"),
-        (Some(agent), None) => format!("{agent} · {}", entry.label),
-        (None, Some(tag)) => format!("#{tag} · {}", entry.label),
-        (None, None) => entry.label.clone(),
-    };
-    let shown_heading = truncate_end(frame, &heading, app.fonts.ui, top_row.w);
+    let shown_heading = truncate_end(frame, &entry.heading, app.fonts.ui, top_row.w);
     ui_text(
         frame,
         app,
@@ -415,31 +409,19 @@ fn draw_entry_row(
         top_row.intersect(clip),
     );
 
-    // 第二行副标题：状态 + 最新摘要或目录。
+    // 第二行副标题：直接使用缓存中预格式化的状态 + 摘要或目录。
     let sub_row = Rect::new(
         text_x,
         row.y + 26.0,
         (row.right() - 8.0 - text_x).max(24.0),
         18.0,
     );
-    let detail = if !entry.summary.is_empty() {
-        entry.summary.as_str()
-    } else if !entry.cwd.is_empty() {
-        entry.cwd.as_str()
-    } else {
-        ""
-    };
-    let subtitle = if detail.is_empty() {
-        state_label.clone()
-    } else {
-        format!("{state_label} · {detail}")
-    };
     let sub_color = match entry.state {
         Some(StatusState::Blocked) => p.warning,
         Some(StatusState::Error) => p.error,
         _ => p.text_muted,
     };
-    let shown_sub = truncate_end(frame, &subtitle, app.fonts.ui_small, sub_row.w);
+    let shown_sub = truncate_end(frame, &entry.subtitle, app.fonts.ui_small, sub_row.w);
     ui_text_small(
         frame,
         app,
@@ -486,36 +468,22 @@ fn draw_lock_icon(
     }
 }
 
-fn status_visual(p: &Palette, entry: &AgentPanelEntry) -> (Color, String) {
+fn status_dot_color(p: &Palette, entry: &AgentPanelEntry) -> Color {
     if entry.ended {
-        return (p.text_dim, tr("已退出", "Exited").to_owned());
+        return p.text_dim;
     }
-    match (entry.state, entry.kind) {
-        (Some(StatusState::Blocked), Some(StatusKind::Permission)) => {
-            (p.warning, tr("等待批准", "Approval").to_owned())
-        }
-        (Some(StatusState::Blocked), Some(StatusKind::Question)) => {
-            (p.warning, tr("等待回答", "Question").to_owned())
-        }
-        (Some(StatusState::Blocked), Some(StatusKind::Auth)) => (p.warning, tr("等待认证", "Auth").to_owned()),
-        (Some(StatusState::Blocked), None) => (p.warning, tr("等待处理", "Blocked").to_owned()),
-        (Some(StatusState::Error), _) => (p.error, tr("出错", "Error").to_owned()),
-        (Some(StatusState::Working), _) => {
-            let text = match entry.progress {
-                Some(pct) => if is_en() { format!("Running {pct}%") } else { format!("运行 {pct}%") },
-                None => tr("运行中", "Running").to_owned(),
-            };
-            (p.accent, text)
-        }
-        (Some(StatusState::Done), _) => (p.git_added, tr("已完成", "Done").to_owned()),
-        (Some(StatusState::Idle), _) => (p.text_dim, tr("空闲", "Idle").to_owned()),
-        (None, _) => (
-            if entry.is_active { p.accent } else { p.text_dim },
+    match entry.state {
+        Some(StatusState::Blocked) => p.warning,
+        Some(StatusState::Error) => p.error,
+        Some(StatusState::Working) => p.accent,
+        Some(StatusState::Done) => p.git_added,
+        Some(StatusState::Idle) => p.text_dim,
+        None => {
             if entry.is_active {
-                tr("当前", "Active").to_owned()
+                p.accent
             } else {
-                tr("终端", "Terminal").to_owned()
-            },
-        ),
+                p.text_dim
+            }
+        }
     }
 }

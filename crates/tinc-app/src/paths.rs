@@ -14,7 +14,7 @@ static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static HOME_DIR: OnceLock<Option<String>> = OnceLock::new();
 
 /// 缓存 `$HOME` 环境变量，避免每次路径缩写或展开都重复查锁与分配。
-fn cached_home() -> Option<&'static str> {
+pub(crate) fn cached_home() -> Option<&'static str> {
     HOME_DIR
         .get_or_init(|| std::env::var("HOME").ok().filter(|h| !h.is_empty()))
         .as_deref()
@@ -108,7 +108,7 @@ pub fn paste_cache_dir() -> PathBuf {
     if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
         return PathBuf::from(xdg).join("tinc").join("paste");
     }
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+    if let Some(home) = cached_home() {
         return PathBuf::from(home).join(".cache").join("tinc").join("paste");
     }
     std::env::temp_dir().join("tinc").join("paste")

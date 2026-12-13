@@ -320,6 +320,7 @@ impl TincApp {
                 },
                 hc::HcEvent::Installed { result } => {
                     self.settings.hc_installing = false;
+                    hc::invalidate_hc_bin_cache();
                     self.settings.refresh_hc_status(&self.hc_config, false);
                     self.hc_available = self.settings.hc_bin_path.is_some();
                     self.settings.hc_install_notice = Some(match result {

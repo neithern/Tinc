@@ -12,8 +12,11 @@ pub(super) fn local_ssh_hosts() -> Vec<String> {
 }
 
 fn ssh_config_path() -> Option<PathBuf> {
-    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
-    Some(PathBuf::from(home).join(".ssh").join("config"))
+    #[cfg(windows)]
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from)?;
+    #[cfg(not(windows))]
+    let home = crate::paths::cached_home().map(PathBuf::from)?;
+    Some(home.join(".ssh").join("config"))
 }
 
 const SSH_INCLUDE_DEPTH: usize = 16;

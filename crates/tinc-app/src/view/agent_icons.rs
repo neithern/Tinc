@@ -4,11 +4,14 @@
 
 use std::collections::HashMap;
 use std::f32::consts::PI;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use cpui_render::{Color, Frame, Rect};
 
 use crate::agent_setup::AgentKind;
+
+/// 着色后 RGBA 图标缓存容量上限（防止主题频繁切换导致内存无限增长）。
+const RGBA_CACHE_CAP: usize = 256;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FillRule {
@@ -29,7 +32,7 @@ struct ParsedPath {
     segs: Vec<Seg>,
 }
 
-/// 在 `rect` 内按 `color` 绘制指定 `AgentKind` 的单色 SVG 图标（带像素尺寸级 Alpha 缓存）。
+/// 在 `rect` 内按 `color` 绘制指定 `AgentKind` 的单色 SVG 图标（带像素尺寸与着色级缓存）。
 pub(in crate::view) fn draw(
     frame: &mut Frame<'_>,
     kind: AgentKind,
@@ -38,12 +41,33 @@ pub(in crate::view) fn draw(
     clip: Rect,
 ) {
     let px = (rect.w.min(rect.h) * frame.scale()).round().max(1.0) as u32;
-    let mask = cached_mask(kind, px);
-    let r = (color.r * 255.0).round().clamp(0.0, 255.0) as u8;
-    let g = (color.g * 255.0).round().clamp(0.0, 255.0) as u8;
-    let b = (color.b * 255.0).round().clamp(0.0, 255.0) as u8;
-    let base_a = color.a.clamp(0.0, 1.0);
+    let rgba_color = [
+        (color.r * 255.0).round().clamp(0.0, 255.0) as u8,
+        (color.g * 255.0).round().clamp(0.0, 255.0) as u8,
+        (color.b * 255.0).round().clamp(0.0, 255.0) as u8,
+        (color.a.clamp(0.0, 1.0) * 255.0).round().clamp(0.0, 255.0) as u8,
+    ];
+    let rgba = cached_tinted_rgba(kind, px, rgba_color);
 
+    let x = (rect.x + (rect.w - px as f32 / frame.scale()) / 2.0).round();
+    let y = (rect.y + (rect.h - px as f32 / frame.scale()) / 2.0).round();
+    frame.pixels((x, y), px, px, &rgba, clip);
+}
+
+fn cached_tinted_rgba(kind: AgentKind, size: u32, rgba_color: [u8; 4]) -> Arc<[u8]> {
+    static RGBA_CACHE: OnceLock<Mutex<HashMap<(AgentKind, u32, [u8; 4]), Arc<[u8]>>>> =
+        OnceLock::new();
+    let cache = RGBA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = (kind, size, rgba_color);
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(buf) = guard.get(&key) {
+            return Arc::clone(buf);
+        }
+    }
+    let mask = cached_mask(kind, size);
+    let [r, g, b, base_a_u8] = rgba_color;
+    let base_a = base_a_u8 as f32 / 255.0;
     let mut rgba = vec![0u8; mask.len() * 4];
     for (i, &m) in mask.iter().enumerate() {
         if m == 0 {
@@ -55,25 +79,26 @@ pub(in crate::view) fn draw(
         rgba[off + 2] = b;
         rgba[off + 3] = (m as f32 * base_a).round().clamp(0.0, 255.0) as u8;
     }
-
-    let x = (rect.x + (rect.w - px as f32 / frame.scale()) / 2.0).round();
-    let y = (rect.y + (rect.h - px as f32 / frame.scale()) / 2.0).round();
-    frame.pixels((x, y), px, px, &rgba, clip);
+    let arc: Arc<[u8]> = Arc::from(rgba);
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= RGBA_CACHE_CAP {
+        guard.clear();
+    }
+    Arc::clone(guard.entry(key).or_insert_with(|| Arc::clone(&arc)))
 }
 
-fn cached_mask(kind: AgentKind, size: u32) -> Vec<u8> {
-    static CACHE: OnceLock<Mutex<HashMap<(AgentKind, u32), Vec<u8>>>> = OnceLock::new();
+fn cached_mask(kind: AgentKind, size: u32) -> Arc<[u8]> {
+    static CACHE: OnceLock<Mutex<HashMap<(AgentKind, u32), Arc<[u8]>>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     {
         let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(mask) = guard.get(&(kind, size)) {
-            return mask.clone();
+            return Arc::clone(mask);
         }
     }
-    let mask = rasterize_svg_mask(kind.svg_source(), size);
+    let mask: Arc<[u8]> = Arc::from(rasterize_svg_mask(kind.svg_source(), size));
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    guard.entry((kind, size)).or_insert_with(|| mask.clone());
-    mask
+    Arc::clone(guard.entry((kind, size)).or_insert_with(|| Arc::clone(&mask)))
 }
 
 /// 解析单色 `<path>` SVG 并通过 4×4 超采样扫描线光栅化为 `size × size` Alpha 蒙版。

@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 use winc_config::{Json, WindowFrame};
 
@@ -269,16 +270,29 @@ impl TincState {
             .collect()
     }
 
-    /// 将当前会话状态写入 `state.json`。
+    /// 将当前会话状态写入 `state.json`（与上次落盘内容一致时跳过磁盘写入）。
     pub(crate) fn save(&self) {
         let Some(path) = state_path() else {
             return;
         };
+        let out = self.to_json_string();
+        static LAST_SAVED: OnceLock<Mutex<Option<(PathBuf, String)>>> = OnceLock::new();
+        let last = LAST_SAVED.get_or_init(|| Mutex::new(None));
+        {
+            let guard = last.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((prev_path, prev_out)) = guard.as_ref()
+                && *prev_path == path
+                && *prev_out == out
+            {
+                return;
+            }
+        }
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let out = self.to_json_string();
-        let _ = crate::paths::write_atomic(&path, &out, false);
+        if crate::paths::write_atomic(&path, &out, false).is_ok() {
+            *last.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, out));
+        }
     }
 }
 
