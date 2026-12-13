@@ -12,68 +12,40 @@ pub const SEARCH_SLICE: Duration = Duration::from_millis(8);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DocumentId(pub u64);
 
-/// 轻量文本查找器（供终端回滚查找使用）。
+/// 轻量文本查找器（直接复用 `winc-search::Matcher`，支持纯文本与正则查找）。
 #[derive(Debug, Clone)]
-pub struct TextSearch {
-    query: String,
-    case_sensitive: bool,
-    whole_word: bool,
-}
+pub struct TextSearch(winc_search::Matcher);
 
 impl TextSearch {
-    /// 构造文本查找器。
+    /// 构造文本查找器（支持纯文本、区分大小写、全字匹配与正则表达式）。
     ///
     /// # Errors
     ///
-    /// 当前轻量实现不启用正则引擎，传入正则模式时返回错误说明。
+    /// 正则语法错误或写法不被支持时返回错误说明。
     pub fn new(
         query: &str,
         case_sensitive: bool,
         whole_word: bool,
         regex: bool,
-    ) -> Result<Self, &'static str> {
-        if regex {
-            return Err("regex not enabled in minimal stub");
-        }
-        Ok(Self {
-            query: if case_sensitive {
-                query.to_owned()
-            } else {
-                query.to_lowercase()
-            },
+    ) -> Result<Self, String> {
+        let options = winc_search::Options {
             case_sensitive,
             whole_word,
-        })
+            regex,
+        };
+        winc_search::Matcher::new(query, options).map(Self)
     }
 
     /// 返回 `haystack` 中所有匹配的字节范围。
     pub fn find_all(&self, haystack: &str) -> Vec<(usize, usize)> {
-        if self.query.is_empty() {
+        if haystack.is_empty() {
             return Vec::new();
         }
-        let lowered;
-        let text = if self.case_sensitive {
-            haystack
-        } else {
-            lowered = haystack.to_lowercase();
-            &lowered
-        };
         let mut out = Vec::new();
-        let mut offset = 0;
-        while let Some(pos) = text[offset..].find(&self.query) {
-            let start = offset + pos;
-            let end = start + self.query.len();
-            let boundary_ok = !self.whole_word || {
-                let before = text[..start].chars().next_back();
-                let after = text[end..].chars().next();
-                let is_word = |c: char| c.is_alphanumeric() || c == '_';
-                before.is_none_or(|c| !is_word(c)) && after.is_none_or(|c| !is_word(c))
-            };
-            if boundary_ok {
-                out.push((start, end));
-            }
-            offset = end.max(start + 1);
-        }
+        let _ = self.0.find_all(haystack, |start, end| {
+            out.push((start, end));
+            std::ops::ControlFlow::Continue(())
+        });
         out
     }
 }
@@ -161,4 +133,40 @@ pub fn display_name(path: &Path) -> std::borrow::Cow<'_, str> {
     path.file_name()
         .map(|n| n.to_string_lossy())
         .unwrap_or_else(|| path.to_string_lossy())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TextSearch;
+
+    #[test]
+    fn literal_and_case_insensitive_search() {
+        let s = TextSearch::new("foo", false, false, false).unwrap();
+        assert_eq!(s.find_all("Foo bar FOO"), vec![(0, 3), (8, 11)]);
+
+        let s_case = TextSearch::new("Foo", true, false, false).unwrap();
+        assert_eq!(s_case.find_all("Foo bar FOO"), vec![(0, 3)]);
+    }
+
+    #[test]
+    fn whole_word_search() {
+        let s = TextSearch::new("err", false, true, false).unwrap();
+        assert_eq!(s.find_all("error err err_code ERR"), vec![(6, 9), (19, 22)]);
+    }
+
+    #[test]
+    fn regex_search_and_invalid_pattern() {
+        let s = TextSearch::new(r"err(or)?\s+\d+", false, false, true).unwrap();
+        assert_eq!(
+            s.find_all("WARN 1; Error 404; err 500"),
+            vec![(8, 17), (19, 26)]
+        );
+        assert!(TextSearch::new("[unclosed", false, false, true).is_err());
+    }
+
+    #[test]
+    fn empty_query_returns_no_matches() {
+        let s = TextSearch::new("", false, false, false).unwrap();
+        assert!(s.find_all("hello").is_empty());
+    }
 }

@@ -143,12 +143,40 @@ pub(in crate::view) mod editor {
 /// 绘制一帧 Tinc 主窗口：左侧 Agent 边栏、顶栏标签、终端窗格、查找条、设置浮层及统一悬停工具提示。
 pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let full = Rect::new(0.0, 0.0, app.window_size.0, app.window_size.1);
-    frame.surface(full, app.palette.editor_bg);
     app.ime_cursor = None;
+    let bg_animating = app.agent_panel.motion.is_some()
+        || !app.external_writes.is_empty()
+        || app.upload_progress.is_some();
+    if app.settings.open && app.confirm.is_none() {
+        if !bg_animating
+            && let Some(base) = app.settings.backdrop.take()
+            && base.covers(frame.bounds(), frame.scale())
+        {
+            frame.restore(&base, app.palette.scrim_strong.alpha(0.0));
+            app.settings.backdrop = Some(base);
+            settings::draw(app, frame, false);
+            tooltip::draw(app, frame);
+            return;
+        }
+        frame.surface(full, app.palette.editor_bg);
+        agent_panel::draw(app, frame);
+        terminal::draw(app, frame);
+        frame.rect(full, app.palette.scrim_strong);
+        app.settings.backdrop = if bg_animating {
+            None
+        } else {
+            Some(frame.capture(frame.bounds()))
+        };
+        settings::draw(app, frame, false);
+        tooltip::draw(app, frame);
+        return;
+    }
+    app.settings.backdrop = None;
+    frame.surface(full, app.palette.editor_bg);
     agent_panel::draw(app, frame);
     terminal::draw(app, frame);
     if app.settings.open {
-        settings::draw(app, frame);
+        settings::draw(app, frame, true);
     }
     if app.confirm.is_some() {
         confirm::draw(app, frame);

@@ -22,14 +22,6 @@ impl TincApp {
         (c0 < c1).then_some((l0, l1, c0, c1))
     }
 
-    /// 返回指定窗格在 `line` 行的选中列范围（兼容矩形列选与普通流式选区）。
-    pub(crate) fn selected_cols_for(&self, tab: &TermTab, line: u64) -> Option<(usize, usize)> {
-        if let Some((l0, l1, c0, c1)) = self.rect_selection_bounds(tab) {
-            return (line >= l0 && line <= l1).then_some((c0, c1));
-        }
-        tab.selected_cols(line)
-    }
-
     /// 判断指定窗格当前是否存在非空选区（矩形或普通）。
     pub(crate) fn has_selection_for(&self, tab: &TermTab) -> bool {
         self.rect_selection_bounds(tab).is_some() || tab.selection_range().is_some()

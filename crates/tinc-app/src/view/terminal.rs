@@ -628,6 +628,23 @@ fn draw_pane(
     let band_clip = Rect::new(card.x, view.y, card.w, view.h);
     let (first, cut) = tab.viewport();
     let origin = view.y - cut * lh;
+    enum PaneSelection {
+        None,
+        Rect(u64, u64, usize, usize),
+        Range(crate::app::terminal::Point, crate::app::terminal::Point),
+    }
+    let selection = if let Some((l0, l1, c0, c1)) = app.rect_selection_bounds(tab) {
+        PaneSelection::Rect(l0, l1, c0, c1)
+    } else if let Some((from, to)) = tab.selection_range() {
+        PaneSelection::Range(from, to)
+    } else {
+        PaneSelection::None
+    };
+    let sel_color = if focused {
+        p.selection
+    } else {
+        p.selected_inactive
+    };
     let count = tab.grid_rows() as u64 + 2;
     let mut cursor_y = None;
     let mut marks = Vec::new();
@@ -657,13 +674,23 @@ fn draw_pane(
         if jumped.is_some_and(|b| b.command == number) {
             marks.push((0, usize::from(tab.size.cols), p.current_line));
         }
-        if let Some((start, end)) = app.selected_cols_for(tab, number) {
-            let sel = if focused {
-                p.selection
-            } else {
-                p.selected_inactive
-            };
-            marks.push((start, end.min(usize::from(tab.size.cols)), sel));
+        let selected_cols = match selection {
+            PaneSelection::None => None,
+            PaneSelection::Rect(l0, l1, c0, c1) => {
+                (number >= l0 && number <= l1).then_some((c0, c1))
+            }
+            PaneSelection::Range(from, to) => {
+                if number < from.line || number > to.line {
+                    None
+                } else {
+                    let start = if number == from.line { from.col } else { 0 };
+                    let end = if number == to.line { to.col } else { usize::MAX };
+                    (start < end).then_some((start, end))
+                }
+            }
+        };
+        if let Some((start, end)) = selected_cols {
+            marks.push((start, end.min(usize::from(tab.size.cols)), sel_color));
         }
         if let Some(find) = find {
             let first_idx = find.matches.partition_point(|(_, end)| end.line < number);
@@ -1023,7 +1050,60 @@ fn draw_end_notice(
     is_active_pane.then_some(button)
 }
 
-/// 滚动条轨道上的查找匹配刻度（与 Winc 一致）。
+/// 查找匹配刻度使用的单次折叠行映射快照（避免每条刻度重复调用 `tab.display_of` 重建折叠表）。
+struct FindMarkLayout {
+    first: u64,
+    display_len: u64,
+    folds: Vec<(u64, u64)>,
+}
+
+impl FindMarkLayout {
+    fn of(tab: &TermTab) -> Self {
+        let first = tab.history.0;
+        let last = tab.history.1 + tab.rows.len() as u64;
+        let mut folds = Vec::new();
+        if !tab.folded.is_empty() && !tab.modes.has(Modes::ALT_SCREEN) {
+            for b in &tab.blocks {
+                if !tab.folded.contains(&b.id) {
+                    continue;
+                }
+                let (Some(output), Some(end)) = (b.output, b.end) else {
+                    continue;
+                };
+                let start = output.max(first);
+                let end = end.min(last);
+                if end > start {
+                    folds.push((start, end));
+                }
+            }
+        }
+        Self::from_parts(first, last, folds)
+    }
+
+    fn from_parts(first: u64, last: u64, folds: Vec<(u64, u64)>) -> Self {
+        let hidden: u64 = folds.iter().map(|&(s, e)| e - s - 1).sum();
+        let display_len = last.saturating_sub(first).saturating_sub(hidden);
+        Self { first, display_len, folds }
+    }
+
+    fn display_of(&self, line: u64) -> u64 {
+        let line = line.max(self.first);
+        let mut d = line - self.first;
+        for &(start, end) in &self.folds {
+            if start >= line {
+                break;
+            }
+            if line < end {
+                d -= line - start;
+                break;
+            }
+            d -= end - start - 1;
+        }
+        d
+    }
+}
+
+/// 滚动条轨道上的查找匹配刻度（与 Winc 一致，单次构建折叠映射并向上取整采样步长）。
 fn draw_find_marks(
     frame: &mut Frame<'_>,
     app: &App,
@@ -1034,17 +1114,21 @@ fn draw_find_marks(
 ) {
     const MAX_MARKS: usize = 2000;
     const MARK_SIZE: (f32, f32) = (4.0, 2.0);
+    if find.matches.is_empty() {
+        return;
+    }
     let p = &*app.palette;
     let lh = app.fonts.terminal_line_height;
-    let content = (tab.display_len() as f32 * lh).max(view.h).max(1.0);
+    let layout = FindMarkLayout::of(tab);
+    let content = (layout.display_len as f32 * lh).max(view.h).max(1.0);
     let x = card.right() - 2.0 - MARK_SIZE.0;
     let clip = Rect::new(card.x, view.y, card.w, view.h);
     let mark = |frame: &mut Frame<'_>, at: usize, color: Color| {
-        let display = tab.display_of(find.matches[at].0.line) as f32;
+        let display = layout.display_of(find.matches[at].0.line) as f32;
         let y = view.y + display * lh / content * view.h;
         frame.rect_clipped(Rect::new(x, y, MARK_SIZE.0, MARK_SIZE.1), 0.0, color, clip);
     };
-    let step = (find.matches.len() / MAX_MARKS).max(1);
+    let step = find.matches.len().div_ceil(MAX_MARKS).max(1);
     for at in (0..find.matches.len()).step_by(step) {
         mark(frame, at, p.search_current);
     }
@@ -1404,4 +1488,39 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
         close,
     );
     app.header_hits.push((close, HeaderHit::DismissError));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FindMarkLayout;
+
+    #[test]
+    fn find_mark_layout_without_folds() {
+        let layout = FindMarkLayout::from_parts(10, 40, Vec::new());
+        assert_eq!(layout.display_len, 30);
+        assert_eq!(layout.display_of(5), 0);
+        assert_eq!(layout.display_of(10), 0);
+        assert_eq!(layout.display_of(25), 15);
+    }
+
+    #[test]
+    fn find_mark_layout_with_multiple_folds() {
+        // Range [0, 30), folds: [5, 10) hides 4 lines, [15, 21) hides 5 lines.
+        let layout = FindMarkLayout::from_parts(0, 30, vec![(5, 10), (15, 21)]);
+        assert_eq!(layout.display_len, 21);
+        assert_eq!(layout.display_of(4), 4);
+        // Lines inside [5, 10) collapse onto display row 5.
+        assert_eq!(layout.display_of(5), 5);
+        assert_eq!(layout.display_of(7), 5);
+        assert_eq!(layout.display_of(9), 5);
+        // Line 10 is right after the first fold: 10 - 4 = 6.
+        assert_eq!(layout.display_of(10), 6);
+        assert_eq!(layout.display_of(14), 10);
+        // Lines inside [15, 21) collapse onto display row 11.
+        assert_eq!(layout.display_of(15), 11);
+        assert_eq!(layout.display_of(20), 11);
+        // Line 21 is right after the second fold: 21 - 4 - 5 = 12.
+        assert_eq!(layout.display_of(21), 12);
+        assert_eq!(layout.display_of(29), 20);
+    }
 }

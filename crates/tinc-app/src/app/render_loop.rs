@@ -16,7 +16,9 @@ impl TincApp {
         if let Some(perf) = &mut self.perf {
             perf.record_request(was_dirty, cause);
         }
-        if !matches!(cause, perf::RedrawCause::Pty) {
+        if matches!(cause, perf::RedrawCause::Pty) {
+            self.settings.invalidate_backdrop();
+        } else {
             self.pty_redraw_at = None;
         }
         if was_dirty {
@@ -88,12 +90,7 @@ impl TincApp {
         if !self.animations_enabled() {
             return false;
         }
-        if self.settings.open
-            && self.settings.about_logo_at.is_some()
-            && self.settings.about_logo_build().is_some()
-        {
-            return true;
-        }
+
         if matches!(self.drag, Drag::None) {
             if self
                 .tooltip
@@ -142,6 +139,7 @@ impl TincApp {
 
     /// 按刷新率合并高频 PTY 输出重绘；空闲首帧立即绘制以保持输入零延迟。
     pub(super) fn schedule_pty_redraw(&mut self) {
+        self.settings.invalidate_backdrop();
         if self.dirty {
             return;
         }
@@ -375,17 +373,21 @@ impl TincApp {
         }
 
         if self.settings.open && self.settings.about_logo_at.is_some() {
-            if animations && self.settings.about_logo_build().is_some() {
-                if use_display_link {
-                    run_display_link = true;
-                } else {
-                    let next = now + Duration::from_millis(16);
-                    due = Some(due.map_or(next, |d| d.min(next)));
-                    redraw = true;
-                }
-            } else {
+            if !animations || self.settings.about_logo_build().is_none() {
                 self.settings.about_logo_at = None;
                 redraw = true;
+            } else if self.focused
+                && !self.is_minimized()
+                && let Some(delay) = self.settings.about_logo_next_delay()
+            {
+                let next = self.last_draw.map_or(now, |last| last + delay);
+                if now >= next {
+                    redraw = true;
+                    let after = now + delay;
+                    due = Some(due.map_or(after, |d| d.min(after)));
+                } else {
+                    due = Some(due.map_or(next, |d| d.min(next)));
+                }
             }
         }
 

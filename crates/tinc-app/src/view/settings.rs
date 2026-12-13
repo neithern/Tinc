@@ -40,12 +40,14 @@ const CHIP_H: f32 = 20.0;
 const SETTINGS_ROW_TALL: f32 = 54.0;
 
 /// 绘制设置浮层并更新命中列表与最大滚动量。
-pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
+pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     app.settings.hits.clear();
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let full = Rect::new(0.0, 0.0, app.window_size.0, app.window_size.1);
-    frame.rect(full, p.scrim_strong);
+    if draw_scrim {
+        frame.rect(full, p.scrim_strong);
+    }
 
     let card_w = SETTINGS_W.min((app.window_size.0 - SETTINGS_MARGIN * 2.0).max(500.0));
     let card_h = SETTINGS_H.min((app.window_size.1 - SETTINGS_MARGIN * 2.0).max(360.0));
@@ -1662,8 +1664,7 @@ fn draw_about_page(
     // 居中产品头部。
     let logo_x = (x + (w - SETTINGS_LOGO) / 2.0).round();
     let logo = Rect::new(logo_x, y + 12.0, SETTINGS_LOGO, SETTINGS_LOGO);
-    let logo_ms = app
-        .animations_enabled()
+    let logo_ms = (app.focused && app.animations_enabled())
         .then(|| app.settings.about_logo_build())
         .flatten();
     draw_tinc_logo(frame, logo, clip, logo_ms);
@@ -1810,22 +1811,50 @@ fn draw_about_page(
 /// 支持「主图标 → Ti → 停顿 0.5 秒 → 主图标 → 停顿 0.5 秒」循环变形动效。
 fn draw_tinc_logo(frame: &mut Frame<'_>, rect: Rect, clip: Rect, elapsed_ms: Option<f32>) {
     use std::sync::{Mutex, OnceLock};
+    use crate::app::settings::{ABOUT_LOGO_CYCLE_MS, ABOUT_LOGO_INTRO_MS};
 
     let size = (rect.w * frame.scale()).round().max(1.0) as u32;
-    if let Some(ms) = elapsed_ms {
-        let pixels = rasterize_tinc_icon(size, Some(ms));
-        frame.pixels((rect.x, rect.y), size, size, &pixels, clip);
+    let plateau = match elapsed_ms {
+        None => Some(1.0_f32),
+        Some(ms) if ms > ABOUT_LOGO_INTRO_MS => {
+            let cycle = (ms - ABOUT_LOGO_INTRO_MS) % ABOUT_LOGO_CYCLE_MS;
+            if (900.0..1400.0).contains(&cycle) {
+                Some(0.0)
+            } else if cycle >= 2300.0 {
+                Some(1.0)
+            } else {
+                None
+            }
+        }
+        Some(_) => None,
+    };
+
+    if let Some(static_morph) = plateau {
+        static CACHE_MAIN: OnceLock<Mutex<Option<(u32, Vec<u8>)>>> = OnceLock::new();
+        static CACHE_TI: OnceLock<Mutex<Option<(u32, Vec<u8>)>>> = OnceLock::new();
+        let cache = if static_morph > 0.5 {
+            &CACHE_MAIN
+        } else {
+            &CACHE_TI
+        };
+        let cache = cache.get_or_init(|| Mutex::new(None));
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_none_or(|(s, _)| *s != size) {
+            let mut buf = Vec::new();
+            rasterize_tinc_icon_into(size, None, static_morph, &mut buf);
+            *guard = Some((size, buf));
+        }
+        if let Some((_, pixels)) = guard.as_ref() {
+            frame.pixels((rect.x, rect.y), size, size, pixels, clip);
+        }
         return;
     }
-    static CACHE: OnceLock<Mutex<Option<(u32, Vec<u8>)>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(None));
-    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.as_ref().is_none_or(|(s, _)| *s != size) {
-        *guard = Some((size, rasterize_tinc_icon(size, None)));
-    }
-    if let Some((_, pixels)) = guard.as_ref() {
-        frame.pixels((rect.x, rect.y), size, size, pixels, clip);
-    }
+
+    static SCRATCH: OnceLock<Mutex<Vec<u8>>> = OnceLock::new();
+    let scratch = SCRATCH.get_or_init(|| Mutex::new(Vec::new()));
+    let mut pixels = scratch.lock().unwrap_or_else(|e| e.into_inner());
+    rasterize_tinc_icon_into(size, elapsed_ms, 1.0, &mut pixels);
+    frame.pixels((rect.x, rect.y), size, size, &pixels, clip);
 }
 
 /// 按 `crates/tinc-app/assets/icon.svg`（1024×1024）光栅化为直通 RGBA8。
@@ -1837,7 +1866,7 @@ fn draw_tinc_logo(frame: &mut Frame<'_>, rect: Rect, clip: Rect, elapsed_ms: Opt
 ///    - `900..1400ms`：「Ti」停顿 0.5 秒；
 ///    - `1400..2300ms`：「Ti」变回主图标；
 ///    - `2300..2800ms`：主图标停顿 0.5 秒后进入下一轮。
-fn rasterize_tinc_icon(size: u32, elapsed_ms: Option<f32>) -> Vec<u8> {
+fn rasterize_tinc_icon_into(size: u32, elapsed_ms: Option<f32>, static_morph: f32, out: &mut Vec<u8>) {
     fn lerp(a: f32, b: f32, t: f32) -> f32 {
         a + (b - a) * t
     }
@@ -1944,7 +1973,7 @@ fn rasterize_tinc_icon(size: u32, elapsed_ms: Option<f32>) -> Vec<u8> {
             };
             (tile_op, tile_sc, fg_op, fg_sc, m)
         }
-        None => (1.0, 1.0, 1.0, 1.0, 1.0),
+        None => (1.0, 1.0, 1.0, 1.0, static_morph),
     };
     let inv_tile_scale = if tile_scale.abs() > 1e-4 { 1.0 / tile_scale } else { 1.0 };
     let inv_fg_scale = if fg_scale.abs() > 1e-4 { 1.0 / fg_scale } else { 1.0 };
@@ -1977,7 +2006,8 @@ fn rasterize_tinc_icon(size: u32, elapsed_ms: Option<f32>) -> Vec<u8> {
     let dot_r = lerp(54.0, 50.0, morph);
 
     let n = size as usize;
-    let mut out = vec![0u8; n * n * 4];
+    out.clear();
+    out.resize(n * n * 4, 0);
     let step = 1024.0 / size as f32;
     let offsets: &[f32] = if elapsed_ms.is_some() {
         &[0.25, 0.75]
@@ -2097,7 +2127,6 @@ fn rasterize_tinc_icon(size: u32, elapsed_ms: Option<f32>) -> Vec<u8> {
             }
         }
     }
-    out
 }
 
 /// 左侧搜索框有文字时，跨页面过滤并按所属页面分组展示匹配的设置项（由 `ALL_SETTINGS` 统一驱动）。

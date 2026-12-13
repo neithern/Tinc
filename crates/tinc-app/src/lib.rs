@@ -69,8 +69,8 @@ pub(crate) mod layout {
     static TRAFFIC_LIGHTS_END: AtomicU32 =
         AtomicU32::new(crate::theme::TRAFFIC_LIGHTS_END.to_bits());
 
-    pub(crate) fn set_traffic_lights_end(end: f32) {
-        TRAFFIC_LIGHTS_END.store(end.to_bits(), Ordering::Relaxed);
+    pub(crate) fn set_traffic_lights_end(end: f32) -> bool {
+        TRAFFIC_LIGHTS_END.swap(end.to_bits(), Ordering::Relaxed) != end.to_bits()
     }
 
     pub(crate) fn traffic_lights_end() -> f32 {

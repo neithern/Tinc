@@ -970,6 +970,7 @@ impl TincApp {
         let next = palette_for(&self.config, &self.themes, dark);
         if self.palette != next {
             self.palette = next;
+            self.settings.invalidate_backdrop();
             if let Some(renderer) = &mut self.renderer {
                 renderer.set_background(self.palette.editor_bg);
             }
@@ -1064,6 +1065,7 @@ impl TincApp {
             renderer.set_zoom(zoom);
             self.window_size = renderer.logical_size();
         }
+        self.settings.invalidate_backdrop();
         self.measure_fonts();
         self.place_traffic_lights();
         self.refresh_palette();
@@ -1089,6 +1091,7 @@ impl TincApp {
     /// 采用同步过来的 Tinc 独立偏好并刷新窗口外观。
     pub(crate) fn adopt_prefs(&mut self, prefs: settings::TincPrefs) {
         self.prefs = prefs;
+        self.settings.invalidate_backdrop();
         self.apply_window_appearance();
         self.place_traffic_lights();
         self.request_redraw();
@@ -1151,6 +1154,7 @@ impl TincApp {
         if rescaled {
             self.measure_fonts();
         }
+        self.settings.invalidate_backdrop();
         self.sync_terminal_sizes();
         self.request_redraw();
     }
@@ -1195,6 +1199,7 @@ impl TincApp {
     /// 处理窗口焦点变化。
     pub fn on_focus(&mut self, focused: bool) {
         self.focused = focused;
+        self.settings.invalidate_backdrop();
         if !focused {
             self.option_side = (false, false);
             self.deferred_header_hit = None;

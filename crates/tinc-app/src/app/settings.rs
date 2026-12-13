@@ -4,7 +4,7 @@
 
 #[cfg(target_os = "macos")]
 use std::borrow::Cow;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use cpui_render::Rect;
 use winc_config::{Config, CursorStyle, OptionAsMeta, TerminalRightClick, ThemeChoice};
@@ -649,8 +649,14 @@ pub(crate) enum HitEffect {
     CopyVersion,
 }
 
+/// 「关于」页图标首次入场时长（毫秒）。
+pub(crate) const ABOUT_LOGO_INTRO_MS: f32 = 550.0;
+/// 「关于」页图标主循环周期（毫秒）。
+pub(crate) const ABOUT_LOGO_CYCLE_MS: f32 = 2800.0;
+/// 「关于」页图标变形阶段的帧间隔（约 30 fps）。
+pub(crate) const ABOUT_LOGO_FRAME_MS: u64 = 33;
+
 /// 设置浮层状态。
-#[derive(Debug)]
 pub(crate) struct SettingsUi {
     /// 是否打开。
     pub open: bool,
@@ -670,6 +676,8 @@ pub(crate) struct SettingsUi {
     pub version_copied: bool,
     /// 「关于」页图标逐层出现动画的起始时刻。
     pub about_logo_at: Option<Instant>,
+    /// 设置浮层打开时缓存的背景画面快照（含半透明遮罩），避免交互与动画期间重复绘制底层终端。
+    pub backdrop: Option<cpui_render::Capture>,
     /// Tinc 当前是否为 macOS 系统默认终端。
     #[cfg(target_os = "macos")]
     pub default_terminal: bool,
@@ -708,6 +716,7 @@ impl Default for SettingsUi {
             hits: Vec::new(),
             version_copied: false,
             about_logo_at: None,
+            backdrop: None,
             #[cfg(target_os = "macos")]
             default_terminal: false,
             #[cfg(target_os = "macos")]
@@ -727,6 +736,11 @@ impl Default for SettingsUi {
 }
 
 impl SettingsUi {
+    /// 使已缓存的设置背景快照失效（底层终端输出、主题或窗口尺寸变化时调用）。
+    pub(crate) fn invalidate_backdrop(&mut self) {
+        self.backdrop = None;
+    }
+
     /// 打开设置浮层，并刷新系统集成与 `herdr-core` 安装状态。
     pub(crate) fn open(&mut self, hc: &HcConfig) {
         self.open = true;
@@ -735,6 +749,7 @@ impl SettingsUi {
         self.version_copied = false;
         self.mcp_copied = false;
         self.agent_notice = None;
+        self.backdrop = None;
         self.about_logo_at = (self.page == Page::About).then(Instant::now);
         // 后台预热已安装字体列表，避免首次打开「界面字体」菜单时卡顿。
         std::thread::spawn(cpui_render::installed_fonts);
@@ -771,6 +786,7 @@ impl SettingsUi {
         self.search.set_text("");
         self.version_copied = false;
         self.about_logo_at = None;
+        self.backdrop = None;
     }
 
     /// 返回「关于」页图标循环变形动画已播放的毫秒数；未在关于页、正在搜索或未启动时返回 `None`。
@@ -780,6 +796,23 @@ impl SettingsUi {
         }
         let start = self.about_logo_at?;
         Some(start.elapsed().as_secs_f32() * 1000.0)
+    }
+
+    /// 返回「关于」页图标下次需要重绘的等待时长（静态停顿期直接睡到停顿结束，变形期按 ~30 fps 调度）。
+    pub(crate) fn about_logo_next_delay(&self) -> Option<Duration> {
+        let ms = self.about_logo_build()?;
+        if ms <= ABOUT_LOGO_INTRO_MS {
+            return Some(Duration::from_millis(ABOUT_LOGO_FRAME_MS));
+        }
+        let cycle = (ms - ABOUT_LOGO_INTRO_MS) % ABOUT_LOGO_CYCLE_MS;
+        let delay_ms = if (900.0..1400.0).contains(&cycle) {
+            ((1400.0 - cycle).ceil() as u64).max(ABOUT_LOGO_FRAME_MS)
+        } else if cycle >= 2300.0 {
+            ((ABOUT_LOGO_CYCLE_MS - cycle).ceil() as u64).max(ABOUT_LOGO_FRAME_MS)
+        } else {
+            ABOUT_LOGO_FRAME_MS
+        };
+        Some(Duration::from_millis(delay_ms))
     }
 
     /// 当前是否处于搜索过滤状态。
