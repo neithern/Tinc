@@ -446,15 +446,12 @@ impl TincApp {
     #[cfg(target_os = "macos")]
     pub(super) fn show_hc_attach_menu(&mut self, anchor: Option<(f32, f32)>) {
         use crate::menu::PopupEntry;
-        let Some(window) = self.window.clone() else {
-            return;
-        };
         let (x, y) = anchor.unwrap_or_else(|| {
             let (mx, my) = self.mouse;
             if mx > 0.0 && my > 0.0 && mx < self.window_size.0 && my < self.window_size.1 {
                 (mx, my)
             } else {
-                (self.tab_left_inset().max(16.0), TOP_BAR)
+                (self.tab_left_inset().max(16.0), TOP_BAR + menu_ops::MENU_BELOW_OFFSET)
             }
         });
         let home = std::env::var("HOME").ok().filter(|h| !h.is_empty());
@@ -473,12 +470,11 @@ impl TincApp {
         };
         let mut entries: Vec<PopupEntry> = Vec::new();
         if self.hc_live_cache.is_empty() {
-            entries.push(PopupEntry::Item {
-                title: Cow::Borrowed(tr("当前没有运行中的 herdr-core 终端", "No running herdr-core terminals")),
-                command: MenuCommand::AttachHcMenu,
-                enabled: false,
-                checked: false,
-            });
+            entries.push(PopupEntry::item(
+                tr("当前没有运行中的 herdr-core 终端", "No running herdr-core terminals"),
+                MenuCommand::AttachHcMenu,
+                false,
+            ));
         } else {
             for (i, item) in self.hc_live_cache.iter().enumerate() {
                 let attached = self.hc_panes.values().any(|hp| hp.addr == item.address);
@@ -490,15 +486,15 @@ impl TincApp {
                     (true, false) => format!("{} · {}", item.address, short_cwd(&item.cwd)),
                     (true, true) => item.address.clone(),
                 };
-                entries.push(PopupEntry::Item {
-                    title: Cow::Owned(label),
-                    command: MenuCommand::AttachHcTerminal(i),
-                    enabled: true,
-                    checked: attached,
-                });
+                entries.push(PopupEntry::checked(
+                    label,
+                    MenuCommand::AttachHcTerminal(i),
+                    true,
+                    attached,
+                ));
             }
         }
-        crate::macos::popup_menu(&window, x, y, &entries);
+        self.popup_menu_at(x, y, &entries);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -578,25 +574,21 @@ impl TincApp {
     #[cfg(target_os = "macos")]
     pub(super) fn show_hc_machines_menu(&mut self, anchor: Option<(f32, f32)>) {
         use crate::menu::PopupEntry;
-        let Some(window) = self.window.clone() else {
-            return;
-        };
         let (x, y) = anchor.unwrap_or_else(|| {
             let (mx, my) = self.mouse;
             if mx > 0.0 && my > 0.0 && mx < self.window_size.0 && my < self.window_size.1 {
                 (mx, my)
             } else {
-                (self.tab_left_inset().max(16.0), TOP_BAR)
+                (self.tab_left_inset().max(16.0), TOP_BAR + menu_ops::MENU_BELOW_OFFSET)
             }
         });
         let mut entries: Vec<PopupEntry> = Vec::new();
         if self.hc_machines_cache.is_empty() {
-            entries.push(PopupEntry::Item {
-                title: Cow::Borrowed(tr("尚未添加远程机器（可在终端运行 hc machine add <host>）", "No remote machines added (run hc machine add <host>)")),
-                command: MenuCommand::RemoteHcMachinesMenu,
-                enabled: false,
-                checked: false,
-            });
+            entries.push(PopupEntry::item(
+                tr("尚未添加远程机器（可在终端运行 hc machine add <host>）", "No remote machines added (run hc machine add <host>)"),
+                MenuCommand::RemoteHcMachinesMenu,
+                false,
+            ));
         } else {
             for (i, m) in self.hc_machines_cache.iter().enumerate() {
                 let state_text = match m.state.as_str() {
@@ -612,15 +604,15 @@ impl TincApp {
                 if !state_text.is_empty() {
                     label.push_str(&format!(" ({state_text})"));
                 }
-                entries.push(PopupEntry::Item {
-                    title: Cow::Owned(label),
-                    command: MenuCommand::NewHcTabOnMachine(i),
-                    enabled: true,
-                    checked: m.state == "connected",
-                });
+                entries.push(PopupEntry::checked(
+                    label,
+                    MenuCommand::NewHcTabOnMachine(i),
+                    true,
+                    m.state == "connected",
+                ));
             }
         }
-        crate::macos::popup_menu(&window, x, y, &entries);
+        self.popup_menu_at(x, y, &entries);
     }
 
     #[cfg(not(target_os = "macos"))]

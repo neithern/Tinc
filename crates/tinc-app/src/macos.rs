@@ -18,7 +18,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
-use crate::menu::{ContextItem, MenuCommand, PopupEntry};
+use crate::menu::{MenuCommand, PopupEntry};
 
 /// `winit` 0.30 的应用委托类名。
 const DELEGATE: &CStr = c"WinitApplicationDelegate";
@@ -582,53 +582,18 @@ pub fn rebuild_menus() {
 }
 
 
-/// 在窗口逻辑坐标 `(x, y)` 处弹出原生 macOS 右键菜单（支持 macOS 14.4+ 第二行小字 `subtitle`）。
-pub fn popup_context_menu(window: &Window, x: f32, y: f32, items: &[Option<ContextItem>]) {
-    let Some(view) = ns_view(window) else {
-        return;
-    };
-    // SAFETY: 在主线程操作 AppKit 公开 API；`view` 在 `window` 存活期间有效。
-    unsafe {
-        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-        let Some(app) = app.as_ref() else {
-            return;
-        };
-        let delegate: *mut AnyObject = msg_send![app, delegate];
-        let Some(delegate) = delegate.as_ref() else {
-            return;
-        };
-        let Some(menu) = new_menu("") else {
-            return;
-        };
-        let () = msg_send![&*menu, setAutoenablesItems: false];
-        for entry in items {
-            match entry {
-                None => add_separator(&menu),
-                Some(item) => {
-                    let (key, mask) = shortcut_for(item.command);
-                    if let Some(mi) =
-                        add_cmd_item(&menu, &item.title, item.command, key, mask, delegate)
-                    {
-                        let () = msg_send![&*mi, setEnabled: item.enabled];
-                        if let Some(sub) = item.subtitle.as_deref() {
-                            set_item_subtitle(&mi, sub);
-                        }
-                    }
-                }
-            }
-        }
-        let point = CGPoint::new(f64::from(x), f64::from(y));
-        let _: bool = msg_send![
-            &*menu,
-            popUpMenuPositioningItem: None::<&AnyObject>,
-            atLocation: point,
-            inView: view
-        ];
-    }
-}
-
-/// 在窗口逻辑坐标 `(x, y)` 处弹出支持勾选状态与子菜单的原生 macOS 菜单。
-pub fn popup_menu(window: &Window, x: f32, y: f32, entries: &[PopupEntry]) {
+/// 在窗口逻辑坐标 `(x, y)` 处弹出原生 macOS 菜单（统一支持副标题、勾选状态与子菜单）。
+///
+/// `right_aligned` 为 `true` 时，`(x, y)` 作为菜单右上角坐标，按菜单宽度向左展开；
+/// `min_width > 0` 时设置菜单最小宽度（AppKit 点）。
+pub fn popup_menu(
+    window: &Window,
+    x: f32,
+    y: f32,
+    right_aligned: bool,
+    min_width: f32,
+    entries: &[PopupEntry],
+) {
     let Some(view) = ns_view(window) else {
         return;
     };
@@ -647,7 +612,15 @@ pub fn popup_menu(window: &Window, x: f32, y: f32, entries: &[PopupEntry]) {
         };
         let () = msg_send![&*menu, setAutoenablesItems: false];
         populate_popup_menu(&menu, entries, delegate);
-        let point = CGPoint::new(f64::from(x), f64::from(y));
+        if min_width > 0.0 {
+            let () = msg_send![&*menu, setMinimumWidth: f64::from(min_width)];
+        }
+        let mut at_x = f64::from(x);
+        if right_aligned {
+            let size: CGSize = msg_send![&*menu, size];
+            at_x -= size.width;
+        }
+        let point = CGPoint::new(at_x, f64::from(y));
         let _: bool = msg_send![
             &*menu,
             popUpMenuPositioningItem: None::<&AnyObject>,
@@ -669,6 +642,7 @@ unsafe fn populate_popup_menu(
                 PopupEntry::Separator => add_separator(menu),
                 PopupEntry::Item {
                     title,
+                    subtitle,
                     command,
                     enabled,
                     checked,
@@ -680,6 +654,9 @@ unsafe fn populate_popup_menu(
                         let () = msg_send![&*mi, setEnabled: *enabled];
                         if *checked {
                             let () = msg_send![&*mi, setState: 1isize];
+                        }
+                        if let Some(sub) = subtitle.as_deref() {
+                            set_item_subtitle(&mi, title, sub);
                         }
                     }
                 }
@@ -864,15 +841,16 @@ unsafe fn build_main_menu() {
                 MOD_COMMAND | MOD_OPTION,
                 delegate,
             );
+            let lock_title = tr("锁定 / 解锁当前窗格", "Lock / Unlock Current Pane");
             if let Some(mi) = add_cmd_item(
                 &menu,
-                tr("锁定 / 解锁当前窗格", "Lock / Unlock Current Pane"),
+                lock_title,
                 MenuCommand::ToggleLockPane,
                 "l",
                 MOD_COMMAND | MOD_SHIFT,
                 delegate,
             ) {
-                set_item_subtitle(&mi, tr("防止外部写入", "Prevent external writes"));
+                set_item_subtitle(&mi, lock_title, tr("防止外部写入", "Prevent external writes"));
             }
             add_cmd_item(
                 &menu,
@@ -1252,15 +1230,17 @@ unsafe fn add_cmd_item(
     }
 }
 
-/// 为 `NSMenuItem` 设置标准第二行小字说明（macOS 14.4+ 原生 `setSubtitle:`，旧系统自动跳过）。
-unsafe fn set_item_subtitle(item: &AnyObject, subtitle: &str) {
+/// 为 `NSMenuItem` 设置第二行小字说明（macOS 14.4+ 原生 `setSubtitle:`，旧系统回退为 `title — subtitle`，对齐 Winc）。
+unsafe fn set_item_subtitle(item: &AnyObject, title: &str, subtitle: &str) {
     // SAFETY: 调用方保证 `item` 在主线程有效；通过 `respondsToSelector:` 兼容旧版 macOS。
     unsafe {
         let supported: Bool = msg_send![item, respondsToSelector: sel!(setSubtitle:)];
-        if supported.as_bool()
-            && let Some(ns_sub) = ns_string(subtitle)
-        {
-            let () = msg_send![item, setSubtitle: &*ns_sub];
+        if supported.as_bool() {
+            if let Some(ns_sub) = ns_string(subtitle) {
+                let () = msg_send![item, setSubtitle: &*ns_sub];
+            }
+        } else if let Some(combined) = ns_string(&format!("{title} — {subtitle}")) {
+            let () = msg_send![item, setTitle: &*combined];
         }
     }
 }

@@ -3,6 +3,13 @@
 use crate::i18n::tr;
 use super::*;
 
+/// 系统菜单在第一项上方留出的外框内边距（逻辑像素，对齐 Winc `MENU_TOP_PADDING`）。
+const MENU_TOP_PADDING: f32 = 5.0;
+/// 按钮下方弹出的菜单与按钮底边的间距（逻辑像素，对齐 Winc `MENU_GAP`）。
+const MENU_GAP: f32 = 4.0;
+/// 按钮下方弹出菜单的纵向偏移（`MENU_GAP + MENU_TOP_PADDING = 9.0`）。
+pub(super) const MENU_BELOW_OFFSET: f32 = MENU_GAP + MENU_TOP_PADDING;
+
 impl TincApp {
     /// 执行顶部菜单栏或右键菜单触发的命令。
     pub fn execute_menu_command(&mut self, cmd: MenuCommand) {
@@ -299,16 +306,77 @@ impl TincApp {
     #[cfg(not(target_os = "macos"))]
     pub(super) fn choose_start_folder(&mut self) {}
 
+    /// 在界面逻辑坐标 `(x, y)` 左对齐弹出原生菜单：弹出前先补绘脏帧，并按 `ui_zoom` 换算为窗口点坐标。
     #[cfg(target_os = "macos")]
-    pub(super) fn show_ui_font_menu(&mut self) {
+    pub(super) fn popup_menu_at(
+        &mut self,
+        x: f32,
+        y: f32,
+        entries: &[crate::menu::PopupEntry],
+    ) {
+        self.popup_menu_placed(x, y, false, 0.0, entries);
+    }
+
+    /// 在界面逻辑坐标 `(x, y)` 右对齐弹出原生菜单（`(x, y)` 作为菜单右上角，向左展开）。
+    #[cfg(target_os = "macos")]
+    pub(super) fn popup_menu_right(
+        &mut self,
+        x: f32,
+        y: f32,
+        entries: &[crate::menu::PopupEntry],
+    ) {
+        self.popup_menu_placed(x, y, true, 0.0, entries);
+    }
+
+    /// 在右侧控件 `rect` 下方右对齐弹出原生下拉菜单（对齐 Winc 设置项下拉菜单：最小宽度等于控件宽度，超出时向左展开）。
+    #[cfg(target_os = "macos")]
+    pub(super) fn popup_menu_below_right(
+        &mut self,
+        rect: Rect,
+        entries: &[crate::menu::PopupEntry],
+    ) {
+        self.popup_menu_placed(
+            rect.right(),
+            rect.bottom() + MENU_BELOW_OFFSET,
+            true,
+            rect.w,
+            entries,
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    fn popup_menu_placed(
+        &mut self,
+        x: f32,
+        y: f32,
+        right_aligned: bool,
+        min_width: f32,
+        entries: &[crate::menu::PopupEntry],
+    ) {
+        if self.dirty {
+            self.redraw();
+        }
         let Some(window) = self.window.clone() else {
             return;
         };
+        let zoom = self.ui_zoom_factor();
+        crate::macos::popup_menu(
+            &window,
+            x * zoom,
+            y * zoom,
+            right_aligned,
+            min_width * zoom,
+            entries,
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn show_ui_font_menu(&mut self) {
         let Some(rect) = self.settings.rect_of(settings::Hit::UiFontMenu) else {
             return;
         };
         let entries = settings::ui_font_menu_entries(self.config.ui_font.as_deref());
-        crate::macos::popup_menu(&window, rect.x, rect.bottom() + 9.0, &entries);
+        self.popup_menu_below_right(rect, &entries);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -316,14 +384,11 @@ impl TincApp {
 
     #[cfg(target_os = "macos")]
     pub(super) fn show_term_font_menu(&mut self) {
-        let Some(window) = self.window.clone() else {
-            return;
-        };
         let Some(rect) = self.settings.rect_of(settings::Hit::TermFontMenu) else {
             return;
         };
         let entries = settings::term_font_menu_entries(self.config.terminal_font.as_deref());
-        crate::macos::popup_menu(&window, rect.x, rect.bottom() + 9.0, &entries);
+        self.popup_menu_below_right(rect, &entries);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -331,15 +396,12 @@ impl TincApp {
 
     #[cfg(target_os = "macos")]
     pub(super) fn show_default_shell_menu(&mut self) {
-        let Some(window) = self.window.clone() else {
-            return;
-        };
         let Some(rect) = self.settings.rect_of(settings::Hit::DefaultShellMenu) else {
             return;
         };
         let entries =
             settings::default_shell_menu_entries(&self.shells, self.config.terminal_shell.as_deref());
-        crate::macos::popup_menu(&window, rect.x, rect.bottom() + 9.0, &entries);
+        self.popup_menu_below_right(rect, &entries);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -347,15 +409,12 @@ impl TincApp {
 
     #[cfg(target_os = "macos")]
     pub(super) fn show_start_folder_menu(&mut self) {
-        let Some(window) = self.window.clone() else {
-            return;
-        };
         let Some(rect) = self.settings.rect_of(settings::Hit::StartFolderMenu) else {
             return;
         };
         let entries =
             settings::start_folder_menu_entries(self.config.terminal_start_folder.as_deref());
-        crate::macos::popup_menu(&window, rect.x, rect.bottom() + 9.0, &entries);
+        self.popup_menu_below_right(rect, &entries);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -363,44 +422,35 @@ impl TincApp {
 
     #[cfg(target_os = "macos")]
     pub(super) fn show_connect_menu(&mut self, x: f32, y: f32) {
-        use crate::menu::ContextItem;
-        let Some(window) = self.window.clone() else {
-            return;
-        };
+        use crate::menu::PopupEntry;
         self.ssh_hosts_cache = local_ssh_hosts();
-        let mut items: Vec<Option<ContextItem>> = self
+        let mut entries: Vec<PopupEntry> = self
             .ssh_hosts_cache
             .iter()
             .enumerate()
-            .map(|(i, host)| {
-                Some(ContextItem::new(
-                    host.clone(),
-                    MenuCommand::ConnectSshHost(i),
-                    true,
-                ))
-            })
+            .map(|(i, host)| PopupEntry::item(host.clone(), MenuCommand::ConnectSshHost(i), true))
             .collect();
-        if items.is_empty() {
-            items.push(Some(ContextItem::new(
+        if entries.is_empty() {
+            entries.push(PopupEntry::item(
                 tr("未在 ~/.ssh/config 中找到 SSH 主机", "No SSH hosts found in ~/.ssh/config"),
                 MenuCommand::NewTab,
                 false,
-            )));
+            ));
         }
         if self.hc_available {
-            items.push(None);
-            items.push(Some(ContextItem::new(
+            entries.push(PopupEntry::Separator);
+            entries.push(PopupEntry::item(
                 tr("附加 herdr-core 终端…", "Attach herdr-core Terminal…"),
                 MenuCommand::AttachHcMenu,
                 true,
-            )));
-            items.push(Some(ContextItem::new(
+            ));
+            entries.push(PopupEntry::item(
                 tr("远程 herdr-core 机器…", "Remote herdr-core Machines…"),
                 MenuCommand::RemoteHcMachinesMenu,
                 true,
-            )));
+            ));
         }
-        crate::macos::popup_context_menu(&window, x, y, &items);
+        self.popup_menu_right(x, y, &entries);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -408,11 +458,8 @@ impl TincApp {
 
     #[cfg(target_os = "macos")]
     pub(super) fn show_search_history_menu(&mut self, x: f32, y: f32) {
-        use crate::menu::ContextItem;
-        let Some(window) = self.window.clone() else {
-            return;
-        };
-        let mut items: Vec<Option<ContextItem>> = self
+        use crate::menu::PopupEntry;
+        let mut entries: Vec<PopupEntry> = self
             .search_history
             .iter()
             .enumerate()
@@ -425,28 +472,24 @@ impl TincApp {
                 } else {
                     single_line
                 };
-                Some(ContextItem::new(
-                    label,
-                    MenuCommand::PickSearchHistory(i),
-                    true,
-                ))
+                PopupEntry::item(label, MenuCommand::PickSearchHistory(i), true)
             })
             .collect();
-        if items.is_empty() {
-            items.push(Some(ContextItem::new(
+        if entries.is_empty() {
+            entries.push(PopupEntry::item(
                 tr("暂无搜索历史", "No Search History"),
                 MenuCommand::ClearSearchHistory,
                 false,
-            )));
+            ));
         } else {
-            items.push(None);
-            items.push(Some(ContextItem::new(
+            entries.push(PopupEntry::Separator);
+            entries.push(PopupEntry::item(
                 tr("清空搜索历史", "Clear Search History"),
                 MenuCommand::ClearSearchHistory,
                 true,
-            )));
+            ));
         }
-        crate::macos::popup_context_menu(&window, x, y, &items);
+        self.popup_menu_at(x, y, &entries);
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -454,10 +497,7 @@ impl TincApp {
 
     #[cfg(target_os = "macos")]
     pub(super) fn show_context_menu(&mut self, x: f32, y: f32) {
-        use crate::menu::ContextItem;
-        let Some(window) = self.window.clone() else {
-            return;
-        };
+        use crate::menu::PopupEntry;
         if let Some(&(_, HeaderHit::Tab(i))) =
             self.header_hits.iter().find(|(r, _)| r.contains(x, y))
         {
@@ -470,40 +510,40 @@ impl TincApp {
                 .get(i)
                 .and_then(|t| self.tab_hc_address(t))
                 .is_some();
-            let mut items = vec![
+            let mut entries = vec![
                 // 标签管理
-                Some(ContextItem::new(tr("重命名标签", "Rename Tab"), MenuCommand::RenameTab(i), true)),
-                Some(ContextItem::new(
+                PopupEntry::item(tr("重命名标签", "Rename Tab"), MenuCommand::RenameTab(i), true),
+                PopupEntry::item(
                     if pinned { tr("取消固定", "Unpin Tab") } else { tr("固定标签", "Pin Tab") },
                     MenuCommand::TogglePinTab(i),
                     true,
-                )),
+                ),
                 // 分屏操作
-                None,
-                Some(ContextItem::new(tr("向右拆分", "Split Right"), MenuCommand::SplitRight, true)),
-                Some(ContextItem::new(tr("向下拆分", "Split Down"), MenuCommand::SplitDown, true)),
+                PopupEntry::Separator,
+                PopupEntry::item(tr("向右拆分", "Split Right"), MenuCommand::SplitRight, true),
+                PopupEntry::item(tr("向下拆分", "Split Down"), MenuCommand::SplitDown, true),
             ];
             if has_hc_addr {
-                items.push(None);
-                items.push(Some(ContextItem::new(
+                entries.push(PopupEntry::Separator);
+                entries.push(PopupEntry::item(
                     tr("复制 herdr-core 地址", "Copy herdr-core Address"),
                     MenuCommand::CopyHcAddress(i),
                     true,
-                )));
+                ));
             }
             // 关闭操作
-            items.push(None);
-            items.push(Some(ContextItem::new(
+            entries.push(PopupEntry::Separator);
+            entries.push(PopupEntry::item(
                 tr("关闭其他标签", "Close Other Tabs"),
                 MenuCommand::CloseOtherTabs(i),
                 has_other_unpinned,
-            )));
-            items.push(Some(ContextItem::new(
+            ));
+            entries.push(PopupEntry::item(
                 tr("关闭标签", "Close Tab"),
                 MenuCommand::CloseTab(i),
                 true,
-            )));
-            crate::macos::popup_context_menu(&window, x, y, &items);
+            ));
+            self.popup_menu_at(x, y, &entries);
             return;
         }
         if y < TOP_BAR || self.in_agent_sidebar(x, y) {
@@ -529,67 +569,67 @@ impl TincApp {
             let has_out = b.output.is_some_and(|o| tab.block_end(b) > o);
             Some((b.id, has_cmd, has_out))
         });
-        let mut items: Vec<Option<ContextItem>> = vec![
-            Some(ContextItem::new(tr("复制", "Copy"), MenuCommand::Copy, has_selection)),
-            Some(ContextItem::new(tr("粘贴", "Paste"), MenuCommand::Paste, true)),
-            Some(ContextItem::new(tr("全选", "Select All"), MenuCommand::SelectAll, true)),
+        let mut entries: Vec<PopupEntry> = vec![
+            PopupEntry::item(tr("复制", "Copy"), MenuCommand::Copy, has_selection),
+            PopupEntry::item(tr("粘贴", "Paste"), MenuCommand::Paste, true),
+            PopupEntry::item(tr("全选", "Select All"), MenuCommand::SelectAll, true),
         ];
         if has_selection {
-            items.push(Some(ContextItem::new(
+            entries.push(PopupEntry::item(
                 tr("发送选区给 Agent", "Send Selection to Agent"),
                 MenuCommand::SendToAgent,
                 true,
-            )));
+            ));
         }
         if let Some((block_id, has_cmd, has_out)) = block_info {
-            items.push(None);
-            items.push(Some(ContextItem::new(
+            entries.push(PopupEntry::Separator);
+            entries.push(PopupEntry::item(
                 tr("复制命令", "Copy Command"),
                 MenuCommand::CopyCommand(block_id),
                 has_cmd,
-            )));
-            items.push(Some(ContextItem::new(
+            ));
+            entries.push(PopupEntry::item(
                 tr("复制输出", "Copy Output"),
                 MenuCommand::CopyOutput(block_id),
                 has_out,
-            )));
-            items.push(Some(ContextItem::new(
+            ));
+            entries.push(PopupEntry::item(
                 tr("重新运行", "Rerun Command"),
                 MenuCommand::RerunCommand(block_id),
                 has_cmd,
-            )));
-            items.push(Some(ContextItem::new(
+            ));
+            entries.push(PopupEntry::item(
                 tr("发送命令与输出给 Agent", "Send Command & Output to Agent"),
                 MenuCommand::SendBlockToAgent(block_id),
                 has_cmd || has_out,
-            )));
+            ));
         }
         let pane_count = self.tabs.get(self.active).map_or(0, |t| t.pane_count());
         let zoomed = self.active_tab_zoomed().is_some();
         let broadcasting = self.active_tab_broadcast().is_some();
         // 分屏与窗格布局
-        items.push(None);
-        items.push(Some(ContextItem::new(
+        entries.push(PopupEntry::Separator);
+        entries.push(PopupEntry::item(
             tr("向右拆分", "Split Right"),
             MenuCommand::SplitRight,
             true,
-        )));
-        items.push(Some(ContextItem::new(
+        ));
+        entries.push(PopupEntry::item(
             tr("向下拆分", "Split Down"),
             MenuCommand::SplitDown,
             true,
-        )));
+        ));
         if pane_count > 1 {
-            items.push(Some(ContextItem::new(
+            entries.push(PopupEntry::item(
                 if zoomed { tr("还原窗格", "Restore Pane") } else { tr("放大窗格", "Zoom Pane") },
                 MenuCommand::ToggleZoomPane,
                 true,
-            )));
+            ));
         }
         // 输入控制与保护
-        items.push(None);
+        entries.push(PopupEntry::Separator);
         if pane_count > 1 {
-            items.push(Some(ContextItem::new(
+            entries.push(PopupEntry::item(
                 if broadcasting {
                     tr("停止广播输入", "Stop Broadcasting Input")
                 } else {
@@ -597,24 +637,24 @@ impl TincApp {
                 },
                 MenuCommand::ToggleBroadcastInput,
                 true,
-            )));
+            ));
         }
         let locked = self.active_pane_locked();
-        items.push(Some(
-            ContextItem::new(
+        entries.push(
+            PopupEntry::item(
                 if locked { tr("解锁窗格", "Unlock Pane") } else { tr("锁定窗格", "Lock Pane") },
                 MenuCommand::ToggleLockPane,
                 true,
             )
             .with_subtitle(if locked { tr("允许外部写入", "Allow external writes") } else { tr("防止外部写入", "Prevent external writes") }),
-        ));
+        );
         // 查找与清屏
-        items.push(None);
-        items.extend([
-            Some(ContextItem::new(tr("查找…", "Find…"), MenuCommand::Find, true)),
-            Some(ContextItem::new(tr("清屏", "Clear"), MenuCommand::Clear, true)),
+        entries.push(PopupEntry::Separator);
+        entries.extend([
+            PopupEntry::item(tr("查找…", "Find…"), MenuCommand::Find, true),
+            PopupEntry::item(tr("清屏", "Clear"), MenuCommand::Clear, true),
         ]);
-        crate::macos::popup_context_menu(&window, x, y, &items);
+        self.popup_menu_at(x, y, &entries);
     }
 
     #[cfg(not(target_os = "macos"))]

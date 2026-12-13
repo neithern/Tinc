@@ -207,12 +207,29 @@ impl TincApp {
         });
         let draw_us = t_draw.map_or(0, |t| t.elapsed().as_micros() as u64);
         self.renderer = Some(renderer);
-        if self.ime_cursor != self.last_ime_cursor {
+        let ime_allowed = self.takes_ime();
+        if self.ime_allowed != Some(ime_allowed) {
+            self.ime_allowed = Some(ime_allowed);
+            if let Some(window) = &self.window {
+                window.set_ime_allowed(ime_allowed);
+            }
+            if !ime_allowed {
+                self.last_ime_cursor = None;
+                self.preedit.clear();
+                self.ime.field_preedit.clear();
+                self.preedit_cursor = None;
+            }
+        }
+        if ime_allowed && self.ime_cursor != self.last_ime_cursor {
             self.last_ime_cursor = self.ime_cursor;
             if let (Some(window), Some(rect)) = (&self.window, self.ime_cursor) {
+                let zoom = f64::from(self.ui_zoom_factor());
                 window.set_ime_cursor_area(
-                    LogicalPosition::new(f64::from(rect.x), f64::from(rect.y)),
-                    LogicalSize::new(f64::from(rect.w.max(1.0)), f64::from(rect.h.max(1.0))),
+                    LogicalPosition::new(f64::from(rect.x) * zoom, f64::from(rect.y) * zoom),
+                    LogicalSize::new(
+                        f64::from(rect.w.max(1.0)) * zoom,
+                        f64::from(rect.h.max(1.0)) * zoom,
+                    ),
                 );
             }
         }

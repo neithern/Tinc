@@ -1439,20 +1439,22 @@ fn font_menu_entries(
         .into_iter()
         .partition(|(_, family)| mono_first && family.monospaced);
 
-    let mut menu = vec![PopupEntry::Item {
-        title: Cow::Borrowed(t!("settings-font-default")),
-        command: default_cmd,
-        enabled: true,
-        checked: primary.is_none(),
-    }];
+    let mut menu = vec![PopupEntry::checked(
+        t!("settings-font-default"),
+        default_cmd,
+        true,
+        primary.is_none(),
+    )];
 
     if !common.is_empty() {
         menu.push(PopupEntry::Separator);
-        menu.extend(common.into_iter().map(|(i, family)| PopupEntry::Item {
-            title: Cow::Owned(family.name.clone()),
-            command: font_cmd(i),
-            enabled: true,
-            checked: primary == Some(family.name.as_str()),
+        menu.extend(common.into_iter().map(|(i, family)| {
+            PopupEntry::checked(
+                family.name.clone(),
+                font_cmd(i),
+                true,
+                primary == Some(family.name.as_str()),
+            )
         }));
     }
 
@@ -1460,22 +1462,16 @@ fn font_menu_entries(
     if !mono.is_empty() || !other.is_empty() {
         let mut items: Vec<PopupEntry> = mono
             .into_iter()
-            .map(|(i, family)| PopupEntry::Item {
-                title: Cow::Owned(family.name.clone()),
-                command: font_cmd(i),
-                enabled: true,
-                checked: false,
-            })
+            .map(|(i, family)| PopupEntry::item(family.name.clone(), font_cmd(i), true))
             .collect();
         if !items.is_empty() && !other.is_empty() {
             items.push(PopupEntry::Separator);
         }
-        items.extend(other.into_iter().map(|(i, family)| PopupEntry::Item {
-            title: Cow::Owned(family.name.clone()),
-            command: font_cmd(i),
-            enabled: true,
-            checked: false,
-        }));
+        items.extend(
+            other
+                .into_iter()
+                .map(|(i, family)| PopupEntry::item(family.name.clone(), font_cmd(i), true)),
+        );
         menu.push(PopupEntry::Submenu {
             title: Cow::Borrowed(t!("settings-font-others")),
             items,
@@ -1487,12 +1483,7 @@ fn font_menu_entries(
     let primary_idx = primary.and_then(index_of);
     let mut fallback_items: Vec<PopupEntry> = chosen
         .iter()
-        .map(|&i| PopupEntry::Item {
-            title: Cow::Owned(fonts[i].name.clone()),
-            command: fallback_cmd(i),
-            enabled: primary.is_some(),
-            checked: true,
-        })
+        .map(|&i| PopupEntry::checked(fonts[i].name.clone(), fallback_cmd(i), primary.is_some(), true))
         .collect();
     if !fallback_items.is_empty() {
         fallback_items.push(PopupEntry::Separator);
@@ -1500,12 +1491,7 @@ fn font_menu_entries(
     fallback_items.extend(
         (0..fonts.len())
             .filter(|&i| !chosen.contains(&i) && Some(i) != primary_idx)
-            .map(|i| PopupEntry::Item {
-                title: Cow::Owned(fonts[i].name.clone()),
-                command: fallback_cmd(i),
-                enabled: primary.is_some(),
-                checked: false,
-            }),
+            .map(|i| PopupEntry::item(fonts[i].name.clone(), fallback_cmd(i), primary.is_some())),
     );
     menu.push(PopupEntry::Submenu {
         title: Cow::Borrowed(t!("settings-font-fallbacks")),
@@ -1522,24 +1508,19 @@ pub(crate) fn default_shell_menu_entries(
 ) -> Vec<PopupEntry> {
     let configured = current.map(str::trim).filter(|s| !s.is_empty());
     let parsed = configured.and_then(command_words);
-    let mut menu = vec![PopupEntry::Item {
-        title: Cow::Borrowed(t!("settings-terminal-shell-default")),
-        command: MenuCommand::DefaultShellSystem,
-        enabled: true,
-        checked: configured.is_none(),
-    }];
+    let mut menu = vec![PopupEntry::checked(
+        t!("settings-terminal-shell-default"),
+        MenuCommand::DefaultShellSystem,
+        true,
+        configured.is_none(),
+    )];
     if !shells.is_empty() {
         menu.push(PopupEntry::Separator);
         menu.extend(shells.iter().enumerate().map(|(i, choice)| {
             let checked = parsed
                 .as_ref()
                 .is_some_and(|(prog, args)| prog == &choice.program && args == &choice.args);
-            PopupEntry::Item {
-                title: Cow::Owned(choice.name.clone()),
-                command: MenuCommand::DefaultShell(i),
-                enabled: true,
-                checked,
-            }
+            PopupEntry::checked(choice.name.clone(), MenuCommand::DefaultShell(i), true, checked)
         }));
     }
     menu
@@ -1550,19 +1531,19 @@ pub(crate) fn default_shell_menu_entries(
 pub(crate) fn start_folder_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
     let custom = current.map(str::trim).filter(|s| !s.is_empty());
     vec![
-        PopupEntry::Item {
-            title: Cow::Borrowed(t!("settings-terminal-start-folder-default")),
-            command: MenuCommand::StartFolderDefault,
-            enabled: true,
-            checked: custom.is_none(),
-        },
+        PopupEntry::checked(
+            t!("settings-terminal-start-folder-default"),
+            MenuCommand::StartFolderDefault,
+            true,
+            custom.is_none(),
+        ),
         PopupEntry::Separator,
-        PopupEntry::Item {
-            title: Cow::Borrowed(tr("选择目录…", "Choose Folder…")),
-            command: MenuCommand::StartFolderChoose,
-            enabled: true,
-            checked: custom.is_some(),
-        },
+        PopupEntry::checked(
+            tr("选择目录…", "Choose Folder…"),
+            MenuCommand::StartFolderChoose,
+            true,
+            custom.is_some(),
+        ),
     ]
 }
 

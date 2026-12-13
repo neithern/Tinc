@@ -195,6 +195,12 @@ impl TincApp {
                 Some(SplitAxis::Vertical) => CursorIcon::RowResize,
                 _ => CursorIcon::ColResize,
             }
+        } else if self.drag == Drag::Field {
+            CursorIcon::Text
+        } else if matches!(self.hover, Some(HeaderHit::FindBar))
+            || matches!(self.hover, Some(HeaderHit::Tab(i)) if self.is_renaming_tab(i))
+        {
+            CursorIcon::Text
         } else if self.hover.is_some()
             || self.hover_band.is_some()
             || self.hover_sticky
@@ -222,6 +228,14 @@ impl TincApp {
             return;
         }
         if self.settings.open {
+            if self.drag == Drag::Field {
+                if let Some(field) = self.focused_field_mut() {
+                    let pos = field.view.position_at_point(x, y);
+                    field.set_caret(pos, true);
+                }
+                self.request_redraw();
+                return;
+            }
             let hit = self.settings.hit_at(x, y);
             if hit != self.settings.hover {
                 self.update_settings_tooltip_hover(hit);
@@ -349,6 +363,14 @@ impl TincApp {
                 }
                 return;
             }
+            Drag::Field => {
+                if let Some(field) = self.focused_field_mut() {
+                    let pos = field.view.position_at_point(x, y);
+                    field.set_caret(pos, true);
+                }
+                self.request_redraw();
+                return;
+            }
             Drag::None => {}
         }
 
@@ -428,6 +450,47 @@ impl TincApp {
             self.last_mouse_cell = Some(cell);
             self.report_mouse(TermButton::None, MouseAction::Motion, cell);
         }
+    }
+
+    /// 指定标签是否正处于内联重命名状态。
+    fn is_renaming_tab(&self, i: usize) -> bool {
+        self.rename
+            .as_ref()
+            .is_some_and(|(id, _)| self.tabs.get(i).is_some_and(|t| t.id == *id))
+    }
+
+    /// 记录本次按下并返回连击次数（1 单击 / 2 双击 / 3 三击）。
+    fn next_click_count(&mut self, x: f32, y: f32) -> u8 {
+        let now = Instant::now();
+        let count = match self.last_click {
+            Some(prev)
+                if now.duration_since(prev.at) <= MULTI_CLICK
+                    && (prev.x - x).hypot(prev.y - y) <= 6.0 =>
+            {
+                (prev.count % 3) + 1
+            }
+            _ => 1,
+        };
+        self.last_click = Some(Click { at: now, x, y, count });
+        count
+    }
+
+    /// 处理对当前聚焦单行输入框的点击：单击定位光标（按住 `Shift` 扩选）、双击选词、三击全选，并支持拖动选区。
+    fn click_field(&mut self, x: f32, y: f32, count: u8) {
+        let shift = self.modifiers.shift_key();
+        if let Some(field) = self.focused_field_mut() {
+            let pos = field.view.position_at_point(x, y);
+            match count {
+                2 => field.select_word_at(pos),
+                3 => field.select_all(),
+                _ => {
+                    field.set_caret(pos, shift);
+                    self.drag = Drag::Field;
+                }
+            }
+        }
+        self.reset_blink();
+        self.request_redraw();
     }
 
     /// 判断顶栏/浮层命中项是否为一次性动作按钮（左键松开且仍在同一按钮上才触发，对齐 Winc `fac48080`）。
@@ -527,8 +590,14 @@ impl TincApp {
             return;
         }
         if self.settings.open {
+            if state == ElementState::Released && self.drag == Drag::Field {
+                self.drag = Drag::None;
+                self.update_cursor_icon();
+                return;
+            }
             if state == ElementState::Pressed && button == MouseButton::Left {
                 self.dismiss_tooltip();
+                let count = self.next_click_count(x, y);
                 if let Some(hit) = self.settings.hit_at(x, y) {
                     let effect = settings::apply_hit(
                         &mut self.settings,
@@ -565,8 +634,7 @@ impl TincApp {
                         }
                         settings::HitEffect::FocusSearch => {
                             self.set_focus(Focus::SettingsSearch);
-                            self.reset_blink();
-                            self.request_redraw();
+                            self.click_field(x, y, count);
                         }
                         settings::HitEffect::OpenUiFontMenu => {
                             if self.focus == Focus::SettingsSearch {
@@ -698,7 +766,7 @@ impl TincApp {
                 Drag::AgentSidebar { .. } => {
                     self.request_redraw();
                 }
-                Drag::Tab { .. } | Drag::Split(_) | Drag::Scrollbar | Drag::None => {}
+                Drag::Tab { .. } | Drag::Split(_) | Drag::Scrollbar | Drag::Field | Drag::None => {}
             }
             self.update_cursor_icon();
             return;
@@ -707,16 +775,7 @@ impl TincApp {
         self.pending_click_move = None;
         self.dismiss_tooltip();
         let now = Instant::now();
-        let count = match self.last_click {
-            Some(prev)
-                if now.duration_since(prev.at) <= MULTI_CLICK
-                    && (prev.x - x).hypot(prev.y - y) <= 6.0 =>
-            {
-                (prev.count % 3) + 1
-            }
-            _ => 1,
-        };
-        self.last_click = Some(Click { at: now, x, y, count });
+        let count = self.next_click_count(x, y);
 
         if button == MouseButton::Middle
             && let Some(&(_, HeaderHit::Tab(i))) =
@@ -803,6 +862,17 @@ impl TincApp {
             self.set_focus(Focus::Terminal);
         }
 
+        let control_click = cfg!(target_os = "macos")
+            && button == MouseButton::Left
+            && self.modifiers.control_key()
+            && !self.modifiers.super_key()
+            && !self.modifiers.alt_key();
+        if control_click {
+            self.deferred_header_hit = None;
+            self.show_context_menu(x, y);
+            return;
+        }
+
         if button == MouseButton::Left {
             self.deferred_header_hit = None;
             if let Some(&(rect, hit)) = self.header_hits.iter().find(|(r, _)| r.contains(x, y)) {
@@ -812,30 +882,43 @@ impl TincApp {
                 }
                 match hit {
                     HeaderHit::Tab(i) => {
-                        self.activate_tab(i);
-                        if count == 2 {
-                            self.start_rename(i);
-                        } else if self.tabs.len() > 1 {
-                            let grab_offset = self
-                                .tab_rects
-                                .get(i)
-                                .map_or(0.0, |r| (x - r.x).clamp(0.0, r.w));
-                            self.drag = Drag::Tab {
-                                index: i,
-                                origin_x: x,
-                                grab_offset,
-                                active: false,
-                            };
+                        if self.is_renaming_tab(i) {
+                            self.set_focus(Focus::Rename);
+                            self.click_field(x, y, count);
+                        } else {
+                            self.activate_tab(i);
+                            if count == 2 {
+                                self.start_rename(i);
+                            } else if self.tabs.len() > 1 {
+                                let grab_offset = self
+                                    .tab_rects
+                                    .get(i)
+                                    .map_or(0.0, |r| (x - r.x).clamp(0.0, r.w));
+                                self.drag = Drag::Tab {
+                                    index: i,
+                                    origin_x: x,
+                                    grab_offset,
+                                    active: false,
+                                };
+                            }
                         }
                     }
-                    HeaderHit::ConnectMenu => self.show_connect_menu(rect.x, rect.bottom() + 2.0),
+                    HeaderHit::ConnectMenu => {
+                        self.show_connect_menu(
+                            rect.right(),
+                            rect.bottom() + menu_ops::MENU_BELOW_OFFSET,
+                        );
+                    }
                     HeaderHit::FindHistory => {
-                        self.show_search_history_menu(rect.x, rect.bottom() + 2.0);
+                        let y = self
+                            .find_bar_rect()
+                            .map_or(rect.bottom(), |bar| bar.bottom())
+                            + menu_ops::MENU_BELOW_OFFSET;
+                        self.show_search_history_menu(rect.x, y);
                     }
                     HeaderHit::FindBar => {
                         self.set_focus(Focus::Find);
-                        self.reset_blink();
-                        self.request_redraw();
+                        self.click_field(x, y, count);
                     }
                     _ => {}
                 }
@@ -1112,11 +1195,12 @@ impl TincApp {
         if self.confirm.is_some() {
             return;
         }
+        let scale = self.renderer.as_ref().map_or(1.0, |r| r.scale());
         if self.settings.open {
             self.dismiss_tooltip();
             let dy = match delta {
                 MouseScrollDelta::LineDelta(_, y) => y * 36.0,
-                MouseScrollDelta::PixelDelta(pos) => pos.y as f32,
+                MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / scale,
             };
             self.settings.scroll_by(dy);
             self.request_redraw();
@@ -1125,7 +1209,7 @@ impl TincApp {
         if self.in_agent_sidebar(self.mouse.0, self.mouse.1) {
             let dy = match delta {
                 MouseScrollDelta::LineDelta(_, y) => y * 36.0,
-                MouseScrollDelta::PixelDelta(pos) => pos.y as f32,
+                MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / scale,
             };
             self.agent_panel.scroll_by(dy);
             self.request_redraw();
@@ -1143,9 +1227,9 @@ impl TincApp {
                 }
                 MouseScrollDelta::PixelDelta(pos) => {
                     if pos.x.abs() > pos.y.abs() {
-                        pos.x as f32
+                        pos.x as f32 / scale
                     } else {
-                        pos.y as f32
+                        pos.y as f32 / scale
                     }
                 }
             };
@@ -1159,7 +1243,7 @@ impl TincApp {
         let delta_lines = match delta {
             MouseScrollDelta::LineDelta(_, y) => y * 3.0,
             MouseScrollDelta::PixelDelta(pos) => {
-                pos.y as f32 / self.fonts.terminal_line_height.max(1.0)
+                pos.y as f32 / scale / self.fonts.terminal_line_height.max(1.0)
             }
         };
         if delta_lines.abs() < 1e-4 {

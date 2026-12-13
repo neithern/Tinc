@@ -334,48 +334,15 @@ impl MenuCommand {
     }
 }
 
-/// 右键弹出菜单中的一项（`None` 表示分隔线）。
-#[derive(Debug, Clone)]
-pub struct ContextItem {
-    /// 菜单标题。
-    pub title: std::borrow::Cow<'static, str>,
-    /// 可选的第二行小字说明（macOS 14.4+ 原生 `NSMenuItem.subtitle`）。
-    pub subtitle: Option<std::borrow::Cow<'static, str>>,
-    /// 点击后触发的命令。
-    pub command: MenuCommand,
-    /// 是否可点击。
-    pub enabled: bool,
-}
-
-impl ContextItem {
-    /// 创建一个不带副标题的右键菜单项。
-    pub fn new(
-        title: impl Into<std::borrow::Cow<'static, str>>,
-        command: MenuCommand,
-        enabled: bool,
-    ) -> Self {
-        Self {
-            title: title.into(),
-            subtitle: None,
-            command,
-            enabled,
-        }
-    }
-
-    /// 为菜单项附加标准第二行小字说明。
-    pub fn with_subtitle(mut self, subtitle: impl Into<std::borrow::Cow<'static, str>>) -> Self {
-        self.subtitle = Some(subtitle.into());
-        self
-    }
-}
-
-/// 支持勾选状态与子菜单的原生弹出菜单条目。
+/// 原生弹出菜单条目（统一支持右键菜单、副标题、勾选状态与子菜单）。
 #[derive(Debug, Clone)]
 pub enum PopupEntry {
     /// 可点击菜单项。
     Item {
         /// 菜单标题。
         title: std::borrow::Cow<'static, str>,
+        /// 可选的第二行小字说明（macOS 14.4+ 原生 `NSMenuItem.subtitle`，旧系统回退为 `title — subtitle`）。
+        subtitle: Option<std::borrow::Cow<'static, str>>,
         /// 点击后触发的命令。
         command: MenuCommand,
         /// 是否可点击。
@@ -392,4 +359,45 @@ pub enum PopupEntry {
         /// 子菜单条目。
         items: Vec<PopupEntry>,
     },
+}
+
+impl PopupEntry {
+    /// 创建一个普通菜单项（无副标题、未勾选）。
+    pub fn item(
+        title: impl Into<std::borrow::Cow<'static, str>>,
+        command: MenuCommand,
+        enabled: bool,
+    ) -> Self {
+        Self::Item {
+            title: title.into(),
+            subtitle: None,
+            command,
+            enabled,
+            checked: false,
+        }
+    }
+
+    /// 创建一个带勾选状态的菜单项。
+    pub fn checked(
+        title: impl Into<std::borrow::Cow<'static, str>>,
+        command: MenuCommand,
+        enabled: bool,
+        checked: bool,
+    ) -> Self {
+        Self::Item {
+            title: title.into(),
+            subtitle: None,
+            command,
+            enabled,
+            checked,
+        }
+    }
+
+    /// 为菜单项附加第二行小字说明。
+    pub fn with_subtitle(mut self, text: impl Into<std::borrow::Cow<'static, str>>) -> Self {
+        if let Self::Item { subtitle, .. } = &mut self {
+            *subtitle = Some(text.into());
+        }
+        self
+    }
 }

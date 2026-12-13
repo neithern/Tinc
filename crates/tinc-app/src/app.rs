@@ -264,6 +264,8 @@ pub(crate) enum Drag {
     },
     /// 终端程序开启了鼠标上报，按住按钮拖动。
     TermMouse(TermButton),
+    /// 在单行输入框（查找、标签重命名、设置搜索）内拖选文字。
+    Field,
 }
 
 /// 向辅助进程请求历史行的用途。
@@ -432,6 +434,8 @@ pub struct TincApp {
     pub(crate) ime_cursor: Option<Rect>,
     /// 上次提交给系统的候选框锚点。
     last_ime_cursor: Option<Rect>,
+    /// 上次提交给系统的输入法启停状态。
+    ime_allowed: Option<bool>,
     /// 设置浮层状态。
     pub(crate) settings: settings::SettingsUi,
     /// 顶栏及查找条命中缓存。
@@ -682,6 +686,7 @@ impl TincApp {
             preedit_cursor: None,
             ime_cursor: None,
             last_ime_cursor: None,
+            ime_allowed: None,
             settings: settings::SettingsUi::default(),
             header_hits: Vec::new(),
             hover: None,
@@ -999,6 +1004,40 @@ impl TincApp {
         Ok(())
     }
 
+    /// 当前界面缩放倍数（`ui_zoom` 百分比换算，默认 `1.0`）。
+    pub(crate) fn ui_zoom_factor(&self) -> f32 {
+        f32::from(self.config.ui_zoom.unwrap_or(100)) / 100.0
+    }
+
+    /// 当前焦点是否接受输入法输入（无弹窗且处于活跃终端或单行输入框）。
+    pub(super) fn takes_ime(&self) -> bool {
+        if self.confirm.is_some() {
+            return false;
+        }
+        if self.settings.open {
+            return self.focus == Focus::SettingsSearch;
+        }
+        match self.focus {
+            Focus::Find => self.find.is_some(),
+            Focus::Rename => self.rename.is_some(),
+            Focus::SettingsSearch | Focus::AgentPanel => false,
+            Focus::Terminal => self
+                .tabs
+                .get(self.active)
+                .is_some_and(|t| t.ended.is_none() && !self.crashed),
+        }
+    }
+
+    /// 返回当前持有焦点的单行输入框可变引用（查找、标签重命名、设置搜索）。
+    pub(super) fn focused_field_mut(&mut self) -> Option<&mut TextField> {
+        match self.focus {
+            Focus::Find => self.find.as_mut().map(|f| &mut f.field),
+            Focus::Rename => self.rename.as_mut().map(|(_, f)| f),
+            Focus::SettingsSearch => self.settings.open.then_some(&mut self.settings.search),
+            Focus::Terminal | Focus::AgentPanel => None,
+        }
+    }
+
     /// 采用新配置（本窗口修改或从其他窗口同步）。
     pub fn adopt_config(&mut self, config: Config) {
         let fonts_changed = self.config.ui_font != config.ui_font
@@ -1007,10 +1046,14 @@ impl TincApp {
             || self.config.terminal_font_weight != config.terminal_font_weight
             || self.config.editor_font != config.editor_font
             || self.config.editor_font_weight != config.editor_font_weight;
+        let zoom_changed = self.config.ui_zoom != config.ui_zoom;
         let turned_off_restore_output = self.config.terminal_restore_output != Some(false)
             && config.terminal_restore_output == Some(false);
         crate::i18n::apply_choice(config.language);
         self.config = config;
+        if zoom_changed {
+            self.last_ime_cursor = None;
+        }
         if turned_off_restore_output {
             self.stop_terminal_outputs();
         }
@@ -1018,8 +1061,8 @@ impl TincApp {
             let _ = self.apply_fonts();
         }
         self.fonts = ViewFonts::of(&self.config);
+        let zoom = self.ui_zoom_factor();
         if let Some(renderer) = &mut self.renderer {
-            let zoom = f32::from(self.config.ui_zoom.unwrap_or(100)) / 100.0;
             renderer.set_zoom(zoom);
             self.window_size = renderer.logical_size();
         }
