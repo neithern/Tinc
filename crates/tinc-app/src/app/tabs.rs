@@ -1022,6 +1022,10 @@ impl TincApp {
                         record,
                     });
                 }
+                let remote_target = req
+                    .ssh_session
+                    .as_ref()
+                    .map(|session| winc_backend::Target::new(session.display_host.clone()));
                 if let Some(session) = req.ssh_session {
                     self.pane_ssh.insert(id, session);
                 }
@@ -1032,6 +1036,7 @@ impl TincApp {
                 tab.cwd = cwd;
                 tab.shell = explicit_label;
                 tab.output = output_name;
+                tab.remote_target = remote_target;
                 if let Some((parent_id, axis)) = req.split_into
                     && let Some(index) = self
                         .tabs

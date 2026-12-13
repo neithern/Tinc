@@ -308,7 +308,7 @@ impl TincApp {
                 start_x,
                 start_width,
             } => {
-                let min_w = crate::theme::MIN_PANEL_WIDTH;
+                let min_w = self.agent_sidebar_min_w();
                 let max_w = (self.window_size.0 - 320.0).max(min_w);
                 let raw = start_width + x - start_x;
                 self.agent_panel.motion = None;

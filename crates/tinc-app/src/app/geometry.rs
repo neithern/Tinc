@@ -119,9 +119,21 @@ impl TincApp {
         (from + (target - from) * eased).clamp(0.0, 1.0)
     }
 
+    /// 左侧 Agent 总览边栏最小宽度（macOS 窗口模式下至少容下红绿灯与顶栏两个按钮，避免裁切）。
+    pub(crate) fn agent_sidebar_min_w(&self) -> f32 {
+        use crate::theme::{BUTTON, LEFT_BUTTONS_GAP, MIN_PANEL_WIDTH, TAB_GAP};
+        let lights_end = self.traffic_lights_right();
+        if lights_end > 0.0 {
+            let top_controls = lights_end + LEFT_BUTTONS_GAP + 2.0 * BUTTON + TAB_GAP + 8.0;
+            MIN_PANEL_WIDTH.max(top_controls.ceil())
+        } else {
+            MIN_PANEL_WIDTH
+        }
+    }
+
     /// 左侧 Agent 总览边栏展开时的目标宽度（受窗口最小终端宽度约束）。
     pub(crate) fn agent_sidebar_full_w(&self) -> f32 {
-        let min_w = crate::theme::MIN_PANEL_WIDTH;
+        let min_w = self.agent_sidebar_min_w();
         let max_w = (self.window_size.0 - 320.0).max(min_w);
         self.agent_panel.width.clamp(min_w, max_w).round()
     }

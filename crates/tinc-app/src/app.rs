@@ -896,11 +896,21 @@ impl TincApp {
         if self.frame_due.take().is_some() || self.window_frame.is_none() {
             self.note_window_frame();
         }
-        let (window, frame) = (self.window.as_ref()?, self.window_frame?);
-        Some(WindowFrame {
-            maximized: window.is_maximized(),
-            ..frame
-        })
+        let window = self.window.as_ref()?;
+        let maximized = window.is_maximized();
+        let frame = match self.window_frame {
+            Some(frame) => frame,
+            // 窗口初始即为最大化且尚未记录正常大小时，仍需保存最大化状态。
+            None if maximized => WindowFrame {
+                position: None,
+                width: state::DEFAULT_WIDTH,
+                height: state::DEFAULT_HEIGHT,
+                scale: window.scale_factor(),
+                maximized: true,
+            },
+            None => return None,
+        };
+        Some(WindowFrame { maximized, ..frame })
     }
 
     /// 返回当前焦点的输入法组字文本（供零拷贝挂载的 `view/terminal/grid.rs` 使用）。

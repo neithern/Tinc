@@ -142,10 +142,13 @@ impl TincApp {
                                     pane_id,
                                     paste::SshSession {
                                         ssh_args,
-                                        display_host,
+                                        display_host: display_host.clone(),
                                         control_path,
                                     },
                                 );
+                                if let Some(pane) = self.pane_by_id_mut(pane_id) {
+                                    pane.remote_target = Some(winc_backend::Target::new(display_host));
+                                }
                                 let scrollback =
                                     self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
                                 let size = self

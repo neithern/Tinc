@@ -8,6 +8,11 @@ use std::path::{Path, PathBuf};
 pub struct Target(String);
 
 impl Target {
+    /// 构造远端主机标识。
+    pub fn new(host: impl Into<String>) -> Self {
+        Self(host.into())
+    }
+
     /// 返回主机文本。
     pub fn as_str(&self) -> &str {
         &self.0
