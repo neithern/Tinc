@@ -31,7 +31,7 @@ use crate::theme::{
     BUTTON, BUTTON_GAP, BUTTON_SMALL, ISLAND_MARGIN, Palette, RADIUS_BAR, RADIUS_ROW, RADIUS_TAB,
     TAB_HEIGHT, TOGGLE_W, TOP_BAR,
 };
-use grid::{Colors, draw_cursor, draw_line, draw_preedit, preedit_x, width_at};
+use grid::{Colors, draw_cursor, draw_images, draw_line, draw_preedit, preedit_x, width_at};
 
 /// 标签栏超出宽度时两端渐隐的宽度（逻辑像素，与 Winc `view/workspace/top_bar.rs` 一致）。
 const TAB_FADE: f32 = 24.0;
@@ -649,6 +649,10 @@ fn draw_pane(
     let mut cursor_y = None;
     let mut marks = Vec::new();
 
+    if !tab.images.is_empty() {
+        draw_images(frame, tab, view, view, (cell, lh), (first, origin), true);
+    }
+
     for (r, view_row) in tab.rows_from(first, count).into_iter().enumerate() {
         let y = origin + r as f32 * lh;
         if y >= view.bottom() {
@@ -736,6 +740,10 @@ fn draw_pane(
         {
             draw_outcome(app, frame, block, line, row, view);
         }
+    }
+
+    if !tab.images.is_empty() {
+        draw_images(frame, tab, view, view, (cell, lh), (first, origin), false);
     }
 
     // 吸顶命令行（滚动到某条命令的输出中时盖在顶部并带阴影）。

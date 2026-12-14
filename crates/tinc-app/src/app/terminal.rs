@@ -4,6 +4,10 @@
 #[path = "../../../winc-app/src/app/terminal/cursor.rs"]
 pub(crate) mod cursor;
 
+/// 直接零拷贝挂载 `winc-app` 的终端内联图片（Kitty 图形协议）解码与放置状态模块。
+#[path = "../../../winc-app/src/app/terminal/images.rs"]
+pub(crate) mod images;
+
 /// 直接零拷贝挂载 `winc-app` 的终端输出网址与位置识别模块（通过符号链接支持 `cargo test` 解析 `locate/tests.rs`）。
 #[allow(dead_code)]
 pub(crate) mod locate;

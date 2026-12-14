@@ -335,6 +335,12 @@ impl TincApp {
                     }
                     false
                 }
+                Event::Graphics(gfx) => {
+                    if let Some(tab) = self.pane_by_id_mut(id) {
+                        tab.images.apply(gfx);
+                    }
+                    self.is_pane_in_active_tab(id)
+                }
                 Event::Open { .. } | Event::Command(_) => false,
             },
             FromHelper::Blocks {

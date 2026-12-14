@@ -357,13 +357,17 @@ impl TincApp {
     pub(super) fn grid_size_for(&self, rect: Rect) -> Size {
         let scale = self.renderer.as_ref().map_or(1.0, |r| r.scale());
         let grid = Self::grid_rect_for(rect);
-        let cols = (grid.w / self.metrics.terminal_cell).floor().max(2.0) as u16;
-        let rows = (grid.h / self.fonts.terminal_line_height).floor().max(1.0) as u16;
-        let width = (grid.w * scale).round().clamp(0.0, f32::from(u16::MAX)) as u16;
-        let height = (grid.h * scale).round().clamp(0.0, f32::from(u16::MAX)) as u16;
+        let cols = (grid.w / self.metrics.terminal_cell).floor().max(2.0);
+        let rows = (grid.h / self.fonts.terminal_line_height).floor().max(1.0);
+        let width = (cols * self.metrics.terminal_cell * scale)
+            .round()
+            .clamp(0.0, f32::from(u16::MAX)) as u16;
+        let height = (rows * self.fonts.terminal_line_height * scale)
+            .round()
+            .clamp(0.0, f32::from(u16::MAX)) as u16;
         Size {
-            cols,
-            rows,
+            cols: cols.min(f32::from(u16::MAX)) as u16,
+            rows: rows.min(f32::from(u16::MAX)) as u16,
             width,
             height,
         }

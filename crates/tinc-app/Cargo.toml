@@ -15,6 +15,7 @@ winc-config.workspace = true
 winc-core.workspace = true
 winc-emoji.workspace = true
 winc-pty.workspace = true
+winc-preview.workspace = true
 winc-i18n.workspace = true
 winc-version.workspace = true
 winit.workspace = true
