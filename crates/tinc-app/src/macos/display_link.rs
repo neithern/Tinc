@@ -1,1 +1,1 @@
-../../../winc-app/src/macos/display_link.rs
+../../../../vendor/winc/crates/winc-app/src/macos/display_link.rs

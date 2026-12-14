@@ -6,11 +6,11 @@
 
 use crate::i18n::{is_en, tr};
 /// 直接零拷贝挂载 `winc-app` 的 Powerline 符号矢量绘制模块。
-#[path = "../../../winc-app/src/view/terminal/powerline.rs"]
+#[path = "../../../../vendor/winc/crates/winc-app/src/view/terminal/powerline.rs"]
 mod powerline;
 
 /// 直接零拷贝挂载 `winc-app` 的终端网格绘制、光标与输入法组字模块。
-#[path = "../../../winc-app/src/view/terminal/grid.rs"]
+#[path = "../../../../vendor/winc/crates/winc-app/src/view/terminal/grid.rs"]
 mod grid;
 
 use cpui_render::{Color, Font, Frame, Rect, Stroke};

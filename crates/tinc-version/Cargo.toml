@@ -1,0 +1,12 @@
+[package]
+name = "tinc-version"
+description = "Tinc 独立版本号包：从仓库根目录 VERSION 文件编译时嵌入，替代上游 winc-version。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+
+[lints]
+workspace = true

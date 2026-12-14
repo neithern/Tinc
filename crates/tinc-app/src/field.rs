@@ -1,1 +1,1 @@
-../../winc-app/src/field.rs
+../../../vendor/winc/crates/winc-app/src/field.rs

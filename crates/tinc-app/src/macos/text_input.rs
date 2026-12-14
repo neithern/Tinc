@@ -1,1 +1,1 @@
-../../../winc-app/src/macos/text_input.rs
+../../../../vendor/winc/crates/winc-app/src/macos/text_input.rs

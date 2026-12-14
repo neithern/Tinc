@@ -1348,7 +1348,7 @@ unsafe impl objc2::encode::RefEncode for NSRange {
 }
 
 /// 直接零拷贝挂载 `winc-app` 的 macOS 字符串与路径转换模块。
-#[path = "../../winc-app/src/macos/files.rs"]
+#[path = "../../../vendor/winc/crates/winc-app/src/macos/files.rs"]
 #[allow(dead_code)]
 mod files;
 
@@ -1435,7 +1435,7 @@ unsafe fn ns_data_bytes(data: &AnyObject) -> Vec<u8> {
 }
 
 /// 直接零拷贝挂载 `winc-app` 的 macOS 窗口红绿灯、标题栏交互与系统偏好模块。
-#[path = "../../winc-app/src/macos/window.rs"]
+#[path = "../../../vendor/winc/crates/winc-app/src/macos/window.rs"]
 #[allow(dead_code)]
 mod window;
 
@@ -1451,7 +1451,7 @@ mod accessibility;
 pub use accessibility::{SelectedText, expose_selection, publish_selection};
 
 #[cfg(test)]
-#[path = "../../winc-app/src/macos/tests.rs"]
+#[path = "../../../vendor/winc/crates/winc-app/src/macos/tests.rs"]
 mod tests;
 
 static SELECTED_RANGE_HOOKED: OnceLock<()> = OnceLock::new();

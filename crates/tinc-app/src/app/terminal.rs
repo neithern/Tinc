@@ -1,11 +1,11 @@
 //! 终端会话核心子模块（复用 `winc-app/src/app/terminal/{tab,cursor,locate}.rs`）。
 
 /// 直接零拷贝挂载 `winc-app` 的终端光标形状与闪烁规则。
-#[path = "../../../winc-app/src/app/terminal/cursor.rs"]
+#[path = "../../../../vendor/winc/crates/winc-app/src/app/terminal/cursor.rs"]
 pub(crate) mod cursor;
 
 /// 直接零拷贝挂载 `winc-app` 的终端内联图片（Kitty 图形协议）解码与放置状态模块。
-#[path = "../../../winc-app/src/app/terminal/images.rs"]
+#[path = "../../../../vendor/winc/crates/winc-app/src/app/terminal/images.rs"]
 pub(crate) mod images;
 
 /// 直接零拷贝挂载 `winc-app` 的终端输出网址与位置识别模块（通过符号链接支持 `cargo test` 解析 `locate/tests.rs`）。

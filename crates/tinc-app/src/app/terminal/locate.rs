@@ -1,1 +1,1 @@
-../../../../winc-app/src/app/terminal/locate.rs
+../../../../../vendor/winc/crates/winc-app/src/app/terminal/locate.rs

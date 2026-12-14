@@ -1,1 +1,1 @@
-../../../winc-app/src/macos/accessibility.rs
+../../../../vendor/winc/crates/winc-app/src/macos/accessibility.rs

@@ -11,16 +11,16 @@ use crate::icons;
 use crate::theme::*;
 
 /// 直接零拷贝挂载 `winc-app` 的等宽复杂文字整形模块。
-#[path = "../../winc-app/src/view/shaped.rs"]
+#[path = "../../../vendor/winc/crates/winc-app/src/view/shaped.rs"]
 pub(in crate::view) mod shaped;
 
 /// 直接零拷贝挂载 `winc-app` 的通用设置控件（分段控件、下拉选框、开关等）。
-#[path = "../../winc-app/src/view/controls.rs"]
+#[path = "../../../vendor/winc/crates/winc-app/src/view/controls.rs"]
 #[allow(dead_code)]
 pub(in crate::view) mod controls;
 
 /// 直接零拷贝挂载 `winc-app` 的单行/多行输入框绘制模块。
-#[path = "../../winc-app/src/view/fields.rs"]
+#[path = "../../../vendor/winc/crates/winc-app/src/view/fields.rs"]
 #[allow(dead_code)]
 pub(in crate::view) mod fields;
 

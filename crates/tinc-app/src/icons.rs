@@ -1,1 +1,1 @@
-../../winc-app/src/icons.rs
+../../../vendor/winc/crates/winc-app/src/icons.rs
