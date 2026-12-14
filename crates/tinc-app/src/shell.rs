@@ -144,6 +144,8 @@ pub struct TincShell {
     initial_focused: usize,
     show_welcome_help: bool,
     running_marker: Option<std::path::PathBuf>,
+    /// 每日自动检查更新的最早触发时刻（含启动延迟与失败退避）。
+    auto_update_not_before: std::time::Instant,
 }
 
 impl TincShell {
@@ -193,7 +195,34 @@ impl TincShell {
             initial_focused,
             show_welcome_help,
             running_marker,
+            auto_update_not_before: std::time::Instant::now() + std::time::Duration::from_secs(3),
         }
+    }
+
+    /// 每日自动检查更新调度：开启且距上次成功检查满 24 小时时在主窗口静默触发一次检查。
+    fn poll_auto_update_check(&mut self) -> Option<std::time::Instant> {
+        if !self.prefs.auto_check_updates {
+            return None;
+        }
+        let now_inst = std::time::Instant::now();
+        if now_inst < self.auto_update_not_before {
+            return Some(self.auto_update_not_before);
+        }
+        let now_secs = crate::app::update::now_unix_secs();
+        if crate::app::update::should_auto_check_now(self.prefs.last_update_check_secs, now_secs) {
+            if let Some(app) = self.terminal_window_mut() {
+                app.start_update_check(false);
+                self.auto_update_not_before = now_inst
+                    + std::time::Duration::from_secs(crate::app::update::AUTO_UPDATE_RETRY_SECS);
+                return Some(self.auto_update_not_before);
+            }
+            return None;
+        }
+        let elapsed = now_secs.saturating_sub(self.prefs.last_update_check_secs);
+        let rem = crate::app::update::AUTO_UPDATE_INTERVAL_SECS
+            .saturating_sub(elapsed)
+            .max(1);
+        Some(now_inst + std::time::Duration::from_secs(rem))
     }
 
     /// 汇总当前所有普通窗口状态与焦点索引并写回 `state.json`（对齐 Winc `b0c9d1c8` / `797b66f6`）。
@@ -285,6 +314,10 @@ impl TincShell {
         let save_state_cb = Arc::new(move || {
             let _ = save_proxy.send_event(TincEvent::SaveState);
         });
+        let update_proxy = self.proxy.clone();
+        let check_updates_cb = Arc::new(move || {
+            let _ = update_proxy.send_event(TincEvent::MenuCommand(MenuCommand::CheckForUpdates));
+        });
         #[cfg(target_os = "macos")]
         let notify_shell_command = {
             let sc_proxy = self.proxy.clone();
@@ -310,6 +343,7 @@ impl TincShell {
             notify_config,
             notify_search_history,
             save_state_cb,
+            check_updates_cb,
             #[cfg(target_os = "macos")]
             notify_shell_command,
             restored,
@@ -447,6 +481,10 @@ impl TincShell {
         let save_state_cb = Arc::new(move || {
             let _ = save_proxy.send_event(TincEvent::SaveState);
         });
+        let update_proxy = self.proxy.clone();
+        let check_updates_cb = Arc::new(move || {
+            let _ = update_proxy.send_event(TincEvent::MenuCommand(MenuCommand::CheckForUpdates));
+        });
         #[cfg(target_os = "macos")]
         let notify_shell_command = {
             let sc_proxy = self.proxy.clone();
@@ -478,6 +516,7 @@ impl TincShell {
             notify_config,
             notify_search_history,
             save_state_cb,
+            check_updates_cb,
             #[cfg(target_os = "macos")]
             notify_shell_command,
             None,
@@ -547,10 +586,14 @@ impl TincShell {
             return;
         };
         let hotkey_changed = self.prefs.quick_terminal_hotkey != prefs.quick_terminal_hotkey;
+        let auto_update_enabled_now = !self.prefs.auto_check_updates && prefs.auto_check_updates;
         let language_changed = self.config.language != config.language;
         self.config = config.clone();
         self.prefs = prefs.clone();
         self.hc_config = hc_config.clone();
+        if auto_update_enabled_now {
+            self.auto_update_not_before = std::time::Instant::now();
+        }
         if language_changed {
             crate::i18n::apply_choice(config.language);
             #[cfg(target_os = "macos")]
@@ -1427,10 +1470,12 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 return;
             }
         }
+        let update_wake = self.poll_auto_update_check();
         let wake = self
             .windows
             .iter_mut()
             .filter_map(|slot| slot.app.next_wake())
+            .chain(update_wake)
             .min();
         event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }

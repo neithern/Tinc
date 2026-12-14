@@ -278,12 +278,14 @@ impl TincApp {
             if now >= until {
                 self.error = None;
                 self.error_until = None;
+                self.error_action = None;
                 redraw = true;
             } else {
                 due = Some(due.map_or(until, |d| d.min(until)));
             }
         } else if self.error.is_none() {
             self.error_until = None;
+            self.error_action = None;
         }
         if let Some(up) = &self.upload_progress
             && !up.visible()

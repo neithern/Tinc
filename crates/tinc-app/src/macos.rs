@@ -738,6 +738,7 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         MenuCommand::NextAttention => (".", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::Shortcuts
         | MenuCommand::About
+        | MenuCommand::CheckForUpdates
         | MenuCommand::RenameTab(_)
         | MenuCommand::NewTabWithShell(_)
         | MenuCommand::CopyCommand(_)
@@ -793,7 +794,20 @@ unsafe fn build_main_menu() {
         if let Some(app_item) = app_item.as_ref() {
             let app_menu: *mut AnyObject = msg_send![app_item, submenu];
             if let Some(app_menu) = app_menu.as_ref() {
-                let has_settings = localize_app_menu(app_menu, app, delegate);
+                let (has_settings, has_check_updates) = localize_app_menu(app_menu, app, delegate);
+                if !has_check_updates
+                    && let Some(check) = make_cmd_item(
+                        tr("检查更新…", "Check for Updates…"),
+                        MenuCommand::CheckForUpdates,
+                        "",
+                        0,
+                        delegate,
+                    )
+                {
+                    let count: isize = msg_send![app_menu, numberOfItems];
+                    let index = count.min(1);
+                    let () = msg_send![app_menu, insertItem: &*check, atIndex: index];
+                }
                 if !has_settings
                     && let Some(settings) = make_cmd_item(
                         tr("设置…", "Settings…"),
@@ -804,7 +818,7 @@ unsafe fn build_main_menu() {
                     )
                 {
                     let count: isize = msg_send![app_menu, numberOfItems];
-                    let index = count.min(2);
+                    let index = count.min(3);
                     let () = msg_send![app_menu, insertItem: &*settings, atIndex: index];
                     let sep: *mut AnyObject = msg_send![class!(NSMenuItem), separatorItem];
                     if let Some(sep) = sep.as_ref() {
@@ -1109,10 +1123,11 @@ unsafe fn build_main_menu() {
     }
 }
 
-unsafe fn localize_app_menu(app_menu: &AnyObject, app: &AnyObject, delegate: &AnyObject) -> bool {
+unsafe fn localize_app_menu(app_menu: &AnyObject, app: &AnyObject, delegate: &AnyObject) -> (bool, bool) {
     use crate::i18n::tr;
 
     let mut has_settings = false;
+    let mut has_check_updates = false;
     // SAFETY: 在主线程遍历 `winit` 默认生成的应用菜单并替换标题，同时将标准「关于」改绑为打开设置关于页。
     unsafe {
         let services: *mut AnyObject = msg_send![app, servicesMenu];
@@ -1131,6 +1146,10 @@ unsafe fn localize_app_menu(app_menu: &AnyObject, app: &AnyObject, delegate: &An
             } else if action_name == Some("tincMenuCommand:") {
                 match MenuCommand::from_tag(tag) {
                     Some(MenuCommand::About) => Some(tr("关于 Tinc", "About Tinc")),
+                    Some(MenuCommand::CheckForUpdates) => {
+                        has_check_updates = true;
+                        Some(tr("检查更新…", "Check for Updates…"))
+                    }
                     Some(MenuCommand::Settings) => {
                         has_settings = true;
                         Some(tr("设置…", "Settings…"))
@@ -1157,7 +1176,7 @@ unsafe fn localize_app_menu(app_menu: &AnyObject, app: &AnyObject, delegate: &An
             }
         }
     }
-    has_settings
+    (has_settings, has_check_updates)
 }
 
 unsafe fn append_submenu(main_menu: &AnyObject, title: &str, submenu: &AnyObject) {

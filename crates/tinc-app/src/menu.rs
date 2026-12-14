@@ -9,6 +9,8 @@ pub enum MenuCommand {
     Shortcuts,
     /// 打开设置的「关于」页。
     About,
+    /// 检查是否有新版本。
+    CheckForUpdates,
     /// 新建终端标签（`⌘T`）。
     NewTab,
     /// 新建独立终端窗口（`⌘N`）。
@@ -172,6 +174,7 @@ impl MenuCommand {
             Self::ToggleLockPane => 42,
             Self::SendToAgent => 43,
             Self::ClearSearchHistory => 44,
+            Self::CheckForUpdates => 45,
             Self::ClosePane => 7,
             Self::CloseWindow => 8,
             Self::Copy => 9,
@@ -336,6 +339,7 @@ impl MenuCommand {
             42 => Self::ToggleLockPane,
             43 => Self::SendToAgent,
             44 => Self::ClearSearchHistory,
+            45 => Self::CheckForUpdates,
             _ => return None,
         })
     }

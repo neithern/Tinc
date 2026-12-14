@@ -1655,13 +1655,7 @@ fn draw_about_page(
         clip,
     );
 
-    let ver_text = if app.settings.version_copied {
-        if is_en() {
-            format!("Version {} (Copied)", winc_version::VERSION)
-        } else {
-            format!("版本 {}（已复制）", winc_version::VERSION)
-        }
-    } else if is_en() {
+    let ver_text = if is_en() {
         format!("Version {}", winc_version::VERSION)
     } else {
         format!("版本 {}", winc_version::VERSION)
@@ -1673,7 +1667,7 @@ fn draw_about_page(
         vw + 16.0,
         24.0,
     );
-    if app.settings.hover == Some(Hit::CopyVersion) {
+    if app.settings.hover == Some(Hit::CheckUpdates) {
         frame.rect_clipped(ver_area, RADIUS_ROW, p.hover, clip);
     }
     ui_text(
@@ -1682,16 +1676,12 @@ fn draw_about_page(
         ver_area.x + 8.0,
         ver_area,
         &ver_text,
-        if app.settings.version_copied {
-            p.accent
-        } else {
-            p.text_muted
-        },
+        p.text_muted,
         clip,
     );
     let hit = ver_area.intersect(clip);
     if hit.h > 0.0 && hit.w > 0.0 {
-        app.settings.hits.push((hit, Hit::CopyVersion));
+        app.settings.hits.push((hit, Hit::CheckUpdates));
     }
 
     let draw_about_row = |app: &mut App, frame: &mut Frame<'_>, row: Rect, title: &str, desc: &str| {
@@ -1712,9 +1702,9 @@ fn draw_about_page(
         }
     };
 
-    // 简介卡片。
+    // 简介与更新开关卡片。
     let card_y = ver_area.bottom() + 20.0;
-    let info = Rect::new(x, card_y, w, SETTINGS_ROW);
+    let info = Rect::new(x, card_y, w, SETTINGS_ROW * 2.0);
     frame.rect_clipped(info, RADIUS_CARD, p.group_bg, clip);
     let r0 = Rect::new(x, card_y, w, SETTINGS_ROW);
     draw_about_row(
@@ -1726,6 +1716,18 @@ fn draw_about_page(
             "本地 PTY / herdr-core 双后端，基于 Winc 引擎",
             "Local PTY / herdr-core dual backend on Winc engine",
         ),
+    );
+    let r1 = Rect::new(x, card_y + SETTINGS_ROW, w, SETTINGS_ROW);
+    draw_separator(frame, p, x, r1.y, w, clip);
+    draw_switch_row(
+        app,
+        frame,
+        r1,
+        tr("每日自动检查更新", "Check for Updates Daily"),
+        None,
+        app.prefs.auto_check_updates,
+        Hit::AutoCheckUpdates,
+        clip,
     );
     let ai_y = info.bottom() + SETTINGS_GROUP_GAP;
     let ai_y = draw_heading(app, frame, x, ai_y, w, tr("Agent 支持", "Agent Support"), clip);

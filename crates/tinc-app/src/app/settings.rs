@@ -601,8 +601,10 @@ pub(crate) enum Hit {
     RefreshAgents,
     /// 复制内置 MCP Server JSON 配置到剪贴板。
     CopyMcpConfig,
-    /// 「关于」页点击版本号复制到剪贴板。
-    CopyVersion,
+    /// 「关于」页点击版本号触发检查更新。
+    CheckUpdates,
+    /// 「关于」页切换「每日自动检查更新」。
+    AutoCheckUpdates,
     /// 卡片主体（吞掉点击避免穿透关闭）。
     Card,
 }
@@ -642,8 +644,8 @@ pub(crate) enum HitEffect {
     InstallAgent(crate::agent_setup::AgentKind),
     /// 点击了「复制配置」复制 MCP Server JSON 配置。
     CopyMcpConfig,
-    /// 点击了版本号，需要复制版本信息到剪贴板。
-    CopyVersion,
+    /// 点击了版本号，需要在主窗口触发检查更新。
+    CheckUpdates,
     /// 需要异步刷新「集成」页的 `herdr-core`、系统集成与 AI Agent 状态。
     RefreshIntegration { force: bool },
 }
@@ -684,8 +686,6 @@ pub(crate) struct SettingsUi {
     pub hover: Option<Hit>,
     /// 本帧命中列表（由前到后匹配）。
     pub hits: Vec<(Rect, Hit)>,
-    /// 版本号刚被复制的反馈提示。
-    pub version_copied: bool,
     /// 「关于」页图标逐层出现动画的起始时刻。
     pub about_logo_at: Option<Instant>,
     /// 设置浮层打开时缓存的背景画面快照（含半透明遮罩），避免交互与动画期间重复绘制底层终端。
@@ -734,7 +734,6 @@ impl Default for SettingsUi {
             max_scroll: 0.0,
             hover: None,
             hits: Vec::new(),
-            version_copied: false,
             about_logo_at: None,
             backdrop: None,
             #[cfg(target_os = "macos")]
@@ -770,7 +769,6 @@ impl SettingsUi {
         self.open = true;
         self.scroll = 0.0;
         self.hover = None;
-        self.version_copied = false;
         self.mcp_copied = false;
         self.agent_notice = None;
         self.backdrop = None;
@@ -878,7 +876,6 @@ impl SettingsUi {
         self.hover = None;
         self.hits.clear();
         self.search.set_text("");
-        self.version_copied = false;
         self.about_logo_at = None;
         self.backdrop = None;
     }
@@ -1028,6 +1025,10 @@ pub(crate) struct TincPrefs {
     pub quick_terminal_hide_on_blur: bool,
     /// Agent 任务完成或需要关注时的通知方式（默认仅提示音）。
     pub agent_notify: AgentNotifyMode,
+    /// 是否每日自动检查一次新版本（默认开启）。
+    pub auto_check_updates: bool,
+    /// 最近一次成功检查更新的 Unix 时间戳（秒，0 表示尚未检查）。
+    pub last_update_check_secs: u64,
 }
 
 impl Default for TincPrefs {
@@ -1040,6 +1041,8 @@ impl Default for TincPrefs {
             quick_terminal_height: 45,
             quick_terminal_hide_on_blur: true,
             agent_notify: AgentNotifyMode::Sound,
+            auto_check_updates: true,
+            last_update_check_secs: 0,
         }
     }
 }
@@ -1089,6 +1092,14 @@ impl TincPrefs {
             .and_then(winc_config::Json::as_str)
             .map(AgentNotifyMode::parse)
             .unwrap_or(AgentNotifyMode::Sound);
+        let auto_check_updates = obj
+            .get("autoCheckUpdates")
+            .and_then(winc_config::Json::as_bool)
+            .unwrap_or(true);
+        let last_update_check_secs = obj
+            .get("lastUpdateCheck")
+            .and_then(winc_config::Json::as_number)
+            .map_or(0, |v| v.max(0.0).round() as u64);
         Self {
             click_to_move_cursor,
             window_opacity,
@@ -1097,6 +1108,8 @@ impl TincPrefs {
             quick_terminal_height,
             quick_terminal_hide_on_blur,
             agent_notify,
+            auto_check_updates,
+            last_update_check_secs,
         }
     }
 
@@ -1109,7 +1122,7 @@ impl TincPrefs {
             let _ = std::fs::create_dir_all(parent);
         }
         let out = format!(
-            "{{\n  \"clickToMoveCursor\": {},\n  \"windowOpacity\": {},\n  \"windowVibrancy\": {},\n  \"quickTerminalHotkey\": \"{}\",\n  \"quickTerminalHeight\": {},\n  \"quickTerminalHideOnBlur\": {},\n  \"agentNotify\": \"{}\"\n}}\n",
+            "{{\n  \"clickToMoveCursor\": {},\n  \"windowOpacity\": {},\n  \"windowVibrancy\": {},\n  \"quickTerminalHotkey\": \"{}\",\n  \"quickTerminalHeight\": {},\n  \"quickTerminalHideOnBlur\": {},\n  \"agentNotify\": \"{}\",\n  \"autoCheckUpdates\": {},\n  \"lastUpdateCheck\": {}\n}}\n",
             self.click_to_move_cursor,
             self.window_opacity,
             self.window_vibrancy,
@@ -1117,6 +1130,8 @@ impl TincPrefs {
             self.quick_terminal_height,
             self.quick_terminal_hide_on_blur,
             self.agent_notify.as_str(),
+            self.auto_check_updates,
+            self.last_update_check_secs,
         );
         let _ = crate::paths::write_atomic(&path, &out, false);
     }
@@ -1226,7 +1241,6 @@ pub(crate) fn apply_hit(
             if ui.page != page || was_searching {
                 ui.page = page;
                 ui.scroll = 0.0;
-                ui.version_copied = false;
                 ui.about_logo_at = (page == Page::About).then(Instant::now);
                 if page == Page::Integration {
                     ui.agent_notice = None;
@@ -1476,9 +1490,10 @@ pub(crate) fn apply_hit(
             ui.mcp_copied = true;
             HitEffect::CopyMcpConfig
         }
-        Hit::CopyVersion => {
-            ui.version_copied = true;
-            HitEffect::CopyVersion
+        Hit::CheckUpdates => HitEffect::CheckUpdates,
+        Hit::AutoCheckUpdates => {
+            prefs.auto_check_updates = !prefs.auto_check_updates;
+            HitEffect::PrefsChanged
         }
         Hit::Card => HitEffect::None,
     }

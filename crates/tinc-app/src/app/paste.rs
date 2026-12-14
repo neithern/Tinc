@@ -960,7 +960,22 @@ impl TincApp {
     /// 显示一条自动消失的右上角提示信息。
     pub(crate) fn show_notice(&mut self, msg: String) {
         self.error = Some(msg);
+        self.error_action = None;
         self.error_until = Some(Instant::now() + Duration::from_secs(6));
+        self.request_redraw();
+    }
+
+    /// 显示一条带操作按钮的右上角 Toast（点击按钮打开目标链接并关闭）。
+    pub(crate) fn show_notice_with_action(
+        &mut self,
+        msg: String,
+        action_label: String,
+        url: String,
+        ttl: Duration,
+    ) {
+        self.error = Some(msg);
+        self.error_action = Some((action_label, url));
+        self.error_until = Some(Instant::now() + ttl);
         self.request_redraw();
     }
 

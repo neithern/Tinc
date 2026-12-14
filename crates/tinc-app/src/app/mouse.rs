@@ -76,6 +76,7 @@ impl TincApp {
             HeaderHit::FindWord => (tr("全字匹配", "Whole Word"), None),
             HeaderHit::FindRegex => (tr("使用正则表达式", "Use Regular Expression"), None),
             HeaderHit::DismissError => (tr("关闭提示", "Dismiss"), None),
+            HeaderHit::ErrorAction => (tr("在浏览器中打开", "Open in Browser"), None),
             HeaderHit::CancelUpload => (tr("取消上传", "Cancel Upload"), None),
             HeaderHit::Tab(_) | HeaderHit::Restart | HeaderHit::FindBar => return None,
         })
@@ -611,7 +612,17 @@ impl TincApp {
             HeaderHit::DismissError => {
                 self.error = None;
                 self.error_until = None;
+                self.error_action = None;
                 self.request_redraw();
+            }
+            HeaderHit::ErrorAction => {
+                let url = self.error_action.take().map(|(_, url)| url);
+                self.error = None;
+                self.error_until = None;
+                self.request_redraw();
+                if let Some(url) = url {
+                    links::open_url(&url);
+                }
             }
             HeaderHit::CancelUpload => {
                 self.cancel_upload();
@@ -799,10 +810,8 @@ impl TincApp {
                             }
                             self.request_redraw();
                         }
-                        settings::HitEffect::CopyVersion => {
-                            if let Some(cb) = &mut self.clipboard {
-                                let _ = cb.set_text(format!("Tinc {}", winc_version::VERSION));
-                            }
+                        settings::HitEffect::CheckUpdates => {
+                            (self.check_updates_cb)();
                             self.request_redraw();
                         }
                         settings::HitEffect::None => {

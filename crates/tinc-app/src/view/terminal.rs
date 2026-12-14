@@ -1428,18 +1428,35 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
     let p = &*palette;
     let body = app.body_rect();
     let (size, small) = (app.fonts.ui, app.fonts.ui_small);
-    let (raw_msg, raw_detail) = match err.split_once('：') {
+    let (raw_msg, raw_detail) = match err.split_once('：').or_else(|| err.split_once(": ")) {
         Some((head, tail)) if !head.trim().is_empty() && !tail.trim().is_empty() => {
             (head.trim(), Some(tail.trim()))
         }
         _ => (err.as_str(), None),
     };
-    let is_success = err.starts_with("已上传至") || err.starts_with("剪贴板图片已保存") || err.starts_with("Uploaded to") || err.starts_with("Clipboard image saved");
+    let is_success = err.starts_with("已上传至")
+        || err.starts_with("剪贴板图片已保存")
+        || err.starts_with("已是最新版本")
+        || err.starts_with("发现新版本")
+        || err.starts_with("Uploaded to")
+        || err.starts_with("Clipboard image saved")
+        || err.starts_with("You're up to date")
+        || err.starts_with("New version");
     let is_warning = err.contains("已回退") || err.contains("等待") || err.contains("Fell back") || err.contains("Waiting");
+
+    let action_label = app.error_action.as_ref().map(|(label, _)| label.clone());
+    let action_btn_w = action_label.as_ref().map_or(0.0, |label| {
+        (frame.measure(Font::ui(small), label) + 16.0).max(56.0).ceil()
+    });
+    let action_slot_w = if action_btn_w > 0.0 {
+        action_btn_w + 6.0
+    } else {
+        0.0
+    };
 
     let close_w = BUTTON_SMALL + 6.0;
     let pad = NOTICE_TEXT_X + 16.0;
-    let max_room = (body.w - 2.0 * NOTICE_MARGIN - 20.0 - pad - close_w)
+    let max_room = (body.w - 2.0 * NOTICE_MARGIN - 20.0 - pad - close_w - action_slot_w)
         .clamp(80.0, 480.0);
     let message = truncate_end(frame, raw_msg, size, max_room);
     let detail = raw_detail.map(|d| truncate_end(frame, d, small, max_room));
@@ -1448,7 +1465,7 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
             .as_ref()
             .map_or(0.0, |d| frame.measure(Font::ui(small), d)),
     );
-    let width = (text_w + pad + close_w).ceil();
+    let width = (text_w + pad + action_slot_w + close_w).ceil();
     let detail_h = detail
         .as_ref()
         .map_or(0.0, |_| (small * NOTICE_LINE_HEIGHT_RATIO).round());
@@ -1465,7 +1482,9 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
     frame.rounded(rect, RADIUS_BAR, p.popup_bg);
 
     let icon_center = (rect.x + NOTICE_ICON_X, message_row.y + message_row.h / 2.0);
-    if is_success {
+    if action_label.is_some() {
+        icons::check(frame, icon_center, 8.0, p.accent, rect);
+    } else if is_success {
         icons::check(frame, icon_center, 8.0, p.git_added, rect);
     } else if is_warning {
         icons::warning(frame, icon_center, p.warning, rect);
@@ -1486,6 +1505,33 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
         BUTTON_SMALL,
         BUTTON_SMALL,
     );
+    if let Some(label) = &action_label {
+        let btn_h = 22.0;
+        let btn = Rect::new(
+            (close.x - 6.0 - action_btn_w).round(),
+            (rect.y + (rect.h - btn_h) / 2.0).round(),
+            action_btn_w,
+            btn_h,
+        );
+        let btn_hovered = app.hover == Some(HeaderHit::ErrorAction);
+        let fill = if btn_hovered {
+            p.accent_fill.alpha(0.85)
+        } else {
+            p.accent_fill
+        };
+        frame.rect_clipped(btn, btn.h / 2.0, fill, rect);
+        let lw = frame.measure(Font::ui(small), label);
+        ui_text_small(
+            frame,
+            app,
+            (btn.x + (btn.w - lw) / 2.0).round(),
+            btn,
+            label,
+            p.text_on_accent,
+            rect,
+        );
+        app.header_hits.push((btn, HeaderHit::ErrorAction));
+    }
     let hovered = app.hover == Some(HeaderHit::DismissError);
     draw_button(frame, p, close, rect, hovered, false);
     icons::close(

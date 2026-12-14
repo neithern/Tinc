@@ -34,6 +34,8 @@ pub mod settings;
 pub mod state;
 /// 终端会话、光标规则与拆分管理。
 pub mod terminal;
+/// 检查更新（对比 GitHub `VERSION` 并通过主窗口 Toast 通知）。
+pub(crate) mod update;
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -231,6 +233,8 @@ pub(crate) enum HeaderHit {
     FindBar,
     /// 关闭底部浮动错误提示条的按钮。
     DismissError,
+    /// 点击右上角 Toast 操作按钮（如前往更新）。
+    ErrorAction,
     /// 取消正在进行的 SSH 远端文件上传。
     CancelUpload,
 }
@@ -563,6 +567,8 @@ pub struct TincApp {
     pub error: Option<String>,
     /// 非致命错误提示浮条的自动消失时刻。
     error_until: Option<Instant>,
+    /// 右上角 Toast 附带的可选操作按钮（按钮文案，目标 URL）。
+    pub(crate) error_action: Option<(String, String)>,
     /// 剪贴板句柄。
     clipboard: Option<arboard::Clipboard>,
     /// 是否已请求关闭窗口。
@@ -579,6 +585,8 @@ pub struct TincApp {
     notify_search_history: Arc<dyn Fn() + Send + Sync>,
     /// 通知外壳汇总所有窗口状态并写回 `state.json`。
     save_state_cb: Arc<dyn Fn() + Send + Sync>,
+    /// 通知外壳在主终端窗口触发检查更新。
+    check_updates_cb: Arc<dyn Fn() + Send + Sync>,
     /// 通知外壳命令行入口授权安装/卸载已完成。
     #[cfg(target_os = "macos")]
     notify_shell_command: Arc<dyn Fn(crate::shell_command::Done) + Send + Sync>,
@@ -596,6 +604,8 @@ pub struct TincApp {
     display_link_running: bool,
     /// 是否有尚未在下一 VSync 帧绘制的 PTY 输出变更。
     pty_pending_redraw: bool,
+    /// 后台检查更新结果接收端。
+    update_check_rx: Option<mpsc::Receiver<update::UpdateCheckResult>>,
     /// macOS 窗口红绿灯管理器（复用 `winc-app/src/macos/window.rs`，含全屏过渡恢复）。
     #[cfg(target_os = "macos")]
     pub(crate) traffic_lights: Option<crate::macos::TrafficLights>,
@@ -627,6 +637,7 @@ impl TincApp {
         notify_config: Arc<dyn Fn() + Send + Sync>,
         notify_search_history: Arc<dyn Fn() + Send + Sync>,
         save_state_cb: Arc<dyn Fn() + Send + Sync>,
+        check_updates_cb: Arc<dyn Fn() + Send + Sync>,
         #[cfg(target_os = "macos")] notify_shell_command: Arc<
             dyn Fn(crate::shell_command::Done) + Send + Sync,
         >,
@@ -760,6 +771,7 @@ impl TincApp {
             upload_seq: 0,
             error: None,
             error_until: None,
+            error_action: None,
             clipboard: arboard::Clipboard::new().ok(),
             should_close: false,
             wake,
@@ -768,6 +780,7 @@ impl TincApp {
             notify_config,
             notify_search_history,
             save_state_cb,
+            check_updates_cb,
             #[cfg(target_os = "macos")]
             notify_shell_command,
             last_draw: None,
@@ -778,6 +791,7 @@ impl TincApp {
             #[cfg(target_os = "macos")]
             display_link_running: false,
             pty_pending_redraw: false,
+            update_check_rx: None,
             #[cfg(target_os = "macos")]
             traffic_lights: None,
             #[cfg(target_os = "macos")]
