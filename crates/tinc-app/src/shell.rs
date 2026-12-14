@@ -169,8 +169,8 @@ impl TincShell {
             };
             crate::app::output::prune_in_background(dir, keep);
         }
-        let show_welcome_help = state.last_version.as_deref() != Some(winc_version::VERSION);
-        if show_welcome_help {
+        let show_welcome_help = state.last_version.is_none();
+        if state.last_version.as_deref() != Some(winc_version::VERSION) {
             state.last_version = Some(winc_version::VERSION.to_owned());
             state.save();
         }
