@@ -4,6 +4,8 @@
 
 Tinc 基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 的终端与渲染底座（`winc-pty`、`winc-config`、`winc-i18n`、`cpui-render`）构建，剥离编辑器、LSP、Markdown 与插件等重型模块，专注于多终端协作、Agent 状态感知、自动化控制与原生 macOS 体验。
 
+> **关于名字**：**Tinc** 读音同 *tink*，摹拟金属轻碰时清脆、短促的「叮当」声——寄托了这个应用同样**清脆、干脆、轻快**的产品定位。
+
 ---
 
 ## 核心特性
