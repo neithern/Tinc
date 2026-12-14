@@ -1,4 +1,4 @@
 [submodule "vendor/winc"]
 	path = vendor/winc
-	url = git@github.com:DEEIX-AI/Winc.git
+	url = https://github.com/DEEIX-AI/Winc.git
 	branch = dev
