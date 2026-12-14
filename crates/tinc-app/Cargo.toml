@@ -6,7 +6,6 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 
 [dependencies]
 cpui-render.workspace = true
@@ -23,10 +22,10 @@ unicode-segmentation.workspace = true
 roxmltree.workspace = true
 
 # 轻量桩依赖：保留与 winc-app 挂载源码一致的 crate 名，彻底截断编辑器/LSP/远端等重型依赖。
-winc-editor = { package = "tinc-stub-editor", path = "../tinc-stub-editor" }
-winc-backend = { package = "tinc-stub-backend", path = "../tinc-stub-backend" }
-winc-syntax = { package = "tinc-stub-syntax", path = "../tinc-stub-syntax" }
-winc-preview = { package = "tinc-stub-preview", path = "../tinc-stub-preview" }
+winc-editor = { package = "tinc-stub-editor", path = "../../shims/winc-editor" }
+winc-backend = { package = "tinc-stub-backend", path = "../../shims/winc-backend" }
+winc-syntax = { package = "tinc-stub-syntax", path = "../../shims/winc-syntax" }
+winc-preview = { package = "tinc-stub-preview", path = "../../shims/winc-preview" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true

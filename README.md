@@ -1,0 +1,111 @@
+# Tinc
+
+面向 **AI Coding Agent** 与现代命令行工作流的轻量级独立 macOS 终端应用。
+
+Tinc 基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 的终端与渲染底座（`winc-pty`、`winc-config`、`winc-i18n`、`cpui-render`）构建，剥离编辑器、LSP、Markdown 与插件等重型模块，专注于多终端协作、Agent 状态感知、自动化控制与原生 macOS 体验。
+
+---
+
+## 核心特性
+
+### 1. Agent-First 协作闭环
+- **Agent 状态边栏（`⇧⌘A`）**：可停靠、可缩放的左侧边栏，实时识别并监控 19 种 CLI Agent（Claude Code、Codex、Antigravity、DeepSeek、OpenCode、Pi、Pig 等）的运行、阻塞与完成状态，支持一键批准。
+- **窗格写入保护与交互**：
+  - **写入锁定（`⇧⌘L`）**：拦截外部 Agent/脚本写入，同时保留人工键盘输入。
+  - **一键发送给 Agent（`⇧⌘E`）**：将选中输出或命令块直接发送至 Agent 窗格，并高亮外部写入内容。
+- **语义协议支持**：
+  - **OSC 133 命令块**：结构化提取命令文本、工作目录、退出码、耗时与完整输出。
+  - **OSC 7501 状态与进度通知**：支持窗格顶部进度条以及「关闭 / 系统通知 / 仅提示音」三种提醒模式。
+
+### 2. 内置 MCP Server 与自动化 CLI
+GUI 启动时会自动创建仅当前用户可读写的本地 Unix Domain Socket，并向终端内注入 `TERM_PROGRAM=tinc`、`TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE` 环境变量：
+- **内置零依赖 MCP Server**：通过 `tinc mcp` 启动标准 stdio JSON-RPC 2.0 服务（可用 `tinc mcp --print-config` 打印客户端配置）。
+- **多 Agent Hooks 与 Skill 安装**：内置 `tinc hooks`（一键安装 Claude / Codex / Antigravity → OSC 7501 桥接）与 `tinc skill`（支持 19 种常见 Agent 的 Skill 安装）。
+- **完整的 CLI 控制命令**：
+  - `tinc ls [--json]`：列出所有窗口、标签与窗格状态
+  - `tinc new` / `tinc split`：新建标签或水平/垂直拆分窗格，支持绑定语义 `--tag`
+  - `tinc send` / `tinc wait`：向指定窗格发送文本并事件驱动等待完成（阻塞时自动拒绝发送）
+  - `tinc capture [--last-command]`：抓取最近终端输出或上一条 OSC 133 命令块输出
+  - `tinc focus` / `tinc close` / `tinc tag` / `tinc status` / `tinc preview`
+
+### 3. 终端内联图片与剪贴板协同
+- **Kitty 图形协议 & iTerm2 OSC 1337**：支持在终端窗格内直接渲染 PNG、JPEG、GIF、WebP、BMP、HEIC 等内联图片；在 macOS 上通过轻量替代包 `tinc-stub-preview` 直接调用系统 **ImageIO / CoreGraphics** 解码与高质量缩放，不引入第三方重型图像库。
+- **剪贴板图片/文件粘贴与 SSH 自动上传**：
+  - 本地终端粘贴截图或文件时自动落盘并插入转义路径；
+  - SSH 窗格（包括手动 `ssh` 与 `herdr-core` 远端）自动复用 OpenSSH `ControlMaster` 后台分块上传，支持实时进度条与取消。
+
+### 4. 双终端后端与 macOS 原生体验
+- **双终端后端**：默认使用低延迟本地 `winc-pty`（支持异常退出输出录制与重启回放），并可选搭配 `herdr-core`（`hc`）实现持久会话与远端主机托管。
+- **macOS 原生打磨**：毛玻璃窗口背景与可调不透明度、全屏红绿灯适配、原生菜单栏与带副标题右键菜单、全局下拉终端（Quick Terminal）、macOS 辅助功能（Accessibility）选区暴露、中英双语实时切换，以及多窗口/固定标签防抖持久化。
+
+---
+
+## 仓库结构
+
+Tinc 采用「独立主仓 + 只读上游子仓」架构，保持对上游 Winc **零侵入**：
+
+```text
+Tinc/
+├── Cargo.toml                         # 独立 Workspace（exclude vendor/winc）
+├── VERSION                            # Tinc 独立版本号
+├── crates/
+│   ├── tinc/                          # 二进制入口（GUI + CLI + MCP）
+│   └── tinc-app/                      # 核心应用（复用 vendor/winc 终端与渲染模块）
+├── shims/                             # 上游 winc-* 轻量替代层
+│   ├── winc-preview/                  # 基于 macOS ImageIO 的轻量图片解码/缩放包
+│   ├── winc-version/                  # 读取根目录 VERSION 的轻量版本包
+│   ├── winc-backend/                  # 纯本地路径桩（截断上游重型远端服务依赖）
+│   ├── winc-editor/                   # 轻量查找/行列解析桩（截断上游编辑器依赖）
+│   └── winc-syntax/                   # 主题标记占位桩（截断上游语法高亮依赖）
+├── xtask/                             # macOS 应用包与 DMG 打包工具
+└── vendor/
+    └── winc/                          # Git Submodule -> DEEIX-AI/Winc (dev)
+```
+
+---
+
+## 本地构建与开发
+
+### 克隆仓库
+```bash
+git clone --recursive https://github.com/neithern/Tinc.git
+cd Tinc
+```
+如果克隆时未加 `--recursive`，可执行：
+```bash
+git submodule update --init --recursive
+```
+
+### 编译、检查与测试
+```bash
+# 类型与构建检查
+cargo check --offline -p tinc -p tinc-app -p winc-pty -p xtask
+
+# 运行单元测试
+cargo test --offline -p tinc-stub-preview -p tinc-app
+
+# 校验上游子仓挂载路径
+cargo xtask check-links
+```
+
+### 打包 macOS 应用与 DMG
+```bash
+# 构建并签名 Tinc.app（产物位于 target/release/bundle-tinc/Tinc.app）
+cargo xtask tinc-app
+
+# 生成安装镜像 DMG
+cargo xtask tinc-dmg
+```
+
+### 同步上游 Winc 更新
+```bash
+git submodule update --remote vendor/winc
+cargo check --offline -p tinc -p tinc-app -p winc-pty -p xtask
+cargo test --offline -p tinc-stub-preview -p tinc-app
+```
+
+---
+
+## 许可证
+
+本项目基于 [GPL-3.0-or-later](LICENSE) 协议开源。
