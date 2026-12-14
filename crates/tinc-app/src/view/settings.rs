@@ -1772,7 +1772,7 @@ fn draw_about_page(
     feat_group.bottom()
 }
 
-/// 按 Tinc 自身图标 `assets/icon.svg`（方案 D：斜放折叠 T + 光标横条 + 圆点）绘制，
+/// 按 Tinc 自身图标 `assets/icon.svg`（90° `>` + 光标横条 + 圆点，各前景元素独立 85% 透明度）绘制，
 /// 支持「主图标 → Ti → 停顿 0.5 秒 → 主图标 → 停顿 0.5 秒」循环变形动效。
 fn draw_tinc_logo(frame: &mut Frame<'_>, rect: Rect, clip: Rect, elapsed_ms: Option<f32>) {
     use std::sync::{Mutex, OnceLock};
@@ -1910,17 +1910,17 @@ fn rasterize_tinc_icon_into(size: u32, elapsed_ms: Option<f32>, static_morph: f3
         (0.72, 0x0C121D),
         (1.0, 0x070B12),
     ];
-    const T_TOP_STOPS: [(f32, u32); 3] = [(0.0, 0xFFFFFF), (0.58, 0xF1F5F9), (1.0, 0xCBD5E1)];
-    const T_STEM_STOPS: [(f32, u32); 3] = [(0.0, 0xB8C5D6), (0.32, 0xE2E8F0), (1.0, 0xFFFFFF)];
     const BAR_STOPS: [(f32, u32); 3] = [(0.0, 0x5EEAD4), (0.5, 0x2DD4BF), (1.0, 0x0D9488)];
     const DOT_STOPS: [(f32, u32); 3] = [(0.0, 0x5EEAD4), (0.5, 0x2DD4BF), (1.0, 0x14B8A6)];
+    const FG_ALPHA: f32 = 0.85;
+    let white = [255.0_f32, 255.0, 255.0];
     let teal = hex(0x14B8A6);
 
     let (tile_opacity, tile_scale, fg_opacity, fg_scale, morph) = match elapsed_ms {
         Some(ms) => {
             let tile_op = ease_out_cubic(ms, 0.0, 320.0);
             let tile_sc = 0.84 + 0.16 * overshoot(span(ms, 0.0, 490.0), 1.45);
-            let fg_op = ease_out_cubic(ms, 115.0, 380.0);
+            let fg_op = ease_out_cubic(ms, 115.0, 380.0) * FG_ALPHA;
             let fg_sc = 0.90 + 0.10 * overshoot(span(ms, 115.0, 490.0), 1.2);
             let m = if ms <= 550.0 {
                 1.0
@@ -1938,19 +1938,18 @@ fn rasterize_tinc_icon_into(size: u32, elapsed_ms: Option<f32>, static_morph: f3
             };
             (tile_op, tile_sc, fg_op, fg_sc, m)
         }
-        None => (1.0, 1.0, 1.0, 1.0, static_morph),
+        None => (1.0, 1.0, FG_ALPHA, 1.0, static_morph),
     };
     let inv_tile_scale = if tile_scale.abs() > 1e-4 { 1.0 / tile_scale } else { 1.0 };
     let inv_fg_scale = if fg_scale.abs() > 1e-4 { 1.0 / fg_scale } else { 1.0 };
 
-    // 1. 白色折叠 T：`morph` 由 1（方案 D 斜放位 45°）过渡到 0（直立「T」0°）。
+    // 1. 白色双杠：`morph` 由 1（90° `>`，旋转 45°）过渡到 0（直立「T」，0°）。
     let t_cx = lerp(412.0, 446.0, morph);
     let t_cy = lerp(348.0, 500.0, morph);
     let t_angle = lerp(0.0, std::f32::consts::FRAC_PI_4, morph);
     let (t_sin, t_cos) = t_angle.sin_cos();
-    let t_bar_left = lerp(-198.0, -258.0, morph);
-    let t_bar_w = lerp(396.0, 380.0, morph);
-    let t_bar_right = t_bar_left + t_bar_w;
+    let t_bar_left = lerp(-198.0, -274.0, morph);
+    let t_bar_w = lerp(396.0, 328.0, morph);
     let t_thick = 108.0_f32;
     let t_r = 54.0_f32;
     let t_stem_h = lerp(448.0, 328.0, morph);
@@ -2009,26 +2008,16 @@ fn rasterize_tinc_icon_into(size: u32, elapsed_ms: Option<f32>, static_morph: f3
                         let fx = 512.0 + (x - 512.0) * inv_fg_scale;
                         let fy = 512.0 + (y - 512.0) * inv_fg_scale;
 
-                        // 白色折叠 T（先画下层竖杠，再画上层顶横以呈现折叠层次）
+                        // 纯白双杠（90° `>` ↔ 直立 `T`）：两条杠各自独立 85% 透明度，交汇处自然叠色
                         let tdx = fx - t_cx;
                         let tdy = fy - t_cy;
                         let tlx = tdx * t_cos + tdy * t_sin;
                         let tly = -tdx * t_sin + tdy * t_cos;
-                        let in_t_top =
-                            sd_round_rect(tlx, tly, t_bar_left, -t_r, t_bar_w, t_thick, t_r) <= 0.0;
-                        if in_t_top {
-                            let col = stops(
-                                lin_t(tlx, tly, t_bar_left, -t_r, t_bar_right, t_r),
-                                &T_TOP_STOPS,
-                            );
-                            over_premul(&mut px_col, col, fg_opacity);
-                        } else if sd_round_rect(tlx, tly, -t_r, -t_r, t_thick, t_stem_h, t_r) <= 0.0
-                        {
-                            let col = stops(
-                                lin_t(tlx, tly, 0.0, 44.0, 0.0, t_stem_h - t_r),
-                                &T_STEM_STOPS,
-                            );
-                            over_premul(&mut px_col, col, fg_opacity);
+                        if sd_round_rect(tlx, tly, -t_r, -t_r, t_thick, t_stem_h, t_r) <= 0.0 {
+                            over_premul(&mut px_col, white, fg_opacity);
+                        }
+                        if sd_round_rect(tlx, tly, t_bar_left, -t_r, t_bar_w, t_thick, t_r) <= 0.0 {
+                            over_premul(&mut px_col, white, fg_opacity);
                         }
 
                         // 青绿 `i` 竖杠 / 终端光标横条 `_`

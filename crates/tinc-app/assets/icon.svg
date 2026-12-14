@@ -12,20 +12,6 @@
       <stop offset="1" stop-color="#14B8A6" stop-opacity="0"/>
     </radialGradient>
 
-    <!-- 斜放 T 顶横（上层亮白丝带，向左上偏置，右下仅略微探出竖杠） -->
-    <linearGradient id="tTop" x1="-258" y1="-54" x2="122" y2="54" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset="0.58" stop-color="#F1F5F9"/>
-      <stop offset="1" stop-color="#CBD5E1"/>
-    </linearGradient>
-
-    <!-- 斜放 T 竖杠（下层折面，交汇处略暗再过渡回亮白） -->
-    <linearGradient id="tStem" x1="0" y1="44" x2="0" y2="274" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#B8C5D6"/>
-      <stop offset="0.32" stop-color="#E2E8F0"/>
-      <stop offset="1" stop-color="#FFFFFF"/>
-    </linearGradient>
-
     <!-- 光标横条 -->
     <linearGradient id="cursorBar" x1="536" y1="620" x2="776" y2="704" gradientUnits="userSpaceOnUse">
       <stop offset="0" stop-color="#5EEAD4"/>
@@ -45,15 +31,15 @@
   <rect x="52" y="52" width="920" height="918" rx="222" fill="url(#background)"/>
   <rect x="52" y="52" width="920" height="918" rx="222" fill="url(#tealGlow)"/>
 
-  <!-- 左侧：45° 斜放折叠 T（顶横向左上偏移，右下略探出竖杠，兼具 > 与 T 轮廓） -->
+  <!-- 左侧：90° `>`（由两条独立纯白圆角杠组成，各自 85% 透明度，拐角处自然叠色） -->
   <g transform="translate(446, 500) rotate(45)">
-    <rect x="-54" y="-54" width="108" height="328" rx="54" fill="url(#tStem)"/>
-    <rect x="-258" y="-54" width="380" height="108" rx="54" fill="url(#tTop)"/>
+    <rect x="-54" y="-54" width="108" height="328" rx="54" fill="#FFFFFF" opacity="0.85"/>
+    <rect x="-274" y="-54" width="328" height="108" rx="54" fill="#FFFFFF" opacity="0.85"/>
   </g>
 
   <!-- 终端光标下划线 -->
-  <rect x="536" y="624" width="236" height="84" rx="42" fill="url(#cursorBar)"/>
+  <rect x="536" y="624" width="236" height="84" rx="42" fill="url(#cursorBar)" opacity="0.85"/>
 
   <!-- 右上角圆点 -->
-  <circle cx="774" cy="296" r="50" fill="url(#dot)"/>
+  <circle cx="774" cy="296" r="50" fill="url(#dot)" opacity="0.85"/>
 </svg>
