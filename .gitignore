@@ -7,3 +7,4 @@ docs/
 .devin/
 .claude/
 .codex/
+!crates/tinc-app/src/icons
