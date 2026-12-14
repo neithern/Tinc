@@ -270,6 +270,17 @@ impl TincState {
             .collect()
     }
 
+    /// 清除全部窗格记录的输出文件名（上次正常退出时调用，避免回放上次命令输出）。
+    pub(crate) fn clear_outputs(&mut self) {
+        for win in &mut self.windows {
+            for tab in &mut win.tabs {
+                for pane in &mut tab.panes {
+                    pane.output = None;
+                }
+            }
+        }
+    }
+
     /// 将当前会话状态写入 `state.json`（与上次落盘内容一致时跳过磁盘写入）。
     pub(crate) fn save(&self) {
         let Some(path) = state_path() else {

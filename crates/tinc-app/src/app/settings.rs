@@ -444,9 +444,12 @@ impl SettingKey {
             ),
             SettingKey::RestoreOutput => (
                 Page::Terminal,
-                t!("settings-terminal-restore-output"),
-                Some(t!("settings-terminal-restore-output-desc")),
-                "restore output history restart crash 恢复 输出 重启 崩溃 会话",
+                tr("异常退出后恢复输出", "Restore Output After Crash"),
+                Some(tr(
+                    "仅在程序异常退出或崩溃后，下次启动时恢复各终端最近的输出（正常退出不保存）",
+                    "Restore recent terminal output on next launch only after an unexpected exit or crash (clean exits are not saved)",
+                )),
+                "restore output history restart crash 恢复 输出 重启 崩溃 异常 退出 会话",
             ),
             SettingKey::ConfirmClose => (
                 Page::Terminal,

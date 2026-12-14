@@ -143,11 +143,19 @@ pub struct TincShell {
     search_history: Vec<String>,
     initial_focused: usize,
     show_welcome_help: bool,
+    running_marker: Option<std::path::PathBuf>,
 }
 
 impl TincShell {
     fn new(proxy: EventLoopProxy<TincEvent>, config: Config, themes: Arc<Themes>) -> Self {
         let mut state = TincState::load();
+        let running_marker = crate::app::output::running_marker_path();
+        let crashed_last_time = running_marker
+            .as_deref()
+            .is_some_and(crate::app::output::mark_session_started);
+        if !crashed_last_time {
+            state.clear_outputs();
+        }
         if let Some(dir) = crate::app::state::state_path()
             .as_deref()
             .and_then(winc_config::terminal_outputs_dir)
@@ -184,11 +192,12 @@ impl TincShell {
             search_history,
             initial_focused,
             show_welcome_help,
+            running_marker,
         }
     }
 
     /// 汇总当前所有普通窗口状态与焦点索引并写回 `state.json`（对齐 Winc `b0c9d1c8` / `797b66f6`）。
-    fn save_all_windows(&mut self, flush_outputs: bool) {
+    fn save_all_windows(&mut self) {
         let has_open_normal = self.windows.iter().any(|s| {
             !s.app.is_quick_terminal && !s.app.is_settings_window && !s.app.should_close
         });
@@ -200,9 +209,6 @@ impl TincShell {
             }
             if has_open_normal && slot.app.should_close {
                 continue;
-            }
-            if flush_outputs {
-                slot.app.record_terminal_outputs();
             }
             if let Some(snapshot) = slot.app.snapshot_state() {
                 if self.focused_key == Some(slot.key) {
@@ -588,7 +594,7 @@ impl TincShell {
                 slot.app.adopt_search_history(history.clone());
             }
         }
-        self.save_all_windows(false);
+        self.save_all_windows();
     }
 
     #[cfg(target_os = "macos")]
@@ -696,7 +702,7 @@ impl TincShell {
             }
             self.settings_key = None;
         }
-        self.save_all_windows(true);
+        self.save_all_windows();
         for slot in &mut self.windows {
             if slot.app.should_close {
                 // 先释放挂载在 NSView 上的渲染器，再隐藏窗口，避免析构顺序倒置与
@@ -1190,7 +1196,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 self.sync_search_history_from(key);
             }
             TincEvent::SaveState => {
-                self.save_all_windows(false);
+                self.save_all_windows();
             }
             TincEvent::MenuCommand(cmd) => match cmd {
                 MenuCommand::NewWindow => {
@@ -1432,7 +1438,10 @@ impl ApplicationHandler<TincEvent> for TincShell {
         for slot in &mut self.windows {
             slot.app.flush_pending_config_saves();
         }
-        self.save_all_windows(true);
+        self.save_all_windows();
+        if let Some(marker) = &self.running_marker {
+            crate::app::output::mark_clean_exit(marker);
+        }
     }
 }
 

@@ -1,6 +1,7 @@
-//! 终端最近输出的保存与异常退出/重启恢复（复用 Winc `winc-pty`、`winc-config` 与 `winc-i18n` 机制）：
-//! 每个内置 PTY 窗格对应 `state.json` 旁 `terminals/` 目录中的一个文件；辅助进程 `winc-pty` 在正常退出、
-//! 关闭窗口或主进程异常崩溃（管道断开）时自动原子写入最近输出（上限 1 MiB），下次重启时先回放上次输出。
+//! 终端最近输出的异常退出恢复（复用 Winc `winc-pty`、`winc-config` 与 `winc-i18n` 机制）：
+//! 每个内置 PTY 窗格对应 `state.json` 旁 `terminals/` 目录中的一个文件；仅在主进程异常崩溃
+//! （管道意外断开、未走正常退出路径）时，由辅助进程 `winc-pty` 在 `Helper::finish` 自动原子写入
+//! 最近输出（上限 1 MiB）供下次启动回放；正常关闭窗口或退出应用时会丢弃记录，不再恢复上次命令输出。
 
 use std::collections::HashSet;
 use std::io::Read;
@@ -36,25 +37,9 @@ impl TincApp {
         Some(start_output(&dir, saved))
     }
 
-    /// 通知 `winc-pty` 立即将所有正在记录的窗格输出落盘（正常关窗或退出前调用）。
-    pub(crate) fn record_terminal_outputs(&self) {
-        let Some(client) = &self.client else {
-            return;
-        };
-        for tab in &self.tabs {
-            for pane in tab.panes() {
-                if pane.output.is_some() {
-                    client.send(&ToHelper::Record {
-                        tab: pane.id,
-                        save: true,
-                    });
-                }
-            }
-        }
-    }
-
-    /// 设置中关闭「恢复终端输出」后：停止所有窗格记录，并在后台清理已保存的输出文件。
-    pub(crate) fn stop_terminal_outputs(&mut self) {
+    /// 清除所有窗格的输出记录标记，并通知 `winc-pty` 取消保存且删掉旧文件，
+    /// 避免正常关窗或退出时多余落盘（仅异常崩溃退出时由 `winc-pty::Helper::finish` 自动落盘恢复）。
+    pub(crate) fn discard_terminal_outputs(&mut self) {
         let client = self.client.as_ref();
         let mut forget = |tab: &mut TermTab| {
             if tab.output.take().is_some()
@@ -72,6 +57,11 @@ impl TincApp {
                 split.others.iter_mut().for_each(&mut forget);
             }
         }
+    }
+
+    /// 设置中关闭「异常退出后恢复输出」后：停止所有窗格记录，并在后台清理已保存的输出文件。
+    pub(crate) fn stop_terminal_outputs(&mut self) {
+        self.discard_terminal_outputs();
         if let Some(dir) = state::state_path()
             .as_deref()
             .and_then(winc_config::terminal_outputs_dir)
@@ -79,6 +69,34 @@ impl TincApp {
             prune_in_background(dir, HashSet::new());
         }
     }
+}
+
+impl Drop for TincApp {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.discard_terminal_outputs();
+        }
+    }
+}
+
+/// 返回用于区分正常退出与异常崩溃的运行中标记文件路径（位于 `state.json` 同目录）。
+pub(crate) fn running_marker_path() -> Option<PathBuf> {
+    state::state_path().map(|p| p.with_file_name("running"))
+}
+
+/// 启动时登记运行中标记：若上次遗留了标记文件说明发生过异常退出/崩溃，返回 `true`。
+pub(crate) fn mark_session_started(marker: &Path) -> bool {
+    let crashed = marker.exists();
+    if let Some(parent) = marker.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(marker, format!("{}\n", std::process::id()));
+    crashed
+}
+
+/// 正常退出事件循环时移除运行中标记，确保下次启动不会回放上次命令输出。
+pub(crate) fn mark_clean_exit(marker: &Path) {
+    let _ = std::fs::remove_file(marker);
 }
 
 /// 准备终端输出记录与回放（与 `winc-app/src/app/terminal/output.rs::start_output` 保持一致）：
@@ -185,6 +203,26 @@ mod tests {
         assert!(dir.join("keep-1").exists());
         assert!(!dir.join("orphan-1").exists());
         assert!(!dir.join("keep-1.partial").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn running_marker_detects_crash_and_clears_on_clean_exit() {
+        let dir = std::env::temp_dir().join(format!("tinc-running-test-{}", new_name()));
+        let marker = dir.join("running");
+
+        // 首次启动：无残留标记，不视为崩溃。
+        assert!(!mark_session_started(&marker));
+        assert!(marker.exists());
+
+        // 未调用 mark_clean_exit 即再次启动：检测到上次异常退出。
+        assert!(mark_session_started(&marker));
+
+        // 正常退出后再次启动：标记已清除，不再视为崩溃。
+        mark_clean_exit(&marker);
+        assert!(!marker.exists());
+        assert!(!mark_session_started(&marker));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
