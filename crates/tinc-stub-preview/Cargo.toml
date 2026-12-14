@@ -1,0 +1,17 @@
+[package]
+name = "tinc-stub-preview"
+description = "tinc-app 用的轻量 winc-preview 替代包：在 macOS 上直接使用系统 ImageIO / CoreGraphics 完成终端图片解码与缩放，避免引入重型预览依赖。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFData", "CFDictionary", "CFString", "CFCGTypes"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGImage"] }
+
+[lints]
+workspace = true

@@ -15,7 +15,6 @@ winc-config.workspace = true
 winc-core.workspace = true
 winc-emoji.workspace = true
 winc-pty.workspace = true
-winc-preview.workspace = true
 winc-i18n.workspace = true
 winc-version.workspace = true
 winit.workspace = true
@@ -27,6 +26,7 @@ roxmltree.workspace = true
 winc-editor = { package = "tinc-stub-editor", path = "../tinc-stub-editor" }
 winc-backend = { package = "tinc-stub-backend", path = "../tinc-stub-backend" }
 winc-syntax = { package = "tinc-stub-syntax", path = "../tinc-stub-syntax" }
+winc-preview = { package = "tinc-stub-preview", path = "../tinc-stub-preview" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc.workspace = true
