@@ -1249,6 +1249,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                             | MenuCommand::DefaultShell(_)
                             | MenuCommand::StartFolderDefault
                             | MenuCommand::StartFolderChoose
+                            | MenuCommand::SettingChoice(_)
                     );
                     let target = if window_local {
                         self.target_window_mut()
