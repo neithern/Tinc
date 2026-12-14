@@ -129,6 +129,8 @@ pub enum MenuCommand {
     PickSearchHistory(usize),
     /// 清空全部终端搜索历史。
     ClearSearchHistory,
+    /// 从设置项多选下拉菜单选择指定下标的选项。
+    SettingChoice(usize),
 }
 
 const RENAME_BASE: isize = 10_000;
@@ -150,6 +152,7 @@ const SEND_BLOCK_AGENT_BASE: isize = 1_200_000;
 const PIN_TAB_BASE: isize = 1_300_000;
 const CLOSE_OTHER_TABS_BASE: isize = 1_400_000;
 const SEARCH_HISTORY_BASE: isize = 1_500_000;
+const SETTING_CHOICE_BASE: isize = 1_600_000;
 
 impl MenuCommand {
     /// 编码为 `NSMenuItem.tag` 使用的整数编号。
@@ -218,11 +221,15 @@ impl MenuCommand {
             Self::TogglePinTab(i) => PIN_TAB_BASE + i as isize,
             Self::CloseOtherTabs(i) => CLOSE_OTHER_TABS_BASE + i as isize,
             Self::PickSearchHistory(i) => SEARCH_HISTORY_BASE + i as isize,
+            Self::SettingChoice(i) => SETTING_CHOICE_BASE + i as isize,
         }
     }
 
     /// 从 `NSMenuItem.tag` 解码命令。
     pub fn from_tag(tag: isize) -> Option<Self> {
+        if tag >= SETTING_CHOICE_BASE {
+            return Some(Self::SettingChoice((tag - SETTING_CHOICE_BASE) as usize));
+        }
         if tag >= SEARCH_HISTORY_BASE {
             return Some(Self::PickSearchHistory((tag - SEARCH_HISTORY_BASE) as usize));
         }

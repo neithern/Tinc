@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use cpui_render::Rect;
 use winc_config::{Config, CursorStyle, OptionAsMeta, TerminalRightClick, ThemeChoice};
-use winc_i18n::{LocaleChoice, t};
+use winc_i18n::{Locale, LocaleChoice, t};
 
 use crate::i18n::tr;
 
@@ -373,19 +373,19 @@ impl SettingKey {
             SettingKey::Scrollback => (
                 Page::Terminal,
                 tr("回滚行数", "Scrollback Lines"),
-                Some(tr("终端保留的历史输出行数", "Number of history lines kept in scrollback")),
+                Some(tr("保留的历史输出行数", "History lines kept in buffer")),
                 "scrollback history 缓冲 历史 回滚",
             ),
             SettingKey::Contrast => (
                 Page::Terminal,
                 tr("最低对比度", "Minimum Contrast"),
-                Some(tr("自动调整文字颜色以保证可读性", "Automatically adjust text colors for readability")),
+                Some(tr("自动提高低对比度文字可读性", "Boost low-contrast text")),
                 "contrast minimum 保护 对比度 可读性",
             ),
             SettingKey::BoldBright => (
                 Page::Terminal,
                 tr("粗体显示为亮色", "Bold as Bright"),
-                Some(tr("粗体文字同时使用高亮色", "Render bold text using bright ANSI colors")),
+                Some(tr("粗体同时使用亮色", "Use bright colors for bold")),
                 "bold bright ansi 粗体 亮色",
             ),
             SettingKey::DefaultShell => (
@@ -421,7 +421,7 @@ impl SettingKey {
             SettingKey::ShellIntegration => (
                 Page::Integration,
                 t!("settings-terminal-shell-integration"),
-                Some(tr("按命令分块显示输出，追踪当前目录", "Group output by command block and track working directory")),
+                Some(tr("按命令分块并追踪目录", "Command blocks and directory tracking")),
                 "shell integration block 命令块 目录 集成",
             ),
             SettingKey::Prompt => (
@@ -433,22 +433,23 @@ impl SettingKey {
             SettingKey::ClickToMoveCursor => (
                 Page::Terminal,
                 tr("单击移动光标", "Click to Move Cursor"),
-                Some(tr("在命令行内直接单击移动光标，不影响拖动选字（关闭后仍可 ⌥+单击）", "Click in the command line to move cursor without affecting drag selection (⌥+Click still works when off)")),
+                Some(tr("命令行内单击移光标（关闭后可用 ⌥+单击）", "Click prompt to move cursor (⌥+Click when off)")),
                 "click cursor move prompt mouse 单击 光标 鼠标 命令行",
             ),
             SettingKey::WheelZoom => (
                 Page::Terminal,
                 t!("settings-wheel-zoom"),
-                Some(tr("按住 ⌘（非 macOS 为 Ctrl）滚动滚轮以缩放终端字号", "Hold ⌘ (Ctrl on non-macOS) and scroll to zoom terminal font size")),
+                Some(if cfg!(target_os = "macos") {
+                    tr("按住 ⌘ 滚轮缩放字号", "Hold ⌘ + scroll to zoom")
+                } else {
+                    tr("按住 Ctrl 滚轮缩放字号", "Hold Ctrl + scroll to zoom")
+                }),
                 "wheel zoom scroll font size pinch 滚轮 缩放 字号 触控板",
             ),
             SettingKey::RestoreOutput => (
                 Page::Terminal,
                 tr("异常退出后恢复输出", "Restore Output After Crash"),
-                Some(tr(
-                    "仅在程序异常退出或崩溃后，下次启动时恢复各终端最近的输出（正常退出不保存）",
-                    "Restore recent terminal output on next launch only after an unexpected exit or crash (clean exits are not saved)",
-                )),
+                Some(tr("仅异常退出后恢复最近输出，正常退出不保存", "Restore recent output only after a crash")),
                 "restore output history restart crash 恢复 输出 重启 崩溃 异常 退出 会话",
             ),
             SettingKey::ConfirmClose => (
@@ -460,49 +461,49 @@ impl SettingKey {
             SettingKey::TerminalBackend => (
                 Page::Integration,
                 tr("终端后端", "Terminal Backend"),
-                Some(tr("使用 herdr-core 托管新终端，支持关窗保活与手机端接入", "Host new terminals via herdr-core for persistence and remote access")),
+                Some(tr("通过 herdr-core 托管终端，支持保活与远程接入", "Host via herdr-core for persistence & remote access")),
                 "backend herdr core hc pty 后端 保活 远程 集成",
             ),
             SettingKey::HcShowInHerdr => (
                 Page::Integration,
                 tr("在 Herdr 中显示", "Show in Herdr"),
-                Some(tr("为新建的 herdr-core 终端添加空间标签以同步到 Herdr", "Tag new herdr-core terminals so they appear in Herdr")),
+                Some(tr("将新建终端同步显示到 Herdr", "Sync new terminals to Herdr")),
                 "herdr space app sync 同步 显示 集成",
             ),
             SettingKey::WindowOpacity => (
                 Page::Appearance,
                 tr("背景不透明度", "Background Opacity"),
-                Some(tr("调节窗口背景不透明度", "Adjust window background opacity")),
+                Some(tr("调节窗口透明程度", "Adjust window transparency")),
                 "opacity transparent alpha 透明 不透明度 背景 窗口",
             ),
             SettingKey::WindowVibrancy => (
                 Page::Appearance,
                 tr("毛玻璃背景", "Background Vibrancy"),
-                Some(tr("启用 macOS 毛玻璃模糊效果", "Enable macOS vibrancy blur")),
+                Some(tr("启用窗口背景模糊", "Enable background blur")),
                 "vibrancy blur glass frosted 毛玻璃 模糊 透明 背景 macos",
             ),
             SettingKey::QuickTerminalHotkey => (
                 Page::Terminal,
                 tr("全局下拉终端热键", "Quick Terminal Hotkey"),
-                Some(tr("在任意应用中按下全局热键从屏幕顶部快速呼出或隐藏下拉终端", "Press a global hotkey anywhere to toggle the drop-down terminal")),
+                Some(tr("全局呼出或隐藏下拉终端", "Toggle Quick Terminal globally")),
                 "quick terminal quake dropdown hotkey 下拉 终端 全局 热键 快捷键",
             ),
             SettingKey::QuickTerminalHeight => (
                 Page::Terminal,
                 tr("下拉终端高度", "Quick Terminal Height"),
-                Some(tr("下拉终端展开时占当前屏幕可用高度的百分比", "Percentage of available screen height when expanded")),
+                Some(tr("展开时占屏幕高度的比例", "Expanded height as screen percentage")),
                 "quick terminal height size 下拉 终端 高度 比例",
             ),
             SettingKey::QuickTerminalHideOnBlur => (
                 Page::Terminal,
                 tr("失焦自动隐藏", "Hide on Blur"),
-                Some(tr("切换到其他应用或窗口时自动收起下拉终端并保持会话运行", "Automatically hide Quick Terminal when switching apps while keeping sessions alive")),
+                Some(tr("切换窗口时自动收起并保持会话", "Auto-hide on focus loss, keep sessions alive")),
                 "quick terminal blur hide focus 下拉 终端 失焦 自动 隐藏",
             ),
             SettingKey::AgentNotify => (
                 Page::Integration,
                 tr("Agent 通知", "Agent Notifications"),
-                Some(tr("Agent 任务完成、出错或等待确认时的提醒方式", "How to alert when an Agent finishes, errors, or needs input")),
+                Some(tr("Agent 完成、出错或等待确认时提醒", "Alert on Agent done, error, or input")),
                 "agent notify notification sound alert 通知 提醒 提示音 系统通知 不通知",
             ),
         };
@@ -526,10 +527,8 @@ pub(crate) enum Hit {
     Search,
     /// 左侧分类栏切换页。
     Page(Page),
-    /// 切换界面语言。
-    Language(LocaleChoice),
-    /// 切换外观模式（跟随系统 / 浅色 / 深色）。
-    ThemeMode(ThemeChoice),
+    /// 打开超过 2 项的多选设置下拉菜单。
+    SettingMenu(SettingKey),
     /// 选择指定深浅色主题下标。
     NamedTheme(bool, usize),
     /// 界面缩放 `-` / `+`。
@@ -546,8 +545,6 @@ pub(crate) enum Hit {
     TermSize(bool),
     /// 终端字重 `-` / `+`。
     TermFontWeight(bool),
-    /// 切换终端光标形状（循环或点击分段）。
-    CursorStyle(CursorStyle),
     /// 终端光标闪烁开关。
     CursorBlinking,
     /// 回滚行数 `-` / `+`。
@@ -558,8 +555,6 @@ pub(crate) enum Hit {
     DefaultShellMenu,
     /// 打开启动目录选择菜单。
     StartFolderMenu,
-    /// 切换 Option 键作为 Meta 键的行为。
-    OptionAsMeta(OptionAsMeta),
     /// 切换终端右键单击行为。
     RightClick(TerminalRightClick),
     /// 选中即复制开关。
@@ -586,14 +581,10 @@ pub(crate) enum Hit {
     WindowOpacity(bool),
     /// 切换 macOS 毛玻璃背景。
     WindowVibrancy,
-    /// 选择全局下拉终端热键。
-    QuickTerminalHotkey(QuickTerminalHotkey),
     /// 调节下拉终端高度 `-` / `+`。
     QuickTerminalHeight(bool),
     /// 切换下拉终端失焦自动隐藏。
     QuickTerminalHideOnBlur,
-    /// 选择 Agent 任务完成时的通知方式。
-    AgentNotify(AgentNotifyMode),
     /// 将某项设置恢复默认。
     Reset(SettingKey),
     /// 切换是否将 Tinc 设为 macOS 默认终端。
@@ -637,6 +628,8 @@ pub(crate) enum HitEffect {
     OpenDefaultShellMenu,
     /// 点击了「启动目录」选择框，需要弹出原生菜单。
     OpenStartFolderMenu,
+    /// 点击了多选设置下拉框，需要弹出对应原生菜单。
+    OpenSettingMenu(SettingKey),
     /// 点击了「设为默认终端 / 恢复系统终端」。
     #[cfg(target_os = "macos")]
     ToggleDefaultTerminal,
@@ -727,6 +720,8 @@ pub(crate) struct SettingsUi {
     pub probe_in_flight: bool,
     /// 最近一次后台探测完成时刻（用于 TTL 缓存）。
     probe_at: Option<Instant>,
+    /// 当前弹出的通用设置项下拉菜单所属的设置项。
+    pub active_popup_key: Option<SettingKey>,
 }
 
 impl Default for SettingsUi {
@@ -759,6 +754,7 @@ impl Default for SettingsUi {
             probe_rx: None,
             probe_in_flight: false,
             probe_at: None,
+            active_popup_key: None,
         }
     }
 }
@@ -1020,7 +1016,7 @@ impl AgentNotifyMode {
 pub(crate) struct TincPrefs {
     /// 是否允许在普通 Shell 命令行内直接左键单击移动光标（默认开启）。
     pub click_to_move_cursor: bool,
-    /// 窗口背景不透明度（百分比 `40..=100`，默认 `85`）。
+    /// 窗口背景不透明度（百分比 `40..=100`，默认 `75`）。
     pub window_opacity: u8,
     /// 是否启用 macOS 毛玻璃背景（默认开启）。
     pub window_vibrancy: bool,
@@ -1038,7 +1034,7 @@ impl Default for TincPrefs {
     fn default() -> Self {
         Self {
             click_to_move_cursor: true,
-            window_opacity: 85,
+            window_opacity: 75,
             window_vibrancy: true,
             quick_terminal_hotkey: QuickTerminalHotkey::platform_default(),
             quick_terminal_height: 45,
@@ -1070,7 +1066,7 @@ impl TincPrefs {
         let window_opacity = obj
             .get("windowOpacity")
             .and_then(winc_config::Json::as_number)
-            .map_or(85, |v| (v.round() as i64).clamp(40, 100) as u8);
+            .map_or(75, |v| (v.round() as i64).clamp(40, 100) as u8);
         let window_vibrancy = obj
             .get("windowVibrancy")
             .and_then(winc_config::Json::as_bool)
@@ -1183,7 +1179,7 @@ pub(crate) fn is_changed(
         SettingKey::ConfirmClose => config.terminal_confirm_close == Some(false),
         SettingKey::TerminalBackend => hc.backend != TerminalBackend::Local,
         SettingKey::HcShowInHerdr => !hc.show_in_herdr,
-        SettingKey::WindowOpacity => prefs.window_opacity != 85,
+        SettingKey::WindowOpacity => prefs.window_opacity != 75,
         SettingKey::WindowVibrancy => !prefs.window_vibrancy,
         SettingKey::QuickTerminalHotkey => {
             prefs.quick_terminal_hotkey != QuickTerminalHotkey::platform_default()
@@ -1240,14 +1236,7 @@ pub(crate) fn apply_hit(
             }
             HitEffect::None
         }
-        Hit::Language(choice) => {
-            config.language = (choice != LocaleChoice::Auto).then_some(choice);
-            HitEffect::ConfigChanged
-        }
-        Hit::ThemeMode(choice) => {
-            config.theme = Some(choice);
-            HitEffect::ConfigChanged
-        }
+        Hit::SettingMenu(key) => HitEffect::OpenSettingMenu(key),
         Hit::NamedTheme(dark, idx) => {
             if let Some(entry) = themes.list(dark).get(idx) {
                 if dark {
@@ -1306,10 +1295,6 @@ pub(crate) fn apply_hit(
             config.terminal_font_weight = (next != DEFAULT_FONT_WEIGHT).then_some(next);
             HitEffect::ConfigChanged
         }
-        Hit::CursorStyle(style) => {
-            config.terminal_cursor_style = Some(style);
-            HitEffect::ConfigChanged
-        }
         Hit::CursorBlinking => {
             let on = config.terminal_cursor_blinking != Some(false);
             config.terminal_cursor_blinking = Some(!on);
@@ -1337,10 +1322,6 @@ pub(crate) fn apply_hit(
         }
         Hit::DefaultShellMenu => HitEffect::OpenDefaultShellMenu,
         Hit::StartFolderMenu => HitEffect::OpenStartFolderMenu,
-        Hit::OptionAsMeta(choice) => {
-            config.option_as_meta = (choice != OptionAsMeta::Left).then_some(choice);
-            HitEffect::ConfigChanged
-        }
         Hit::RightClick(choice) => {
             config.terminal_right_click = (choice != TerminalRightClick::Menu).then_some(choice);
             HitEffect::ConfigChanged
@@ -1403,10 +1384,6 @@ pub(crate) fn apply_hit(
             prefs.window_vibrancy = !prefs.window_vibrancy;
             HitEffect::PrefsChanged
         }
-        Hit::QuickTerminalHotkey(choice) => {
-            prefs.quick_terminal_hotkey = choice;
-            HitEffect::PrefsChanged
-        }
         Hit::QuickTerminalHeight(inc) => {
             let cur = prefs.quick_terminal_height;
             prefs.quick_terminal_height = if inc {
@@ -1418,10 +1395,6 @@ pub(crate) fn apply_hit(
         }
         Hit::QuickTerminalHideOnBlur => {
             prefs.quick_terminal_hide_on_blur = !prefs.quick_terminal_hide_on_blur;
-            HitEffect::PrefsChanged
-        }
-        Hit::AgentNotify(mode) => {
-            prefs.agent_notify = mode;
             HitEffect::PrefsChanged
         }
         Hit::Reset(key) => {
@@ -1463,7 +1436,7 @@ pub(crate) fn apply_hit(
                     return HitEffect::HcConfigChanged;
                 }
                 SettingKey::WindowOpacity => {
-                    prefs.window_opacity = 85;
+                    prefs.window_opacity = 75;
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::WindowVibrancy => {
@@ -1666,6 +1639,162 @@ pub(crate) fn start_folder_menu_entries(current: Option<&str>) -> Vec<PopupEntry
             custom.is_some(),
         ),
     ]
+}
+
+/// 返回多选下拉设置项当前的选项列表 `(展示文案, 是否为当前选中)`。
+fn setting_choices(key: SettingKey, config: &Config, prefs: &TincPrefs) -> Vec<(&'static str, bool)> {
+    match key {
+        SettingKey::Language => {
+            let cur = config.language.unwrap_or_default();
+            vec![
+                (tr("跟随系统", "Auto"), cur == LocaleChoice::Auto),
+                (Locale::ZhCn.native_name(), cur == LocaleChoice::Fixed(Locale::ZhCn)),
+                (Locale::EnUs.native_name(), cur == LocaleChoice::Fixed(Locale::EnUs)),
+            ]
+        }
+        SettingKey::ThemeMode => {
+            let cur = config.theme.unwrap_or(ThemeChoice::Auto);
+            vec![
+                (tr("跟随系统", "Auto"), cur == ThemeChoice::Auto),
+                (tr("浅色", "Light"), cur == ThemeChoice::Light),
+                (tr("深色", "Dark"), cur == ThemeChoice::Dark),
+            ]
+        }
+        SettingKey::CursorStyle => {
+            let cur = config.terminal_cursor_style.unwrap_or(CursorStyle::Block);
+            vec![
+                (t!("settings-cursor-style-block"), cur == CursorStyle::Block),
+                (t!("settings-cursor-style-line"), cur == CursorStyle::Line),
+                (t!("settings-cursor-style-underline"), cur == CursorStyle::Underline),
+            ]
+        }
+        SettingKey::OptionAsMeta => {
+            let cur = config.option_as_meta.unwrap_or(OptionAsMeta::Left);
+            vec![
+                (t!("settings-terminal-option-as-meta-left"), cur == OptionAsMeta::Left),
+                (t!("settings-terminal-option-as-meta-right"), cur == OptionAsMeta::Right),
+                (t!("settings-terminal-option-as-meta-both"), cur == OptionAsMeta::Both),
+                (t!("settings-terminal-option-as-meta-none"), cur == OptionAsMeta::None),
+            ]
+        }
+        SettingKey::QuickTerminalHotkey => {
+            let cur = prefs.quick_terminal_hotkey;
+            vec![
+                (tr("关闭", "Off"), cur == QuickTerminalHotkey::Off),
+                ("⌃`", cur == QuickTerminalHotkey::CtrlGrave),
+                ("⌥Space", cur == QuickTerminalHotkey::OptionSpace),
+                ("⌃Space", cur == QuickTerminalHotkey::CtrlSpace),
+            ]
+        }
+        SettingKey::AgentNotify => {
+            let cur = prefs.agent_notify;
+            vec![
+                (tr("不通知", "Off"), cur == AgentNotifyMode::Off),
+                (tr("系统通知", "System"), cur == AgentNotifyMode::System),
+                (tr("提示音", "Sound"), cur == AgentNotifyMode::Sound),
+            ]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// 返回多选下拉设置项当前选中的展示文案。
+pub(crate) fn setting_choice_label(key: SettingKey, config: &Config, prefs: &TincPrefs) -> &'static str {
+    let list = setting_choices(key, config, prefs);
+    list.iter()
+        .find(|(_, selected)| *selected)
+        .or_else(|| list.first())
+        .map_or("", |(label, _)| *label)
+}
+
+/// 构造多选设置项的原生弹出菜单。
+#[cfg(target_os = "macos")]
+pub(crate) fn setting_menu_entries(
+    key: SettingKey,
+    config: &Config,
+    prefs: &TincPrefs,
+) -> Vec<PopupEntry> {
+    setting_choices(key, config, prefs)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (label, checked))| {
+            PopupEntry::checked(label, MenuCommand::SettingChoice(i), true, checked)
+        })
+        .collect()
+}
+
+/// 应用从多选设置下拉菜单选中的下标。
+pub(crate) fn apply_setting_choice(
+    key: SettingKey,
+    index: usize,
+    config: &mut Config,
+    prefs: &mut TincPrefs,
+) -> HitEffect {
+    match key {
+        SettingKey::Language => {
+            let choice = match index {
+                0 => LocaleChoice::Auto,
+                1 => LocaleChoice::Fixed(Locale::ZhCn),
+                2 => LocaleChoice::Fixed(Locale::EnUs),
+                _ => return HitEffect::None,
+            };
+            config.language = (choice != LocaleChoice::Auto).then_some(choice);
+            HitEffect::ConfigChanged
+        }
+        SettingKey::ThemeMode => {
+            let choice = match index {
+                0 => ThemeChoice::Auto,
+                1 => ThemeChoice::Light,
+                2 => ThemeChoice::Dark,
+                _ => return HitEffect::None,
+            };
+            config.theme = Some(choice);
+            HitEffect::ConfigChanged
+        }
+        SettingKey::CursorStyle => {
+            let style = match index {
+                0 => CursorStyle::Block,
+                1 => CursorStyle::Line,
+                2 => CursorStyle::Underline,
+                _ => return HitEffect::None,
+            };
+            config.terminal_cursor_style = Some(style);
+            HitEffect::ConfigChanged
+        }
+        SettingKey::OptionAsMeta => {
+            let choice = match index {
+                0 => OptionAsMeta::Left,
+                1 => OptionAsMeta::Right,
+                2 => OptionAsMeta::Both,
+                3 => OptionAsMeta::None,
+                _ => return HitEffect::None,
+            };
+            config.option_as_meta = (choice != OptionAsMeta::Left).then_some(choice);
+            HitEffect::ConfigChanged
+        }
+        SettingKey::QuickTerminalHotkey => {
+            let choice = match index {
+                0 => QuickTerminalHotkey::Off,
+                1 => QuickTerminalHotkey::CtrlGrave,
+                2 => QuickTerminalHotkey::OptionSpace,
+                3 => QuickTerminalHotkey::CtrlSpace,
+                _ => return HitEffect::None,
+            };
+            prefs.quick_terminal_hotkey = choice;
+            HitEffect::PrefsChanged
+        }
+        SettingKey::AgentNotify => {
+            let mode = match index {
+                0 => AgentNotifyMode::Off,
+                1 => AgentNotifyMode::System,
+                2 => AgentNotifyMode::Sound,
+                _ => return HitEffect::None,
+            };
+            prefs.agent_notify = mode;
+            HitEffect::PrefsChanged
+        }
+        _ => HitEffect::None,
+    }
 }
 
 /// 将 [`ShellChoice`] 格式化为 `terminal.shell` 配置字符串（与 `command_words` 互逆）。

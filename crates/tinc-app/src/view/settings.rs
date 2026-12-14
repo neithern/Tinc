@@ -5,8 +5,8 @@
 //! 「恢复默认」链接、Winc 风格按键帽、以及居中图标与点击复制版本号的关于页）。
 
 use cpui_render::{Color, Font, Frame, Rect, Stroke};
-use winc_config::{Config, CursorStyle, OptionAsMeta, TerminalRightClick, ThemeChoice};
-use winc_i18n::{Locale, LocaleChoice, t};
+use winc_config::{Config, TerminalRightClick};
+use winc_i18n::t;
 
 use crate::i18n::{is_en, tr};
 
@@ -253,6 +253,27 @@ fn setting_desc(key: SettingKey) -> Option<&'static str> {
     key.spec().desc
 }
 
+/// 返回设置项当前应显示的说明文字（部分项会随当前选项动态切换）。
+fn setting_desc_for(app: &App, key: SettingKey) -> Option<&'static str> {
+    match key {
+        SettingKey::RightClick => match app
+            .config
+            .terminal_right_click
+            .unwrap_or(TerminalRightClick::Menu)
+        {
+            TerminalRightClick::Menu => Some(tr(
+                "右键单击时打开终端上下文菜单",
+                "Open the terminal context menu",
+            )),
+            TerminalRightClick::CopyOrPaste => Some(tr(
+                "有选中内容时复制，否则粘贴；按住 ⌥ 显示菜单",
+                "Copy selection, or paste if none; hold ⌥ for menu",
+            )),
+        },
+        _ => setting_desc(key),
+    }
+}
+
 /// 返回设置项一行的高度（有说明文字时使用两行高）。
 fn setting_row_height(key: SettingKey) -> f32 {
     if setting_desc(key).is_some() {
@@ -279,8 +300,8 @@ fn draw_label_with_reset(
     control_x: f32,
     clip: Rect,
 ) {
+    let desc = key.and_then(|k| setting_desc_for(app, k));
     let p = &*app.palette;
-    let desc = key.and_then(setting_desc);
     let (title_rect, desc_rect) = if desc.is_some() {
         let (top, bottom) = two_lines(row);
         (top, Some(bottom))
@@ -353,41 +374,14 @@ fn draw_setting_row(
     let weight_min = *Config::FONT_WEIGHT_RANGE.start() as u16;
     let weight_max = *Config::FONT_WEIGHT_RANGE.end() as u16;
     match key {
-        SettingKey::Language => {
-            let choices = [
-                (LocaleChoice::Auto, tr("跟随系统", "Auto")),
-                (LocaleChoice::Fixed(Locale::ZhCn), Locale::ZhCn.native_name()),
-                (LocaleChoice::Fixed(Locale::EnUs), Locale::EnUs.native_name()),
-            ];
-            draw_segmented_row(
-                app,
-                frame,
-                row,
-                label,
-                key,
-                app.config.language.unwrap_or_default(),
-                &choices,
-                Hit::Language,
-                clip,
-            );
-        }
-        SettingKey::ThemeMode => {
-            let choices = [
-                (ThemeChoice::Auto, tr("跟随系统", "Auto")),
-                (ThemeChoice::Light, tr("浅色", "Light")),
-                (ThemeChoice::Dark, tr("深色", "Dark")),
-            ];
-            draw_segmented_row(
-                app,
-                frame,
-                row,
-                label,
-                key,
-                app.config.theme.unwrap_or(ThemeChoice::Auto),
-                &choices,
-                Hit::ThemeMode,
-                clip,
-            );
+        SettingKey::Language
+        | SettingKey::ThemeMode
+        | SettingKey::CursorStyle
+        | SettingKey::OptionAsMeta
+        | SettingKey::QuickTerminalHotkey
+        | SettingKey::AgentNotify => {
+            let current = crate::app::settings::setting_choice_label(key, &app.config, &app.prefs);
+            draw_popup_row(app, frame, row, label, key, current, "", Hit::SettingMenu(key), clip);
         }
         SettingKey::Zoom => {
             let cur = app.config.ui_zoom.unwrap_or(100);
@@ -522,24 +516,6 @@ fn draw_setting_row(
                 clip,
             );
         }
-        SettingKey::CursorStyle => {
-            let choices = [
-                (CursorStyle::Block, t!("settings-cursor-style-block")),
-                (CursorStyle::Line, t!("settings-cursor-style-line")),
-                (CursorStyle::Underline, t!("settings-cursor-style-underline")),
-            ];
-            draw_segmented_row(
-                app,
-                frame,
-                row,
-                label,
-                key,
-                app.config.terminal_cursor_style.unwrap_or(CursorStyle::Block),
-                &choices,
-                Hit::CursorStyle,
-                clip,
-            );
-        }
         SettingKey::CursorBlinking => draw_switch_row(
             app,
             frame,
@@ -594,25 +570,6 @@ fn draw_setting_row(
         ),
         SettingKey::DefaultShell => draw_default_shell_row(app, frame, row, clip),
         SettingKey::StartFolder => draw_start_folder_row(app, frame, row, clip),
-        SettingKey::OptionAsMeta => {
-            let choices = [
-                (OptionAsMeta::Left, t!("settings-terminal-option-as-meta-left")),
-                (OptionAsMeta::Right, t!("settings-terminal-option-as-meta-right")),
-                (OptionAsMeta::Both, t!("settings-terminal-option-as-meta-both")),
-                (OptionAsMeta::None, t!("settings-terminal-option-as-meta-none")),
-            ];
-            draw_segmented_row(
-                app,
-                frame,
-                row,
-                label,
-                key,
-                app.config.option_as_meta.unwrap_or(OptionAsMeta::Left),
-                &choices,
-                Hit::OptionAsMeta,
-                clip,
-            );
-        }
         SettingKey::RightClick => {
             let choices = [
                 (TerminalRightClick::Menu, t!("settings-terminal-right-click-menu")),
@@ -705,26 +662,6 @@ fn draw_setting_row(
             Hit::ConfirmClose,
             clip,
         ),
-        SettingKey::QuickTerminalHotkey => {
-            use crate::app::settings::QuickTerminalHotkey as Q;
-            let choices = [
-                (Q::Off, tr("关闭", "Off")),
-                (Q::CtrlGrave, "⌃`"),
-                (Q::OptionSpace, "⌥Space"),
-                (Q::CtrlSpace, "⌃Space"),
-            ];
-            draw_segmented_row(
-                app,
-                frame,
-                row,
-                label,
-                key,
-                app.prefs.quick_terminal_hotkey,
-                &choices,
-                Hit::QuickTerminalHotkey,
-                clip,
-            );
-        }
         SettingKey::QuickTerminalHeight => {
             let cur = app.prefs.quick_terminal_height;
             draw_stepper_row(
@@ -778,25 +715,6 @@ fn draw_setting_row(
             Hit::HcShowInHerdr,
             clip,
         ),
-        SettingKey::AgentNotify => {
-            use crate::app::settings::AgentNotifyMode as N;
-            let choices = [
-                (N::Off, tr("不通知", "Off")),
-                (N::System, tr("系统通知", "System")),
-                (N::Sound, tr("仅提示音", "Sound Only")),
-            ];
-            draw_segmented_row(
-                app,
-                frame,
-                row,
-                label,
-                key,
-                app.prefs.agent_notify,
-                &choices,
-                Hit::AgentNotify,
-                clip,
-            );
-        }
     }
 }
 
@@ -852,7 +770,13 @@ fn draw_popup_row(
 ) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
-    let ctrl_w = 220.0_f32.min((row.w * 0.48).max(140.0));
+    let size = app.fonts.ui;
+    let arrow_w = 16.0;
+    let chrome_w = 10.0 + SETTINGS_GLYPH_PAD + arrow_w;
+    let main_w = frame.measure(Font::ui(size), main);
+    let more_w = frame.measure(Font::ui(size), more);
+    let max_ctrl_w = 180.0_f32.min((row.w * 0.36).max(96.0));
+    let ctrl_w = (main_w + more_w + chrome_w).ceil().clamp(56.0, max_ctrl_w);
     let rect = Rect::new(
         row.right() - SETTINGS_INSET + SETTINGS_GLYPH_PAD - ctrl_w,
         row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
@@ -864,15 +788,12 @@ fn draw_popup_row(
         frame.rect_clipped(rect, RADIUS_ROW, p.hover, clip);
     }
 
-    let arrow_w = 16.0;
     let area = Rect::new(
         rect.x + 10.0,
         rect.y,
-        (rect.w - 10.0 - SETTINGS_GLYPH_PAD - arrow_w).max(0.0),
+        (rect.w - chrome_w).max(0.0),
         rect.h,
     );
-    let size = app.fonts.ui;
-    let more_w = frame.measure(Font::ui(size), more);
     let room = (area.w - more_w).max(0.0);
     let shown = if main.contains(['/', '\\']) {
         ellipsize(frame, main, size, room)
@@ -1236,7 +1157,7 @@ fn draw_mcp_server_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Re
     let (hint, hint_color) = if app.settings.mcp_copied {
         (tr("已复制 mcpServers JSON 配置到剪贴板", "Copied mcpServers JSON config to clipboard"), p.accent)
     } else {
-        (tr("内置 tinc mcp（stdio JSON-RPC 2.0），供各 Agent 直接调用", "Built-in tinc mcp (stdio JSON-RPC 2.0) for Agents"), p.text_dim)
+        (tr("内置 tinc mcp（stdio JSON-RPC 2.0）", "Built-in tinc mcp (stdio JSON-RPC 2.0)"), p.text_dim)
     };
     let btn_label = if app.settings.mcp_copied { tr("已复制", "Copied") } else { tr("复制配置", "Copy Config") };
     let tw = frame.measure(Font::ui(app.fonts.ui_small), btn_label);
@@ -1773,38 +1694,51 @@ fn draw_about_page(
         app.settings.hits.push((hit, Hit::CopyVersion));
     }
 
+    let draw_about_row = |app: &mut App, frame: &mut Frame<'_>, row: Rect, title: &str, desc: &str| {
+        let title_end = ui_text(frame, app, row.x + SETTINGS_INSET, row, title, p.text, clip);
+        let room = (row.right() - SETTINGS_INSET - (title_end + 14.0)).max(0.0);
+        if room > 8.0 {
+            let shown = truncate_end(frame, desc, app.fonts.ui_small, room);
+            let dw = frame.measure(Font::ui(app.fonts.ui_small), &shown);
+            ui_text_small(
+                frame,
+                app,
+                row.right() - SETTINGS_INSET - dw,
+                row,
+                &shown,
+                p.text_muted,
+                clip,
+            );
+        }
+    };
+
     // 简介卡片。
     let card_y = ver_area.bottom() + 20.0;
     let info = Rect::new(x, card_y, w, SETTINGS_ROW);
     frame.rect_clipped(info, RADIUS_CARD, p.group_bg, clip);
     let r0 = Rect::new(x, card_y, w, SETTINGS_ROW);
-    ui_text(frame, app, r0.x + SETTINGS_INSET, r0, tr("架构", "Architecture"), p.text, clip);
-    let arch_label = tr(
-        "本地 PTY / herdr-core 双后端（复用 Winc 终端引擎与主题）",
-        "Local PTY / herdr-core dual backend (powered by Winc engine)",
-    );
-    let aw = frame.measure(Font::ui(app.fonts.ui), arch_label);
-    ui_text(
-        frame,
+    draw_about_row(
         app,
-        r0.right() - SETTINGS_INSET - aw,
+        frame,
         r0,
-        arch_label,
-        p.text_muted,
-        clip,
+        tr("架构", "Architecture"),
+        tr(
+            "本地 PTY / herdr-core 双后端，基于 Winc 引擎",
+            "Local PTY / herdr-core dual backend on Winc engine",
+        ),
     );
     let ai_y = info.bottom() + SETTINGS_GROUP_GAP;
     let ai_y = draw_heading(app, frame, x, ai_y, w, tr("Agent 支持", "Agent Support"), clip);
     let ai_rows = [
-        (tr("Agent 面板", "Agent Panel"), tr("⇧⌘A 切换可调宽左侧栏，筛选会话、一键批准与防外部写入锁定", "⇧⌘A resizable sidebar to filter sessions, approve, and lock panes")),
-        (tr("一键发给 Agent", "Send to Agent"), tr("⇧⌘E / 右键将选区或失败命令块直接发送给 Agent", "⇧⌘E / right-click to send selection or failed block to Agent")),
-        (tr("窗格锁定与高亮", "Pane Lock & Flash"), tr("⇧⌘L 锁定窗格防止外部写入，外部写入边框与角标高亮", "⇧⌘L blocks external writes; highlights external write activity")),
-        (tr("状态与通知", "Status & Alerts"), tr("OSC 7501 状态条、系统通知、启发式回退与 ⇧⌘. 快捷跳转", "OSC 7501 status bar, notifications, heuristics & ⇧⌘. jump")),
-        (tr("多 Agent 集成", "Multi-Agent Setup"), tr("检测 19 种 Agent 装 Skill，Claude / Codex / Antigravity 支持 Hooks", "Detects 19 Agents for Skills; Hooks for Claude / Codex / Antigravity")),
-        (tr("内置 MCP", "Built-in MCP"), tr("tinc mcp（stdio JSON-RPC 2.0），原生暴露 9 个终端控制工具", "tinc mcp (stdio JSON-RPC 2.0) exposing 9 terminal tools")),
-        (tr("CLI 控制", "CLI Control"), "tinc ls / new / split / send / focus / close / tag / status"),
-        (tr("结构化捕获", "Structured Capture"), tr("tinc capture --last-command（OSC 133 退出码、耗时与纯文本）", "tinc capture --last-command (OSC 133 exit code, duration & text)")),
-        (tr("事件驱动等待", "Event-Driven Wait"), tr("tinc wait 多窗格/多标签（any|all）与 send --wait 阻塞保护", "tinc wait across panes/tags (any|all) & send --wait protection")),
+        (tr("Agent 面板", "Agent Panel"), tr("⇧⌘A 左侧栏：筛选会话、一键批准与锁定", "⇧⌘A sidebar: filter, approve & lock panes")),
+        (tr("一键发给 Agent", "Send to Agent"), tr("⇧⌘E / 右键发送选区或失败命令块", "⇧⌘E / right-click to send selection or block")),
+        (tr("窗格锁定", "Pane Lock"), tr("⇧⌘L 阻止外部写入，边框角标高亮", "⇧⌘L blocks external writes with highlight")),
+        (tr("状态与通知", "Status & Alerts"), tr("OSC 7501 状态条、通知与 ⇧⌘. 跳转", "OSC 7501 status, alerts & ⇧⌘. jump")),
+        (tr("多 Agent 集成", "Multi-Agent Setup"), tr("19 种 Agent Skill 安装与 Hooks 支持", "Skills for 19 Agents; Claude/Codex/AG Hooks")),
+        (tr("内置 MCP", "Built-in MCP"), tr("tinc mcp（stdio），暴露 9 个终端工具", "tinc mcp (stdio) with 9 terminal tools")),
+        (tr("CLI 控制", "CLI Control"), "tinc ls / new / split / send / focus / close"),
+        (tr("结构化捕获", "Structured Capture"), tr("tinc capture --last-command（OSC 133）", "tinc capture --last-command (OSC 133)")),
+        (tr("事件等待", "Event Wait"), tr("tinc wait（any|all）与 send --wait", "tinc wait (any|all) & send --wait")),
     ];
     let ai_group = Rect::new(x, ai_y, w, SETTINGS_ROW * ai_rows.len() as f32);
     frame.rect_clipped(ai_group, RADIUS_CARD, p.group_bg, clip);
@@ -1813,27 +1747,17 @@ fn draw_about_page(
         if i > 0 {
             draw_separator(frame, p, x, row.y, w, clip);
         }
-        ui_text(frame, app, row.x + SETTINGS_INSET, row, title, p.text, clip);
-        let dw = frame.measure(Font::ui(app.fonts.ui), desc);
-        ui_text(
-            frame,
-            app,
-            row.right() - SETTINGS_INSET - dw,
-            row,
-            desc,
-            p.text_muted,
-            clip,
-        );
+        draw_about_row(app, frame, row, title, desc);
     }
 
     let feat_y = ai_group.bottom() + SETTINGS_GROUP_GAP;
     let feat_y = draw_heading(app, frame, x, feat_y, w, tr("终端特性", "Terminal Features"), clip);
     let feat_rows = [
-        (tr("Herdr 集成", "Herdr Integration"), tr("可选 herdr-core 后端，支持关窗保活、跨端同步与远程 SSH", "Optional herdr-core backend for persistence, sync & remote SSH")),
-        (tr("标签与会话", "Tabs & Sessions"), tr("支持固定标签、拖拽排序与多窗口会话自动恢复", "Pinned tabs, drag reordering & multi-window session restore")),
-        (tr("图像与文件粘贴", "Image & File Paste"), tr("⌘V 粘贴截图自动落盘，SSH 下自动上传文件/截图并填入远端路径", "⌘V saves screenshots; auto-uploads files/images over SSH")),
-        (tr("文件与预览", "Files & Preview"), tr("⌘+点击路径打开或跳行，tinc preview 调起系统看图", "⌘+Click paths to open/jump; tinc preview opens system viewer")),
-        (tr("交互体验", "Ergonomics"), tr("命令行单击移动光标、捏合与滚轮缩放、全局下拉终端", "Click-to-move cursor, pinch/wheel zoom & global Quick Terminal")),
+        (tr("Herdr 集成", "Herdr Integration"), tr("关窗保活、跨端同步与远程 SSH", "Persistence, cross-device sync & remote SSH")),
+        (tr("标签与会话", "Tabs & Sessions"), tr("固定标签、拖拽排序与多窗口恢复", "Pinned tabs, drag reorder & session restore")),
+        (tr("图像与文件粘贴", "Image & File Paste"), tr("⌘V 截图落盘，SSH 下自动上传", "⌘V saves screenshots; auto-uploads over SSH")),
+        (tr("文件与预览", "Files & Preview"), tr("⌘+点击打开跳行，tinc preview 看图", "⌘+Click open/jump; tinc preview viewer")),
+        (tr("交互体验", "Ergonomics"), tr("单击移光标、滚轮/捏合缩放、下拉终端", "Click cursor, zoom & global Quick Terminal")),
     ];
     let feat_group = Rect::new(x, feat_y, w, SETTINGS_ROW * feat_rows.len() as f32);
     frame.rect_clipped(feat_group, RADIUS_CARD, p.group_bg, clip);
@@ -1842,17 +1766,7 @@ fn draw_about_page(
         if i > 0 {
             draw_separator(frame, p, x, row.y, w, clip);
         }
-        ui_text(frame, app, row.x + SETTINGS_INSET, row, title, p.text, clip);
-        let dw = frame.measure(Font::ui(app.fonts.ui), desc);
-        ui_text(
-            frame,
-            app,
-            row.right() - SETTINGS_INSET - dw,
-            row,
-            desc,
-            p.text_muted,
-            clip,
-        );
+        draw_about_row(app, frame, row, title, desc);
     }
 
     feat_group.bottom()

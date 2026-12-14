@@ -763,7 +763,8 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         | MenuCommand::PickSearchHistory(_)
         | MenuCommand::ClearSearchHistory
         | MenuCommand::TogglePinTab(_)
-        | MenuCommand::CloseOtherTabs(_) => ("", 0),
+        | MenuCommand::CloseOtherTabs(_)
+        | MenuCommand::SettingChoice(_) => ("", 0),
     }
 }
 

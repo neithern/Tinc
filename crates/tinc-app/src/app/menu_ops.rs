@@ -224,6 +224,26 @@ impl TincApp {
                 self.save_config();
             }
             MenuCommand::StartFolderChoose => self.choose_start_folder(),
+            MenuCommand::SettingChoice(idx) => {
+                if let Some(key) = self.settings.active_popup_key.take() {
+                    match settings::apply_setting_choice(
+                        key,
+                        idx,
+                        &mut self.config,
+                        &mut self.prefs,
+                    ) {
+                        settings::HitEffect::ConfigChanged => self.save_config(),
+                        settings::HitEffect::PrefsChanged => {
+                            self.schedule_prefs_save();
+                            self.apply_window_appearance();
+                            self.place_traffic_lights();
+                            (self.notify_config)();
+                            self.request_redraw();
+                        }
+                        _ => {}
+                    }
+                }
+            }
             MenuCommand::AttachHcMenu => self.open_hc_attach_picker(None),
             MenuCommand::AttachHcTerminal(i) => {
                 if let Some(item) = self.hc_live_cache.get(i).cloned() {
@@ -414,6 +434,19 @@ impl TincApp {
 
     #[cfg(not(target_os = "macos"))]
     pub(super) fn show_start_folder_menu(&mut self) {}
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn show_setting_menu(&mut self, key: settings::SettingKey) {
+        let Some(rect) = self.settings.rect_of(settings::Hit::SettingMenu(key)) else {
+            return;
+        };
+        self.settings.active_popup_key = Some(key);
+        let entries = settings::setting_menu_entries(key, &self.config, &self.prefs);
+        self.popup_menu_below_right(rect, &entries);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn show_setting_menu(&mut self, _key: settings::SettingKey) {}
 
     #[cfg(target_os = "macos")]
     pub(super) fn show_connect_menu(&mut self, x: f32, y: f32) {

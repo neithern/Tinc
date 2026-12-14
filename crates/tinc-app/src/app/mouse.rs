@@ -753,6 +753,12 @@ impl TincApp {
                             }
                             self.show_start_folder_menu();
                         }
+                        settings::HitEffect::OpenSettingMenu(key) => {
+                            if self.focus == Focus::SettingsSearch {
+                                self.set_focus(Focus::Terminal);
+                            }
+                            self.show_setting_menu(key);
+                        }
                         #[cfg(target_os = "macos")]
                         settings::HitEffect::ToggleDefaultTerminal => {
                             let next = !self.settings.default_terminal;
