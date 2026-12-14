@@ -54,7 +54,7 @@ fn main() -> ExitCode {
         Some("tinc-dmg") => dmg_options(&args[1..])
             .and_then(|(app, output)| tinc_dmg::dmg(app, output)),
         Some("check-links") => check_links(),
-        _ => Err("用法: cargo run -p xtask -- <tinc-app [--target <triple>] [--prebuilt] | tinc-dmg [<Tinc.app>] [--output <path>] | check-links>".into()),
+        _ => Err("用法: cargo run -p xtask -- <tinc-app [--target <triple>] [--no-build] | tinc-dmg [--app <Tinc.app>] [--output <path>] | check-links>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -76,7 +76,7 @@ fn app_options(args: &[String]) -> Result<(Option<&str>, bool), String> {
                 target = Some(value.as_str());
                 i += 2;
             }
-            "--prebuilt" => {
+            "--no-build" | "--prebuilt" => {
                 prebuilt = true;
                 i += 1;
             }
@@ -92,6 +92,11 @@ fn dmg_options(args: &[String]) -> Result<(Option<&Path>, Option<&Path>), String
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--app" => {
+                let value = args.get(i + 1).ok_or("--app 缺少应用路径")?;
+                app = Some(Path::new(value.as_str()));
+                i += 2;
+            }
             "--output" | "-o" => {
                 let value = args.get(i + 1).ok_or("--output 缺少输出路径")?;
                 output = Some(Path::new(value.as_str()));
