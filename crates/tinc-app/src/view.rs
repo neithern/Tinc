@@ -69,7 +69,7 @@ pub(in crate::view) mod editor {
     /// 在等宽网格上绘制从 `chars[col]` 起的一个单位（支持 emoji 序列与复杂文字整形）。
     pub(in crate::view) fn draw_grid_char(
         frame: &mut Frame<'_>,
-        (font, cell): (Font, f32),
+        (font, cell, slot): (Font, f32, f32),
         (x, baseline): (f32, f32),
         (chars, col): (&[char], usize),
         color: Color,
@@ -85,8 +85,15 @@ pub(in crate::view) mod editor {
             {
                 return len;
             }
-            let cells = text::char_cells(c, 0, 1).max(1);
-            frame.cell_char(font, (x, baseline), cell, cells, c, color, clip);
+            frame.cell_char(
+                font,
+                (x, baseline),
+                if slot > 0.0 { slot } else { cell },
+                1,
+                c,
+                color,
+                clip,
+            );
             return 1;
         }
         let len = winc_emoji::sequence_len(slice.iter().copied());

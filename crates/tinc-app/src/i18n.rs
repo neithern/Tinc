@@ -14,6 +14,14 @@ pub(crate) fn tr(zh: &'static str, en: &'static str) -> &'static str {
     if is_en() { en } else { zh }
 }
 
+/// 返回汉字字形所用的语言，按界面语言决定（对齐 Winc `cjk_language`）。
+pub(crate) fn cjk_language() -> Option<&'static str> {
+    match winc_i18n::locale() {
+        Locale::ZhCn => Some("zh-cn"),
+        Locale::EnUs => None,
+    }
+}
+
 /// 应用配置中的界面语言选择（`None` 视为跟随系统）。
 pub(crate) fn apply_choice(choice: Option<LocaleChoice>) -> Locale {
     let locale = choice.unwrap_or_default().resolve();

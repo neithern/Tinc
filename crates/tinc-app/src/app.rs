@@ -1072,7 +1072,8 @@ impl TincApp {
             || self.config.terminal_font != config.terminal_font
             || self.config.terminal_font_weight != config.terminal_font_weight
             || self.config.editor_font != config.editor_font
-            || self.config.editor_font_weight != config.editor_font_weight;
+            || self.config.editor_font_weight != config.editor_font_weight
+            || self.config.language != config.language;
         let zoom_changed = self.config.ui_zoom != config.ui_zoom;
         let turned_off_restore_output = self.config.terminal_restore_output != Some(false)
             && config.terminal_restore_output == Some(false);
@@ -1378,11 +1379,17 @@ impl TincApp {
     }
 }
 
-/// 构造 `tinc-app` 所用的字体集合。
+/// 构造 `tinc-app` 所用的字体集合（与 Winc `font_set` 保持一致的默认等宽回退与 CJK 语言提示）。
 pub fn build_font_set(config: &Config) -> FontSet {
-    let mono = configured_fonts(&config.editor_font);
+    let mut mono = configured_fonts(&config.editor_font);
     let ui = configured_fonts(&config.ui_font);
     let terminal = configured_fonts(&config.terminal_font);
+    let terminal = if terminal == mono {
+        Vec::new()
+    } else {
+        terminal
+    };
+    mono.extend(preferred_mono());
     let mut fonts = FontSet::default();
     fonts.mono = mono;
     fonts.ui = ui;
@@ -1396,6 +1403,10 @@ pub fn build_font_set(config: &Config) -> FontSet {
             .editor_font_weight
             .unwrap_or(settings::DEFAULT_FONT_WEIGHT),
     );
+    fonts.cjk_language = (!cfg!(test))
+        .then(crate::i18n::cjk_language)
+        .flatten()
+        .map(str::to_owned);
     let weight = config
         .terminal_font_weight
         .or(config.editor_font_weight)
@@ -1403,6 +1414,22 @@ pub fn build_font_set(config: &Config) -> FontSet {
     let stack = FontStack::monospaced(terminal).weight(FontWeight(weight));
     let _ = fonts.add(stack);
     fonts
+}
+
+/// 返回排在配置等宽字体之后、系统等宽字体之前的首选等宽字体（对齐 Winc `preferred_mono`）。
+fn preferred_mono() -> Vec<FontSpec> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let home = std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join("Library/Fonts"));
+    let dirs = home
+        .into_iter()
+        .chain([std::path::PathBuf::from("/Library/Fonts")]);
+    dirs.flat_map(|dir| {
+        ["JetBrainsMono-Regular.ttf", "JetBrainsMono[wght].ttf"]
+            .map(|file| FontSpec::Path(dir.join(file)))
+    })
+    .collect()
 }
 
 fn configured_fonts(configured: &Option<String>) -> Vec<FontSpec> {
