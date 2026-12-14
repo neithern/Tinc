@@ -614,6 +614,12 @@ pub struct TincApp {
     published_selection: Option<PublishedSelection>,
 }
 
+/// 独立设置窗口在指定缩放倍数下的最小尺寸（逻辑像素，对齐 Winc `647ecbb58`）。
+pub(crate) fn settings_window_min(zoom: f32) -> (f64, f64) {
+    let zoom = f64::from(zoom);
+    ((660.0 * zoom).round(), (480.0 * zoom).round())
+}
+
 /// 已公开给 macOS 辅助功能接口的选区标识（与 Winc `selected::Picked` 一致）。
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1107,6 +1113,12 @@ impl TincApp {
         if let Some(renderer) = &mut self.renderer {
             renderer.set_zoom(zoom);
             self.window_size = renderer.logical_size();
+        }
+        if self.is_settings_window
+            && let Some(window) = &self.window
+        {
+            let (min_w, min_h) = settings_window_min(zoom);
+            window.set_min_inner_size(Some(winit::dpi::LogicalSize::new(min_w, min_h)));
         }
         self.settings.invalidate_backdrop();
         self.measure_fonts();

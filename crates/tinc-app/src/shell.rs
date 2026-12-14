@@ -493,16 +493,20 @@ impl TincShell {
             })
         };
 
-        let mut width = f64::from(crate::theme::SETTINGS_W);
-        let mut height = f64::from(crate::theme::SETTINGS_H);
+        let zoom = f32::from(self.config.ui_zoom.unwrap_or(100)) / 100.0;
+        let (min_w, min_h) = crate::app::settings_window_min(zoom);
+        let mut width = (f64::from(crate::theme::SETTINGS_W) * f64::from(zoom)).round();
+        let mut height = (f64::from(crate::theme::SETTINGS_H) * f64::from(zoom)).round();
         if let Some(monitor) = event_loop
             .primary_monitor()
             .or_else(|| event_loop.available_monitors().next())
         {
             let size = monitor.size();
             let scale = monitor.scale_factor();
-            width = width.min(f64::from(size.width) / scale).max(560.0);
-            height = height.min(f64::from(size.height) / scale).max(400.0);
+            let mon_w = f64::from(size.width) / scale;
+            let mon_h = f64::from(size.height) / scale;
+            width = width.min(mon_w).max(min_w.min(mon_w));
+            height = height.min(mon_h).max(min_h.min(mon_h));
         }
 
         let mut app = TincApp::new(
@@ -532,7 +536,7 @@ impl TincShell {
         let mut attrs = Window::default_attributes()
             .with_title(crate::i18n::tr("设置", "Settings"))
             .with_inner_size(LogicalSize::new(width, height))
-            .with_min_inner_size(LogicalSize::new(560.0, 400.0))
+            .with_min_inner_size(LogicalSize::new(min_w, min_h))
             .with_visible(false);
         #[cfg(target_os = "macos")]
         {
