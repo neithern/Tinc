@@ -92,23 +92,25 @@
 - **文本截断**：使用 `view::fit()` 的 `O(log N)` 二分查找与单缓冲 `String` 复用，禁止逐 grapheme 测量宽度。
 - **图标与列表缓存**：
   - Agent SVG 图标光栅化与着色按 `(agent, color, px)` 缓存（`view/agent_icons.rs`）。
-  - Agent 面板条目与展示行预格式化后缓存，仅在窗格/状态变更时失效重建。
-- **设置浮层缓存**：无背景动画时复用静帧 `backdrop` 截图，避免打开设置页时每帧重绘背后完整终端。
-- **搜索正则编译**：正则模式与搜索结果仅在查询或选项变化时重新编译。
+  - Agent 面板条目与展示行预格式化后缓存，仅在窗格/状态变更时失效重建（`poll_terminal` 对高频 `Frame` 采用 150ms 节流失效，且单轮消息消费受 5ms 时间片预算约束）。
+- **设置与分组缓存**：无背景动画时复用静帧 `backdrop` 截图，避免打开设置页时每帧重绘背后完整终端；`Page::sections()` 返回静态 `&'static [SettingSection]`，热路径零堆分配。
+- **搜索正则与增量调度**：正则模式与搜索结果仅在查询或选项变化时重新编译；PTY 持续输出时仅增量重扫尾部脏行，切片扫描（`find_tick`）在 `next_wake` 中调度而非绑定 `redraw()`。
 
 ### 主线程零阻塞（所有耗时工作下沉后台线程）
 - 系统字体枚举：启动时通过后台线程（`tinc-fonts-warmup`）预热缓存；设置页不阻塞主线程。
-- 集成页探测（CLI/Hooks/MCP/`hc` 状态）：在后台线程执行，并带 **30s TTL 缓存**；手动刷新或安装完成后再失效。
+- 集成页探测与操作（CLI/Hooks/MCP/`hc` 状态、Agent 安装、默认终端切换）：均在后台线程执行并带 **30s TTL 缓存**，完成后通过 `wake()` 回传更新 UI。
+- `⌘+悬停` 链接与本地路径探测：按 `(pane_id, line_no, col, link_mod)` 缓存命中，`exists`/`canonicalize`/`is_file` 检查下沉 `tinc-link-probe` 后台线程 + 5s TTL 有界缓存。
+- `~/.ssh/config` 主机扫描：通过 `local_ssh_hosts_cached()` 在启动时后台预热并带 **30s TTL 缓存**，连接菜单直接读取缓存并在过期时异步刷新。
 - 剪贴板截图粘贴：主线程仅通过 `macos::pasteboard_image_raw()` 拷贝原始 `public.png` / `public.tiff` 字节，耗时的 `TIFF → PNG` 编码（`macos::tiff_to_png`）统一放到后台线程（自带 `autoreleasepool`）执行。
 - SSH 远端上传：`ps` 进程探测、文件 `metadata` 检查、`hc` 机器目标解析及 64 KiB 分块流式传输全部在后台线程完成，进度事件按 ~80ms 节流回传。
 
 ### 磁盘 I/O 与路径缓存
 - `$HOME` 与 `hc` 可执行文件路径在进程内缓存（`paths::cached_home()`、`hc::resolve_hc_bin()`），避免高频读取环境变量或重复扫描 `PATH`。
-- `config.json`、`prefs.json` 与多窗口会话状态均采用**防抖写盘**（400ms / 脏标记去重），并在关闭设置页、关闭窗口、应用退出前强制刷盘，确保不丢配置也不产生写盘风暴。
+- `config.json`、`prefs.json`、`hc.json` 与 `state.json` 采用**防抖写盘**（400ms / 脏标记去重），并经由单写者后台线程（`paths::enqueue_write_atomic`）按路径去重合并落盘；关闭设置页、打开配置文件及应用退出前调用 `paths::flush_async_writes()` 排空队列。
 
 ### 并发边界与容错
-- **IPC 服务端保护（`ipc.rs`）**：并发连接上限 `MAX_CONCURRENT_IPC = 32`（原子计数 + RAII 守卫，超限返回 `too_many_connections`）；单行请求上限 `MAX_IPC_LINE_BYTES = 1 MiB`（超限返回 `request_too_large`），防止异常客户端耗尽线程或内存。
-- **`herdr-core` 重连退避（`app/hc.rs`、`app/hc_ops.rs`）**：不可达时采用指数退避（2s → 4s → 8s → 16s → 30s 封顶），连接恢复后重置计数，避免断网时高频拉起 `hc` 子进程。
+- **IPC 安全与保护（`ipc.rs`）**：Socket 与 pointer 文件隔离在 `0o700` 校验的私有子目录（`$TMPDIR/tinc-ipc-<uid>/`）；并发连接上限 `MAX_CONCURRENT_IPC = 32`（CAS 原子计数 + RAII 守卫，超限返回 `too_many_connections`）；服务端与客户端读取均受 `MAX_IPC_LINE_BYTES = 1 MiB` 单行上限保护。
+- **`herdr-core` 超时、代际校验与重连退避（`app/hc.rs`、`app/hc_ops.rs`）**：`hc_run` 具备 15s（远程 30s）超时强杀保护；`hc_panes` 维护递增 `generation` 序号以丢弃已关闭/重建窗格的过期异步事件；不可达时采用指数退避（2s → 4s → 8s → 16s → 30s 封顶），连接恢复后重置计数。
 
 ---
 
@@ -117,11 +119,12 @@
 - **国际化（i18n）规范**：
   - 源语言以**简体中文**为主，支持简体中文（`zh-CN`）、繁體中文（`zh-Hant`）与英文（`en-US`）。
   - 共用词条优先复用 `winc-i18n`（`t!("key")`）；`shims/winc-i18n/src/messages.rs` 是按 key 严格字典序排列的静态二分查找表，同步上游 Winc 新增 `t!()` 词条时需同步补齐该表（并保持排序）。
-  - Tinc 专属静态文案使用 `i18n::tr(zh, en)` 并在 `crates/tinc-app/src/i18n/zh_hant.rs` 同步补齐繁体映射，动态 `format!` 文案同步覆盖 `is_en()` / `is_zh_hant()` 分支。
+  - Tinc 专属静态文案使用 `i18n::tr(zh, en)` 并在 `crates/tinc-app/src/i18n/zh_hant.rs` 同步补齐繁体映射；动态三语选择可使用 `i18n::pick3()`，动态 `format!` 文案须同步覆盖 `is_en()` / `is_zh_hant()` 分支。
   - 仅维护上述 3 种语言时沿用轻量 `tr()` + `zh_hant.rs` 映射表；未来若扩展第 4 种及以上语言（如日/韩文）或开放社区贡献翻译，再迁移至独立的 Fluent `.ftl` 词典。
-- **构建验证**：
+- **构建与静态检查**：
   ```bash
   cargo check --offline -p tinc -p tinc-app
+  cargo clippy --offline -p tinc-app -- -D warnings
   ```
 - **单元测试**：
   ```bash
