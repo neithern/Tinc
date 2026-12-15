@@ -3,8 +3,8 @@
 use cpui_render::Rect;
 use winc_config::Json;
 
-/// 分屏分隔线宽度（逻辑像素，与 `app.rs` / `view/terminal.rs` 保持一致）。
-pub(crate) const DIVIDER: f32 = 1.0;
+/// 分屏分隔间距（逻辑像素，对齐 Winc 岛屿卡片间距 `ISLAND_GAP`）。
+pub(crate) const DIVIDER: f32 = crate::theme::ISLAND_GAP;
 /// 拆分窗格最小宽度（逻辑像素）。
 pub(crate) const PANE_MIN_W: f32 = 80.0;
 /// 拆分窗格最小高度（逻辑像素）。
@@ -46,8 +46,6 @@ pub(crate) enum SplitNode {
 /// 布局计算产出的一条可交互分隔线。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SplitDivider {
-    /// 在当前布局树中的先序拆分节点索引（用于悬停、拖动和双击还原）。
-    pub index: usize,
     /// 该分隔线所属的拆分方向（`Horizontal` 为竖线，`Vertical` 为横线）。
     pub axis: SplitAxis,
     /// 分隔线自身的绘制矩形（宽或高为 [`DIVIDER`]）。
@@ -176,10 +174,8 @@ impl SplitNode {
                 first,
                 second,
             } => {
-                let index = dividers.len();
                 let (r1, div, r2) = split_rect(rect, *axis, *ratio);
                 dividers.push(SplitDivider {
-                    index,
                     axis: *axis,
                     rect: div,
                     parent_rect: rect,
@@ -555,7 +551,7 @@ mod tests {
         let mut layout = TabLayout::single(1);
         layout.split_pane(1, 2, SplitAxis::Horizontal);
         layout.split_pane(2, 3, SplitAxis::Vertical);
-        let body = Rect::new(0.0, 0.0, 1001.0, 601.0);
+        let body = Rect::new(0.0, 0.0, 1000.0 + DIVIDER, 600.0 + DIVIDER);
         let order = [1, 2, 3];
         let (rects, divs) = layout.compute(body, &order);
         assert_eq!(divs.len(), 2);

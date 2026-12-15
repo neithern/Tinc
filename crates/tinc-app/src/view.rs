@@ -176,7 +176,7 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             tooltip::draw(app, frame);
             return;
         }
-        frame.surface(full, app.palette.editor_bg);
+        frame.surface(full, app.palette.frame_bg);
         agent_panel::draw(app, frame);
         terminal::draw(app, frame);
         frame.rect(full, app.palette.scrim_strong);
@@ -190,7 +190,7 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         return;
     }
     app.settings.backdrop = None;
-    frame.surface(full, app.palette.editor_bg);
+    frame.surface(full, app.palette.frame_bg);
     agent_panel::draw(app, frame);
     terminal::draw(app, frame);
     if app.settings.open {
@@ -383,7 +383,18 @@ pub(in crate::view) fn field_box(
     }
 }
 
-/// 标签的底（与 Winc `view/workspace/top_bar.rs::draw_tab_fill` 完全一致）。
+/// 顶栏胶囊标签轨道的底色：在窗口 `frame_bg` 上叠加柔和对比，明暗主题自适应。
+pub(in crate::view) fn tab_track_bg(p: &Palette) -> Color {
+    let tint = if p.dark {
+        Color::hex(0xFFFFFF).alpha(0.055)
+    } else {
+        Color::hex(0x000000).alpha(0.055)
+    };
+    over(p.frame_bg, tint)
+}
+
+/// 分段标签的底：激活项在轨道内凸起成带细边的高亮卡片（圆角与外层 `RADIUS_ISLAND` 同心），
+/// 悬停项叠柔和同心圆角高亮。
 pub(in crate::view) fn draw_tab_fill(
     frame: &mut Frame<'_>,
     p: &Palette,
@@ -392,17 +403,23 @@ pub(in crate::view) fn draw_tab_fill(
     hovered: bool,
     clip: Rect,
 ) {
+    let radius = RADIUS_TAB;
     if active {
-        frame.rect_clipped(tab, RADIUS_TAB, p.tab_fill, clip);
+        let (raised, edge) = segment_colors(p, tab_track_bg(p));
+        frame.rect_clipped(tab, radius, edge, clip);
+        let inner = tab.inset(1.0, 1.0);
+        if inner.w > 0.0 && inner.h > 0.0 {
+            frame.rect_clipped(inner, (radius - 1.0).max(0.0), raised, clip);
+        }
     } else if hovered {
-        frame.rect_clipped(tab, RADIUS_TAB, p.hover, clip);
+        frame.rect_clipped(tab, radius, p.hover, clip);
     }
 }
 
-/// 标签的关闭按钮：固定在标签右端，16×16 圆形悬停底。
+/// 标签的关闭按钮：固定在胶囊标签右端，16×16 圆形悬停底。
 pub(in crate::view) fn tab_close(tab: Rect) -> Rect {
     let y = tab.y + (tab.h - 16.0) / 2.0;
-    Rect::new(tab.right() - 6.0 - 16.0, y, 16.0, 16.0)
+    Rect::new(tab.right() - 7.0 - 16.0, y, 16.0, 16.0)
 }
 
 /// 绘制关闭按钮；`on` 为真（鼠标在按钮上）时垫一个圆底。

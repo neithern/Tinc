@@ -266,7 +266,7 @@ impl TincApp {
             || self.hover_link.is_some()
         {
             CursorIcon::Pointer
-        } else if self.mouse.1 >= TOP_BAR_END && !self.in_agent_sidebar(self.mouse.0, self.mouse.1) {
+        } else if self.mouse.1 >= HEADER_HEIGHT && !self.in_agent_sidebar(self.mouse.0, self.mouse.1) {
             CursorIcon::Text
         } else {
             CursorIcon::Default
@@ -945,7 +945,7 @@ impl TincApp {
                         self.toggle_lock_pane(pane_id);
                     }
                     Some(agent_panel::AgentPanelHit::Sidebar) | None => {
-                        if y < TOP_BAR_END {
+                        if y < HEADER_HEIGHT {
                             let is_double = self
                                 .title_click
                                 .is_some_and(|at| now.duration_since(at) <= MULTI_CLICK);
@@ -1035,7 +1035,7 @@ impl TincApp {
                 }
                 return;
             }
-            if y < TOP_BAR_END {
+            if y < HEADER_HEIGHT {
                 self.finish_rename(true);
                 let is_double = self
                     .title_click
@@ -1206,7 +1206,7 @@ impl TincApp {
                 return;
             }
             if button == MouseButton::Right {
-                if y >= TOP_BAR_END
+                if y >= HEADER_HEIGHT
                     && self.config.terminal_right_click == Some(TerminalRightClick::CopyOrPaste)
                     && !self.modifiers.alt_key()
                 {
@@ -1232,7 +1232,7 @@ impl TincApp {
             self.pinch_acc = 0.0;
             return;
         }
-        if self.mouse.1 < TOP_BAR_END || self.in_agent_sidebar(self.mouse.0, self.mouse.1) {
+        if self.mouse.1 < HEADER_HEIGHT || self.in_agent_sidebar(self.mouse.0, self.mouse.1) {
             self.pinch_acc = 0.0;
             return;
         }
@@ -1257,7 +1257,7 @@ impl TincApp {
             && primary
             && !keys.shift_key()
             && !keys.alt_key();
-        let in_terminal = self.mouse.1 >= TOP_BAR_END && !self.in_agent_sidebar(self.mouse.0, self.mouse.1);
+        let in_terminal = self.mouse.1 >= HEADER_HEIGHT && !self.in_agent_sidebar(self.mouse.0, self.mouse.1);
         let amount = match delta {
             MouseScrollDelta::LineDelta(_, y) => {
                 if !held || !in_terminal {

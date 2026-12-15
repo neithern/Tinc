@@ -110,9 +110,14 @@ use winit::window::{CursorIcon, Theme, UserAttentionType, Window};
 use crate::field::{TextField, Unit as FieldUnit};
 use crate::menu::MenuCommand;
 use crate::theme::{
-    ISLAND_MARGIN, Palette, TAB_HEIGHT, TERMINAL_FONT, TOOLTIP_DELAY, TOP_BAR, TOP_BAR_END, Themes,
+    ISLAND_MARGIN, Palette, TAB_HEIGHT, TERMINAL_FONT, TOOLTIP_DELAY, TOP_BAR, Themes,
     ViewFonts,
 };
+
+/// 主窗口顶栏总高度（52pt，对齐 macOS 访达统一工具栏与系统红绿灯中心）。
+pub(crate) const HEADER_HEIGHT: f32 = 2.0 * ISLAND_MARGIN + TOP_BAR;
+/// 顶栏标签项高度（32pt；加上下各 2pt 轨道内边距后外层轨道为 36pt，对齐 macOS 访达工具栏控件高度）。
+pub(crate) const TAB_PILL_HEIGHT: f32 = 32.0;
 use terminal::{
     Point, SETTLE, Selection, ShellChoice, TabEnd, TermTab, Unit, ViewRow, col_at, insert_pane,
     logical_text, put_group, take_group,
@@ -582,6 +587,8 @@ pub struct TincApp {
     pending_click_move: Option<Point>,
     /// 当前正在进行矩形（列）选择的窗格编号。
     pub(crate) rect_select: Option<u16>,
+    /// 当前窗口四角圆角半径（物理转逻辑前的窗口系统值，全屏时归零），供岛屿卡片做同心圆角。
+    pub(crate) corner_radii: [f32; 4],
     /// 当前窗口是否为全局下拉终端（Quick Terminal）。
     pub(crate) is_quick_terminal: bool,
     /// 当前窗口是否为独立单例设置窗口。
@@ -810,6 +817,7 @@ impl TincApp {
             prefs: settings::TincPrefs::load(),
             pending_click_move: None,
             rect_select: None,
+            corner_radii: [0.0; 4],
             is_quick_terminal: false,
             is_settings_window: false,
             hc_available,
@@ -859,9 +867,14 @@ impl TincApp {
         if let Some(theme) = window.theme() {
             self.apply_system_theme(theme);
         }
+        let base_bg = if self.is_settings_window {
+            self.palette.editor_bg
+        } else {
+            self.palette.frame_bg
+        };
         match Renderer::with_font_system(
             window.clone(),
-            self.palette.editor_bg,
+            base_bg,
             self.font_system.clone(),
         ) {
             Ok(mut renderer) => {
@@ -888,12 +901,13 @@ impl TincApp {
             let lights_win = Arc::clone(&window);
             self.traffic_lights = crate::macos::TrafficLights::new(
                 &window,
-                f64::from(2.0 * crate::theme::ISLAND_MARGIN + TOP_BAR),
+                f64::from(HEADER_HEIGHT),
                 f64::from(crate::theme::TRAFFIC_LIGHT_LEFT),
                 move || lights_win.request_redraw(),
             );
         }
         self.place_traffic_lights();
+        self.sync_window_corners();
         self.note_window_frame();
         if !self.is_settings_window {
             self.start_helper();
@@ -914,8 +928,19 @@ impl TincApp {
         self.request_redraw();
     }
 
+    /// 同步系统窗口四角圆角半径（全屏时为 `0`），供岛屿卡片计算同心圆角。
+    pub(crate) fn sync_window_corners(&mut self) {
+        self.corner_radii = match &self.window {
+            Some(window) if window.fullscreen().is_some() => [0.0; 4],
+            #[cfg(target_os = "macos")]
+            Some(window) => crate::macos::window_corner_radii(window),
+            _ => [0.0; 4],
+        };
+    }
+
     /// 窗口移动或改变大小后调用（对齐 Winc `window_frame_changed`）。
     pub fn window_frame_changed(&mut self) {
+        self.sync_window_corners();
         if cfg!(windows) {
             self.note_window_frame();
             self.mark_state_dirty();
@@ -1071,7 +1096,11 @@ impl TincApp {
             self.palette = next;
             self.settings.invalidate_backdrop();
             if let Some(renderer) = &mut self.renderer {
-                renderer.set_background(self.palette.editor_bg);
+                renderer.set_background(if self.is_settings_window {
+                    self.palette.editor_bg
+                } else {
+                    self.palette.frame_bg
+                });
             }
             if let Some(client) = &self.client {
                 client.send(&ToHelper::Theme(pty_theme(&self.palette)));

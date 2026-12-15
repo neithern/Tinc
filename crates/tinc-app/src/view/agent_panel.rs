@@ -11,10 +11,10 @@ use winc_pty::protocol::StatusState;
 
 use super::*;
 use crate::app::agent_panel::{AgentPanelEntry, AgentPanelHit};
-use crate::app::{App, Drag, Focus};
+use crate::app::{App, Focus, HEADER_HEIGHT};
 use crate::icons;
 use crate::theme::{
-    BUTTON, BUTTON_SMALL, ISLAND_MARGIN, RADIUS_ROW, SIDEBAR_HEADER, TOP_BAR, TOP_BAR_END,
+    BUTTON, BUTTON_SMALL, ISLAND_MARGIN, RADIUS_ROW, SIDEBAR_HEADER, TOP_BAR,
 };
 
 const PAD_X: f32 = 10.0;
@@ -38,10 +38,13 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let win_h = app.window_size.1.max(0.0);
-    let full_w = app.agent_sidebar_full_w();
-    let side_x = visible_w - full_w;
-    let clip = Rect::new(0.0, 0.0, visible_w, win_h);
-    let panel = Rect::new(side_x, 0.0, full_w, win_h);
+    let Some(panel) = app.agent_sidebar_card_rect() else {
+        return;
+    };
+    let clip = panel.intersect(Rect::new(0.0, 0.0, visible_w, win_h));
+    if clip.w <= 0.0 || clip.h <= 0.0 {
+        return;
+    }
 
     // 优先注册右边缘 6px 拖拽热区，确保调宽手感与 Winc 一致。
     if let Some(splitter) = app.agent_sidebar_splitter() {
@@ -51,8 +54,6 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let picking_target = app.agent_panel.pending_payload.is_some();
 
     frame.within(clip, |frame| {
-        frame.surface_clipped(panel, 0.0, p.frame_bg, clip);
-
         // 面板顶栏：普通模式下将「全部 / 仅 Agent」切换按钮放在边栏开关按钮左侧，避开红绿灯区域。
         if !picking_target {
             let lights_end = app.traffic_lights_right();
@@ -99,7 +100,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 
         // 仅在「选择目标发送」模式下保留紧凑提示头与关闭按钮；普通模式直接展示窗格列表。
         let list_top = if picking_target {
-            let header = Rect::new(panel.x, TOP_BAR_END, panel.w, SIDEBAR_HEADER);
+            let header = Rect::new(panel.x, HEADER_HEIGHT, panel.w, SIDEBAR_HEADER);
             let close = Rect::new(
                 header.right() - PAD_X - BUTTON_SMALL,
                 header.y + (header.h - BUTTON_SMALL) / 2.0,
@@ -149,7 +150,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             );
             header.bottom() + 6.0
         } else {
-            TOP_BAR_END + 4.0
+            HEADER_HEIGHT
         };
 
         let list_rect = Rect::new(
@@ -210,12 +211,6 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             frame.rect_clipped(thumb, 1.5, p.scrollbar, clip);
         }
     });
-
-    // 右边缘 1px 分隔线（悬停或拖拽时高亮为 p.accent，对齐 Winc）。
-    let resizing = matches!(app.drag, Drag::AgentSidebar { .. })
-        || app.agent_panel.hover == Some(AgentPanelHit::Resize);
-    let edge_color = if resizing { p.accent } else { p.border };
-    frame.rect(Rect::new((visible_w - 1.0).max(0.0), 0.0, 1.0, win_h), edge_color);
 
     // 边栏主体兜底命中（阻止点击穿透到终端）。
     app.agent_panel.hits.push((clip, AgentPanelHit::Sidebar));

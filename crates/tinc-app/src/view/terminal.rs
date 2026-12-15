@@ -24,12 +24,12 @@ use crate::app::terminal::{
     BAND_X, FIND_OPTIONS_MIN, MARK_W, TAB_GAP, TAB_MIN, TabEnd, TabMark, TermTab, ViewRow,
     fit_named_tabs, format_duration,
 };
-use crate::app::{App, Focus, HeaderHit, TermFind};
+use crate::app::{App, Focus, HEADER_HEIGHT, HeaderHit, TAB_PILL_HEIGHT, TermFind};
 use crate::field::TextField;
 use crate::icons;
 use crate::theme::{
-    BUTTON, BUTTON_GAP, BUTTON_SMALL, ISLAND_MARGIN, Palette, RADIUS_BAR, RADIUS_ROW, RADIUS_TAB,
-    TAB_HEIGHT, TOGGLE_W, TOP_BAR,
+    BUTTON, BUTTON_GAP, BUTTON_SMALL, ISLAND_MARGIN, Palette, RADIUS_BAR, RADIUS_ISLAND,
+    RADIUS_ROW, RADIUS_TAB, TOGGLE_W, TOP_BAR,
 };
 use grid::{Colors, draw_cursor, draw_images, draw_line, draw_preedit, preedit_x, width_at};
 
@@ -60,18 +60,19 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let width = app.window_size.0;
-    let header = Rect::new(0.0, ISLAND_MARGIN, width, TOP_BAR);
-    let y = ISLAND_MARGIN + (TOP_BAR - TAB_HEIGHT) / 2.0;
+    let full_header = Rect::new(0.0, 0.0, width, HEADER_HEIGHT);
+    let header = app.header_rect();
+    let y = ISLAND_MARGIN + (TOP_BAR - TAB_PILL_HEIGHT) / 2.0;
     let button_y = ISLAND_MARGIN + (TOP_BAR - BUTTON) / 2.0;
     let sidebar_btn = app.sidebar_button_rect();
     let visible_w = app.agent_sidebar_visible_w();
     let left = if visible_w > 0.0 {
-        (visible_w + crate::theme::TAB_INSET).max(sidebar_btn.right() + TAB_GAP)
+        header.x
     } else {
-        sidebar_btn.right() + TAB_GAP
+        header.x.max(sidebar_btn.right() + TAB_GAP)
     };
 
-    let find = Rect::new(width - BUTTONS_END - BUTTON, button_y, BUTTON, BUTTON);
+    let find = Rect::new(header.right() - BUTTONS_END - BUTTON, button_y, BUTTON, BUTTON);
     let split = Rect::new(find.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
     let connect = Rect::new(split.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
     let zoomed_pill = app.active_tab_zoomed().map(|(cur, total)| {
@@ -153,9 +154,9 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     hits.push((find, HeaderHit::Find));
 
     let sidebar_hovered = app.hover == Some(HeaderHit::AgentPanel);
-    draw_button(frame, p, sidebar_btn, header, sidebar_hovered, false);
+    draw_button(frame, p, sidebar_btn, full_header, sidebar_hovered, false);
     let sidebar_color = if sidebar_hovered { p.text } else { p.text_muted };
-    icons::sidebar(frame, center(sidebar_btn), app.agent_panel.open, sidebar_color, header);
+    icons::sidebar(frame, center(sidebar_btn), app.agent_panel.open, sidebar_color, full_header);
     if !app.agent_panel.open
         && let Some(level) = app.agent_panel_attention_level_cached()
     {
@@ -165,7 +166,7 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
             _ => p.accent,
         };
         let dot = Rect::new(sidebar_btn.right() - 6.0, sidebar_btn.y + 3.0, 5.0, 5.0);
-        frame.rect_clipped(dot, 2.5, dot_color, header);
+        frame.rect_clipped(dot, 2.5, dot_color, full_header);
     }
     hits.push((sidebar_btn, HeaderHit::AgentPanel));
 
@@ -181,6 +182,7 @@ fn draw_header_tabs(
     y: f32,
     hits: &mut Vec<(Rect, HeaderHit)>,
 ) -> f32 {
+    const TRACK_PAD: f32 = 2.0;
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let n = app.tabs.len();
@@ -191,8 +193,9 @@ fn draw_header_tabs(
         return area.x;
     }
 
+    let inner_room = (area.w - 2.0 * TRACK_PAD).max(0.0);
     let font = Font::ui(app.fonts.ui);
-    // 每个标签按名字宽度 + 左右留白/关闭按钮（42px）算期望宽度；命中 Agent 图标时额外预留 18px。
+    // 每个标签按名字宽度 + 左右留白/关闭按钮（46px）算期望宽度；命中 Agent 图标时额外预留 18px。
     let names: Vec<f32> = app
         .tabs
         .iter()
@@ -202,13 +205,13 @@ fn draw_header_tabs(
             } else {
                 0.0
             };
-            (frame.measure(font, tab.label()) + 42.0 + icon_extra).ceil()
+            (frame.measure(font, tab.label()) + 46.0 + icon_extra).ceil()
         })
         .collect();
-    let widths = fit_named_tabs(&names, area.w);
+    let widths = fit_named_tabs(&names, inner_room);
     let total: f32 =
         widths.iter().sum::<f32>() + TAB_GAP * n.saturating_sub(1) as f32;
-    let max_scroll = (total - area.w).max(0.0);
+    let max_scroll = (total - inner_room).max(0.0);
     app.tab_max_scroll = max_scroll;
     app.tab_scroll = app.tab_scroll.clamp(0.0, max_scroll);
 
@@ -220,9 +223,23 @@ fn draw_header_tabs(
     let active_w = widths.get(app.active).copied().unwrap_or(TAB_MIN);
     if active_x < app.tab_scroll {
         app.tab_scroll = active_x;
-    } else if active_x + active_w > app.tab_scroll + area.w {
-        app.tab_scroll = (active_x + active_w - area.w).clamp(0.0, max_scroll);
+    } else if active_x + active_w > app.tab_scroll + inner_room {
+        app.tab_scroll = (active_x + active_w - inner_room).clamp(0.0, max_scroll);
     }
+
+    // 紧凑标签轨道：外圆角与终端卡片一致（`RADIUS_ISLAND`），右侧保留干净的 `frame_bg` 拖拽空白。
+    let track_bg = tab_track_bg(p);
+    let track_w = (total + 2.0 * TRACK_PAD).min(area.w);
+    let track = Rect::new(area.x, y - TRACK_PAD, track_w, TAB_PILL_HEIGHT + 2.0 * TRACK_PAD);
+    if track.w > 0.0 {
+        frame.rect_clipped(track, RADIUS_ISLAND, track_bg, area);
+    }
+    let tabs_clip = Rect::new(
+        track.x + TRACK_PAD,
+        area.y,
+        (track.w - 2.0 * TRACK_PAD).max(0.0),
+        area.h,
+    );
 
     let dragging = match app.drag {
         crate::app::Drag::Tab {
@@ -235,12 +252,12 @@ fn draw_header_tabs(
     };
 
     let mut rename = app.rename.take();
-    let mut x = area.x - app.tab_scroll;
+    let mut x = tabs_clip.x - app.tab_scroll;
     let mut prev_plain = false;
 
     for i in 0..n {
         let w = widths[i];
-        let rect = Rect::new(x, y, w, TAB_HEIGHT);
+        let rect = Rect::new(x, y, w, TAB_PILL_HEIGHT);
         app.tab_rects.push(rect);
         let is_dragged = dragging.is_some_and(|(idx, _)| idx == i);
         let active = i == app.active;
@@ -249,21 +266,21 @@ fn draw_header_tabs(
             Some(HeaderHit::Tab(j) | HeaderHit::Close(j) | HeaderHit::Unpin(j)) if j == i
         );
         let plain = !active && !hovered;
-        // 两个无底色的相邻标签之间画一条半高竖线（与 Winc 一致）。
-        if i > 0 && prev_plain && plain && rect.x > area.x && rect.x < area.right() {
-            let dh = (TAB_HEIGHT * 0.5).round();
+        // 两个未激活标签之间画一条居中短竖线，与高亮激活胶囊相邻的一侧隐藏。
+        if i > 0 && prev_plain && plain && rect.x > tabs_clip.x && rect.x < tabs_clip.right() {
+            let dh = (TAB_PILL_HEIGHT * 0.5).round();
             let div = Rect::new(
                 (rect.x - TAB_GAP / 2.0).round(),
-                y + (TAB_HEIGHT - dh) / 2.0,
+                y + (TAB_PILL_HEIGHT - dh) / 2.0,
                 1.0,
                 dh,
             );
-            frame.rect_clipped(div, 0.0, p.tab_divider, area);
+            frame.rect_clipped(div, 0.0, p.tab_divider, tabs_clip);
         }
         prev_plain = plain;
 
-        if !is_dragged && rect.right() > area.x && rect.x < area.right() {
-            let caret = draw_terminal_tab(app, frame, i, rect, area, hits, rename.as_mut());
+        if !is_dragged && rect.right() > tabs_clip.x && rect.x < tabs_clip.right() {
+            let caret = draw_terminal_tab(app, frame, i, rect, tabs_clip, hits, rename.as_mut());
             if caret.is_some() {
                 app.ime_cursor = caret;
             }
@@ -275,28 +292,29 @@ fn draw_header_tabs(
     if let Some((idx, grab_offset)) = dragging
         && let Some(&orig) = app.tab_rects.get(idx)
     {
-        let drag_x = (app.mouse.0 - grab_offset).clamp(area.x, (area.right() - orig.w).max(area.x));
-        let drag_rect = Rect::new(drag_x, y, orig.w, TAB_HEIGHT);
+        let drag_x = (app.mouse.0 - grab_offset)
+            .clamp(tabs_clip.x, (tabs_clip.right() - orig.w).max(tabs_clip.x));
+        let drag_rect = Rect::new(drag_x, y, orig.w, TAB_PILL_HEIGHT);
         let covered = frame.covered(drag_rect, RADIUS_TAB);
-        frame.within(area, |frame| {
+        frame.within(tabs_clip, |frame| {
             frame.shadow(drag_rect, RADIUS_TAB, 6.0, 0.0, p.shadow, Some(covered));
         });
-        let _ = draw_terminal_tab(app, frame, idx, drag_rect, area, hits, rename.as_mut());
+        let _ = draw_terminal_tab(app, frame, idx, drag_rect, tabs_clip, hits, rename.as_mut());
     }
     app.rename = rename;
 
-    // 两侧还有更多标签时画渐隐遮罩。
+    // 两侧还有更多标签时画渐隐遮罩（融回胶囊轨道底色）。
     if app.tab_scroll > 0.5 {
-        let left_fade = Rect::new(area.x, area.y, TAB_FADE.min(area.w / 2.0), area.h);
-        fade(frame, left_fade, p.editor_bg, true);
+        let left_fade = Rect::new(tabs_clip.x, y, TAB_FADE.min(tabs_clip.w / 2.0), TAB_PILL_HEIGHT);
+        fade(frame, left_fade, track_bg, true);
     }
     if app.tab_scroll < max_scroll - 0.5 {
-        let fw = TAB_FADE.min(area.w / 2.0);
-        let right_fade = Rect::new(area.right() - fw, area.y, fw, area.h);
-        fade(frame, right_fade, p.editor_bg, false);
+        let fw = TAB_FADE.min(tabs_clip.w / 2.0);
+        let right_fade = Rect::new(tabs_clip.right() - fw, y, fw, TAB_PILL_HEIGHT);
+        fade(frame, right_fade, track_bg, false);
     }
 
-    (area.x + total.min(area.w) + TAB_GAP).min(area.right() + TAB_GAP)
+    (track.right() + TAB_GAP).min(area.right() + TAB_GAP)
 }
 
 /// 单个终端标签：底色、状态点、名字、圆底关闭按钮或内联重命名输入框。
@@ -351,26 +369,28 @@ fn draw_terminal_tab(
         })
     });
     if let Some(dot) = top_dot {
-        draw_status_dot(frame, rect, dot, clip);
+        // 标签外圆角为 `RADIUS_TAB`（8px），状态点贴在左上角圆弧内侧。
+        let at = Rect::new(rect.x + 5.0, rect.y + 3.0, 5.0, 5.0);
+        frame.rect_clipped(at, 2.5, dot, clip);
     }
 
-    // 底部 2px 进度条（优先显示 OSC 7501 进度，其次显示 herdr-core 异常/连接/附加指示）。
+    // 底部 2px 进度条（缩进在底边平直段内，优先显示 OSC 7501 进度，其次显示 herdr-core 状态）。
     if let Some(status) = group_status(tab)
         && let Some(pct) = status.progress
     {
         let frac = f32::from(pct.min(100)) / 100.0;
-        let bar_w = (rect.w - 8.0).max(0.0) * frac;
+        let bar_w = (rect.w - 16.0).max(0.0) * frac;
         if bar_w > 0.5 {
             let bar_color = match status.state {
                 StatusState::Blocked => p.warning,
                 StatusState::Error => p.error,
                 _ => p.accent,
             };
-            let bar = Rect::new(rect.x + 4.0, rect.bottom() - 2.0, bar_w, 2.0);
+            let bar = Rect::new(rect.x + 8.0, rect.bottom() - 3.0, bar_w, 2.0);
             frame.rect_clipped(bar, 1.0, bar_color, clip);
         }
     } else if let Some(badge) = hc_badge {
-        let full_w = (rect.w - 8.0).max(0.0);
+        let full_w = (rect.w - 16.0).max(0.0);
         let indicator = match badge {
             crate::app::hc::HcBadge::Lost => Some((full_w, p.warning)),
             crate::app::hc::HcBadge::Starting => Some((full_w * 0.5, p.text_dim)),
@@ -380,7 +400,7 @@ fn draw_terminal_tab(
         if let Some((bar_w, bar_color)) = indicator
             && bar_w > 0.5
         {
-            let bar = Rect::new(rect.x + 4.0, rect.bottom() - 2.0, bar_w, 2.0);
+            let bar = Rect::new(rect.x + 8.0, rect.bottom() - 3.0, bar_w, 2.0);
             frame.rect_clipped(bar, 1.0, bar_color, clip);
         }
     }
@@ -442,8 +462,8 @@ fn draw_tab_label(
     let text_left = if let Some(kind) = agent_kind {
         const ICON_SIZE: f32 = 13.0;
         let icon_rect = Rect::new(
-            rect.x + 10.0,
-            rect.y + ((TAB_HEIGHT - ICON_SIZE) / 2.0).floor(),
+            rect.x + 12.0,
+            rect.y + ((TAB_PILL_HEIGHT - ICON_SIZE) / 2.0).floor(),
             ICON_SIZE,
             ICON_SIZE,
         );
@@ -451,15 +471,15 @@ fn draw_tab_label(
         if icon_clip.w > 0.0 && icon_clip.h > 0.0 {
             super::agent_icons::draw(frame, kind, icon_rect, color, icon_clip);
         }
-        28.0
+        30.0
     } else {
-        10.0
+        12.0
     };
     let text = Rect::new(
         rect.x + text_left,
         rect.y,
-        (rect.w - text_left - 22.0).max(0.0),
-        TAB_HEIGHT,
+        (rect.w - text_left - 24.0).max(0.0),
+        TAB_PILL_HEIGHT,
     );
     let label = if label.contains(['/', '\\']) {
         ellipsize(frame, label, app.fonts.ui, text.w)
@@ -477,19 +497,20 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
     if app.tabs.is_empty()
         && let Some(err) = app.error.clone()
     {
+        frame.surface_clipped(body, 0.0, p.editor_bg, body);
         let grid = App::grid_rect_for(body);
         let row = Rect::new(grid.x, grid.y, grid.w, app.fonts.terminal_line_height);
         ui_text(frame, app, grid.x, row, &err, p.error, grid);
+        frame.round_surface_corners(body, app.island_corners(body), p.frame_bg);
         return;
     }
     let Some(tab) = app.tabs.get(app.active) else {
         return;
     };
-    let (rects, dividers) = app.active_pane_layout();
+    let (rects, _) = app.active_pane_layout();
     let focused_at = tab.pane_at();
     let pane_ids: Vec<u16> = tab.split_order().into_iter().map(|p| p.id).collect();
     let pane_count = pane_ids.len();
-    let active_split = app.active_split();
     let zoomed = app.active_tab_zoomed().is_some();
     let broadcasting = app.active_tab_broadcast().is_some();
     let find_bar = app.find_bar_rect();
@@ -501,6 +522,8 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
         let pane_id = pane_ids[i];
         let is_active_pane = i == focused_at;
         let pane_focused = app.focused && is_active_pane && app.focus == Focus::Terminal;
+        // 每个终端窗格（含拆分后的子窗格）独立成一张岛屿卡片。
+        frame.surface_clipped(rect, 0.0, p.editor_bg, rect);
         let (ime_cursor, restart_hit) = draw_pane(app, frame, i, rect, is_active_pane, pane_focused);
         if is_active_pane && ime_cursor.is_some() {
             app.ime_cursor = ime_cursor;
@@ -593,14 +616,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
                 );
             }
         }
-    }
-    for div in dividers {
-        let color = if active_split == Some(div.index) {
-            p.accent
-        } else {
-            p.border
-        };
-        frame.rect(div.rect, color);
+        frame.round_surface_corners(rect, app.island_corners(rect), p.frame_bg);
     }
 }
 

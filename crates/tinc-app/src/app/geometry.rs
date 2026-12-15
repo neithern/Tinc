@@ -83,20 +83,76 @@ impl TincApp {
         }
     }
 
+    /// 返回岛屿卡片 `card` 四角的圆角半径（顺序：左上、右上、右下、左下）。
+    /// 贴近系统窗口圆角的外角自动做同心圆角，其余角使用 `RADIUS_ISLAND`（对齐 Winc `island_corners`）。
+    pub(crate) fn island_corners(&self, card: Rect) -> [f32; 4] {
+        const MIN_CONCENTRIC: f32 = 0.5;
+        let zoom = self.ui_zoom_factor();
+        let (w, h) = self.window_size;
+        let left = card.x;
+        let top = card.y;
+        let right = w - card.right();
+        let bottom = h - card.bottom();
+        let corner = |outer: f32, dx: f32, dy: f32| {
+            let outer = outer / zoom;
+            let near = |gap: f32| (-0.5..outer).contains(&gap);
+            if outer > 0.0 && near(dx) && near(dy) {
+                (outer - dx.max(dy).max(0.0)).max(outer * MIN_CONCENTRIC)
+            } else {
+                crate::theme::RADIUS_ISLAND
+            }
+        };
+        let [tl, tr, br, bl] = self.corner_radii;
+        [
+            corner(tl, left, top),
+            corner(tr, right, top),
+            corner(br, right, bottom),
+            corner(bl, left, bottom),
+        ]
+    }
+
+    /// 右侧主区域（顶栏标签卡片与终端区）的 `(x, width)`，与左侧 Agent 卡片之间留 `ISLAND_GAP`。
+    pub(crate) fn main_column_x_w(&self) -> (f32, f32) {
+        let m = ISLAND_MARGIN;
+        let visible_w = self.agent_sidebar_visible_w();
+        let main_x = (visible_w + crate::theme::ISLAND_GAP / 2.0).max(m);
+        let main_w = (self.window_size.0 - m - main_x).max(0.0);
+        (main_x, main_w)
+    }
+
+    /// 顶栏区域矩形（直接铺在窗口 `frame_bg` 上，不包独立背景卡片）。
+    pub(crate) fn header_rect(&self) -> Rect {
+        let (main_x, main_w) = self.main_column_x_w();
+        Rect::new(main_x, ISLAND_MARGIN, main_w, TOP_BAR)
+    }
+
+    /// 左侧 Agent 总览边栏岛屿卡片矩形（收起且动画结束时为 `None`）。
+    pub(crate) fn agent_sidebar_card_rect(&self) -> Option<Rect> {
+        let visible_w = self.agent_sidebar_visible_w();
+        if visible_w <= 0.0 {
+            return None;
+        }
+        let m = ISLAND_MARGIN;
+        let full_w = self.agent_sidebar_full_w();
+        let side_x = visible_w - full_w;
+        let w = (full_w - m - crate::theme::ISLAND_GAP / 2.0).max(0.0);
+        let h = (self.window_size.1 - 2.0 * m).max(0.0);
+        Some(Rect::new(side_x + m, m, w, h))
+    }
+
     /// 顶栏边栏开关按钮矩形：
     /// - Agent 面板收起时停在红绿灯右侧（参考 Winc `layout.rs` 的 `sidebar_button`）；
-    /// - Agent 面板展开时移至面板顶栏右侧（距离面板右边缘 8px，避开 6px 拖拽分隔线）。
+    /// - Agent 面板展开时移至左侧 Agent 卡片顶栏右侧（距离卡片右边缘 8px）。
     pub(crate) fn sidebar_button_rect(&self) -> Rect {
         use crate::theme::{BUTTON, LEFT_BUTTONS_GAP};
         let lights_end = self.traffic_lights_right();
         let collapsed_x = if lights_end > 0.0 {
             lights_end + LEFT_BUTTONS_GAP - (BUTTON - crate::icons::SIDEBAR_WIDTH) / 2.0
         } else {
-            8.0
+            ISLAND_MARGIN + 8.0
         };
-        let visible_w = self.agent_sidebar_visible_w();
-        let x = if visible_w > 0.0 {
-            (visible_w - 8.0 - BUTTON).max(collapsed_x)
+        let x = if let Some(card) = self.agent_sidebar_card_rect() {
+            (card.right() - 8.0 - BUTTON).max(collapsed_x)
         } else {
             collapsed_x
         };
@@ -156,7 +212,7 @@ impl TincApp {
         Some(Rect::new(0.0, 0.0, visible_w, self.window_size.1.max(0.0)))
     }
 
-    /// 左侧 Agent 总览边栏右边缘分隔线拖拽热区（6px 宽，对齐 Winc `splitter`）。
+    /// 左侧 Agent 总览边栏右边缘分隔线拖拽热区（6px 宽，位于侧栏卡片与主区域卡片之间的 `ISLAND_GAP` 中）。
     pub(crate) fn agent_sidebar_splitter(&self) -> Option<Rect> {
         if !self.agent_panel.open || self.agent_sidebar_shown() < 0.99 {
             return None;
@@ -164,9 +220,9 @@ impl TincApp {
         let visible_w = self.agent_sidebar_visible_w();
         Some(Rect::new(
             (visible_w - 3.0).max(0.0),
-            0.0,
+            ISLAND_MARGIN,
             6.0,
-            self.window_size.1.max(0.0),
+            (self.window_size.1 - 2.0 * ISLAND_MARGIN).max(0.0),
         ))
     }
 
@@ -197,13 +253,13 @@ impl TincApp {
     }
 
     pub(crate) fn body_rect(&self) -> Rect {
-        let (w, h) = self.window_size;
-        let left = self.agent_sidebar_visible_w();
+        let (main_x, main_w) = self.main_column_x_w();
+        let top = HEADER_HEIGHT;
         Rect::new(
-            left,
-            TOP_BAR_END,
-            (w - left).max(0.0),
-            (h - TOP_BAR_END).max(0.0),
+            main_x,
+            top,
+            main_w,
+            (self.window_size.1 - ISLAND_MARGIN - top).max(0.0),
         )
     }
 
