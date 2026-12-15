@@ -1,6 +1,63 @@
 //! `~/.ssh/config` 主机别名解析与 `ssh://` URL 拆解。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const SSH_HOSTS_CACHE_TTL: Duration = Duration::from_secs(30);
+
+struct SshHostsCache {
+    hosts: Vec<String>,
+    updated_at: Instant,
+}
+
+static SSH_HOSTS_CACHE: OnceLock<Mutex<Option<SshHostsCache>>> = OnceLock::new();
+static SSH_HOSTS_REFRESHING: AtomicBool = AtomicBool::new(false);
+
+fn ssh_hosts_cache() -> &'static Mutex<Option<SshHostsCache>> {
+    SSH_HOSTS_CACHE.get_or_init(|| Mutex::new(None))
+}
+
+/// 进程级带 TTL 缓存的 SSH 主机列表：缓存命中直接返回，过期或冷启动时后台异步刷新，避免阻塞 UI。
+pub(super) fn local_ssh_hosts_cached() -> Vec<String> {
+    let guard = ssh_hosts_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cached) = guard.as_ref() {
+        let hosts = cached.hosts.clone();
+        let stale = cached.updated_at.elapsed() >= SSH_HOSTS_CACHE_TTL;
+        drop(guard);
+        if stale {
+            spawn_refresh_ssh_hosts();
+        }
+        return hosts;
+    }
+    drop(guard);
+    spawn_refresh_ssh_hosts();
+    Vec::new()
+}
+
+/// 在后台线程扫描 `~/.ssh/config` 并更新缓存（带并发去重）。
+pub(crate) fn spawn_refresh_ssh_hosts() {
+    if SSH_HOSTS_REFRESHING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let spawned = std::thread::Builder::new()
+        .name("tinc-ssh-hosts".to_owned())
+        .spawn(|| {
+            let hosts = local_ssh_hosts();
+            *ssh_hosts_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(SshHostsCache {
+                hosts,
+                updated_at: Instant::now(),
+            });
+            SSH_HOSTS_REFRESHING.store(false, Ordering::Release);
+        });
+    if spawned.is_err() {
+        SSH_HOSTS_REFRESHING.store(false, Ordering::Release);
+    }
+}
 
 /// 读取本机 `~/.ssh/config` 及其 `Include` 引入文件中列出的 SSH 主机别名（跳过通配符，按出现顺序去重）。
 pub(super) fn local_ssh_hosts() -> Vec<String> {

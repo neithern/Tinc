@@ -26,6 +26,7 @@ impl TincApp {
                 current: None,
                 matcher: None,
                 scan: None,
+                immutable_end: history.1,
                 stale: false,
                 refreshed: None,
             });
@@ -52,7 +53,7 @@ impl TincApp {
         self.remember_current_find();
         self.find = None;
         self.ime.field_preedit.clear();
-        self.requests.retain(|r| r.2 != ReqKind::Find);
+        self.requests.retain(|_, &mut (_, k)| k != ReqKind::Find);
         self.settle_focus();
         self.request_redraw();
     }
@@ -127,12 +128,11 @@ impl TincApp {
         }
     }
 
-    /// 重新计算查找条的全部匹配（先跑 3ms 初始时间片，剩余部分在后续帧增量扫描）。
+    /// 重新计算查找条的全部匹配（先跑 3ms 初始时间片，剩余部分在后续事件循环增量扫描）。
     pub(super) fn recompute_find(&mut self) {
         self.restart_find();
-        if self.continue_find(FIRST_FIND_SLICE) {
-            self.request_redraw();
-        }
+        let _ = self.continue_find(FIRST_FIND_SLICE);
+        self.request_redraw();
     }
 
     pub(super) fn restart_find(&mut self) {
@@ -158,12 +158,17 @@ impl TincApp {
         ) {
             Ok(m) => {
                 find.matcher = Some(m);
-                find.scan = self
+                let bounds = self
                     .tabs
                     .iter()
                     .flat_map(|t| t.panes())
                     .find(|p| p.id == find.tab)
-                    .map(|p| p.history.0);
+                    .map(|p| p.history);
+                if let Some((hist_start, hist_end)) = bounds {
+                    find.chunks.retain(|(s, c)| *s + c.len() as u64 > hist_start);
+                    find.scan = Some(hist_start);
+                    find.immutable_end = hist_end;
+                }
             }
             Err(_) => {
                 find.invalid = true;
@@ -171,12 +176,59 @@ impl TincApp {
         }
     }
 
-    pub(super) fn continue_find(&mut self, budget: Duration) -> bool {
-        let Some(find) = &self.find else {
+    /// 终端持续输出后的增量刷新：保留尚未滚出的历史匹配，仅重扫尾部可变化行。
+    fn refresh_find_tail(&mut self) -> bool {
+        let Some(find) = &mut self.find else {
             return false;
         };
-        if find.scan.is_none() || find.matcher.is_none() {
+        if find.matcher.is_none() {
             return false;
+        }
+        let Some((hist_start, hist_end)) = self
+            .tabs
+            .iter()
+            .flat_map(|t| t.panes())
+            .find(|p| p.id == find.tab)
+            .map(|p| p.history)
+        else {
+            find.scan = None;
+            return false;
+        };
+        find.chunks.retain(|(s, c)| *s + c.len() as u64 > hist_start);
+        let cutoff = find.immutable_end.min(hist_end).max(hist_start);
+        let before_len = find.matches.len();
+        let prev_cur_line = find
+            .current
+            .and_then(|i| find.matches.get(i))
+            .map(|(s, _)| s.line);
+
+        let drop_head = find.matches.partition_point(|(s, _)| s.line < hist_start);
+        if drop_head > 0 {
+            find.matches.drain(..drop_head);
+        }
+        let keep_tail = find.matches.partition_point(|(s, _)| s.line < cutoff);
+        find.matches.truncate(keep_tail);
+        if let Some(cur) = find.current {
+            if prev_cur_line.is_some_and(|l| l < hist_start || l >= cutoff)
+                || cur < drop_head
+                || cur - drop_head >= find.matches.len()
+            {
+                find.current = None;
+            } else {
+                find.current = Some(cur - drop_head);
+            }
+        }
+        find.scan = Some(cutoff);
+        find.immutable_end = hist_end;
+        find.matches.len() != before_len
+    }
+
+    pub(super) fn continue_find(&mut self, budget: Duration) -> (bool, bool) {
+        let Some(find) = self.find.as_mut() else {
+            return (false, false);
+        };
+        if find.scan.is_none() || find.matcher.is_none() {
+            return (false, false);
         }
         let tab_id = find.tab;
         let Some(tab) = self
@@ -185,34 +237,32 @@ impl TincApp {
             .flat_map(|t| t.panes())
             .find(|p| p.id == tab_id)
         else {
-            if let Some(f) = &mut self.find {
-                f.scan = None;
-            }
-            return false;
+            find.scan = None;
+            return (false, false);
         };
         let hist_start = tab.history.0;
         let hist_end = tab.history.1;
         let total_end = hist_end + tab.rows.len() as u64;
-
-        let find = self.find.as_mut().expect("checked above");
         let Some(matcher) = &find.matcher else {
             find.scan = None;
-            return false;
+            return (false, false);
         };
         let mut cursor = find.scan.unwrap_or(hist_start).max(hist_start);
         let start_time = Instant::now();
         let prev_len = find.matches.len();
 
         while cursor < hist_end {
-            let next_chunk = find
+            let chunk_idx = find
                 .chunks
-                .iter()
-                .filter(|(s, c)| !c.is_empty() && *s + c.len() as u64 > cursor)
-                .min_by_key(|(s, _)| *s);
-            let Some(&(c_start, ref chunk)) = next_chunk else {
+                .partition_point(|(s, c)| *s + c.len() as u64 <= cursor);
+            let Some(&(c_start, ref chunk)) = find.chunks.get(chunk_idx) else {
                 cursor = hist_end;
                 break;
             };
+            if chunk.is_empty() {
+                cursor = hist_end;
+                break;
+            }
             if cursor < c_start {
                 cursor = c_start;
             }
@@ -241,7 +291,7 @@ impl TincApp {
                 cursor = line + 1;
                 if idx & 63 == 0 && start_time.elapsed() >= budget {
                     find.scan = Some(cursor);
-                    return true;
+                    return (find.matches.len() != prev_len, true);
                 }
             }
         }
@@ -267,7 +317,7 @@ impl TincApp {
             cursor += 1;
             if r & 63 == 63 && start_time.elapsed() >= budget {
                 find.scan = Some(cursor);
-                return true;
+                return (find.matches.len() != prev_len, true);
             }
         }
 
@@ -280,25 +330,25 @@ impl TincApp {
         if should_reveal {
             self.reveal_find_match();
         }
-        changed
+        (changed, false)
     }
 
-    pub(super) fn find_tick(&mut self) -> bool {
+    /// 推进一次增量查找切片；返回 `(界面是否需要重绘, 是否仍有待继续扫描的切片)`。
+    pub(super) fn find_tick(&mut self) -> (bool, bool) {
         let Some(find) = &mut self.find else {
-            return false;
+            return (false, false);
         };
         if find.scan.is_some() {
-            self.continue_find(FIND_SLICE);
-            return self.find.as_ref().is_some_and(|f| f.scan.is_some());
+            return self.continue_find(FIND_SLICE);
         }
         if find.stale && find.refreshed.is_none_or(|t| t.elapsed() >= FIND_REFRESH) {
             find.stale = false;
             find.refreshed = Some(Instant::now());
-            self.restart_find();
-            self.continue_find(FIND_SLICE);
-            return self.find.as_ref().is_some_and(|f| f.scan.is_some());
+            let trimmed = self.refresh_find_tail();
+            let (scanned, more) = self.continue_find(FIND_SLICE);
+            return (trimmed || scanned, more);
         }
-        false
+        (false, false)
     }
 
     /// 切换上一处（`older`）或下一处匹配。

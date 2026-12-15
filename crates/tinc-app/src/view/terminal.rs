@@ -491,7 +491,8 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color) {
         let pane_focused = app.focused && is_active_pane && app.focus == Focus::Terminal;
         // 每个终端窗格（含拆分后的子窗格）独立成一张岛屿卡片。
         frame.surface_clipped(rect, 0.0, p.editor_bg, rect);
-        let (ime_cursor, restart_hit) = draw_pane(app, frame, i, rect, is_active_pane, pane_focused);
+        let (ime_cursor, restart_hit) =
+            draw_pane(app, frame, pane_id, rect, is_active_pane, pane_focused);
         if is_active_pane && ime_cursor.is_some() {
             app.ime_cursor = ime_cursor;
         }
@@ -724,7 +725,7 @@ fn draw_zoom_icon(
 fn draw_pane(
     app: &App,
     frame: &mut Frame<'_>,
-    pane_index: usize,
+    pane_id: u16,
     card: Rect,
     is_active_pane: bool,
     focused: bool,
@@ -733,8 +734,7 @@ fn draw_pane(
     let Some(group) = app.tabs.get(app.active) else {
         return (None, None);
     };
-    let panes = group.split_order();
-    let Some(&tab) = panes.get(pane_index) else {
+    let Some(tab) = group.panes().find(|pane| pane.id == pane_id) else {
         return (None, None);
     };
 

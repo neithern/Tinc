@@ -220,9 +220,6 @@ impl TincApp {
         self.dirty = false;
         self.pty_redraw_at = None;
         self.last_draw = Some(frame_start);
-        if self.find_tick() {
-            self.request_redraw();
-        }
         let Some(mut renderer) = self.renderer.take() else {
             return;
         };
@@ -345,10 +342,13 @@ impl TincApp {
         if let Some(at) = self.config_save_due {
             if now >= at {
                 self.config_save_due = None;
-                if let Some(path) = crate::paths::config_path()
-                    && let Ok(saved) = self.config.save_to(&path, &self.saved_config)
-                {
-                    self.saved_config = saved.config;
+                if let Some(path) = crate::paths::config_path() {
+                    let cfg = self.config.clone();
+                    let saved = self.saved_config.clone();
+                    self.saved_config = cfg.clone();
+                    crate::paths::enqueue_write_task(move || {
+                        let _ = cfg.save_to(&path, &saved);
+                    });
                 }
             } else {
                 due = Some(due.map_or(at, |d| d.min(at)));
@@ -504,7 +504,16 @@ impl TincApp {
                 redraw = true;
             }
             if !self.external_writes.is_empty() {
-                if animations && use_display_link {
+                if !animations {
+                    if let Some(expire) = self
+                        .external_writes
+                        .values()
+                        .map(|&at| at + EXTERNAL_WRITE_FLASH)
+                        .min()
+                    {
+                        due = Some(due.map_or(expire, |d| d.min(expire)));
+                    }
+                } else if use_display_link {
                     run_display_link = true;
                 } else {
                     let next = now + Duration::from_millis(16);
@@ -522,14 +531,24 @@ impl TincApp {
             self.set_display_link_running(run_display_link);
         }
 
-        if let Some(find) = &self.find
-            && find.scan.is_none()
-            && find.stale
-        {
-            let at = find.refreshed.map_or(now, |t| t + FIND_REFRESH);
-            if now >= at {
-                redraw = true;
-            } else {
+        if let Some(find) = &self.find {
+            let needs_tick = find.scan.is_some()
+                || (find.stale && find.refreshed.is_none_or(|t| now >= t + FIND_REFRESH));
+            if needs_tick {
+                let (find_changed, more) = self.find_tick();
+                if find_changed {
+                    redraw = true;
+                }
+                if more {
+                    let next = now + Duration::from_millis(1);
+                    due = Some(due.map_or(next, |d| d.min(next)));
+                }
+            }
+            if let Some(find) = &self.find
+                && find.scan.is_none()
+                && find.stale
+            {
+                let at = find.refreshed.map_or(now, |t| t + FIND_REFRESH);
                 due = Some(due.map_or(at, |d| d.min(at)));
             }
         }

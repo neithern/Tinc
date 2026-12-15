@@ -1,8 +1,154 @@
 //! 终端 OSC 8 超链接、纯文本网址与本地文件路径检测及系统/编辑器打开。
 
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+
 use super::*;
 
+const LOCAL_LINK_CACHE_TTL: Duration = Duration::from_secs(5);
+const LOCAL_LINK_CACHE_CAP: usize = 256;
+
+type LinkCacheKey = (String, Vec<u8>);
+type LinkCacheVal = Option<(PathBuf, bool)>;
+
+struct LinkProbeReq {
+    raw: String,
+    cwd: Vec<u8>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+static LOCAL_LINK_CACHE: OnceLock<Mutex<HashMap<LinkCacheKey, (Instant, LinkCacheVal)>>> =
+    OnceLock::new();
+static LINK_PROBE_IN_FLIGHT: OnceLock<Mutex<HashSet<LinkCacheKey>>> = OnceLock::new();
+static LINK_PROBE_TX: OnceLock<std::sync::mpsc::Sender<LinkProbeReq>> = OnceLock::new();
+static LINK_PROBE_DIRTY: AtomicBool = AtomicBool::new(false);
+
+fn link_cache() -> &'static Mutex<HashMap<LinkCacheKey, (Instant, LinkCacheVal)>> {
+    LOCAL_LINK_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn link_in_flight() -> &'static Mutex<HashSet<LinkCacheKey>> {
+    LINK_PROBE_IN_FLIGHT.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+fn enqueue_link_probe(raw: String, cwd: Vec<u8>, wake: Arc<dyn Fn() + Send + Sync>) {
+    let key = (raw.clone(), cwd.clone());
+    {
+        let mut inflight = link_in_flight().lock().unwrap_or_else(|e| e.into_inner());
+        if !inflight.insert(key) {
+            return;
+        }
+    }
+    let tx = LINK_PROBE_TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<LinkProbeReq>();
+        let _ = std::thread::Builder::new()
+            .name("tinc-link-probe".to_owned())
+            .spawn(move || {
+                while let Ok(req) = rx.recv() {
+                    let resolved = resolve_local_candidate(&req.raw, &req.cwd)
+                        .map(|p| {
+                            let is_file = p.is_file();
+                            (p, is_file)
+                        });
+                    let key = (req.raw, req.cwd);
+                    {
+                        let mut cache = link_cache().lock().unwrap_or_else(|e| e.into_inner());
+                        if cache.len() >= LOCAL_LINK_CACHE_CAP {
+                            let now = Instant::now();
+                            cache.retain(|_, (at, _)| now.duration_since(*at) < LOCAL_LINK_CACHE_TTL);
+                            if cache.len() >= LOCAL_LINK_CACHE_CAP {
+                                cache.clear();
+                            }
+                        }
+                        cache.insert(key.clone(), (Instant::now(), resolved));
+                    }
+                    link_in_flight()
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(&key);
+                    LINK_PROBE_DIRTY.store(true, Ordering::Release);
+                    (req.wake)();
+                }
+            });
+        tx
+    });
+    if let Err(err) = tx.send(LinkProbeReq { raw, cwd, wake }) {
+        link_in_flight()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(err.0.raw, err.0.cwd));
+    }
+}
+
+/// 若后台本地链接探测有新结果到达则返回 `true` 并重置脏标记。
+pub(super) fn take_link_probe_dirty() -> bool {
+    LINK_PROBE_DIRTY.swap(false, Ordering::AcqRel)
+}
+
+fn line_cell_width(line: &winc_pty::protocol::Line) -> usize {
+    winc_pty::width::cells(&line.text)
+        .map(|(_, w)| w)
+        .sum()
+}
+
 impl TincApp {
+    /// 当鼠标在同一终端格内移动且修饰键未变时直接复用上次 `hover_link`，避免重复扫描。
+    pub(super) fn link_at_cached(&mut self, x: f32, y: f32) -> Option<HoveredLink> {
+        let link_mod = if cfg!(target_os = "macos") {
+            self.modifiers.super_key()
+        } else {
+            self.modifiers.control_key()
+        };
+        if !link_mod {
+            self.hover_link_key = None;
+            return None;
+        }
+        let tab = self.tabs.get(self.active)?;
+        let grid = Self::grid_rect_for(self.active_pane_rect());
+        if !grid.contains(x, y) {
+            self.hover_link_key = None;
+            return None;
+        }
+        let lh = self.fonts.terminal_line_height;
+        let (first, cut) = tab.viewport();
+        let origin = grid.y - cut * lh;
+        let row_offset = ((y - origin) / lh).floor().max(0.0) as u64;
+        let Some(ViewRow::Line(line_no)) = tab.row_at(first + row_offset) else {
+            self.hover_link_key = None;
+            return None;
+        };
+        let col = ((x - grid.x) / self.metrics.terminal_cell).floor().max(0.0) as usize;
+        let key = (tab.id, line_no, col, link_mod);
+        if self.hover_link_key == Some(key) {
+            return self.hover_link.clone();
+        }
+        let link = self.link_at_cell(tab, line_no, col);
+        self.hover_link_key = Some(key);
+        link
+    }
+
+    /// 后台本地路径探测完成后刷新当前光标位置的悬停链接。
+    pub(super) fn refresh_hover_link(&mut self) -> bool {
+        if !matches!(self.drag, Drag::None)
+            || self.hover.is_some()
+            || self.hover_split.is_some()
+            || self.hover_sticky
+            || self.hover_band.is_some()
+        {
+            return false;
+        }
+        self.hover_link_key = None;
+        let (x, y) = self.mouse;
+        let link = self.link_at_cached(x, y);
+        if link != self.hover_link {
+            self.hover_link = link;
+            self.update_cursor_icon();
+            return true;
+        }
+        false
+    }
+
     /// 检测按住 `⌘` 时鼠标位置是否命中 OSC 8 超链接或纯文本网址（支持折行多段）。
     pub(super) fn link_at(&self, x: f32, y: f32) -> Option<HoveredLink> {
         let link_mod = if cfg!(target_os = "macos") {
@@ -26,6 +172,10 @@ impl TincApp {
             return None;
         };
         let col = ((x - grid.x) / self.metrics.terminal_cell).floor().max(0.0) as usize;
+        self.link_at_cell(tab, line_no, col)
+    }
+
+    fn link_at_cell(&self, tab: &TermTab, line_no: u64, col: usize) -> Option<HoveredLink> {
         let line = tab.line(line_no)?;
 
         // 1. 优先匹配 OSC 8 超链接。
@@ -88,33 +238,50 @@ impl TincApp {
             }
         }
         let hit_idx = hit_idx?;
-        if let Some((_, _, uri)) = terminal::locate::url_across(&group_lines, hit_idx, col) {
-            let mut spans = Vec::new();
-            for (idx, &l) in group_nos.iter().enumerate() {
-                let row_cols = usize::from(tab.size.cols);
-                for probe in 0..row_cols {
-                    if let Some((s, e, u)) = terminal::locate::url_across(&group_lines, idx, probe)
-                        && u == uri
-                    {
-                        spans.push((l, s, e));
-                        break;
-                    }
+        if let Some((hit_s, hit_e, uri)) = terminal::locate::url_across(&group_lines, hit_idx, col) {
+            let mut spans = vec![(group_nos[hit_idx], hit_s, hit_e)];
+            // 向上扩展同一折行 URL（若 URL 从前一行折入本行，其必覆盖前一行末格）。
+            let mut idx = hit_idx;
+            while idx > 0 {
+                idx -= 1;
+                let width = line_cell_width(group_lines[idx]);
+                if width == 0 {
+                    break;
+                }
+                if let Some((s, e, u)) =
+                    terminal::locate::url_across(&group_lines, idx, width - 1)
+                    && u == uri
+                    && e == width
+                {
+                    spans.push((group_nos[idx], s, e));
+                } else {
+                    break;
                 }
             }
-            if !spans.is_empty() {
-                return Some(HoveredLink {
-                    tab: tab.id,
-                    spans,
-                    label: uri.clone(),
-                    target: LinkTarget::Url(uri),
-                });
+            spans.reverse();
+            // 向下扩展同一折行 URL（其必从下一行第 0 格继续）。
+            for idx in (hit_idx + 1)..group_nos.len() {
+                if let Some((s, e, u)) = terminal::locate::url_across(&group_lines, idx, 0)
+                    && u == uri
+                    && s == 0
+                {
+                    spans.push((group_nos[idx], s, e));
+                } else {
+                    break;
+                }
             }
+            return Some(HoveredLink {
+                tab: tab.id,
+                spans,
+                label: uri.clone(),
+                target: LinkTarget::Url(uri),
+            });
         }
 
         // 3. 复用共享 `terminal::locate::locations` 识别本地文件/目录路径
-        // （支持绝对路径、~/、无分隔符纯文件名、:行[:列]、tsc `path(行,列)` 与 Python 调用栈）。
+        // （仅查本地短 TTL 缓存，未命中时派发后台线程探测，避免主线程同步 `stat`/`canonicalize`）。
         if let Some((s, e, path, target_line, target_col)) =
-            local_path_at_col(line, col, &tab.cwd)
+            local_path_at_col_cached(line, col, &tab.cwd, Arc::clone(&self.wake))
         {
             let label = format_local_label(&path, target_line, target_col);
             return Some(HoveredLink {
@@ -313,7 +480,49 @@ fn should_confirm_executable(path: &Path, bundle_id: Option<&str>) -> bool {
     false
 }
 
+/// 非阻塞版本：仅查短 TTL 缓存，未命中时派发后台线程探测并在完成后 `wake`。
+fn local_path_at_col_cached(
+    line: &winc_pty::protocol::Line,
+    col: usize,
+    cwd: &[u8],
+    wake: Arc<dyn Fn() + Send + Sync>,
+) -> Option<(usize, usize, PathBuf, Option<u32>, Option<u32>)> {
+    for loc in terminal::locate::locations(line, true) {
+        if col < loc.start || col >= loc.end {
+            continue;
+        }
+        if loc.path.contains("://") || loc.path.is_empty() || matches!(loc.path.as_str(), "." | "..")
+        {
+            return None;
+        }
+        let key = (loc.path.clone(), cwd.to_vec());
+        let cached = {
+            let guard = link_cache().lock().unwrap_or_else(|e| e.into_inner());
+            guard.get(&key).and_then(|(at, val)| {
+                (at.elapsed() < LOCAL_LINK_CACHE_TTL).then(|| val.clone())
+            })
+        };
+        match cached {
+            Some(Some((resolved, is_file))) => {
+                let target_line = loc.line.and_then(|v| u32::try_from(v).ok());
+                let target_col = loc.col.and_then(|v| u32::try_from(v).ok());
+                if target_line.is_some() && !is_file {
+                    return Some((loc.start, loc.end, resolved, None, None));
+                }
+                return Some((loc.start, loc.end, resolved, target_line, target_col));
+            }
+            Some(None) => return None,
+            None => {
+                enqueue_link_probe(loc.path, cwd.to_vec(), wake);
+                return None;
+            }
+        }
+    }
+    None
+}
+
 /// 复用共享 `terminal::locate::locations(line, true)` 在终端行内定位包含 `col` 的本地文件或目录路径。
+#[cfg_attr(not(test), allow(dead_code))]
 fn local_path_at_col(
     line: &winc_pty::protocol::Line,
     col: usize,

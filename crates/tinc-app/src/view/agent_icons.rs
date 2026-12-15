@@ -12,6 +12,8 @@ use crate::agent_setup::AgentKind;
 
 /// 着色后 RGBA 图标缓存容量上限（防止主题频繁切换导致内存无限增长）。
 const RGBA_CACHE_CAP: usize = 256;
+/// 单色 SVG Alpha 蒙版缓存容量上限（防止多 DPI/缩放切换导致只增不减）。
+const MASK_CACHE_CAP: usize = 128;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FillRule {
@@ -82,7 +84,15 @@ fn cached_tinted_rgba(kind: AgentKind, size: u32, rgba_color: [u8; 4]) -> Arc<[u
     let arc: Arc<[u8]> = Arc::from(rgba);
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     if guard.len() >= RGBA_CACHE_CAP {
-        guard.clear();
+        let mut drop_n = guard.len() / 2;
+        guard.retain(|_, _| {
+            if drop_n > 0 {
+                drop_n -= 1;
+                false
+            } else {
+                true
+            }
+        });
     }
     Arc::clone(guard.entry(key).or_insert_with(|| Arc::clone(&arc)))
 }
@@ -98,6 +108,17 @@ fn cached_mask(kind: AgentKind, size: u32) -> Arc<[u8]> {
     }
     let mask: Arc<[u8]> = Arc::from(rasterize_svg_mask(kind.svg_source(), size));
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= MASK_CACHE_CAP {
+        let mut drop_n = guard.len() / 2;
+        guard.retain(|_, _| {
+            if drop_n > 0 {
+                drop_n -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
     Arc::clone(guard.entry((kind, size)).or_insert_with(|| Arc::clone(&mask)))
 }
 

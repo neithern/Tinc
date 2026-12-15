@@ -453,7 +453,7 @@ impl TincApp {
     #[cfg(target_os = "macos")]
     pub(super) fn show_connect_menu(&mut self, x: f32, y: f32) {
         use crate::menu::PopupEntry;
-        self.ssh_hosts_cache = local_ssh_hosts();
+        self.ssh_hosts_cache = local_ssh_hosts_cached();
         let mut entries: Vec<PopupEntry> = self
             .ssh_hosts_cache
             .iter()

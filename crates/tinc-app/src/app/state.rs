@@ -298,12 +298,8 @@ impl TincState {
                 return;
             }
         }
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if crate::paths::write_atomic(&path, &out, false).is_ok() {
-            *last.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, out));
-        }
+        *last.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), out.clone()));
+        crate::paths::enqueue_write_atomic(path, out, false);
     }
 }
 

@@ -1,6 +1,6 @@
 //! 鼠标悬停提示、指针图标、点击/拖选/分屏拖拽与滚轮/捏合缩放处理。
 
-use crate::i18n::{is_en, tr};
+use crate::i18n::tr;
 use super::*;
 
 /// 触控板按住主修饰键调整字号时，每调整一档所需的滚动距离（逻辑像素，对齐 Winc）。
@@ -489,8 +489,9 @@ impl TincApp {
             None
         };
         let link = if hit.is_none() && split.is_none() && !sticky && band.is_none() {
-            self.link_at(x, y)
+            self.link_at_cached(x, y)
         } else {
+            self.hover_link_key = None;
             None
         };
         if sidebar_hover_cleared
@@ -768,8 +769,8 @@ impl TincApp {
                         #[cfg(target_os = "macos")]
                         settings::HitEffect::ToggleDefaultTerminal => {
                             let next = !self.settings.default_terminal;
-                            let _ = crate::macos::set_default_terminal(next);
-                            self.settings.default_terminal = crate::macos::is_default_terminal();
+                            self.settings
+                                .spawn_toggle_default_terminal(next, Arc::clone(&self.wake));
                             self.request_redraw();
                         }
                         #[cfg(target_os = "macos")]
@@ -780,23 +781,8 @@ impl TincApp {
                             self.install_herdr_core();
                         }
                         settings::HitEffect::InstallAgent(kind) => {
-                            match crate::agent_setup::install_all_for(kind) {
-                                Ok(_) => {
-                                    self.settings.refresh_agent_statuses();
-                                    let status = self
-                                        .settings
-                                        .installed_agents
-                                        .iter()
-                                        .find(|(k, _)| *k == kind)
-                                        .map(|(_, s)| s.summary())
-                                        .unwrap_or(tr("已配置", "Configured"));
-                                    self.settings.agent_notice =
-                                        Some((kind, if is_en() { format!("Done ({status})") } else { format!("已完成（{status}）") }, false));
-                                }
-                                Err(err) => {
-                                    self.settings.agent_notice = Some((kind, err, true));
-                                }
-                            }
+                            self.settings
+                                .spawn_install_agent(kind, Arc::clone(&self.wake));
                             self.request_redraw();
                         }
                         settings::HitEffect::CopyMcpConfig => {

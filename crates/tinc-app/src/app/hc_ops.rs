@@ -4,6 +4,11 @@ use crate::i18n::{is_en, is_zh_hant, tr};
 use super::*;
 
 impl TincApp {
+    pub(super) fn next_hc_generation(&mut self) -> u64 {
+        self.next_hc_gen = self.next_hc_gen.wrapping_add(1).max(1);
+        self.next_hc_gen
+    }
+
     /// 判断新建终端是否应走 `herdr-core` 后端。
     pub(super) fn use_hc_backend(&mut self) -> bool {
         if self.hc_config.backend != hc::TerminalBackend::HerdrCore {
@@ -89,12 +94,20 @@ impl TincApp {
         while let Ok(ev) = self.hc_rx.try_recv() {
             changed = true;
             match ev {
-                hc::HcEvent::Started { pane_id, result } => {
-                    if !self.ipc_has_pane(pane_id) {
+                hc::HcEvent::Started {
+                    pane_id,
+                    generation,
+                    result,
+                } => {
+                    let valid = self.ipc_has_pane(pane_id)
+                        && self
+                            .hc_panes
+                            .get(&pane_id)
+                            .is_some_and(|hp| hp.generation == generation);
+                    if !valid {
                         if let Ok(addr) = result {
                             hc::spawn_kill(self.hc_config.clone(), addr);
                         }
-                        self.hc_panes.remove(&pane_id);
                         continue;
                     }
                     match result {
@@ -189,13 +202,18 @@ impl TincApp {
                 }
                 hc::HcEvent::Restored {
                     pane_id,
+                    generation,
                     addr,
                     cwd,
                     alive,
                     missing_space,
                 } => {
-                    if !self.ipc_has_pane(pane_id) {
-                        self.hc_panes.remove(&pane_id);
+                    let valid = self.ipc_has_pane(pane_id)
+                        && self
+                            .hc_panes
+                            .get(&pane_id)
+                            .is_some_and(|hp| hp.generation == generation);
+                    if !valid {
                         continue;
                     }
                     if let Some(pane) = self.pane_by_id_mut(pane_id) {
@@ -233,12 +251,14 @@ impl TincApp {
                             .map(|hp| hp.pending_input)
                             .unwrap_or_default();
                         if self.use_hc_backend() {
-                            let mut hp = hc::HcPane::starting(hc::HcMode::Owned);
+                            let new_gen = self.next_hc_generation();
+                            let mut hp = hc::HcPane::starting(hc::HcMode::Owned, new_gen);
                             hp.pending_input = pending;
                             self.hc_panes.insert(pane_id, hp);
                             hc::spawn_start(
                                 self.hc_config.clone(),
                                 pane_id,
+                                new_gen,
                                 cwd,
                                 None,
                                 self.window_key,
@@ -253,10 +273,15 @@ impl TincApp {
                         }
                     }
                 }
-                hc::HcEvent::ExitChecked { pane_id, check } => {
+                hc::HcEvent::ExitChecked {
+                    pane_id,
+                    generation,
+                    check,
+                } => {
                     let Some((addr, quick)) = self
                         .hc_panes
                         .get(&pane_id)
+                        .filter(|hp| hp.generation == generation)
                         .map(|hp| (hp.addr.clone(), hp.attached_at.elapsed() < hc::QUICK_EXIT_GUARD))
                     else {
                         continue;
@@ -287,18 +312,19 @@ impl TincApp {
                             self.sync_terminal_sizes();
                         }
                         hc::HcExitCheck::Unreachable(msg) => {
-                            let delay = if let Some(hp) = self.hc_panes.get_mut(&pane_id) {
+                            let (delay, cur_gen) = if let Some(hp) = self.hc_panes.get_mut(&pane_id) {
                                 hp.lost = true;
                                 let d = hc::retry_delay(hp.retry_count);
                                 hp.retry_count = hp.retry_count.saturating_add(1);
-                                d
+                                (d, hp.generation)
                             } else {
-                                hc::retry_delay(0)
+                                (hc::retry_delay(0), 0)
                             };
                             self.error = Some(if is_en() { format!("Waiting for herdr-core reconnect ({addr}): {msg}") } else if is_zh_hant() { format!("等待 herdr-core 重新連線（{addr}）：{msg}") } else { format!("等待 herdr-core 重连（{addr}）：{msg}") });
                             hc::spawn_check_exit(
                                 self.hc_config.clone(),
                                 pane_id,
+                                cur_gen,
                                 addr,
                                 Some(delay),
                                 self.hc_tx.clone(),
@@ -311,24 +337,30 @@ impl TincApp {
                         }
                     }
                 }
-                hc::HcEvent::LiveListed { anchor, result } => match result {
-                    Ok(items) => {
-                        self.hc_live_cache = items;
-                        self.show_hc_attach_menu(anchor);
+                hc::HcEvent::LiveListed { anchor, result } => {
+                    self.hc_live_in_flight = false;
+                    match result {
+                        Ok(items) => {
+                            self.hc_live_cache = items;
+                            self.show_hc_attach_menu(anchor);
+                        }
+                        Err(msg) => {
+                            self.error = Some(if is_en() { format!("Failed to list herdr-core terminals: {msg}") } else if is_zh_hant() { format!("取得 herdr-core 終端機清單失敗：{msg}") } else { format!("获取 herdr-core 终端列表失败：{msg}") });
+                        }
                     }
-                    Err(msg) => {
-                        self.error = Some(if is_en() { format!("Failed to list herdr-core terminals: {msg}") } else if is_zh_hant() { format!("取得 herdr-core 終端機清單失敗：{msg}") } else { format!("获取 herdr-core 终端列表失败：{msg}") });
+                }
+                hc::HcEvent::MachinesListed { anchor, result } => {
+                    self.hc_machines_in_flight = false;
+                    match result {
+                        Ok(machines) => {
+                            self.hc_machines_cache = machines;
+                            self.show_hc_machines_menu(anchor);
+                        }
+                        Err(msg) => {
+                            self.error = Some(if is_en() { format!("Failed to list herdr-core remote machines: {msg}") } else if is_zh_hant() { format!("取得 herdr-core 遠端主機清單失敗：{msg}") } else { format!("获取 herdr-core 远程机器列表失败：{msg}") });
+                        }
                     }
-                },
-                hc::HcEvent::MachinesListed { anchor, result } => match result {
-                    Ok(machines) => {
-                        self.hc_machines_cache = machines;
-                        self.show_hc_machines_menu(anchor);
-                    }
-                    Err(msg) => {
-                        self.error = Some(if is_en() { format!("Failed to list herdr-core remote machines: {msg}") } else if is_zh_hant() { format!("取得 herdr-core 遠端主機清單失敗：{msg}") } else { format!("获取 herdr-core 远程机器列表失败：{msg}") });
-                    }
-                },
+                }
                 hc::HcEvent::Installed { result } => {
                     self.settings.hc_installing = false;
                     hc::invalidate_hc_bin_cache();
@@ -346,12 +378,17 @@ impl TincApp {
 
     /// 处理 `hc attach` 子进程退出：后台复查目标终端存活状态决定重连或关闭。
     pub(super) fn on_hc_attach_exited(&mut self, pane_id: u16) {
-        let Some(addr) = self.hc_panes.get(&pane_id).map(|hp| hp.addr.clone()) else {
+        let Some((addr, generation)) = self
+            .hc_panes
+            .get(&pane_id)
+            .map(|hp| (hp.addr.clone(), hp.generation))
+        else {
             return;
         };
         hc::spawn_check_exit(
             self.hc_config.clone(),
             pane_id,
+            generation,
             addr,
             None,
             self.hc_tx.clone(),
@@ -439,6 +476,9 @@ impl TincApp {
 
     /// 异步查询 `hc ls --json` 并在完成后弹出可附加终端菜单。
     pub(super) fn open_hc_attach_picker(&mut self, anchor: Option<(f32, f32)>) {
+        if self.hc_live_in_flight {
+            return;
+        }
         self.hc_available = hc::is_available(&self.hc_config);
         if !self.hc_available {
             self.error = Some(
@@ -447,6 +487,7 @@ impl TincApp {
             self.request_redraw();
             return;
         }
+        self.hc_live_in_flight = true;
         hc::spawn_list_live(
             self.hc_config.clone(),
             anchor,
@@ -528,8 +569,7 @@ impl TincApp {
         }
         self.finish_rename(true);
         self.start_helper();
-        self.next_id = self.next_id.wrapping_add(1);
-        let id = self.next_id;
+        let id = self.alloc_pane_id();
         let size = self.default_grid_size();
         let mut tab = TermTab::new(id, size);
         tab.cwd = cwd.into_bytes();
@@ -537,9 +577,11 @@ impl TincApp {
         self.split_layouts.push(TabLayout::single(id));
         self.active = self.tabs.len() - 1;
         self.set_focus(Focus::Terminal);
+        let generation = self.next_hc_generation();
         self.hc_panes.insert(
             id,
             hc::HcPane {
+                generation,
                 addr: addr.clone(),
                 mode: hc::HcMode::Attached,
                 starting: false,
@@ -567,6 +609,9 @@ impl TincApp {
 
     /// 异步查询 `hc machine ls --json` 并在完成后弹出远程机器菜单。
     pub(super) fn open_hc_machines_picker(&mut self, anchor: Option<(f32, f32)>) {
+        if self.hc_machines_in_flight {
+            return;
+        }
         self.hc_available = hc::is_available(&self.hc_config);
         if !self.hc_available {
             self.error = Some(
@@ -575,6 +620,7 @@ impl TincApp {
             self.request_redraw();
             return;
         }
+        self.hc_machines_in_flight = true;
         hc::spawn_list_machines(
             self.hc_config.clone(),
             anchor,
@@ -627,19 +673,20 @@ impl TincApp {
     pub(super) fn new_hc_tab_on_machine(&mut self, machine: String) {
         self.finish_rename(true);
         self.start_helper();
-        self.next_id = self.next_id.wrapping_add(1);
-        let id = self.next_id;
+        let id = self.alloc_pane_id();
         let size = self.default_grid_size();
         let tab = TermTab::new(id, size);
         self.tabs.push(tab);
         self.split_layouts.push(TabLayout::single(id));
         self.active = self.tabs.len() - 1;
         self.set_focus(Focus::Terminal);
+        let generation = self.next_hc_generation();
         self.hc_panes
-            .insert(id, hc::HcPane::starting(hc::HcMode::Owned));
+            .insert(id, hc::HcPane::starting(hc::HcMode::Owned, generation));
         hc::spawn_start(
             self.hc_config.clone(),
             id,
+            generation,
             String::new(),
             Some(machine),
             self.window_key,
@@ -655,8 +702,7 @@ impl TincApp {
     pub(super) fn open_hc_ssh_url(&mut self, spec: SshUrlSpec) {
         self.finish_rename(true);
         self.start_helper();
-        self.next_id = self.next_id.wrapping_add(1);
-        let id = self.next_id;
+        let id = self.alloc_pane_id();
         let size = self.default_grid_size();
         let mut tab = TermTab::new(id, size);
         if !spec.cwd.is_empty() {
@@ -666,12 +712,14 @@ impl TincApp {
         self.split_layouts.push(TabLayout::single(id));
         self.active = self.tabs.len() - 1;
         self.set_focus(Focus::Terminal);
-        let mut hp = hc::HcPane::starting(hc::HcMode::Owned);
+        let generation = self.next_hc_generation();
+        let mut hp = hc::HcPane::starting(hc::HcMode::Owned, generation);
         hp.fallback_ssh = Some(spec.ssh_args);
         self.hc_panes.insert(id, hp);
         hc::spawn_start_ssh(
             self.hc_config.clone(),
             id,
+            generation,
             spec.target,
             spec.host_name,
             spec.cwd,

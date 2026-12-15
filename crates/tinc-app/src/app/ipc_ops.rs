@@ -120,8 +120,10 @@ impl TincApp {
             .unwrap_or_default();
         let shell = cmd.filter(|s| !s.is_empty()).map(ipc_cmd_shell);
         let cleaned_tag = tag.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let id = self.alloc_pane_id();
         self.finish_rename(true);
         self.pending_spawns.push(PendingSpawn {
+            id: Some(id),
             cwd: cwd_bytes,
             split_into: None,
             shell,
@@ -131,7 +133,7 @@ impl TincApp {
         self.start_helper();
         self.flush_spawns();
         self.request_redraw();
-        self.tabs.get(self.active).map_or(self.next_id, |t| t.id)
+        id
     }
 
     /// 通过 IPC 拆分指定窗格（或当前活动窗格），支持左右/上下方向与语义标签，返回新分配的窗格编号。
@@ -166,8 +168,10 @@ impl TincApp {
             .unwrap_or(fallback_cwd);
         let shell = cmd.filter(|s| !s.is_empty()).map(ipc_cmd_shell);
         let cleaned_tag = tag.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let id = self.alloc_pane_id();
         self.finish_rename(true);
         self.pending_spawns.push(PendingSpawn {
+            id: Some(id),
             cwd: cwd_bytes,
             split_into: Some((target_id, axis)),
             shell,
@@ -177,7 +181,7 @@ impl TincApp {
         self.start_helper();
         self.flush_spawns();
         self.request_redraw();
-        Ok(self.tabs.get(self.active).map_or(self.next_id, |t| t.id))
+        Ok(id)
     }
 
     /// 通过 IPC 向指定窗格（或当前活动窗格）发送文本输入。
@@ -534,16 +538,24 @@ pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
         "pig",
         "pi",
     ];
+    // 零分配 ASCII 大小写无关匹配，避免在高频终端刷新时反复分配小写 `String`。
+    let contains_ci = |haystack: &str, needle: &str| -> bool {
+        let h = haystack.as_bytes();
+        let n = needle.as_bytes();
+        if n.is_empty() {
+            return true;
+        }
+        h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+    };
     let match_text = |text: &str| -> Option<&'static str> {
-        let lower = text.to_ascii_lowercase();
         for &agent in AGENTS {
             if agent.contains('-') {
-                if lower.contains(agent) {
+                if contains_ci(text, agent) {
                     return Some(agent);
                 }
-            } else if lower
+            } else if text
                 .split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|tok| tok == agent)
+                .any(|tok| tok.eq_ignore_ascii_case(agent))
             {
                 return Some(agent);
             }
@@ -613,44 +625,62 @@ pub(super) fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {
         return Some((status.clone(), false));
     }
     let agent = detect_agent_name(tab)?;
-    let tail: Vec<String> = tab
+    let contains_ci = |haystack: &str, needle: &str| -> bool {
+        let h = haystack.as_bytes();
+        let n = needle.as_bytes();
+        h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+    };
+    let mut is_blocked = false;
+    let mut is_working = false;
+    for line in tab
         .rows
         .iter()
         .rev()
         .map(|row| logical_text(row).trim())
         .filter(|s| !s.is_empty())
         .take(8)
-        .map(|s| s.to_ascii_lowercase())
-        .collect();
-    let is_blocked = tail.iter().any(|line| {
-        line.contains("[y/n]")
-            || line.contains("(y/n)")
-            || line.contains("allow once")
-            || line.contains("allow always")
-            || line.contains("do you want to")
-            || line.contains("approve")
-            || line.contains("permission")
-            || line.contains("press enter")
-            || line.contains("confirm")
-            || line.contains("yes / no")
-    });
-    let is_working = !is_blocked
-        && tail.iter().any(|line| {
-            line.chars().any(|c| {
+    {
+        if [
+            "[y/n]",
+            "(y/n)",
+            "allow once",
+            "allow always",
+            "do you want to",
+            "approve",
+            "permission",
+            "press enter",
+            "confirm",
+            "yes / no",
+        ]
+        .iter()
+        .any(|pat| contains_ci(line, pat))
+        {
+            is_blocked = true;
+            break;
+        }
+        if !is_working
+            && (line.chars().any(|c| {
                 matches!(
                     c,
                     '⠋' | '⠙' | '⠹' | '⠸' | '⠼' | '⠴' | '⠦' | '⠧' | '⠇' | '⠏'
                 )
-            }) || line.contains("esc to interrupt")
-                || line.contains("thinking")
-                || line.contains("working")
-                || line.contains("running")
-                || line.contains("searching")
-                || line.contains("reading")
-                || line.contains("writing")
-                || line.contains("editing")
-                || line.contains("generating")
-        });
+            }) || [
+                "esc to interrupt",
+                "thinking",
+                "working",
+                "running",
+                "searching",
+                "reading",
+                "writing",
+                "editing",
+                "generating",
+            ]
+            .iter()
+            .any(|pat| contains_ci(line, pat)))
+        {
+            is_working = true;
+        }
+    }
     let (state, kind) = if is_blocked {
         (StatusState::Blocked, Some(StatusKind::Permission))
     } else if is_working {

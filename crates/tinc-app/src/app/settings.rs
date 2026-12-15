@@ -109,75 +109,145 @@ impl Page {
         }
     }
 
-    /// 返回当前设置页的声明式分组结构（对齐 Winc `b3fcb30` 分组粒度）。
-    pub(crate) fn sections(self) -> Vec<SettingSection> {
+    /// 返回当前设置页的声明式分组结构（零分配静态表，对齐 Winc `b3fcb30` 分组粒度）。
+    pub(crate) fn sections(self) -> &'static [SettingSection] {
         use SettingKey as K;
-        let group = |title: &'static str, items: Vec<SettingKey>| SettingSection { title, items };
+
+        const UI_ITEMS: &[SettingKey] = if cfg!(target_os = "macos") {
+            &[K::Language, K::ThemeMode, K::Zoom, K::WindowOpacity, K::WindowVibrancy]
+        } else {
+            &[K::Language, K::ThemeMode, K::Zoom, K::WindowOpacity]
+        };
+        const APPEARANCE_SECTIONS: &[SettingSection] = &[
+            SettingSection {
+                title: SectionTitle::Tr("界面", "Interface"),
+                items: UI_ITEMS,
+            },
+            SettingSection {
+                title: SectionTitle::Tr("界面字体", "UI Font"),
+                items: &[K::UiFont, K::UiSize, K::UiFontWeight],
+            },
+            SettingSection {
+                title: SectionTitle::Tr("终端字体", "Terminal Font"),
+                items: &[K::TermFont, K::TermSize, K::TermFontWeight],
+            },
+            SettingSection {
+                title: SectionTitle::Cursor,
+                items: &[K::CursorStyle, K::CursorBlinking],
+            },
+        ];
+
+        const BEHAVIOR_ITEMS: &[SettingKey] = if cfg!(target_os = "macos") {
+            &[
+                K::OptionAsMeta,
+                K::RightClick,
+                K::CopyOnSelect,
+                K::ClickToMoveCursor,
+                K::WheelZoom,
+                K::RestoreSession,
+                K::RestoreOutput,
+                K::ConfirmClose,
+            ]
+        } else {
+            &[
+                K::RightClick,
+                K::CopyOnSelect,
+                K::ClickToMoveCursor,
+                K::WheelZoom,
+                K::RestoreSession,
+                K::RestoreOutput,
+                K::ConfirmClose,
+            ]
+        };
+        const TERMINAL_SECTIONS: &[SettingSection] = if cfg!(target_os = "macos") {
+            &[
+                SettingSection {
+                    title: SectionTitle::Shell,
+                    items: &[K::DefaultShell, K::StartFolder],
+                },
+                SettingSection {
+                    title: SectionTitle::Tr("显示与缓冲", "Display & Buffer"),
+                    items: &[K::Scrollback, K::Contrast, K::BoldBright],
+                },
+                SettingSection {
+                    title: SectionTitle::Behavior,
+                    items: BEHAVIOR_ITEMS,
+                },
+                SettingSection {
+                    title: SectionTitle::Tr("下拉终端", "Quick Terminal"),
+                    items: &[
+                        K::QuickTerminalHotkey,
+                        K::QuickTerminalHeight,
+                        K::QuickTerminalHideOnBlur,
+                    ],
+                },
+            ]
+        } else {
+            &[
+                SettingSection {
+                    title: SectionTitle::Shell,
+                    items: &[K::DefaultShell, K::StartFolder],
+                },
+                SettingSection {
+                    title: SectionTitle::Tr("显示与缓冲", "Display & Buffer"),
+                    items: &[K::Scrollback, K::Contrast, K::BoldBright],
+                },
+                SettingSection {
+                    title: SectionTitle::Behavior,
+                    items: BEHAVIOR_ITEMS,
+                },
+            ]
+        };
+
+        const INTEGRATION_SECTIONS: &[SettingSection] = &[
+            SettingSection {
+                title: SectionTitle::Literal("Shell"),
+                items: &[K::Prompt, K::ShellIntegration],
+            },
+            SettingSection {
+                title: SectionTitle::Tr("后端", "Backend"),
+                items: &[K::TerminalBackend, K::HcShowInHerdr],
+            },
+        ];
+
         match self {
-            Page::Appearance => {
-                let mut ui_items = vec![K::Language, K::ThemeMode, K::Zoom, K::WindowOpacity];
-                if cfg!(target_os = "macos") {
-                    ui_items.push(K::WindowVibrancy);
-                }
-                vec![
-                    group(tr("界面", "Interface"), ui_items),
-                    group(tr("界面字体", "UI Font"), vec![K::UiFont, K::UiSize, K::UiFontWeight]),
-                    group(tr("终端字体", "Terminal Font"), vec![K::TermFont, K::TermSize, K::TermFontWeight]),
-                    group(
-                        t!("settings-group-cursor"),
-                        vec![K::CursorStyle, K::CursorBlinking],
-                    ),
-                ]
-            }
-            Page::Terminal => {
-                let mut behavior = vec![
-                    K::RightClick,
-                    K::CopyOnSelect,
-                    K::ClickToMoveCursor,
-                    K::WheelZoom,
-                    K::RestoreSession,
-                    K::RestoreOutput,
-                    K::ConfirmClose,
-                ];
-                if cfg!(target_os = "macos") {
-                    behavior.insert(0, K::OptionAsMeta);
-                }
-                let mut groups = vec![
-                    group(
-                        t!("settings-group-shell"),
-                        vec![K::DefaultShell, K::StartFolder],
-                    ),
-                    group(tr("显示与缓冲", "Display & Buffer"), vec![K::Scrollback, K::Contrast, K::BoldBright]),
-                    group(t!("settings-group-behavior"), behavior),
-                ];
-                if cfg!(target_os = "macos") {
-                    groups.push(group(
-                        tr("下拉终端", "Quick Terminal"),
-                        vec![
-                            K::QuickTerminalHotkey,
-                            K::QuickTerminalHeight,
-                            K::QuickTerminalHideOnBlur,
-                        ],
-                    ));
-                }
-                groups
-            }
-            Page::Integration => vec![
-                group("Shell", vec![K::Prompt, K::ShellIntegration]),
-                group(tr("后端", "Backend"), vec![K::TerminalBackend, K::HcShowInHerdr]),
-            ],
-            Page::Shortcuts | Page::About => Vec::new(),
+            Page::Appearance => APPEARANCE_SECTIONS,
+            Page::Terminal => TERMINAL_SECTIONS,
+            Page::Integration => INTEGRATION_SECTIONS,
+            Page::Shortcuts | Page::About => &[],
+        }
+    }
+}
+
+/// 设置分组标题描述符（延迟到绘制期按当前语言解析，实现 `Page::sections` 零堆分配）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SectionTitle {
+    Tr(&'static str, &'static str),
+    Cursor,
+    Shell,
+    Behavior,
+    Literal(&'static str),
+}
+
+impl SectionTitle {
+    pub(crate) fn get(self) -> &'static str {
+        match self {
+            Self::Tr(zh, en) => tr(zh, en),
+            Self::Cursor => t!("settings-group-cursor"),
+            Self::Shell => t!("settings-group-shell"),
+            Self::Behavior => t!("settings-group-behavior"),
+            Self::Literal(s) => s,
         }
     }
 }
 
 /// 设置页内的一组设置项（标题 + 组内按顺序排列的设置项）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct SettingSection {
     /// 分组标题。
-    pub title: &'static str,
+    pub title: SectionTitle,
     /// 组内设置项列表。
-    pub items: Vec<SettingKey>,
+    pub items: &'static [SettingKey],
 }
 
 /// 单个设置项的声明式元数据（分组页面、搜索过滤、标题/说明与重置按钮的单一数据源）。
@@ -680,6 +750,17 @@ pub(crate) struct SettingsProbeResult {
     pub clear_notices: bool,
 }
 
+/// 设置页异步交互动作结果（避免安装 Agent Hooks/Skill 或切换默认终端阻塞主线程）。
+pub(crate) enum SettingsActionResult {
+    AgentInstalled {
+        kind: crate::agent_setup::AgentKind,
+        result: Result<(), String>,
+        installed_agents: Vec<(crate::agent_setup::AgentKind, crate::agent_setup::AgentStatus)>,
+    },
+    #[cfg(target_os = "macos")]
+    DefaultTerminalToggled(bool),
+}
+
 /// 「关于」页图标首次入场时长（毫秒）。
 pub(crate) const ABOUT_LOGO_INTRO_MS: f32 = 550.0;
 /// 「关于」页图标主循环周期（毫秒）。
@@ -735,6 +816,8 @@ pub(crate) struct SettingsUi {
     pub mcp_copied: bool,
     /// 后台异步探测结果通道（仅在进入「集成」页或显式刷新时触发）。
     probe_rx: Option<mpsc::Receiver<SettingsProbeResult>>,
+    /// 后台设置操作（安装 Agent、切换默认终端）结果通道。
+    action_rx: Option<mpsc::Receiver<SettingsActionResult>>,
     /// 是否正在后台探测系统集成与 AI Agent 状态。
     pub probe_in_flight: bool,
     /// 最近一次后台探测完成时刻（用于 TTL 缓存）。
@@ -770,6 +853,7 @@ impl Default for SettingsUi {
             agent_notice: None,
             mcp_copied: false,
             probe_rx: None,
+            action_rx: None,
             probe_in_flight: false,
             probe_at: None,
             active_popup_key: None,
@@ -876,9 +960,114 @@ impl SettingsUi {
         false
     }
 
-    /// 刷新本机已安装的 AI Agent 及其 Hooks/Skill 本地集成状态。
-    pub(crate) fn refresh_agent_statuses(&mut self) {
-        self.installed_agents = crate::agent_setup::detect_installed_agents();
+    /// 在后台线程执行 AI Agent Hooks/Skill 安装并刷新状态，完成后通过 `wake` 通知主线程。
+    pub(crate) fn spawn_install_agent(
+        &mut self,
+        kind: crate::agent_setup::AgentKind,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        self.action_rx = Some(rx);
+        self.agent_notice = Some((
+            kind,
+            tr("正在配置…", "Configuring…").to_owned(),
+            false,
+        ));
+        let _ = std::thread::Builder::new()
+            .name("tinc-agent-install".to_owned())
+            .spawn(move || {
+                let result = crate::agent_setup::install_all_for(kind).map(|_| ());
+                let installed_agents = if result.is_ok() {
+                    crate::agent_setup::detect_installed_agents()
+                } else {
+                    Vec::new()
+                };
+                let _ = tx.send(SettingsActionResult::AgentInstalled {
+                    kind,
+                    result,
+                    installed_agents,
+                });
+                wake();
+            });
+    }
+
+    /// 在后台线程切换 macOS 系统默认终端设置并回读最新状态。
+    #[cfg(target_os = "macos")]
+    pub(crate) fn spawn_toggle_default_terminal(
+        &mut self,
+        next: bool,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        let (tx, rx) = mpsc::channel();
+        self.action_rx = Some(rx);
+        self.default_terminal = next;
+        let _ = std::thread::Builder::new()
+            .name("tinc-default-term".to_owned())
+            .spawn(move || {
+                let _ = crate::macos::set_default_terminal(next);
+                let actual = crate::macos::is_default_terminal();
+                let _ = tx.send(SettingsActionResult::DefaultTerminalToggled(actual));
+                wake();
+            });
+    }
+
+    /// 非阻塞消费后台设置操作结果，若有更新返回 `true`。
+    pub(crate) fn poll_action(&mut self) -> bool {
+        let Some(rx) = &self.action_rx else {
+            return false;
+        };
+        let mut items = Vec::new();
+        let mut disconnected = false;
+        loop {
+            match rx.try_recv() {
+                Ok(item) => items.push(item),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+        let changed = !items.is_empty();
+        for item in items {
+            match item {
+                SettingsActionResult::AgentInstalled {
+                    kind,
+                    result,
+                    installed_agents,
+                } => match result {
+                    Ok(()) => {
+                        self.installed_agents = installed_agents;
+                        let status = self
+                            .installed_agents
+                            .iter()
+                            .find(|(k, _)| *k == kind)
+                            .map(|(_, s)| s.summary())
+                            .unwrap_or(tr("已配置", "Configured"));
+                        self.agent_notice = Some((
+                            kind,
+                            if crate::i18n::is_en() {
+                                format!("Done ({status})")
+                            } else {
+                                format!("已完成（{status}）")
+                            },
+                            false,
+                        ));
+                    }
+                    Err(err) => {
+                        self.agent_notice = Some((kind, err, true));
+                    }
+                },
+                #[cfg(target_os = "macos")]
+                SettingsActionResult::DefaultTerminalToggled(actual) => {
+                    self.default_terminal = actual;
+                }
+            }
+        }
+        if disconnected {
+            self.action_rx = None;
+        }
+        changed
     }
 
     /// 刷新 `herdr-core` 本地探测路径。
@@ -1132,14 +1321,11 @@ impl TincPrefs {
         }
     }
 
-    /// 将当前偏好写回 `prefs.json`。
+    /// 将当前偏好异步写回 `prefs.json`（由后台单写者线程合并落盘）。
     pub(crate) fn save(&self) {
         let Some(path) = crate::paths::prefs_path() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         let out = format!(
             "{{\n  \"clickToMoveCursor\": {},\n  \"windowOpacity\": {},\n  \"windowVibrancy\": {},\n  \"quickTerminalHotkey\": \"{}\",\n  \"quickTerminalHeight\": {},\n  \"quickTerminalHideOnBlur\": {},\n  \"agentNotify\": \"{}\",\n  \"autoCheckUpdates\": {},\n  \"lastUpdateCheck\": {}\n}}\n",
             self.click_to_move_cursor,
@@ -1152,7 +1338,7 @@ impl TincPrefs {
             self.auto_check_updates,
             self.last_update_check_secs,
         );
-        let _ = crate::paths::write_atomic(&path, &out, false);
+        crate::paths::enqueue_write_atomic(path, out, false);
     }
 }
 

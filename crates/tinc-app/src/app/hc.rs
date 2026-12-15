@@ -148,7 +148,7 @@ impl HcConfig {
             out.push('\n');
         }
         out.push_str("}\n");
-        let _ = crate::paths::write_atomic(&path, &out, true);
+        crate::paths::enqueue_write_atomic(path, out, true);
     }
 }
 
@@ -164,6 +164,8 @@ pub(crate) enum HcMode {
 /// 单个窗格关联的 `herdr-core` 旁路状态（存放在 `TincApp.hc_panes`）。
 #[derive(Debug, Clone)]
 pub(crate) struct HcPane {
+    /// 窗格托管状态的代际序号（用于丢弃旧异步探测/重连回包）。
+    pub generation: u64,
     /// `herdr-core` 返回的终端地址（如 `t1` 或 `machine/t1`）；启动中为空。
     pub addr: String,
     /// 归属模式（决定关闭窗格时是否 `hc kill`）。
@@ -184,8 +186,9 @@ pub(crate) struct HcPane {
 
 impl HcPane {
     /// 构造处于后台启动阶段的窗格状态。
-    pub(crate) fn starting(mode: HcMode) -> Self {
+    pub(crate) fn starting(mode: HcMode, generation: u64) -> Self {
         Self {
+            generation,
             addr: String::new(),
             mode,
             starting: true,
@@ -198,8 +201,9 @@ impl HcPane {
     }
 
     /// 构造处于重启恢复探测阶段的窗格状态。
-    pub(crate) fn restoring(addr: String, mode: HcMode) -> Self {
+    pub(crate) fn restoring(addr: String, mode: HcMode, generation: u64) -> Self {
         Self {
+            generation,
             addr,
             mode,
             starting: true,
@@ -289,6 +293,8 @@ pub(crate) enum HcEvent {
     Started {
         /// 对应的 Tinc 窗格编号。
         pane_id: u16,
+        /// 任务发出时的 `HcPane` 代际序号。
+        generation: u64,
         /// 成功时为 `herdr-core` 终端地址，失败时为错误描述。
         result: Result<String, String>,
     },
@@ -296,6 +302,8 @@ pub(crate) enum HcEvent {
     Restored {
         /// 对应的 Tinc 窗格编号。
         pane_id: u16,
+        /// 任务发出时的 `HcPane` 代际序号。
+        generation: u64,
         /// 原记录的 `herdr-core` 地址。
         addr: String,
         /// 回退或最新的工作目录。
@@ -309,6 +317,8 @@ pub(crate) enum HcEvent {
     ExitChecked {
         /// 对应的 Tinc 窗格编号。
         pane_id: u16,
+        /// 任务发出时的 `HcPane` 代际序号。
+        generation: u64,
         /// 复查结果。
         check: HcExitCheck,
     },
@@ -598,9 +608,11 @@ fn append_macos_app_mgmt_hint(msg: &str) -> String {
 }
 
 /// 在后台线程执行 `hc run --bg` 创建托管终端（本地或指定远程机器），完成后通过 `tx` 通知主线程并唤醒事件循环。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_start(
     cfg: HcConfig,
     pane_id: u16,
+    generation: u64,
     cwd: String,
     machine: Option<String>,
     window_key: u32,
@@ -612,7 +624,11 @@ pub(crate) fn spawn_start(
         .spawn(move || {
             let result =
                 run_start(&cfg, &cwd, machine.as_deref(), window_key).map_err(|e| e.message);
-            let _ = tx.send(HcEvent::Started { pane_id, result });
+            let _ = tx.send(HcEvent::Started {
+                pane_id,
+                generation,
+                result,
+            });
             wake();
         });
 }
@@ -622,6 +638,7 @@ pub(crate) fn spawn_start(
 pub(crate) fn spawn_start_ssh(
     cfg: HcConfig,
     pane_id: u16,
+    generation: u64,
     target: String,
     host_name: String,
     cwd: String,
@@ -634,15 +651,21 @@ pub(crate) fn spawn_start_ssh(
         .spawn(move || {
             let result = run_start_ssh(&cfg, &target, &host_name, &cwd, window_key)
                 .map_err(|e| e.message);
-            let _ = tx.send(HcEvent::Started { pane_id, result });
+            let _ = tx.send(HcEvent::Started {
+                pane_id,
+                generation,
+                result,
+            });
             wake();
         });
 }
 
 /// 在后台线程检查持久化的 `hc` 地址是否仍存活，供重启恢复时决定 attach 还是新建。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_restore_check(
     cfg: HcConfig,
     pane_id: u16,
+    generation: u64,
     addr: String,
     fallback_cwd: String,
     tx: Sender<HcEvent>,
@@ -665,6 +688,7 @@ pub(crate) fn spawn_restore_check(
             };
             let _ = tx.send(HcEvent::Restored {
                 pane_id,
+                generation,
                 addr,
                 cwd,
                 alive,
@@ -678,6 +702,7 @@ pub(crate) fn spawn_restore_check(
 pub(crate) fn spawn_check_exit(
     cfg: HcConfig,
     pane_id: u16,
+    generation: u64,
     addr: String,
     delay: Option<Duration>,
     tx: Sender<HcEvent>,
@@ -695,7 +720,11 @@ pub(crate) fn spawn_check_exit(
                 Err(err) if err.is_gone() => HcExitCheck::Gone,
                 Err(err) => HcExitCheck::Unreachable(err.message),
             };
-            let _ = tx.send(HcEvent::ExitChecked { pane_id, check });
+            let _ = tx.send(HcEvent::ExitChecked {
+                pane_id,
+                generation,
+                check,
+            });
             wake();
         });
 }
@@ -998,25 +1027,83 @@ fn run_start_ssh(
 }
 
 fn hc_run(cfg: &HcConfig, args: &[&str]) -> Result<String, HcError> {
+    use std::io::Read as _;
+    use std::process::Stdio;
+
     let bin = resolve_hc_bin(cfg).ok_or_else(|| HcError {
         kind: "not_installed".to_owned(),
         message: tr("未找到 hc（herdr-core）可执行文件", "hc (herdr-core) binary not found").to_owned(),
     })?;
     let mut cmd = Command::new(&bin);
-    cmd.args(args);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     for kv in &cfg.env {
         if let Some((k, v)) = kv.split_once('=') {
             cmd.env(k, v);
         }
     }
-    let output = cmd.output().map_err(|err| HcError {
+    let mut child = cmd.spawn().map_err(|err| HcError {
         kind: "spawn_failed".to_owned(),
         message: if is_en() { format!("Failed to launch {bin}: {err}") } else if is_zh_hant() { format!("啟動 {bin} 失敗：{err}") } else { format!("启动 {bin} 失败：{err}") },
     })?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stdout_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut r) = stderr_pipe {
+            let _ = r.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let timeout = if args.iter().any(|a| matches!(*a, "--on" | "machine")) {
+        Duration::from_secs(30)
     } else {
-        Err(parse_hc_error(&output.stderr, output.status.code()))
+        Duration::from_secs(15)
+    };
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_thread.join();
+                    let _ = stderr_thread.join();
+                    return Err(HcError {
+                        kind: "timeout".to_owned(),
+                        message: tr("hc 命令执行超时", "hc command timed out").to_owned(),
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = stdout_thread.join();
+                let _ = stderr_thread.join();
+                return Err(HcError {
+                    kind: "wait_failed".to_owned(),
+                    message: if is_en() { format!("Failed to wait for {bin}: {err}") } else if is_zh_hant() { format!("等待 {bin} 結束失敗：{err}") } else { format!("等待 {bin} 结束失败：{err}") },
+                });
+            }
+        }
+    };
+    let stdout = stdout_thread.join().unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+    if status.success() {
+        Ok(String::from_utf8_lossy(&stdout).into_owned())
+    } else {
+        Err(parse_hc_error(&stderr, status.code()))
     }
 }
 

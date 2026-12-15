@@ -768,7 +768,7 @@ fn draw_page_sections(
         if i > 0 {
             y += SETTINGS_GROUP_GAP;
         }
-        y = draw_setting_group(app, frame, clip, x, w, y, section.title, &section.items);
+        y = draw_setting_group(app, frame, clip, x, w, y, section.title.get(), section.items);
     }
     y
 }

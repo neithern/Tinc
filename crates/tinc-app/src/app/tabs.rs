@@ -158,6 +158,43 @@ impl TincApp {
     }
 
 
+    /// 分配一个不与 `0`（布局哨兵）、现存窗格或待启动窗格碰撞的新窗格 ID。
+    pub(super) fn alloc_pane_id(&mut self) -> u16 {
+        for _ in 0..u16::MAX {
+            self.next_id = self.next_id.wrapping_add(1);
+            let cand = self.next_id;
+            if cand != 0
+                && self.pane_by_id(cand).is_none()
+                && !self.pending_spawns.iter().any(|p| p.id == Some(cand))
+            {
+                return cand;
+            }
+        }
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        self.next_id
+    }
+
+    fn cleanup_pane_metadata(&mut self, id: u16) {
+        if self.rect_select == Some(id) {
+            self.rect_select = None;
+        }
+        self.pane_ssh.remove(&id);
+        self.pane_tags.remove(&id);
+        self.pane_shell_titles.remove(&id);
+        self.pane_command_titles.remove(&id);
+        self.locked_panes.remove(&id);
+        self.external_writes.remove(&id);
+        self.requests.retain(|_, &mut (tab_id, _)| tab_id != id);
+        self.notify_ipc_waiters(id, WaitEvent::Closed);
+        if self.find.as_ref().is_some_and(|f| f.tab == id) {
+            self.close_find();
+        }
+        if self.rename.as_ref().is_some_and(|(tid, _)| *tid == id) {
+            self.rename = None;
+            self.settle_focus();
+        }
+    }
+
     /// 重新启动当前已退出或断开的终端窗格（或重启已退出的辅助进程）。
     pub fn restart_active_tab(&mut self) {
         if self.crashed {
@@ -166,11 +203,16 @@ impl TincApp {
                 .get(self.active)
                 .map(|t| t.cwd.clone())
                 .unwrap_or_default();
+            let old_ids: Vec<u16> = self.tabs.iter().flat_map(|t| t.panes()).map(|p| p.id).collect();
+            for old_id in old_ids {
+                self.cleanup_pane_metadata(old_id);
+            }
+            self.hc_panes.clear();
             self.tabs.clear();
             self.split_layouts.clear();
-            self.pane_ssh.clear();
             self.active = 0;
             self.pending_spawns.push(PendingSpawn {
+                id: None,
                 cwd,
                 split_into: None,
                 shell: None,
@@ -199,8 +241,7 @@ impl TincApp {
         let integration = integration_dir(&self.config);
         let explicit = saved_shell.as_deref().and_then(terminal::command_words);
         let (program, args) = self.spawn_shell(explicit);
-        self.next_id = self.next_id.wrapping_add(1);
-        let new_id = self.next_id;
+        let new_id = self.alloc_pane_id();
         let env = local_env(&self.config, self.window_key, new_id);
         let output = self.start_pane_output(None);
         let (output_name, record) = match output {
@@ -250,9 +291,13 @@ impl TincApp {
         if self.locked_panes.remove(&old_id) {
             self.locked_panes.insert(new_id);
         }
+        self.pane_shell_titles.remove(&old_id);
+        self.pane_command_titles.remove(&old_id);
+        self.hc_panes.remove(&old_id);
         self.pane_ssh.remove(&old_id);
         self.external_writes.remove(&old_id);
-        self.requests.retain(|&(_, tid, _)| tid != old_id);
+        self.requests.retain(|_, &mut (tid, _)| tid != old_id);
+        self.notify_ipc_waiters(old_id, WaitEvent::Closed);
         self.invalidate_agent_panel_cache();
         self.mark_state_dirty();
         self.request_redraw();
@@ -275,6 +320,7 @@ impl TincApp {
     pub fn new_tab_with_shell(&mut self, cwd: Vec<u8>, shell: Option<(String, Vec<String>)>) {
         self.finish_rename(true);
         self.pending_spawns.push(PendingSpawn {
+            id: None,
             cwd,
             split_into: None,
             shell,
@@ -296,6 +342,7 @@ impl TincApp {
         };
         self.finish_rename(true);
         self.pending_spawns.push(PendingSpawn {
+            id: None,
             cwd: Vec::new(),
             split_into: None,
             shell: Some(("ssh".to_owned(), launch_args)),
@@ -416,6 +463,7 @@ impl TincApp {
             return;
         };
         self.pending_spawns.push(PendingSpawn {
+            id: None,
             cwd,
             split_into: Some((pane_id, axis)),
             shell: None,
@@ -695,23 +743,7 @@ impl TincApp {
                 }
             }
         }
-        if self.rect_select == Some(id) {
-            self.rect_select = None;
-        }
-        self.pane_tags.remove(&id);
-        self.pane_shell_titles.remove(&id);
-        self.pane_command_titles.remove(&id);
-        self.locked_panes.remove(&id);
-        self.external_writes.remove(&id);
-        self.requests.retain(|&(_, tab_id, _)| tab_id != id);
-        self.notify_ipc_waiters(id, WaitEvent::Closed);
-        if self.find.as_ref().is_some_and(|f| f.tab == id) {
-            self.close_find();
-        }
-        if self.rename.as_ref().is_some_and(|(tid, _)| *tid == id) {
-            self.rename = None;
-            self.settle_focus();
-        }
+        self.cleanup_pane_metadata(id);
         self.invalidate_agent_panel_cache();
         if self.tabs.is_empty() && self.pending_spawns.is_empty() {
             self.client = None;
@@ -902,8 +934,7 @@ impl TincApp {
             let mut panes = Vec::new();
             let active_pane_idx = saved_tab.pane_at.min(saved_tab.panes.len().saturating_sub(1));
             for (pane_idx, saved_pane) in saved_tab.panes.into_iter().enumerate() {
-                self.next_id = self.next_id.wrapping_add(1);
-                let id = self.next_id;
+                let id = self.alloc_pane_id();
                 let is_active_pane = tab_idx == active_tab_idx && pane_idx == active_pane_idx;
                 let cwd = resolve_local_cwd(saved_pane.cwd.as_bytes(), &fallback_cwd);
                 let cwd_str = String::from_utf8_lossy(&cwd).into_owned();
@@ -920,11 +951,13 @@ impl TincApp {
                     } else {
                         hc::HcMode::Owned
                     };
+                    let generation = self.next_hc_generation();
                     self.hc_panes
-                        .insert(id, hc::HcPane::restoring(addr.clone(), mode));
+                        .insert(id, hc::HcPane::restoring(addr.clone(), mode, generation));
                     hc::spawn_restore_check(
                         self.hc_config.clone(),
                         id,
+                        generation,
                         addr,
                         cwd_str,
                         self.hc_tx.clone(),
@@ -1024,8 +1057,7 @@ impl TincApp {
         let integration = integration_dir(&self.config);
         let pending = std::mem::take(&mut self.pending_spawns);
         for req in pending {
-            self.next_id = self.next_id.wrapping_add(1);
-            let id = self.next_id;
+            let id = req.id.unwrap_or_else(|| self.alloc_pane_id());
             let size = self.default_grid_size();
             let fallback_cwd = self.terminal_start_dir();
             let cwd = if req.ssh_session.is_some() {
@@ -1043,11 +1075,13 @@ impl TincApp {
                 if let Some((target @ None, _)) = &mut self.welcome_replay {
                     *target = Some(id);
                 }
+                let generation = self.next_hc_generation();
                 self.hc_panes
-                    .insert(id, hc::HcPane::starting(hc::HcMode::Owned));
+                    .insert(id, hc::HcPane::starting(hc::HcMode::Owned, generation));
                 hc::spawn_start(
                     self.hc_config.clone(),
                     id,
+                    generation,
                     String::from_utf8_lossy(&cwd).into_owned(),
                     None,
                     self.window_key,

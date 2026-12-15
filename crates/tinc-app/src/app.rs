@@ -16,8 +16,8 @@ use helper::{integration_dir, local_env, os_bytes, pty_theme};
 mod keyboard;
 mod links;
 pub(crate) use links::{open_paths_with_system, open_url};
-mod ssh_config;
-use ssh_config::{SshUrlSpec, local_ssh_hosts, parse_ssh_url_spec};
+pub(crate) mod ssh_config;
+use ssh_config::{SshUrlSpec, local_ssh_hosts_cached, parse_ssh_url_spec};
 pub(crate) mod agent_panel;
 pub(crate) mod ipc_ops;
 use ipc_ops::effective_status;
@@ -175,6 +175,7 @@ pub(crate) struct ImeState {
 /// 待新建的终端会话请求。
 #[derive(Debug, Clone)]
 pub(crate) struct PendingSpawn {
+    pub id: Option<u16>,
     pub cwd: Vec<u8>,
     pub split_into: Option<(u16, SplitAxis)>,
     pub shell: Option<(String, Vec<String>)>,
@@ -412,6 +413,7 @@ pub(crate) struct TermFind {
     pub current: Option<usize>,
     pub matcher: Option<TextSearch>,
     pub scan: Option<u64>,
+    pub immutable_end: u64,
     pub stale: bool,
     pub refreshed: Option<Instant>,
 }
@@ -530,6 +532,8 @@ pub struct TincApp {
     pub(crate) hover_sticky: bool,
     /// 当前按住 `⌘` 悬停的链接（OSC 8 或纯文本网址）。
     pub(crate) hover_link: Option<HoveredLink>,
+    /// 上一次悬停链接检测的缓存键 `(pane_id, line_no, col, link_mod)`，同格移动直接复用 `hover_link`。
+    pub(crate) hover_link_key: Option<(u16, u64, usize, bool)>,
     /// 当前正在进行的拖动。
     pub(crate) drag: Drag,
     /// 标签栏横向滚动量（逻辑像素）。
@@ -584,8 +588,8 @@ pub struct TincApp {
     next_id: u16,
     /// 下一个历史行请求编号。
     next_request: u32,
-    /// 尚未返回的历史行请求：`(req_id, tab_id, kind)`。
-    requests: Vec<(u32, u16, ReqKind)>,
+    /// 尚未返回的历史行请求：`req_id -> (tab_id, kind)`。
+    requests: HashMap<u32, (u16, ReqKind)>,
     /// 正在等待窗格状态/命令完成的事件驱动 IPC 请求。
     ipc_waiters: Vec<IpcWaiter>,
     /// 窗格语义标签映射表（`pane_id -> tag`，供 Agent 按角色/任务名定位窗格）。
@@ -618,6 +622,14 @@ pub struct TincApp {
     pub(crate) hc_available: bool,
     /// 由 `herdr-core` 托管的窗格旁路状态表（按窗格编号索引）。
     hc_panes: HashMap<u16, hc::HcPane>,
+    /// 递增的 `hc_panes` 代际号（用于丢弃已关闭/重建窗格的过期异步事件）。
+    next_hc_gen: u64,
+    /// `hc ls` 菜单异步查询是否正在进行中（防止连点重复派生子进程）。
+    hc_live_in_flight: bool,
+    /// `hc machine ls` 菜单异步查询是否正在进行中（防止连点重复派生子进程）。
+    hc_machines_in_flight: bool,
+    /// Agent 面板最近一次因 `Frame` 触发缓存失效的时刻（用于高频输出期间节流）。
+    last_agent_panel_frame_inval: Option<Instant>,
     /// 后台 `hc` 任务事件发送端。
     hc_tx: mpsc::Sender<hc::HcEvent>,
     /// 后台 `hc` 任务事件接收端。
@@ -728,6 +740,11 @@ impl TincApp {
         >,
         restore_state: Option<state::SavedWindow>,
         search_history: Vec<String>,
+        shells: Vec<ShellChoice>,
+        prefs: settings::TincPrefs,
+        hc_config: hc::HcConfig,
+        hc_available: bool,
+        is_settings_window: bool,
     ) -> Self {
         let fonts = ViewFonts::of(&config);
         let metrics = TextMetrics::of(&font_system, &fonts, 1.0);
@@ -745,10 +762,11 @@ impl TincApp {
         let window_frame = restore_state.as_ref().and_then(|s| s.window);
         let has_restore = config.terminal_restore_session != Some(false)
             && restore_state.as_ref().is_some_and(|s| !s.tabs.is_empty());
-        let pending_spawns = if has_restore {
+        let pending_spawns = if has_restore || is_settings_window {
             Vec::new()
         } else {
             vec![PendingSpawn {
+                id: None,
                 cwd: Vec::new(),
                 split_into: None,
                 shell: None,
@@ -757,9 +775,6 @@ impl TincApp {
             }]
         };
         let saved_config = config.clone();
-        let shells = terminal::detect_local_shells();
-        let hc_config = hc::HcConfig::load();
-        let hc_available = hc::is_available(&hc_config);
         let (hc_tx, hc_rx) = mpsc::channel();
         let (paste_tx, paste_rx) = mpsc::channel();
         Self {
@@ -807,6 +822,7 @@ impl TincApp {
             hover_band: None,
             hover_sticky: false,
             hover_link: None,
+            hover_link_key: None,
             drag: Drag::None,
             tab_scroll: 0.0,
             tab_max_scroll: 0.0,
@@ -834,7 +850,7 @@ impl TincApp {
             search_history,
             next_id: 0,
             next_request: 0,
-            requests: Vec::new(),
+            requests: HashMap::new(),
             ipc_waiters: Vec::new(),
             pane_tags: HashMap::new(),
             pane_shell_titles: HashMap::new(),
@@ -843,14 +859,18 @@ impl TincApp {
             external_writes: HashMap::new(),
             agent_panel: agent_panel::AgentPanelUi::default(),
             hc_config,
-            prefs: settings::TincPrefs::load(),
+            prefs,
             pending_click_move: None,
             rect_select: None,
             corner_radii: [0.0; 4],
             is_quick_terminal: false,
-            is_settings_window: false,
+            is_settings_window,
             hc_available,
             hc_panes: HashMap::new(),
+            next_hc_gen: 1,
+            hc_live_in_flight: false,
+            hc_machines_in_flight: false,
+            last_agent_panel_frame_inval: None,
             hc_tx,
             hc_rx,
             hc_live_cache: Vec::new(),
@@ -1299,8 +1319,9 @@ impl TincApp {
         self.prefs_save_due = Some(Instant::now() + CONFIG_SAVE_DELAY);
     }
 
-    /// 立即将挂起的防抖配置（`config.json`）与偏好（`prefs.json`）写回磁盘。
+    /// 立即将挂起的防抖配置（`config.json`）与偏好（`prefs.json`）写回磁盘，并排空异步写盘队列。
     pub(crate) fn flush_pending_config_saves(&mut self) {
+        crate::paths::flush_async_writes();
         if self.config_save_due.take().is_some()
             && let Some(path) = crate::paths::config_path()
             && let Ok(saved) = self.config.save_to(&path, &self.saved_config)
@@ -1309,6 +1330,7 @@ impl TincApp {
         }
         if self.prefs_save_due.take().is_some() {
             self.prefs.save();
+            crate::paths::flush_async_writes();
         }
     }
 

@@ -68,6 +68,90 @@ pub(crate) fn write_atomic(path: &Path, content: &str, private: bool) -> std::io
     result
 }
 
+enum AsyncWriteJob {
+    Write {
+        path: PathBuf,
+        content: String,
+        private: bool,
+    },
+    Task(Box<dyn FnOnce() + Send + 'static>),
+    Flush(std::sync::mpsc::SyncSender<()>),
+}
+
+static ASYNC_WRITER: OnceLock<std::sync::mpsc::Sender<AsyncWriteJob>> = OnceLock::new();
+
+fn async_writer_tx() -> &'static std::sync::mpsc::Sender<AsyncWriteJob> {
+    ASYNC_WRITER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<AsyncWriteJob>();
+        let _ = std::thread::Builder::new()
+            .name("tinc-io-writer".to_owned())
+            .spawn(move || {
+                while let Ok(first) = rx.recv() {
+                    let mut writes: Vec<(PathBuf, String, bool)> = Vec::new();
+                    let mut tasks: Vec<Box<dyn FnOnce() + Send + 'static>> = Vec::new();
+                    let mut flushes: Vec<std::sync::mpsc::SyncSender<()>> = Vec::new();
+
+                    let mut push_job = |job: AsyncWriteJob| match job {
+                        AsyncWriteJob::Write {
+                            path,
+                            content,
+                            private,
+                        } => {
+                            if let Some(existing) = writes.iter_mut().find(|(p, _, _)| *p == path) {
+                                existing.1 = content;
+                                existing.2 = private;
+                            } else {
+                                writes.push((path, content, private));
+                            }
+                        }
+                        AsyncWriteJob::Task(task) => tasks.push(task),
+                        AsyncWriteJob::Flush(ack) => flushes.push(ack),
+                    };
+
+                    push_job(first);
+                    while let Ok(next) = rx.try_recv() {
+                        push_job(next);
+                    }
+                    for (path, content, private) in writes {
+                        let _ = write_atomic(&path, &content, private);
+                    }
+                    for task in tasks {
+                        task();
+                    }
+                    for ack in flushes {
+                        let _ = ack.send(());
+                    }
+                }
+            });
+        tx
+    })
+}
+
+/// 将原子写盘任务投递到单写者后台线程，并对同一路径的积压快照自动去重合并。
+pub(crate) fn enqueue_write_atomic(path: PathBuf, content: String, private: bool) {
+    let _ = async_writer_tx().send(AsyncWriteJob::Write {
+        path,
+        content,
+        private,
+    });
+}
+
+/// 将自定义磁盘写回闭包投递到单写者后台线程按序执行。
+pub(crate) fn enqueue_write_task(task: impl FnOnce() + Send + 'static) {
+    let _ = async_writer_tx().send(AsyncWriteJob::Task(Box::new(task)));
+}
+
+/// 等待后台单写者线程排空所有已入队的写盘操作（用于应用退出或打开配置文件前）。
+pub(crate) fn flush_async_writes() {
+    let Some(tx) = ASYNC_WRITER.get() else {
+        return;
+    };
+    let (ack_tx, ack_rx) = std::sync::mpsc::sync_channel(1);
+    if tx.send(AsyncWriteJob::Flush(ack_tx)).is_ok() {
+        let _ = ack_rx.recv();
+    }
+}
+
 /// 返回 Tinc 独立配置根目录（例如 macOS 下的 `~/Library/Application Support/tinc`）。
 pub fn config_dir() -> Option<PathBuf> {
     winc_config::files::user_config_root().map(|root| root.join("tinc"))

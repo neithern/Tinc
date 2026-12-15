@@ -29,32 +29,49 @@ impl TincApp {
         }
     }
 
-    /// 收取辅助进程发来的全部待处理消息。
+    /// 收取辅助进程发来的待处理消息（带单轮时间片预算，避免海量输出阻塞事件循环）。
     pub fn poll_terminal(&mut self) {
+        const POLL_BUDGET: Duration = Duration::from_millis(5);
+        const PANEL_FRAME_INVAL_INTERVAL: Duration = Duration::from_millis(150);
+
         let mut changed = false;
-        let mut any_msg = false;
+        let mut invalidate_panel = false;
+        let mut frame_only_msg = false;
+        let started = Instant::now();
+        let mut count = 0usize;
+        let mut hit_budget = false;
         loop {
             let Some(client) = &self.client else {
                 break;
             };
             match client.poll() {
                 Poll::Message(msg) => {
-                    any_msg = true;
+                    let is_frame = matches!(msg, FromHelper::Frame { .. });
+                    if is_frame {
+                        frame_only_msg = true;
+                    } else {
+                        invalidate_panel = true;
+                    }
                     if self.perf.is_some()
-                        && let Some((tab_id, is_frame)) = pty_msg_meta(&msg)
+                        && let Some((tab_id, is_frame_meta)) = pty_msg_meta(&msg)
                     {
                         let is_active = self.is_pane_in_active_tab(tab_id);
                         if let Some(perf) = &mut self.perf {
-                            perf.record_pty_msg(is_frame, is_active);
+                            perf.record_pty_msg(is_frame_meta, is_active);
                         }
                     }
                     if self.handle_message(msg) {
                         changed = true;
                     }
+                    count += 1;
+                    if count & 31 == 0 && started.elapsed() >= POLL_BUDGET {
+                        hit_budget = true;
+                        break;
+                    }
                 }
                 Poll::Empty => break,
                 Poll::Closed => {
-                    any_msg = true;
+                    invalidate_panel = true;
                     self.client = None;
                     self.ready = false;
                     self.crashed = true;
@@ -63,8 +80,20 @@ impl TincApp {
                 }
             }
         }
-        if any_msg {
+        if hit_budget {
+            (self.wake)();
+        }
+        if invalidate_panel {
             self.invalidate_agent_panel_cache();
+            self.last_agent_panel_frame_inval = None;
+        } else if frame_only_msg
+            && self.agent_panel.open
+            && self
+                .last_agent_panel_frame_inval
+                .is_none_or(|t| t.elapsed() >= PANEL_FRAME_INVAL_INTERVAL)
+        {
+            self.invalidate_agent_panel_cache();
+            self.last_agent_panel_frame_inval = Some(Instant::now());
         }
         if self.poll_hc_events() {
             changed = true;
@@ -74,6 +103,12 @@ impl TincApp {
         }
         if self.settings.poll_probe() {
             self.hc_available = self.settings.hc_bin_path.is_some();
+            changed = true;
+        }
+        if self.settings.poll_action() {
+            changed = true;
+        }
+        if links::take_link_probe_dirty() && self.refresh_hover_link() {
             changed = true;
         }
         if self.poll_update_check() {
@@ -101,6 +136,9 @@ impl TincApp {
             }
             FromHelper::Frame { tab: id, frame } => {
                 let active = self.is_pane_in_active_tab(id);
+                if self.hover_link_key.is_some_and(|(pane, _, _, _)| pane == id) {
+                    self.hover_link_key = None;
+                }
                 if let Some(tab) = self.pane_by_id_mut(id) {
                     tab.apply(frame);
                     if let Some(blocks) = tab.early_blocks.take() {
@@ -127,25 +165,27 @@ impl TincApp {
                 lines,
                 more,
             } => {
-                let kind = self
-                    .requests
-                    .iter()
-                    .position(|&(r, _, _)| r == req_id)
-                    .map(|pos| {
-                        if more {
-                            self.requests[pos].2
-                        } else {
-                            self.requests.remove(pos).2
-                        }
-                    });
+                let kind = if more {
+                    self.requests.get(&req_id).map(|&(_, k)| k)
+                } else {
+                    self.requests.remove(&req_id).map(|(_, k)| k)
+                };
                 match kind {
+                    None => false,
                     Some(ReqKind::Find) => {
                         if let Some(find) = self.find.as_mut().filter(|f| f.tab == id) {
                             let chunk: Vec<(String, bool)> = lines
                                 .iter()
                                 .map(|l| (logical_text(l).to_owned(), l.wrapped))
                                 .collect();
-                            find.chunks.push((start, chunk));
+                            if !chunk.is_empty() {
+                                let pos = find.chunks.partition_point(|(s, _)| *s < start);
+                                if find.chunks.get(pos).is_some_and(|(s, _)| *s == start) {
+                                    find.chunks[pos].1 = chunk;
+                                } else {
+                                    find.chunks.insert(pos, (start, chunk));
+                                }
+                            }
                             if !more {
                                 find.loaded = true;
                                 self.recompute_find();
@@ -160,8 +200,8 @@ impl TincApp {
                         }
                         let still_waiting = self
                             .requests
-                            .iter()
-                            .any(|&(_, t, k)| t == id && k == ReqKind::Copy);
+                            .values()
+                            .any(|&(t, k)| t == id && k == ReqKind::Copy);
                         let mut cleared = false;
                         if !still_waiting {
                             if let Some(text) = self
@@ -188,7 +228,7 @@ impl TincApp {
                         if let Some(tab) = self.pane_by_id_mut(id) {
                             tab.store_history(start, lines);
                         }
-                        let still_waiting = self.requests.iter().any(|&(_, t, k)| {
+                        let still_waiting = self.requests.values().any(|&(t, k)| {
                             t == id && k == ReqKind::CopyBlockOutput(block_id)
                         });
                         if !still_waiting {
@@ -196,7 +236,7 @@ impl TincApp {
                         }
                         false
                     }
-                    _ => {
+                    Some(ReqKind::View) => {
                         if let Some(tab) = self.pane_by_id_mut(id) {
                             tab.store_history(start, lines);
                         }
@@ -642,7 +682,7 @@ impl TincApp {
             let to = end.min(from + REQUEST_LINES);
             self.next_request = self.next_request.wrapping_add(1);
             let req_id = self.next_request;
-            self.requests.push((req_id, tab_id, kind));
+            self.requests.insert(req_id, (tab_id, kind));
             client.send(&ToHelper::History {
                 tab: tab_id,
                 id: req_id,

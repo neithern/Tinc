@@ -137,6 +137,8 @@ pub struct TincShell {
     config: Config,
     prefs: crate::app::settings::TincPrefs,
     hc_config: crate::app::hc::HcConfig,
+    hc_available: bool,
+    shells: Option<Vec<crate::app::terminal::ShellChoice>>,
     themes: Arc<Themes>,
     font_system: Option<FontSystem>,
     pending_windows: Vec<SavedWindow>,
@@ -194,6 +196,8 @@ impl TincShell {
         let initial_focused = state.focused;
         let pending_windows = state.windows;
         let search_history = state.search_history;
+        let hc_config = crate::app::hc::HcConfig::load();
+        let hc_available = crate::app::hc::is_available(&hc_config);
         Self {
             proxy,
             windows: Vec::new(),
@@ -204,7 +208,9 @@ impl TincShell {
             menus_installed: false,
             config,
             prefs: crate::app::settings::TincPrefs::load(),
-            hc_config: crate::app::hc::HcConfig::load(),
+            hc_config,
+            hc_available,
+            shells: None,
             themes,
             font_system: None,
             pending_windows,
@@ -303,6 +309,7 @@ impl TincShell {
         &mut self,
         font_system: FontSystem,
         restored: Option<SavedWindow>,
+        is_settings_window: bool,
     ) -> (u32, TincApp) {
         let key = self.next_key;
         self.next_key += 1;
@@ -341,7 +348,11 @@ impl TincShell {
                 let _ = sc_proxy.send_event(TincEvent::ShellCommandDone(key, done));
             })
         };
-        let mut app = TincApp::new(
+        let shells = self
+            .shells
+            .get_or_insert_with(crate::app::terminal::detect_local_shells)
+            .clone();
+        let app = TincApp::new(
             key,
             self.config.clone(),
             Arc::clone(&self.themes),
@@ -357,9 +368,12 @@ impl TincShell {
             notify_shell_command,
             restored,
             self.search_history.clone(),
+            shells,
+            self.prefs.clone(),
+            self.hc_config.clone(),
+            self.hc_available,
+            is_settings_window,
         );
-        app.prefs = self.prefs.clone();
-        app.adopt_hc_config(self.hc_config.clone());
         (key, app)
     }
 
@@ -401,7 +415,7 @@ impl TincShell {
             restored.as_ref().and_then(|s| s.window)
         };
         let (width, height, position, maximized) = place_window(frame, event_loop);
-        let (key, mut app) = self.create_app(font_system, restored);
+        let (key, mut app) = self.create_app(font_system, restored, false);
         app.is_quick_terminal = quick;
         if !quick && std::mem::take(&mut self.show_welcome_help) {
             app.set_welcome_help_replay(crate::cli::welcome_help_replay());
@@ -492,9 +506,7 @@ impl TincShell {
             height = height.min(mon_h).max(min_h.min(mon_h));
         }
 
-        let (key, mut app) = self.create_app(font_system, None);
-        app.is_settings_window = true;
-        app.pending_spawns.clear();
+        let (key, mut app) = self.create_app(font_system, None, true);
         app.open_settings_page(page);
 
         #[allow(unused_mut)]
@@ -1454,6 +1466,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
             slot.app.flush_pending_config_saves();
         }
         self.save_all_windows();
+        crate::paths::flush_async_writes();
         if let Some(marker) = &self.running_marker {
             crate::app::output::mark_clean_exit(marker);
         }
@@ -1463,6 +1476,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
 /// 启动 Tinc 事件循环。
 pub fn run() {
     crate::shell_command::enter_real_path();
+    crate::app::ssh_config::spawn_refresh_ssh_hosts();
     let _ = std::thread::Builder::new()
         .name("tinc-fonts-warmup".to_owned())
         .spawn(|| {
