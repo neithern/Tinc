@@ -43,6 +43,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+/// 单个终端标签内允许拆分的最大窗格数（同时保证侧栏窗格数正圆角标始终为个位数 2–9）。
+pub(crate) const MAX_PANES_PER_TAB: usize = 9;
+
+/// 达到单标签窗格上限时的统一提示文案（快捷键/工具栏 Toast 与 IPC/MCP 错误共用）。
+pub(crate) fn max_panes_notice() -> &'static str {
+    crate::i18n::tr(
+        "单个终端最多支持 9 个窗格",
+        "A terminal tab can have at most 9 panes",
+    )
+}
+
 /// 轻量系统剪贴板文本句柄（macOS 直连 `NSPasteboard`，避免引入 `arboard` 与重复 `objc2-app-kit`）。
 pub(crate) struct Clipboard;
 

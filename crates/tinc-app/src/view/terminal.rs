@@ -54,8 +54,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     draw_error_toast(app, frame, upload_rect);
 }
 
-/// 顶栏：最左侧固定边栏开关按钮（对齐 Winc）、标签栏（自适应宽度、横向滚动、标签间分隔线、
-/// 状态点、圆底关闭按钮、内联重命名）+ `+` 按钮，右侧「连接至…」、拆分与查找按钮。
+/// 顶栏：最左侧固定边栏开关按钮（对齐 Winc）、中间自适应胶囊标签栏（横向滚动、标签间分隔线、
+/// 状态点、圆底关闭按钮、内联重命名），右侧依次排列「+」新建、「连接至…」与查找按钮。
 fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
@@ -74,20 +74,21 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
 
     let find = Rect::new(header.right() - BUTTONS_END - BUTTON, button_y, BUTTON, BUTTON);
     let connect = Rect::new(find.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
+    let new = Rect::new(connect.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
     let broadcast_pill = app.active_tab_broadcast().map(|total| {
         let text = if is_en() { format!("Broadcast {total}") } else if is_zh_hant() { format!("廣播 {total}") } else { format!("广播 {total}") };
         let tw = frame.measure(Font::ui(app.fonts.ui_small), &text);
         let pw = (tw + 14.0).ceil();
-        let rect = Rect::new(connect.x - TAB_GAP - pw, button_y, pw, BUTTON);
+        let rect = Rect::new(new.x - TAB_GAP - pw, button_y, pw, BUTTON);
         (rect, text)
     });
-    let right_edge = broadcast_pill.as_ref().map_or(connect.x, |(r, _)| r.x);
-    let room = (right_edge - TAB_GAP - BUTTON - TAB_GAP - left).max(0.0);
+    let right_edge = broadcast_pill.as_ref().map_or(new.x, |(r, _)| r.x);
+    let room = (right_edge - TAB_GAP - left).max(0.0);
     let area = Rect::new(left, header.y, room, header.h).intersect(header);
     app.tab_area = area;
 
     let mut hits = Vec::new();
-    let new_x = draw_header_tabs(app, frame, area, y, &mut hits);
+    draw_header_tabs(app, frame, area, y, &mut hits);
 
     if let Some((pill, text)) = broadcast_pill {
         let hovered = app.hover == Some(HeaderHit::BroadcastInput);
@@ -98,9 +99,10 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
         hits.push((pill, HeaderHit::BroadcastInput));
     }
 
-    let new = Rect::new(new_x, button_y, BUTTON, BUTTON);
-    draw_button(frame, p, new, header, app.hover == Some(HeaderHit::New), false);
-    icons::plus(frame, center(new), 9.0, p.text_muted, header);
+    let new_hovered = app.hover == Some(HeaderHit::New);
+    draw_button(frame, p, new, header, new_hovered, false);
+    let new_color = if new_hovered { p.text } else { p.text_muted };
+    icons::plus(frame, center(new), 9.0, new_color, header);
     hits.push((new, HeaderHit::New));
 
     let connect_hovered = app.hover == Some(HeaderHit::ConnectMenu);
@@ -145,14 +147,14 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
 }
 
 /// 绘制横向标签列表：自适应宽度（[`fit_named_tabs`]）、超出时横向滚动与两端渐隐、
-/// 两个普通相邻标签之间画半高 `tab_divider`。返回「+」按钮的左沿 x 坐标。
+/// 两个普通相邻标签之间画半高 `tab_divider`。
 fn draw_header_tabs(
     app: &mut App,
     frame: &mut Frame<'_>,
     area: Rect,
     y: f32,
     hits: &mut Vec<(Rect, HeaderHit)>,
-) -> f32 {
+) {
     const TRACK_PAD: f32 = 2.0;
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
@@ -161,7 +163,7 @@ fn draw_header_tabs(
     if n == 0 {
         app.tab_scroll = 0.0;
         app.tab_max_scroll = 0.0;
-        return area.x;
+        return;
     }
 
     let inner_room = (area.w - 2.0 * TRACK_PAD).max(0.0);
@@ -284,8 +286,6 @@ fn draw_header_tabs(
         let right_fade = Rect::new(tabs_clip.right() - fw, y, fw, TAB_PILL_HEIGHT);
         fade(frame, right_fade, track_bg, false);
     }
-
-    (track.right() + TAB_GAP).min(area.right() + TAB_GAP)
 }
 
 /// 单个终端标签：底色、状态点、名字、圆底关闭按钮或内联重命名输入框。
@@ -564,6 +564,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
                 pane_id,
                 show_toolbar,
                 locked,
+                pane_count < crate::app::MAX_PANES_PER_TAB,
                 pane_count > 1,
                 zoomed && is_active_pane,
                 overlay_top,
@@ -603,6 +604,7 @@ fn draw_pane_toolbar(
     pane_id: u16,
     expanded: bool,
     locked: bool,
+    can_split: bool,
     can_zoom: bool,
     is_zoomed: bool,
     bar_y: f32,
@@ -630,7 +632,11 @@ fn draw_pane_toolbar(
         let btn_rect = Rect::new(bx, bar.y + PAD, btn, btn);
         let hovered = app.hover == Some(hit_kind);
         let active = matches!(hit_kind, HeaderHit::PaneZoom(_)) && is_zoomed;
-        let disabled = matches!(hit_kind, HeaderHit::PaneZoom(_)) && !can_zoom;
+        let disabled = (matches!(hit_kind, HeaderHit::PaneZoom(_)) && !can_zoom)
+            || (matches!(
+                hit_kind,
+                HeaderHit::PaneSplitRight(_) | HeaderHit::PaneSplitDown(_)
+            ) && !can_split);
         if matches!(hit_kind, HeaderHit::LockPane(_)) && locked {
             let fill = p.warning.alpha(if hovered { 0.28 } else { 0.16 });
             frame.rect_clipped(btn_rect, RADIUS_ROW, fill, pane_rect);

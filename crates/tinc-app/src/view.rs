@@ -439,23 +439,6 @@ pub(in crate::view) fn tab_track_bg(p: &Palette) -> Color {
     over(p.frame_bg, p.hover)
 }
 
-/// 绘制带同心外描边的圆角矩形（顶栏激活分段标签 `0.5px`、侧栏窗格数小胶囊 `1px` 共用）。
-pub(in crate::view) fn draw_bordered_rect(
-    frame: &mut Frame<'_>,
-    rect: Rect,
-    radius: f32,
-    border_w: f32,
-    fill: Color,
-    border: Color,
-    clip: Rect,
-) {
-    frame.rect_clipped(rect, radius, border, clip);
-    let inner = rect.inset(border_w, border_w);
-    if inner.w > 0.0 && inner.h > 0.0 {
-        frame.rect_clipped(inner, (radius - border_w).max(0.0), fill, clip);
-    }
-}
-
 /// 分段标签的底：激活项在轨道内凸起成带 0.5px 细边的高亮卡片（圆角与外层 `RADIUS_ISLAND` 同心，
 /// 配色与描边厚度对齐设置页 `controls::segment_track`），悬停项叠柔和同心圆角高亮。
 pub(in crate::view) fn draw_tab_fill(
@@ -469,7 +452,11 @@ pub(in crate::view) fn draw_tab_fill(
     let radius = RADIUS_TAB;
     if active {
         let (raised, edge) = segment_colors(p, tab_track_bg(p));
-        draw_bordered_rect(frame, tab, radius, 0.5, raised, edge, clip);
+        frame.rect_clipped(tab, radius, edge, clip);
+        let inner = tab.inset(0.5, 0.5);
+        if inner.w > 0.0 && inner.h > 0.0 {
+            frame.rect_clipped(inner, (radius - 0.5).max(0.0), raised, clip);
+        }
     } else if hovered {
         frame.rect_clipped(tab, radius, p.hover, clip);
     }

@@ -153,6 +153,9 @@ impl TincApp {
         } else {
             return Ok(self.ipc_new_tab(cwd, cmd, tag));
         };
+        if !self.can_split_pane(target_id) {
+            return Err(max_panes_notice().to_owned());
+        }
         let axis = match direction {
             crate::ipc::SplitDirection::Horizontal => SplitAxis::Horizontal,
             crate::ipc::SplitDirection::Vertical => SplitAxis::Vertical,

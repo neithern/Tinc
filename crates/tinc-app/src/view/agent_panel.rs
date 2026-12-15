@@ -346,31 +346,31 @@ fn draw_entry_row(
         row.x + 10.0
     };
 
-    // 第一行标题：多窗格标签右上角固定放置紧凑窗格数角标（距上/右外边界统一 3px），作为小网格浮窗触发器。
+    // 第一行标题：多窗格标签右上角固定放置正圆窗格数角标（距上/右外边界统一 3px），作为小网格浮窗触发器。
     let mut top_right = row.right() - 8.0;
     let mut badge_rect = None;
     if !picking_target && entry.pane_count >= 2 {
         let count_text = format!("{}", entry.pane_count);
         let cw = frame.measure(Font::ui(app.fonts.ui_small), &count_text);
-        let bw = (cw + 10.0).ceil();
         let bh = 16.0;
-        let badge_radius = (RADIUS_ISLAND - 3.0).max(0.0).min(bh / 2.0);
+        let bw = (cw + 8.0).ceil().max(bh);
+        let badge_radius = bh / 2.0;
         let badge_x = row.right() - 3.0 - bw;
         let badge = Rect::new(badge_x, row.y + 3.0, bw, bh);
         let badge_hot =
             popover_open || app.agent_panel.hover == Some(AgentPanelHit::PaneBadge(entry.tab_idx));
-        let badge_fg = if badge_hot {
-            frame.rect_clipped(badge, badge_radius, p.accent.alpha(0.16), clip);
-            p.accent
+        let (badge_bg, badge_fg) = if badge_hot {
+            (p.accent.alpha(0.16), p.accent)
         } else {
-            draw_bordered_rect(frame, badge, badge_radius, 1.0, p.editor_bg, p.border, clip);
-            p.text_muted
+            (p.hover, p.text_muted)
         };
+        frame.rect_clipped(badge, badge_radius, badge_bg, clip);
+        let count_x = badge.x + ((badge.w - cw) / 2.0).round();
         caps_label(
             frame,
             app,
             app.fonts.ui_small,
-            (badge.x + 5.0, badge),
+            (count_x, badge),
             &count_text,
             badge_fg,
             clip,

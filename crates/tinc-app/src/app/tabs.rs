@@ -382,9 +382,36 @@ impl TincApp {
         self.split_pane_axis(id, axis);
     }
 
+    /// 计算包含 `pane_id` 的标签当前窗格数（含尚未落地的待拆分请求）。
+    pub(crate) fn tab_pane_count_with_pending(&self, pane_id: u16) -> Option<usize> {
+        let tab = self
+            .tabs
+            .iter()
+            .find(|t| t.panes().any(|pane| pane.id == pane_id))?;
+        let pending = self
+            .pending_spawns
+            .iter()
+            .filter(|req| {
+                req.split_into
+                    .is_some_and(|(parent_id, _)| tab.panes().any(|pane| pane.id == parent_id))
+            })
+            .count();
+        Some(tab.pane_count() + pending)
+    }
+
+    /// 返回包含 `pane_id` 的标签是否还能继续拆分窗格（上限 [`MAX_PANES_PER_TAB`]）。
+    pub(crate) fn can_split_pane(&self, pane_id: u16) -> bool {
+        self.tab_pane_count_with_pending(pane_id)
+            .is_some_and(|count| count < MAX_PANES_PER_TAB)
+    }
+
     /// 沿指定方向拆分指定窗格（供窗格右上角浮动工具栏与快捷键共用）。
     pub(super) fn split_pane_axis(&mut self, pane_id: u16, axis: SplitAxis) {
         self.finish_rename(true);
+        if !self.can_split_pane(pane_id) {
+            self.show_notice(max_panes_notice().to_owned());
+            return;
+        }
         let Some(cwd) = self.pane_by_id(pane_id).map(|p| p.cwd.clone()) else {
             return;
         };
@@ -1066,6 +1093,7 @@ impl TincApp {
                         .tabs
                         .iter()
                         .position(|t| t.panes().any(|pane| pane.id == parent_id))
+                    && self.tabs[index].pane_count() < MAX_PANES_PER_TAB
                 {
                     insert_pane(&mut self.tabs, index, tab);
                     if let Some(layout) = self.split_layouts.get_mut(index) {
@@ -1095,6 +1123,7 @@ impl TincApp {
                     .tabs
                     .iter()
                     .position(|t| t.panes().any(|pane| pane.id == parent_id))
+                && self.tabs[index].pane_count() < MAX_PANES_PER_TAB
             {
                 insert_pane(&mut self.tabs, index, tab);
                 if let Some(layout) = self.split_layouts.get_mut(index) {
