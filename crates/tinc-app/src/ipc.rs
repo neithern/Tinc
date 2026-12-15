@@ -238,48 +238,10 @@ pub fn current_socket_path() -> Option<&'static PathBuf> {
     SOCKET_PATH.get()
 }
 
-/// 返回当前用户的稳定标识（零 `unsafe`：优先读取 `$HOME` 目录的 Unix uid）。
-fn current_user_tag() -> String {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if let Some(home) = std::env::var_os("HOME")
-            && let Ok(meta) = std::fs::metadata(home)
-        {
-            return meta.uid().to_string();
-        }
-    }
-    std::env::var("USER")
-        .or_else(|_| std::env::var("LOGNAME"))
-        .unwrap_or_else(|_| "user".to_owned())
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-        .collect()
-}
-
 /// 返回当前用户私有的 IPC 目录（`0700` 权限且校验非符号链接），消除共享临时目录的竞态窗口。
 #[cfg(unix)]
 fn secure_ipc_dir() -> Option<PathBuf> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-    let user = current_user_tag();
-    let dir = std::env::temp_dir().join(format!("tinc-ipc-{user}"));
-    match std::fs::symlink_metadata(&dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return None;
-            }
-        }
-        Err(_) => {
-            std::fs::create_dir_all(&dir).ok()?;
-        }
-    }
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok()?;
-    let meta = std::fs::symlink_metadata(&dir).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_dir() || (meta.mode() & 0o077) != 0 {
-        return None;
-    }
-    Some(dir)
+    crate::paths::secure_private_temp_dir("tinc-ipc")
 }
 
 /// 记录当前活跃实例 Socket 路径的指针文件（供未在 Tinc 内运行的 CLI 查找活跃窗口）。
@@ -289,7 +251,7 @@ fn pointer_path() -> PathBuf {
         return dir.join("active.sock-path");
     }
     let dir = std::env::temp_dir();
-    let user = current_user_tag();
+    let user = crate::paths::current_user_tag();
     dir.join(format!("tinc-{user}.sock-path"))
 }
 

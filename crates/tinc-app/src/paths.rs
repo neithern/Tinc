@@ -39,6 +39,48 @@ pub(crate) fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+/// 返回当前用户的稳定标识（优先读取 `$HOME` 目录的 Unix uid）。
+#[cfg(unix)]
+pub(crate) fn current_user_tag() -> String {
+    use std::os::unix::fs::MetadataExt;
+    if let Some(home) = std::env::var_os("HOME")
+        && let Ok(meta) = std::fs::metadata(home)
+    {
+        return meta.uid().to_string();
+    }
+    std::env::var("USER")
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_else(|_| "user".to_owned())
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        .collect()
+}
+
+/// 返回当前用户私有的临时子目录（`0700` 权限且校验非符号链接），消除共享临时目录的竞态窗口。
+#[cfg(unix)]
+pub(crate) fn secure_private_temp_dir(prefix: &str) -> Option<PathBuf> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let user = current_user_tag();
+    let dir = std::env::temp_dir().join(format!("{prefix}-{user}"));
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return None;
+            }
+        }
+        Err(_) => {
+            std::fs::create_dir_all(&dir).ok()?;
+        }
+    }
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok()?;
+    let meta = std::fs::symlink_metadata(&dir).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() || (meta.mode() & 0o077) != 0 {
+        return None;
+    }
+    Some(dir)
+}
+
 /// 在给定目录列表中按顺序查找首个匹配的可执行文件。
 pub(crate) fn find_in_dirs<'a>(
     bin: &str,
