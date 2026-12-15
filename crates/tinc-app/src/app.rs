@@ -460,6 +460,8 @@ pub struct TincApp {
     system_dark: bool,
     /// 当前配色。
     pub palette: Arc<Palette>,
+    /// 终端窗格区域配色（按 `terminal.theme` 独立解析，默认为跟随 `palette`）。
+    pub terminal_palette: Arc<Palette>,
     /// 字号与行高。
     pub fonts: ViewFonts,
     /// 字体度量。
@@ -737,8 +739,10 @@ impl TincApp {
             ThemeChoice::Auto => system_dark,
         };
         let palette = palette_for(&config, &themes, dark);
+        let terminal_palette = terminal_palette_for(&config, &themes, dark);
         let window_frame = restore_state.as_ref().and_then(|s| s.window);
-        let has_restore = restore_state.as_ref().is_some_and(|s| !s.tabs.is_empty());
+        let has_restore = config.terminal_restore_session != Some(false)
+            && restore_state.as_ref().is_some_and(|s| !s.tabs.is_empty());
         let pending_spawns = if has_restore {
             Vec::new()
         } else {
@@ -767,6 +771,7 @@ impl TincApp {
             themes,
             system_dark,
             palette,
+            terminal_palette,
             fonts,
             metrics,
             dirty: false,
@@ -1116,6 +1121,8 @@ impl TincApp {
             ThemeChoice::Auto => self.system_dark,
         };
         let next = palette_for(&self.config, &self.themes, dark);
+        let next_terminal = terminal_palette_for(&self.config, &self.themes, dark);
+        let mut redraw = false;
         if self.palette != next {
             self.palette = next;
             self.settings.invalidate_backdrop();
@@ -1126,9 +1133,16 @@ impl TincApp {
                     self.palette.frame_bg
                 });
             }
+            redraw = true;
+        }
+        if self.terminal_palette != next_terminal {
+            self.terminal_palette = next_terminal;
             if let Some(client) = &self.client {
-                client.send(&ToHelper::Theme(pty_theme(&self.palette)));
+                client.send(&ToHelper::Theme(pty_theme(&self.terminal_palette)));
             }
+            redraw = true;
+        }
+        if redraw {
             self.request_redraw();
         }
         // 即使色板碰巧未变（如系统本身为深色时从固定「深色」切回「跟随系统」），也要同步释放或锁定窗口外观。
@@ -1294,6 +1308,26 @@ impl TincApp {
         if self.prefs_save_due.take().is_some() {
             self.prefs.save();
         }
+    }
+
+    /// 打开全局配置文件（`config.json`）；文件尚未创建时先写入当前配置再交由系统默认编辑器打开。
+    pub(super) fn open_config_file(&mut self) {
+        self.flush_pending_config_saves();
+        let Some(path) = crate::paths::config_path() else {
+            return;
+        };
+        if !path.exists() {
+            if let Ok(saved) = self.config.save_to(&path, &self.saved_config) {
+                self.saved_config = saved.config;
+            }
+            if !path.exists() {
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = crate::paths::write_atomic(&path, "{}\n", false);
+            }
+        }
+        links::open_paths_with_system(&[path]);
     }
 
     /// 设置新版本首次启动时待写入活动终端窗格的帮助输出。
@@ -1582,5 +1616,52 @@ fn palette_for(config: &Config, themes: &Themes, dark: bool) -> Arc<Palette> {
     };
     let idx = themes.index(dark, id);
     Arc::clone(&themes.list(dark)[idx].palette)
+}
+
+/// 按 `terminal.theme` 计算终端窗格区域配色；设为 `Auto` 时跟随应用明暗模式 `app_dark`。
+pub(crate) fn terminal_palette_for(
+    config: &Config,
+    themes: &Themes,
+    app_dark: bool,
+) -> Arc<Palette> {
+    let dark = match config.terminal_theme.unwrap_or(ThemeChoice::Auto) {
+        ThemeChoice::Dark => true,
+        ThemeChoice::Light => false,
+        ThemeChoice::Auto => app_dark,
+    };
+    palette_for(config, themes, dark)
+}
+
+#[cfg(test)]
+mod palette_tests {
+    use super::*;
+
+    #[test]
+    fn terminal_theme_follows_app_or_overrides_independently() {
+        let (themes, _) = Themes::load(None);
+        let mut cfg = Config::default();
+
+        // 默认 Auto：跟随应用明暗模式。
+        assert_eq!(
+            terminal_palette_for(&cfg, &themes, true),
+            palette_for(&cfg, &themes, true)
+        );
+        assert_eq!(
+            terminal_palette_for(&cfg, &themes, false),
+            palette_for(&cfg, &themes, false)
+        );
+
+        // 强制深色终端：应用为浅色时仍返回深色主题。
+        cfg.terminal_theme = Some(ThemeChoice::Dark);
+        let forced_dark = terminal_palette_for(&cfg, &themes, false);
+        assert_eq!(forced_dark, palette_for(&cfg, &themes, true));
+        assert_ne!(forced_dark, palette_for(&cfg, &themes, false));
+
+        // 强制浅色终端：应用为深色时仍返回浅色主题。
+        cfg.terminal_theme = Some(ThemeChoice::Light);
+        let forced_light = terminal_palette_for(&cfg, &themes, true);
+        assert_eq!(forced_light, palette_for(&cfg, &themes, false));
+        assert_ne!(forced_light, palette_for(&cfg, &themes, true));
+    }
 }
 

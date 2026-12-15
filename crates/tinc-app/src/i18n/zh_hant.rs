@@ -340,6 +340,52 @@ pub(super) fn translate(zh: &'static str) -> &'static str {
         "集成" => "整合",
         "需要登录或验证凭据" => "需要登入或驗證憑證",
         "默认终端" => "預設終端機",
+        "tinc focus: 请通过 --pane <id> 或 --tag <name> 指定窗格" => {
+            "tinc focus: 請透過 --pane <id> 或 --tag <name> 指定窗格"
+        }
+        "tinc preview: 请指定一个或多个文件路径（或 `-` 从标准输入读取，或 `--close` 关闭预览）" => {
+            "tinc preview: 請指定一個或多個檔案路徑（或 `-` 從標準輸入讀取，或 `--close` 關閉預覽）"
+        }
+        "tinc split: --direction 需要指定方向（h|v）" => {
+            "tinc split: --direction 需要指定方向（h|v）"
+        }
+        "tinc tag: 请指定标签名或使用 --clear 清除标签" => {
+            "tinc tag: 請指定標籤名稱或使用 --clear 清除標籤"
+        }
+        "tinc wait: --mode 需要指定模式（any|all）" => {
+            "tinc wait: --mode 需要指定模式（any|all）"
+        }
+        "tinc wait: --panes 需要逗号分隔的窗格编号（如 1,2,3）" => {
+            "tinc wait: --panes 需要逗號分隔的窗格編號（如 1,2,3）"
+        }
+        "tinc wait: --tags 需要逗号分隔的标签名（如 build,test）" => {
+            "tinc wait: --tags 需要逗號分隔的標籤名稱（如 build,test）"
+        }
+        "tinc wait: --until 需要指定条件（done|blocked|error|idle|any）" => {
+            "tinc wait: --until 需要指定條件（done|blocked|error|idle|any）"
+        }
+        "剪贴板 TIFF 图片转换 PNG 失败" => "剪貼簿 TIFF 圖片轉換 PNG 失敗",
+        "单个终端最多支持 9 个窗格" => "單一終端機最多支援 9 個窗格",
+        "右键单击时打开终端上下文菜单" => "右鍵單擊時開啟終端機右鍵選單",
+        "启动时恢复上次的窗口、标签页和工作目录" => {
+            "啟動時還原上次的視窗、分頁與工作目錄"
+        }
+        "当前平台暂不支持本地 IPC 控制" => "目前平台暫不支援本機 IPC 控制",
+        "打开设置文件…" => "開啟設定檔…",
+        "有选中内容时复制，否则粘贴；按住 ⌥ 显示菜单" => {
+            "有選取內容時複製，否則貼上；按住 ⌥ 顯示選單"
+        }
+        "未找到正在运行的 Tinc 实例（请先启动 Tinc，或在 Tinc 终端内运行）" => {
+            "找不到正在執行的 Tinc 執行個體（請先啟動 Tinc，或在 Tinc 終端機內執行）"
+        }
+        "本地 PTY / herdr-core 双后端，基于 Winc 引擎" => {
+            "本機 PTY / herdr-core 雙後端，基於 Winc 引擎"
+        }
+        "权限不足，未能写入 /usr/local/bin" => "權限不足，無法寫入 /usr/local/bin",
+        "检查更新失败：无法连接 GitHub 获取最新版本" => {
+            "檢查更新失敗：無法連線 GitHub 取得最新版本"
+        }
+        "还原分屏" => "還原分割",
         _ => zh,
     }
 }

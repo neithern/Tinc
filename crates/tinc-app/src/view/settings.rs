@@ -153,15 +153,10 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     } else {
         app.settings.page.title()
     };
-    ui_text(frame, app, hx + 20.0, header, page_title, p.text, header);
+    let page_title_end = ui_text(frame, app, hx + 20.0, header, page_title, p.text, header);
 
-    if standalone {
-        if app.settings.scroll > 0.5 {
-            frame.rect(
-                Rect::new(header.x, header.bottom() - 1.0, header.w, 1.0),
-                p.separator,
-            );
-        }
+    let open_right = if standalone {
+        header.right() - SETTINGS_PAD
     } else {
         let close = Rect::new(
             header.right() - SETTINGS_PAD - BUTTON,
@@ -172,6 +167,36 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         draw_button(frame, p, close, card, app.settings.hover == Some(Hit::Close), false);
         icons::close(frame, center(close), 7.0, p.text_muted, close);
         app.settings.hits.push((close, Hit::Close));
+        close.x - 8.0
+    };
+
+    // 右上角「打开设置文件…」按钮：直接打开 config.json。
+    let open_label = tr("打开设置文件…", "Open Settings File…");
+    let open_tw = frame.measure(Font::ui(app.fonts.ui_small), open_label);
+    let open_w = (open_tw + 16.0).ceil();
+    let open_x = (open_right - open_w).round();
+    if open_x > page_title_end + 12.0 {
+        let open_btn = Rect::new(
+            open_x,
+            header.y + (header.h - BUTTON) / 2.0,
+            open_w,
+            BUTTON,
+        );
+        let hovered = app.settings.hover == Some(Hit::OpenConfig);
+        if hovered {
+            frame.rect_clipped(open_btn, RADIUS_TAB, p.hover, header);
+        }
+        let fg = if hovered { p.text } else { p.text_muted };
+        let tx = (open_btn.x + (open_btn.w - open_tw) / 2.0).round();
+        ui_text_small(frame, app, tx, open_btn, open_label, fg, header);
+        app.settings.hits.push((open_btn, Hit::OpenConfig));
+    }
+
+    if standalone && app.settings.scroll > 0.5 {
+        frame.rect(
+            Rect::new(header.x, header.bottom() - 1.0, header.w, 1.0),
+            p.separator,
+        );
     }
 
     // 右侧正文区（裁剪到标题下方；独立窗口在宽屏下居中限制内容最大宽度）。
@@ -640,6 +665,16 @@ fn draw_setting_row(
             Some(key),
             app.config.terminal_prompt != Some(false),
             Hit::Prompt,
+            clip,
+        ),
+        SettingKey::RestoreSession => draw_switch_row(
+            app,
+            frame,
+            row,
+            label,
+            Some(key),
+            app.config.terminal_restore_session != Some(false),
+            Hit::RestoreSession,
             clip,
         ),
         SettingKey::RestoreOutput => draw_switch_row(

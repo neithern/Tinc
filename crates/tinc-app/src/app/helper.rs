@@ -18,7 +18,7 @@ impl TincApp {
         let wake = Arc::clone(&self.wake);
         match Client::start(&path, move || wake()) {
             Ok(client) => {
-                client.send(&ToHelper::Theme(pty_theme(&self.palette)));
+                client.send(&ToHelper::Theme(pty_theme(&self.terminal_palette)));
                 self.client = Some(client);
                 self.crashed = false;
                 self.error = None;

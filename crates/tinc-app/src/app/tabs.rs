@@ -892,6 +892,7 @@ impl TincApp {
         }
         let scrollback = self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
         let integration = integration_dir(&self.config);
+        let fallback_cwd = self.terminal_start_dir();
         let (program, args) = self.spawn_shell(None);
         let size = self.default_grid_size();
         let hc_ready = hc::is_available(&self.hc_config);
@@ -904,8 +905,8 @@ impl TincApp {
                 self.next_id = self.next_id.wrapping_add(1);
                 let id = self.next_id;
                 let is_active_pane = tab_idx == active_tab_idx && pane_idx == active_pane_idx;
-                let cwd_str = saved_pane.cwd;
-                let cwd = cwd_str.clone().into_bytes();
+                let cwd = resolve_local_cwd(saved_pane.cwd.as_bytes(), &fallback_cwd);
+                let cwd_str = String::from_utf8_lossy(&cwd).into_owned();
                 if let Some(addr) = saved_pane.hc
                     && hc_ready
                 {
@@ -1026,10 +1027,15 @@ impl TincApp {
             self.next_id = self.next_id.wrapping_add(1);
             let id = self.next_id;
             let size = self.default_grid_size();
-            let cwd = if req.cwd.is_empty() {
-                self.terminal_start_dir()
+            let fallback_cwd = self.terminal_start_dir();
+            let cwd = if req.ssh_session.is_some() {
+                if req.cwd.is_empty() {
+                    fallback_cwd
+                } else {
+                    req.cwd
+                }
             } else {
-                req.cwd
+                resolve_local_cwd(&req.cwd, &fallback_cwd)
             };
             let use_hc = req.shell.is_none() && self.use_hc_backend();
             let explicit_label = req.shell.as_ref().map(|(p, _)| p.clone());
@@ -1231,5 +1237,46 @@ impl TincApp {
             }
         }
         None
+    }
+}
+
+/// 校验本地工作目录：为空或目录已不存在时回退到 `fallback`（即 `terminal.start_folder` 或空切片由辅助进程回退至 `$HOME`）。
+pub(crate) fn resolve_local_cwd(want: &[u8], fallback: &[u8]) -> Vec<u8> {
+    if want.is_empty() {
+        return fallback.to_vec();
+    }
+    #[cfg(unix)]
+    let exists_dir = {
+        use std::os::unix::ffi::OsStrExt;
+        std::path::Path::new(std::ffi::OsStr::from_bytes(want)).is_dir()
+    };
+    #[cfg(not(unix))]
+    let exists_dir = std::str::from_utf8(want).is_ok_and(|s| std::path::Path::new(s).is_dir());
+    if exists_dir {
+        want.to_vec()
+    } else {
+        fallback.to_vec()
+    }
+}
+
+#[cfg(test)]
+mod cwd_tests {
+    use super::resolve_local_cwd;
+
+    #[test]
+    fn resolve_local_cwd_keeps_existing_dir_and_falls_back_when_missing() {
+        let existing = std::env::temp_dir();
+        let existing_bytes = existing.as_os_str().as_encoded_bytes();
+        let fallback = b"/fallback/home";
+
+        assert_eq!(resolve_local_cwd(b"", fallback), fallback);
+        assert_eq!(resolve_local_cwd(existing_bytes, fallback), existing_bytes);
+
+        let missing = existing.join("tinc-nonexistent-cwd-check-999999");
+        assert!(!missing.exists());
+        assert_eq!(
+            resolve_local_cwd(missing.as_os_str().as_encoded_bytes(), fallback),
+            fallback
+        );
     }
 }

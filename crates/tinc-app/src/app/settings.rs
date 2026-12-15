@@ -135,6 +135,7 @@ impl Page {
                     K::CopyOnSelect,
                     K::ClickToMoveCursor,
                     K::WheelZoom,
+                    K::RestoreSession,
                     K::RestoreOutput,
                     K::ConfirmClose,
                 ];
@@ -241,6 +242,8 @@ pub(crate) enum SettingKey {
     ShellIntegration,
     /// 内置提示符样式。
     Prompt,
+    /// 启动时恢复上次的终端会话。
+    RestoreSession,
     /// 恢复终端上次输出。
     RestoreOutput,
     /// 关闭忙碌终端前确认。
@@ -264,7 +267,7 @@ pub(crate) enum SettingKey {
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 33] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 34] = [
     SettingKey::Language,
     SettingKey::ThemeMode,
     SettingKey::Zoom,
@@ -292,6 +295,7 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 33] = [
     SettingKey::CopyOnSelect,
     SettingKey::ClickToMoveCursor,
     SettingKey::WheelZoom,
+    SettingKey::RestoreSession,
     SettingKey::RestoreOutput,
     SettingKey::ConfirmClose,
     SettingKey::QuickTerminalHotkey,
@@ -446,6 +450,15 @@ impl SettingKey {
                 }),
                 "wheel zoom scroll font size pinch 滚轮 缩放 字号 触控板",
             ),
+            SettingKey::RestoreSession => (
+                Page::Terminal,
+                t!("settings-terminal-restore-session"),
+                Some(tr(
+                    "启动时恢复上次的窗口、标签页和工作目录",
+                    "Restore previous windows, tabs, and working directories on startup",
+                )),
+                "terminal.restoreSession restore session tabs panes restart startup 恢复 会话 标签 窗格 启动 重启",
+            ),
             SettingKey::RestoreOutput => (
                 Page::Terminal,
                 tr("异常退出后恢复输出", "Restore Output After Crash"),
@@ -569,6 +582,8 @@ pub(crate) enum Hit {
     ShellIntegration,
     /// 自定义提示符开关。
     Prompt,
+    /// 恢复上次终端会话开关。
+    RestoreSession,
     /// 恢复终端输出开关。
     RestoreOutput,
     /// 关闭忙碌终端确认开关。
@@ -601,6 +616,8 @@ pub(crate) enum Hit {
     RefreshAgents,
     /// 复制内置 MCP Server JSON 配置到剪贴板。
     CopyMcpConfig,
+    /// 打开全局配置文件（`config.json`）。
+    OpenConfig,
     /// 「关于」页点击版本号触发检查更新。
     CheckUpdates,
     /// 「关于」页切换「每日自动检查更新」。
@@ -644,6 +661,8 @@ pub(crate) enum HitEffect {
     InstallAgent(crate::agent_setup::AgentKind),
     /// 点击了「复制配置」复制 MCP Server JSON 配置。
     CopyMcpConfig,
+    /// 点击了「打开」打开全局配置文件 `config.json`。
+    OpenConfig,
     /// 点击了版本号，需要在主窗口触发检查更新。
     CheckUpdates,
     /// 需要异步刷新「集成」页的 `herdr-core`、系统集成与 AI Agent 状态。
@@ -1190,6 +1209,7 @@ pub(crate) fn is_changed(
         SettingKey::BoldBright => config.terminal_bold_is_bright == Some(true),
         SettingKey::ShellIntegration => config.terminal_shell_integration == Some(false),
         SettingKey::Prompt => config.terminal_prompt == Some(false),
+        SettingKey::RestoreSession => config.terminal_restore_session == Some(false),
         SettingKey::RestoreOutput => config.terminal_restore_output == Some(false),
         SettingKey::ConfirmClose => config.terminal_confirm_close == Some(false),
         SettingKey::TerminalBackend => hc.backend != TerminalBackend::Local,
@@ -1367,6 +1387,11 @@ pub(crate) fn apply_hit(
             config.terminal_prompt = Some(!on);
             HitEffect::ConfigChanged
         }
+        Hit::RestoreSession => {
+            let on = config.terminal_restore_session != Some(false);
+            config.terminal_restore_session = Some(!on);
+            HitEffect::ConfigChanged
+        }
         Hit::RestoreOutput => {
             let on = config.terminal_restore_output != Some(false);
             config.terminal_restore_output = Some(!on);
@@ -1439,6 +1464,7 @@ pub(crate) fn apply_hit(
                 SettingKey::BoldBright => config.terminal_bold_is_bright = None,
                 SettingKey::ShellIntegration => config.terminal_shell_integration = None,
                 SettingKey::Prompt => config.terminal_prompt = None,
+                SettingKey::RestoreSession => config.terminal_restore_session = None,
                 SettingKey::RestoreOutput => config.terminal_restore_output = None,
                 SettingKey::ConfirmClose => config.terminal_confirm_close = None,
                 SettingKey::TerminalBackend => {
@@ -1490,6 +1516,7 @@ pub(crate) fn apply_hit(
             ui.mcp_copied = true;
             HitEffect::CopyMcpConfig
         }
+        Hit::OpenConfig => HitEffect::OpenConfig,
         Hit::CheckUpdates => HitEffect::CheckUpdates,
         Hit::AutoCheckUpdates => {
             prefs.auto_check_updates = !prefs.auto_check_updates;

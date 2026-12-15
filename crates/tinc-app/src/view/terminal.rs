@@ -48,10 +48,24 @@ const MIN_SHOWN_DURATION: u32 = 50;
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     app.header_hits.clear();
     draw_header(app, frame);
-    draw_panes(app, frame);
-    draw_find(app, frame);
+    let frame_bg = app.palette.frame_bg;
+    with_terminal_palette(app, |app| {
+        draw_panes(app, frame, frame_bg);
+        draw_find(app, frame);
+    });
     let upload_rect = draw_upload_toast(app, frame);
     draw_error_toast(app, frame, upload_rect);
+}
+
+/// 在绘制终端窗格与查找条期间临时切换至独立的 `terminal_palette`（对齐 Winc `d0f3ecfd2`）。
+fn with_terminal_palette(app: &mut App, draw: impl FnOnce(&mut App)) {
+    if std::sync::Arc::ptr_eq(&app.palette, &app.terminal_palette) {
+        draw(app);
+        return;
+    }
+    let saved = std::mem::replace(&mut app.palette, std::sync::Arc::clone(&app.terminal_palette));
+    draw(app);
+    app.palette = saved;
 }
 
 /// 顶栏：最左侧固定边栏开关按钮（对齐 Winc）、中间自适应胶囊标签栏（横向滚动、标签间分隔线、
@@ -459,7 +473,7 @@ fn draw_tab_label(
 }
 
 /// 绘制当前标签的全部拆分窗格及分隔线。
-fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
+fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let body = app.body_rect();
@@ -470,7 +484,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
         let grid = App::grid_rect_for(body);
         let row = Rect::new(grid.x, grid.y, grid.w, app.fonts.terminal_line_height);
         ui_text(frame, app, grid.x, row, &err, p.error, grid);
-        frame.round_surface_corners(body, app.island_corners(body), p.frame_bg);
+        frame.round_surface_corners(body, app.island_corners(body), frame_bg);
         return;
     }
     let Some(tab) = app.tabs.get(app.active) else {
@@ -588,7 +602,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
                 rect,
             );
         }
-        frame.round_surface_corners(rect, app.island_corners(rect), p.frame_bg);
+        frame.round_surface_corners(rect, app.island_corners(rect), frame_bg);
     }
 }
 

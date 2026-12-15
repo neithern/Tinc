@@ -822,6 +822,12 @@ impl TincApp {
                             }
                             self.request_redraw();
                         }
+                        settings::HitEffect::OpenConfig => {
+                            if self.focus == Focus::SettingsSearch {
+                                self.set_focus(Focus::Terminal);
+                            }
+                            self.open_config_file();
+                        }
                         settings::HitEffect::CheckUpdates => {
                             (self.check_updates_cb)();
                             self.request_redraw();

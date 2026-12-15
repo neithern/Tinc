@@ -158,11 +158,28 @@ impl TincShell {
         if !crashed_last_time {
             state.clear_outputs();
         }
+        let restore_session = config.terminal_restore_session != Some(false);
+        if !restore_session {
+            let kept = state
+                .windows
+                .get(state.focused)
+                .or_else(|| state.windows.first())
+                .cloned();
+            state.windows = kept
+                .map(|mut w| {
+                    w.tabs.clear();
+                    w.active = 0;
+                    w
+                })
+                .into_iter()
+                .collect();
+            state.focused = 0;
+        }
         if let Some(dir) = crate::app::state::state_path()
             .as_deref()
             .and_then(winc_config::terminal_outputs_dir)
         {
-            let keep = if config.terminal_restore_output == Some(false) {
+            let keep = if !restore_session || config.terminal_restore_output == Some(false) {
                 std::collections::HashSet::new()
             } else {
                 state.output_names()

@@ -153,6 +153,7 @@ const MESSAGES: &[(&str, [&str; 3])] = &[
     ("settings-terminal-option-as-meta-none", ["无", "無", "None"]),
     ("settings-terminal-option-as-meta-right", ["右侧 ⌥", "右側 ⌥", "Right ⌥"]),
     ("settings-terminal-prompt-desc", ["替换默认提示符，显示目录、Git 分支和退出状态", "替換預設提示符，顯示目錄、Git 分支和結束狀態", "Replace the default prompt with the folder, Git branch and exit status"]),
+    ("settings-terminal-restore-session", ["恢复上次的会话", "恢復上次的工作階段", "Restore Previous Session"]),
     ("settings-terminal-right-click", ["右键单击", "右鍵單擊", "Right Click"]),
     ("settings-terminal-right-click-copy-or-paste", ["复制或粘贴", "複製或貼上", "Copy or Paste"]),
     ("settings-terminal-right-click-desc", ["「复制或粘贴」在有选中内容时复制，否则粘贴；按住 Alt（⌥）显示菜单", "「複製或貼上」在有選取內容時複製，否則貼上；按住 Alt（⌥）顯示選單", "“Copy or Paste” copies the selection, or pastes if none; hold Alt (⌥) for the menu"]),
