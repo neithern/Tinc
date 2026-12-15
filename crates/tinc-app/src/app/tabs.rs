@@ -1039,7 +1039,7 @@ impl TincApp {
             };
             let use_hc = req.shell.is_none() && self.use_hc_backend();
             let explicit_label = req.shell.as_ref().map(|(p, _)| p.clone());
-            if use_hc {
+            let (output_name, remote_target) = if use_hc {
                 if let Some((target @ None, _)) = &mut self.welcome_replay {
                     *target = Some(id);
                 }
@@ -1054,6 +1054,7 @@ impl TincApp {
                     self.hc_tx.clone(),
                     Arc::clone(&self.wake),
                 );
+                (None, None)
             } else {
                 let output = self.start_pane_output(None);
                 let (output_name, mut replay, record) = match output {
@@ -1083,38 +1084,8 @@ impl TincApp {
                     .ssh_session
                     .as_ref()
                     .map(|session| winc_backend::Target::new(session.display_host.clone()));
-                if let Some(session) = req.ssh_session {
-                    self.pane_ssh.insert(id, session);
-                }
-                if let Some(tag) = req.tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    self.pane_tags.insert(id, tag.to_owned());
-                }
-                let mut tab = TermTab::new(id, size);
-                tab.cwd = cwd;
-                tab.shell = explicit_label;
-                tab.output = output_name;
-                tab.remote_target = remote_target;
-                if let Some((parent_id, axis)) = req.split_into
-                    && let Some(index) = self
-                        .tabs
-                        .iter()
-                        .position(|t| t.panes().any(|pane| pane.id == parent_id))
-                    && self.tabs[index].pane_count() < MAX_PANES_PER_TAB
-                {
-                    insert_pane(&mut self.tabs, index, tab);
-                    if let Some(layout) = self.split_layouts.get_mut(index) {
-                        layout.split_pane(parent_id, id, axis);
-                    } else {
-                        self.split_layouts.push(TabLayout::single(id));
-                    }
-                    self.active = index;
-                } else {
-                    self.tabs.push(tab);
-                    self.split_layouts.push(TabLayout::single(id));
-                    self.active = self.tabs.len() - 1;
-                }
-                continue;
-            }
+                (output_name, remote_target)
+            };
             if let Some(session) = req.ssh_session {
                 self.pane_ssh.insert(id, session);
             }
@@ -1124,6 +1095,8 @@ impl TincApp {
             let mut tab = TermTab::new(id, size);
             tab.cwd = cwd;
             tab.shell = explicit_label;
+            tab.output = output_name;
+            tab.remote_target = remote_target;
             if let Some((parent_id, axis)) = req.split_into
                 && let Some(index) = self
                     .tabs

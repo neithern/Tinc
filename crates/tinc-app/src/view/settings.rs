@@ -1103,6 +1103,70 @@ fn draw_integration_page(
     ag.bottom()
 }
 
+struct ActionRowTail<'a> {
+    hint: &'a str,
+    hint_color: Color,
+    btn_label: &'a str,
+    hit: Hit,
+    primary: bool,
+    clickable: bool,
+}
+
+/// 绘制设置行的状态副标题（自动截断）与右侧胶囊操作按钮。
+fn draw_action_row_tail(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    title_end: f32,
+    tail: ActionRowTail<'_>,
+    clip: Rect,
+) {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let tw = frame.measure(Font::ui(app.fonts.ui_small), tail.btn_label);
+    let bw = (tw + 20.0).ceil();
+    let btn = Rect::new(
+        row.right() - SETTINGS_INSET - bw,
+        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
+        bw,
+        SETTINGS_CONTROL_H,
+    );
+    let hint_x = title_end + 10.0;
+    let hint_max_w = (btn.x - 10.0 - hint_x).max(0.0);
+    if hint_max_w > 12.0 {
+        let shown = truncate_end(frame, tail.hint, app.fonts.ui_small, hint_max_w);
+        ui_text_small(frame, app, hint_x, row, &shown, tail.hint_color, clip);
+    }
+    let hovered = tail.clickable && app.settings.hover == Some(tail.hit);
+    let fill = if tail.primary {
+        if hovered {
+            p.accent.alpha(0.88)
+        } else {
+            p.accent
+        }
+    } else if hovered {
+        p.hover
+    } else {
+        p.selected_inactive
+    };
+    frame.rect_clipped(btn, btn.h / 2.0, fill, clip);
+    let text_color = if tail.primary {
+        p.editor_bg
+    } else if tail.clickable {
+        p.text
+    } else {
+        p.text_dim
+    };
+    let tx = (btn.x + (btn.w - tw) / 2.0).round();
+    ui_text_small(frame, app, tx, btn, tail.btn_label, text_color, clip);
+    if tail.clickable {
+        let hit = btn.intersect(clip);
+        if hit.h > 0.0 && hit.w > 0.0 {
+            app.settings.hits.push((hit, tail.hit));
+        }
+    }
+}
+
 /// 绘制单个 AI Agent（Claude / Codex / Antigravity / OpenCode）的状态与一键配置按钮。
 fn draw_agent_integration_row(
     app: &mut App,
@@ -1146,42 +1210,21 @@ fn draw_agent_integration_row(
     } else {
         tr("安装 Skill", "Install Skill")
     };
-    let tw = frame.measure(Font::ui(app.fonts.ui_small), btn_label);
-    let bw = (tw + 20.0).ceil();
-    let btn = Rect::new(
-        row.right() - SETTINGS_INSET - bw,
-        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
-        bw,
-        SETTINGS_CONTROL_H,
+    draw_action_row_tail(
+        app,
+        frame,
+        row,
+        end,
+        ActionRowTail {
+            hint: &hint,
+            hint_color,
+            btn_label,
+            hit: Hit::InstallAgent(kind),
+            primary: !complete,
+            clickable: true,
+        },
+        clip,
     );
-    let hint_x = end + 10.0;
-    let hint_max_w = (btn.x - 10.0 - hint_x).max(0.0);
-    if hint_max_w > 12.0 {
-        let shown = truncate_end(frame, &hint, app.fonts.ui_small, hint_max_w);
-        ui_text_small(frame, app, hint_x, row, &shown, hint_color, clip);
-    }
-    let hit_id = Hit::InstallAgent(kind);
-    let hovered = app.settings.hover == Some(hit_id);
-    let primary = !complete;
-    let fill = if primary {
-        if hovered {
-            p.accent.alpha(0.88)
-        } else {
-            p.accent
-        }
-    } else if hovered {
-        p.hover
-    } else {
-        p.selected_inactive
-    };
-    frame.rect_clipped(btn, btn.h / 2.0, fill, clip);
-    let text_color = if primary { p.editor_bg } else { p.text };
-    let tx = (btn.x + (btn.w - tw) / 2.0).round();
-    ui_text_small(frame, app, tx, btn, btn_label, text_color, clip);
-    let hit = btn.intersect(clip);
-    if hit.h > 0.0 && hit.w > 0.0 {
-        app.settings.hits.push((hit, hit_id));
-    }
 }
 
 /// 绘制内置 MCP Server 行（提供一键复制 JSON 配置片段）。
@@ -1195,29 +1238,21 @@ fn draw_mcp_server_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Re
         (tr("内置 tinc mcp（stdio JSON-RPC 2.0）", "Built-in tinc mcp (stdio JSON-RPC 2.0)"), p.text_dim)
     };
     let btn_label = if app.settings.mcp_copied { tr("已复制", "Copied") } else { tr("复制配置", "Copy Config") };
-    let tw = frame.measure(Font::ui(app.fonts.ui_small), btn_label);
-    let bw = (tw + 20.0).ceil();
-    let btn = Rect::new(
-        row.right() - SETTINGS_INSET - bw,
-        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
-        bw,
-        SETTINGS_CONTROL_H,
+    draw_action_row_tail(
+        app,
+        frame,
+        row,
+        end,
+        ActionRowTail {
+            hint,
+            hint_color,
+            btn_label,
+            hit: Hit::CopyMcpConfig,
+            primary: false,
+            clickable: true,
+        },
+        clip,
     );
-    let hint_x = end + 10.0;
-    let hint_max_w = (btn.x - 10.0 - hint_x).max(0.0);
-    if hint_max_w > 12.0 {
-        let shown = truncate_end(frame, hint, app.fonts.ui_small, hint_max_w);
-        ui_text_small(frame, app, hint_x, row, &shown, hint_color, clip);
-    }
-    let hovered = app.settings.hover == Some(Hit::CopyMcpConfig);
-    let fill = if hovered { p.hover } else { p.selected_inactive };
-    frame.rect_clipped(btn, btn.h / 2.0, fill, clip);
-    let tx = (btn.x + (btn.w - tw) / 2.0).round();
-    ui_text_small(frame, app, tx, btn, btn_label, p.text, clip);
-    let hit = btn.intersect(clip);
-    if hit.h > 0.0 && hit.w > 0.0 {
-        app.settings.hits.push((hit, Hit::CopyMcpConfig));
-    }
 }
 
 /// 绘制 `herdr-core` 安装状态与一键安装/更新按钮。
@@ -1252,52 +1287,22 @@ fn draw_hc_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rec
     } else {
         tr("安装 herdr-core", "Install herdr-core")
     };
-    let tw = frame.measure(Font::ui(app.fonts.ui_small), btn_label);
-    let bw = (tw + 20.0).ceil();
-    let btn = Rect::new(
-        row.right() - SETTINGS_INSET - bw,
-        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
-        bw,
-        SETTINGS_CONTROL_H,
-    );
-
-    let hint_x = end + 10.0;
-    let hint_max_w = (btn.x - 10.0 - hint_x).max(0.0);
-    if hint_max_w > 12.0 {
-        let shown = truncate_end(frame, &hint, app.fonts.ui_small, hint_max_w);
-        ui_text_small(frame, app, hint_x, row, &shown, hint_color, clip);
-    }
-
     let clickable = !busy && can_install;
-    let hovered = clickable && app.settings.hover == Some(Hit::InstallHerdrCore);
-    let primary = clickable && !installed;
-    let fill = if primary {
-        if hovered {
-            p.accent.alpha(0.88)
-        } else {
-            p.accent
-        }
-    } else if hovered {
-        p.hover
-    } else {
-        p.selected_inactive
-    };
-    frame.rect_clipped(btn, btn.h / 2.0, fill, clip);
-    let text_color = if primary {
-        p.editor_bg
-    } else if clickable {
-        p.text
-    } else {
-        p.text_dim
-    };
-    let tx = (btn.x + (btn.w - tw) / 2.0).round();
-    ui_text_small(frame, app, tx, btn, btn_label, text_color, clip);
-    if clickable {
-        let hit = btn.intersect(clip);
-        if hit.h > 0.0 && hit.w > 0.0 {
-            app.settings.hits.push((hit, Hit::InstallHerdrCore));
-        }
-    }
+    draw_action_row_tail(
+        app,
+        frame,
+        row,
+        end,
+        ActionRowTail {
+            hint: &hint,
+            hint_color,
+            btn_label,
+            hit: Hit::InstallHerdrCore,
+            primary: clickable && !installed,
+            clickable,
+        },
+        clip,
+    );
 }
 
 #[cfg(target_os = "macos")]
@@ -1311,41 +1316,26 @@ fn draw_default_terminal_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, cl
     } else {
         tr("接管 .command、可执行文件与 ssh://", "Handle .command, executables, and ssh://")
     };
-    ui_text_small(frame, app, end + 10.0, row, hint, p.text_dim, clip);
-
     let btn_label = if is_default {
         tr("恢复系统终端", "Restore Terminal.app")
     } else {
         tr("设为默认终端", "Set as Default")
     };
-    let tw = frame.measure(Font::ui(app.fonts.ui_small), btn_label);
-    let bw = (tw + 20.0).ceil();
-    let btn = Rect::new(
-        row.right() - SETTINGS_INSET - bw,
-        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
-        bw,
-        SETTINGS_CONTROL_H,
+    draw_action_row_tail(
+        app,
+        frame,
+        row,
+        end,
+        ActionRowTail {
+            hint,
+            hint_color: p.text_dim,
+            btn_label,
+            hit: Hit::ToggleDefaultTerminal,
+            primary: !is_default,
+            clickable: true,
+        },
+        clip,
     );
-    let hovered = app.settings.hover == Some(Hit::ToggleDefaultTerminal);
-    let fill = if !is_default {
-        if hovered {
-            p.accent.alpha(0.88)
-        } else {
-            p.accent
-        }
-    } else if hovered {
-        p.hover
-    } else {
-        p.selected_inactive
-    };
-    frame.rect_clipped(btn, btn.h / 2.0, fill, clip);
-    let text_color = if !is_default { p.editor_bg } else { p.text };
-    let tx = (btn.x + (btn.w - tw) / 2.0).round();
-    ui_text_small(frame, app, tx, btn, btn_label, text_color, clip);
-    let hit = btn.intersect(clip);
-    if hit.h > 0.0 && hit.w > 0.0 {
-        app.settings.hits.push((hit, Hit::ToggleDefaultTerminal));
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1358,16 +1348,16 @@ fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip:
     let busy = app.settings.shell_command_busy;
 
     let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, tr("命令行工具", "CLI Command"), p.text, clip);
-    let (hint, hint_color): (&str, Color) = if busy {
-        (tr("正在等待系统授权…", "Waiting for authorization…"), p.accent)
+    let (hint, hint_color): (String, Color) = if busy {
+        (tr("正在等待系统授权…", "Waiting for authorization…").to_owned(), p.accent)
     } else if let Some((msg, is_err)) = &app.settings.shell_command_notice {
-        (msg.as_str(), if *is_err { p.error } else { p.accent })
+        (msg.clone(), if *is_err { p.error } else { p.accent })
     } else {
         match status {
-            InstallStatus::Installed => (tr("已安装至 /usr/local/bin/tinc", "Installed at /usr/local/bin/tinc"), p.text_dim),
-            InstallStatus::Outdated => (tr("已指向旧路径，可更新至当前版本", "Points to an older path; ready to update"), p.text_dim),
-            InstallStatus::Occupied => (tr("/usr/local/bin/tinc 已被其他程序占用", "/usr/local/bin/tinc is owned by another program"), p.error),
-            InstallStatus::NotInstalled => (tr("安装到 /usr/local/bin，供终端与 Agent 调用", "Install to /usr/local/bin for shell & Agent use"), p.text_dim),
+            InstallStatus::Installed => (tr("已安装至 /usr/local/bin/tinc", "Installed at /usr/local/bin/tinc").to_owned(), p.text_dim),
+            InstallStatus::Outdated => (tr("已指向旧路径，可更新至当前版本", "Points to an older path; ready to update").to_owned(), p.text_dim),
+            InstallStatus::Occupied => (tr("/usr/local/bin/tinc 已被其他程序占用", "/usr/local/bin/tinc is owned by another program").to_owned(), p.error),
+            InstallStatus::NotInstalled => (tr("安装到 /usr/local/bin，供终端与 Agent 调用", "Install to /usr/local/bin for shell & Agent use").to_owned(), p.text_dim),
         }
     };
 
@@ -1381,52 +1371,21 @@ fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip:
             InstallStatus::NotInstalled => tr("安装 tinc 命令", "Install tinc"),
         }
     };
-    let tw = frame.measure(Font::ui(app.fonts.ui_small), btn_label);
-    let bw = (tw + 20.0).ceil();
-    let btn = Rect::new(
-        row.right() - SETTINGS_INSET - bw,
-        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
-        bw,
-        SETTINGS_CONTROL_H,
+    draw_action_row_tail(
+        app,
+        frame,
+        row,
+        end,
+        ActionRowTail {
+            hint: &hint,
+            hint_color,
+            btn_label,
+            hit: Hit::ToggleShellCommand,
+            primary: !busy && matches!(status, InstallStatus::NotInstalled | InstallStatus::Outdated),
+            clickable: !busy && status != InstallStatus::Occupied,
+        },
+        clip,
     );
-
-    let hint_x = end + 10.0;
-    let hint_max_w = (btn.x - 10.0 - hint_x).max(0.0);
-    if hint_max_w > 12.0 {
-        let shown = truncate_end(frame, hint, app.fonts.ui_small, hint_max_w);
-        ui_text_small(frame, app, hint_x, row, &shown, hint_color, clip);
-    }
-
-    let clickable = !busy && status != InstallStatus::Occupied;
-    let hovered = clickable && app.settings.hover == Some(Hit::ToggleShellCommand);
-    let primary = !busy && matches!(status, InstallStatus::NotInstalled | InstallStatus::Outdated);
-    let fill = if primary {
-        if hovered {
-            p.accent.alpha(0.88)
-        } else {
-            p.accent
-        }
-    } else if hovered {
-        p.hover
-    } else {
-        p.selected_inactive
-    };
-    frame.rect_clipped(btn, btn.h / 2.0, fill, clip);
-    let text_color = if primary {
-        p.editor_bg
-    } else if clickable {
-        p.text
-    } else {
-        p.text_dim
-    };
-    let tx = (btn.x + (btn.w - tw) / 2.0).round();
-    ui_text_small(frame, app, tx, btn, btn_label, text_color, clip);
-    if clickable {
-        let hit = btn.intersect(clip);
-        if hit.h > 0.0 && hit.w > 0.0 {
-            app.settings.hits.push((hit, Hit::ToggleShellCommand));
-        }
-    }
 }
 
 fn draw_default_shell_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {

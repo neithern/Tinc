@@ -715,33 +715,27 @@ impl TincApp {
                         &mut self.prefs,
                         &self.themes,
                     );
+                    if self.focus == Focus::SettingsSearch
+                        && !matches!(effect, settings::HitEffect::FocusSearch)
+                        && (!self.settings.open || hit != settings::Hit::Search)
+                    {
+                        self.set_focus(Focus::Terminal);
+                    }
                     match effect {
                         settings::HitEffect::ConfigChanged => {
-                            if self.focus == Focus::SettingsSearch {
-                                self.set_focus(Focus::Terminal);
-                            }
                             self.save_config();
                         }
                         settings::HitEffect::HcConfigChanged => {
-                            if self.focus == Focus::SettingsSearch {
-                                self.set_focus(Focus::Terminal);
-                            }
                             self.hc_config.save();
                             self.spawn_settings_probe(true, true);
                             (self.notify_config)();
                             self.request_redraw();
                         }
                         settings::HitEffect::RefreshIntegration { force } => {
-                            if self.focus == Focus::SettingsSearch {
-                                self.set_focus(Focus::Terminal);
-                            }
                             self.spawn_settings_probe(true, force);
                             self.request_redraw();
                         }
                         settings::HitEffect::PrefsChanged => {
-                            if self.focus == Focus::SettingsSearch {
-                                self.set_focus(Focus::Terminal);
-                            }
                             self.schedule_prefs_save();
                             self.apply_window_appearance();
                             self.place_traffic_lights();
@@ -753,33 +747,18 @@ impl TincApp {
                             self.click_field(x, y, count);
                         }
                         settings::HitEffect::OpenUiFontMenu => {
-                            if self.focus == Focus::SettingsSearch {
-                                self.set_focus(Focus::Terminal);
-                            }
                             self.show_ui_font_menu();
                         }
                         settings::HitEffect::OpenTermFontMenu => {
-                            if self.focus == Focus::SettingsSearch {
-                                self.set_focus(Focus::Terminal);
-                            }
                             self.show_term_font_menu();
                         }
                         settings::HitEffect::OpenDefaultShellMenu => {
-                            if self.focus == Focus::SettingsSearch {
-                                self.set_focus(Focus::Terminal);
-                            }
                             self.show_default_shell_menu();
                         }
                         settings::HitEffect::OpenStartFolderMenu => {
-                            if self.focus == Focus::SettingsSearch {
-                                self.set_focus(Focus::Terminal);
-                            }
                             self.show_start_folder_menu();
                         }
                         settings::HitEffect::OpenSettingMenu(key) => {
-                            if self.focus == Focus::SettingsSearch {
-                                self.set_focus(Focus::Terminal);
-                            }
                             self.show_setting_menu(key);
                         }
                         #[cfg(target_os = "macos")]
@@ -823,9 +802,6 @@ impl TincApp {
                             self.request_redraw();
                         }
                         settings::HitEffect::OpenConfig => {
-                            if self.focus == Focus::SettingsSearch {
-                                self.set_focus(Focus::Terminal);
-                            }
                             self.open_config_file();
                         }
                         settings::HitEffect::CheckUpdates => {
@@ -833,11 +809,6 @@ impl TincApp {
                             self.request_redraw();
                         }
                         settings::HitEffect::None => {
-                            if !self.settings.open || hit != settings::Hit::Search {
-                                if self.focus == Focus::SettingsSearch {
-                                    self.set_focus(Focus::Terminal);
-                                }
-                            }
                             self.request_redraw();
                         }
                     }

@@ -279,32 +279,31 @@ impl TincShell {
         self.spawn_window_inner(event_loop, false, None)
     }
 
-    fn spawn_window_inner(
+    fn ensure_font_system(&mut self) -> Option<FontSystem> {
+        if let Some(fs) = &self.font_system {
+            return Some(fs.clone());
+        }
+        match FontSystem::new(&build_font_set(&self.config)) {
+            Ok(fs) => {
+                self.font_system = Some(fs.clone());
+                Some(fs)
+            }
+            Err(err) => {
+                if crate::i18n::is_en() {
+                    eprintln!("tinc: failed to initialize font system: {err}");
+                } else {
+                    eprintln!("tinc: 无法初始化字体系统：{err}");
+                }
+                None
+            }
+        }
+    }
+
+    fn create_app(
         &mut self,
-        event_loop: &ActiveEventLoop,
-        quick: bool,
+        font_system: FontSystem,
         restored: Option<SavedWindow>,
-    ) -> Option<u32> {
-        let font_system = match &self.font_system {
-            Some(fs) => fs.clone(),
-            None => match FontSystem::new(&build_font_set(&self.config)) {
-                Ok(fs) => {
-                    self.font_system = Some(fs.clone());
-                    fs
-                }
-                Err(err) => {
-                    if crate::i18n::is_en() {
-                        eprintln!("tinc: failed to initialize font system: {err}");
-                    } else {
-                        eprintln!("tinc: 无法初始化字体系统：{err}");
-                    }
-                    if self.windows.is_empty() {
-                        event_loop.exit();
-                    }
-                    return None;
-                }
-            },
-        };
+    ) -> (u32, TincApp) {
         let key = self.next_key;
         self.next_key += 1;
         let proxy = self.proxy.clone();
@@ -342,13 +341,6 @@ impl TincShell {
                 let _ = sc_proxy.send_event(TincEvent::ShellCommandDone(key, done));
             })
         };
-        let restored = if quick { None } else { restored };
-        let frame = if quick || self.config.restore_window == Some(false) {
-            None
-        } else {
-            restored.as_ref().and_then(|s| s.window)
-        };
-        let (width, height, position, maximized) = place_window(frame, event_loop);
         let mut app = TincApp::new(
             key,
             self.config.clone(),
@@ -366,9 +358,51 @@ impl TincShell {
             restored,
             self.search_history.clone(),
         );
-        app.is_quick_terminal = quick;
         app.prefs = self.prefs.clone();
         app.adopt_hc_config(self.hc_config.clone());
+        (key, app)
+    }
+
+    fn attach_created_window(&mut self, key: u32, mut app: TincApp, window: Window, quick: bool) {
+        let window = Arc::new(window);
+        window.set_ime_allowed(true);
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos::keep_title_bar_drags(&window);
+            crate::macos::expose_selection(&window);
+            if quick {
+                crate::macos::configure_quick_window(&window);
+            }
+            let text_proxy = self.proxy.clone();
+            crate::macos::hook_text_input(&window, move |text| {
+                let _ = text_proxy.send_event(TincEvent::NativeText(key, text));
+            });
+        }
+        app.attach_window(window);
+        self.windows.push(WindowSlot { key, app });
+    }
+
+    fn spawn_window_inner(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        quick: bool,
+        restored: Option<SavedWindow>,
+    ) -> Option<u32> {
+        let Some(font_system) = self.ensure_font_system() else {
+            if self.windows.is_empty() {
+                event_loop.exit();
+            }
+            return None;
+        };
+        let restored = if quick { None } else { restored };
+        let frame = if quick || self.config.restore_window == Some(false) {
+            None
+        } else {
+            restored.as_ref().and_then(|s| s.window)
+        };
+        let (width, height, position, maximized) = place_window(frame, event_loop);
+        let (key, mut app) = self.create_app(font_system, restored);
+        app.is_quick_terminal = quick;
         if !quick && std::mem::take(&mut self.show_welcome_help) {
             app.set_welcome_help_replay(crate::cli::welcome_help_replay());
         }
@@ -392,22 +426,7 @@ impl TincShell {
         }
         match event_loop.create_window(attrs) {
             Ok(window) => {
-                let window = Arc::new(window);
-                window.set_ime_allowed(true);
-                #[cfg(target_os = "macos")]
-                {
-                    crate::macos::keep_title_bar_drags(&window);
-                    crate::macos::expose_selection(&window);
-                    if quick {
-                        crate::macos::configure_quick_window(&window);
-                    }
-                    let text_proxy = self.proxy.clone();
-                    crate::macos::hook_text_input(&window, move |text| {
-                        let _ = text_proxy.send_event(TincEvent::NativeText(key, text));
-                    });
-                }
-                app.attach_window(window);
-                self.windows.push(WindowSlot { key, app });
+                self.attach_created_window(key, app, window, quick);
                 if quick {
                     self.quick_key = Some(key);
                 } else {
@@ -455,60 +474,7 @@ impl TincShell {
         event_loop: &ActiveEventLoop,
         page: Option<crate::app::settings::Page>,
     ) -> Option<u32> {
-        let font_system = match &self.font_system {
-            Some(fs) => fs.clone(),
-            None => match FontSystem::new(&build_font_set(&self.config)) {
-                Ok(fs) => {
-                    self.font_system = Some(fs.clone());
-                    fs
-                }
-                Err(err) => {
-                    if crate::i18n::is_en() {
-                        eprintln!("tinc: failed to initialize font system: {err}");
-                    } else {
-                        eprintln!("tinc: 无法初始化字体系统：{err}");
-                    }
-                    return None;
-                }
-            },
-        };
-        let key = self.next_key;
-        self.next_key += 1;
-        let proxy = self.proxy.clone();
-        let wake = Arc::new(move || {
-            let _ = proxy.send_event(TincEvent::Terminal(key));
-        });
-        let new_window_proxy = self.proxy.clone();
-        let open_window = Arc::new(move || {
-            let _ = new_window_proxy.send_event(TincEvent::NewWindow);
-        });
-        let settings_proxy = self.proxy.clone();
-        let open_settings_cb = Arc::new(move |target_page| {
-            let _ = settings_proxy.send_event(TincEvent::OpenSettings(target_page));
-        });
-        let cfg_proxy = self.proxy.clone();
-        let notify_config = Arc::new(move || {
-            let _ = cfg_proxy.send_event(TincEvent::ConfigChanged(key));
-        });
-        let history_proxy = self.proxy.clone();
-        let notify_search_history = Arc::new(move || {
-            let _ = history_proxy.send_event(TincEvent::SearchHistoryChanged(key));
-        });
-        let save_proxy = self.proxy.clone();
-        let save_state_cb = Arc::new(move || {
-            let _ = save_proxy.send_event(TincEvent::SaveState);
-        });
-        let update_proxy = self.proxy.clone();
-        let check_updates_cb = Arc::new(move || {
-            let _ = update_proxy.send_event(TincEvent::MenuCommand(MenuCommand::CheckForUpdates));
-        });
-        #[cfg(target_os = "macos")]
-        let notify_shell_command = {
-            let sc_proxy = self.proxy.clone();
-            Arc::new(move |done| {
-                let _ = sc_proxy.send_event(TincEvent::ShellCommandDone(key, done));
-            })
-        };
+        let font_system = self.ensure_font_system()?;
 
         let zoom = f32::from(self.config.ui_zoom.unwrap_or(100)) / 100.0;
         let (min_w, min_h) = crate::app::settings_window_min(zoom);
@@ -526,27 +492,9 @@ impl TincShell {
             height = height.min(mon_h).max(min_h.min(mon_h));
         }
 
-        let mut app = TincApp::new(
-            key,
-            self.config.clone(),
-            Arc::clone(&self.themes),
-            font_system,
-            wake,
-            open_window,
-            open_settings_cb,
-            notify_config,
-            notify_search_history,
-            save_state_cb,
-            check_updates_cb,
-            #[cfg(target_os = "macos")]
-            notify_shell_command,
-            None,
-            self.search_history.clone(),
-        );
+        let (key, mut app) = self.create_app(font_system, None);
         app.is_settings_window = true;
         app.pending_spawns.clear();
-        app.prefs = self.prefs.clone();
-        app.adopt_hc_config(self.hc_config.clone());
         app.open_settings_page(page);
 
         #[allow(unused_mut)]
@@ -565,19 +513,7 @@ impl TincShell {
         }
         match event_loop.create_window(attrs) {
             Ok(window) => {
-                let window = Arc::new(window);
-                window.set_ime_allowed(true);
-                #[cfg(target_os = "macos")]
-                {
-                    crate::macos::keep_title_bar_drags(&window);
-                    crate::macos::expose_selection(&window);
-                    let text_proxy = self.proxy.clone();
-                    crate::macos::hook_text_input(&window, move |text| {
-                        let _ = text_proxy.send_event(TincEvent::NativeText(key, text));
-                    });
-                }
-                app.attach_window(window);
-                self.windows.push(WindowSlot { key, app });
+                self.attach_created_window(key, app, window, false);
                 self.settings_key = Some(key);
                 self.focused_key = Some(key);
                 Some(key)
