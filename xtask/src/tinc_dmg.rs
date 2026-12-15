@@ -5,7 +5,7 @@ use std::process::Command;
 
 use crate::dmg::{
     APP_AT, APPLICATIONS_AT, WINDOW, bundle_version, detach, dir_size, dmg_background, load_svg,
-    macos_icon, write_icns,
+    macos_icon,
 };
 use crate::{build_tinc_release, root, run};
 
@@ -67,9 +67,7 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
 
     let picture = load_svg(ICON_SOURCE)?;
     let icon = contents.join("Resources").join(format!("{ICON_NAME}.icns"));
-    write_icns(&bundle, ICON_NAME, &icon, |pixels| {
-        macos_icon(&picture, pixels)
-    })?;
+    write_compressed_icns(&icon, |pixels| macos_icon(&picture, pixels))?;
 
     let (identity, is_dev_id) = resolve_sign_identity();
     sign_item(&helper, &identity, is_dev_id)?;
@@ -84,6 +82,76 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
     }
 
     Ok((app, version.to_owned()))
+}
+
+/// 将 RGBA 像素按高压缩率编码为纯 PNG-wrapped `.icns`（跳过 `iconutil` 生成的未压缩
+/// `it32`/`t8mk` 旧式位图块，显著缩小 `.icns` 与 DMG 体积）。
+fn write_compressed_icns(
+    output: &Path,
+    render: impl Fn(u32) -> winc_preview::image::Pixels,
+) -> Result<(), String> {
+    const ENTRIES: [(&[u8; 4], u32); 10] = [
+        (b"icp4", 16),
+        (b"ic11", 32),
+        (b"icp5", 32),
+        (b"ic12", 64),
+        (b"ic07", 128),
+        (b"ic13", 256),
+        (b"ic08", 256),
+        (b"ic14", 512),
+        (b"ic09", 512),
+        (b"ic10", 1024),
+    ];
+
+    let mut cache: Vec<(u32, Vec<u8>)> = Vec::new();
+    let mut chunks: Vec<(&[u8; 4], usize)> = Vec::with_capacity(ENTRIES.len());
+    let mut total_len: usize = 8;
+
+    for (ostype, size) in ENTRIES {
+        let idx = if let Some(pos) = cache.iter().position(|(s, _)| *s == size) {
+            pos
+        } else {
+            let pixels = render(size);
+            let encoded = encode_compressed_png(&pixels)?;
+            cache.push((size, encoded));
+            cache.len() - 1
+        };
+        total_len += 8 + cache[idx].1.len();
+        chunks.push((ostype, idx));
+    }
+
+    let total_u32 = u32::try_from(total_len).map_err(|_| "icns 文件超过 4 GiB 限制".to_owned())?;
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(b"icns");
+    out.extend_from_slice(&total_u32.to_be_bytes());
+    for (ostype, idx) in chunks {
+        let data = &cache[idx].1;
+        let chunk_len = u32::try_from(8 + data.len())
+            .map_err(|_| "icns chunk 超过 4 GiB 限制".to_owned())?;
+        out.extend_from_slice(ostype);
+        out.extend_from_slice(&chunk_len.to_be_bytes());
+        out.extend_from_slice(data);
+    }
+
+    std::fs::write(output, out).map_err(|e| format!("{}：{e}", output.display()))
+}
+
+fn encode_compressed_png(pixels: &winc_preview::image::Pixels) -> Result<Vec<u8>, String> {
+    let mut buf = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut buf, pixels.width, pixels.height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::High);
+        encoder.set_filter(png::Filter::Adaptive);
+        let mut writer = encoder
+            .write_header()
+            .map_err(|e| format!("PNG 编码头写入失败：{e}"))?;
+        writer
+            .write_image_data(&pixels.rgba)
+            .map_err(|e| format!("PNG 编码数据写入失败：{e}"))?;
+    }
+    Ok(buf)
 }
 
 /// 解析本次打包使用的签名身份：
@@ -221,7 +289,7 @@ pub fn dmg(signed: Option<&Path>, output: Option<&Path>) -> Result<(), String> {
     }
     let _ = std::fs::remove_file(&image);
     run(Command::new("hdiutil")
-        .args(["convert", "-quiet", "-format", "ULFO", "-o"])
+        .args(["convert", "-quiet", "-format", "ULMO", "-o"])
         .arg(&image)
         .arg(&writable))?;
     std::fs::remove_dir_all(&work).map_err(io)?;
