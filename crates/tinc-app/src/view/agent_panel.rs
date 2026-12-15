@@ -14,7 +14,7 @@ use crate::app::agent_panel::{AgentPanelEntry, AgentPanelHit};
 use crate::app::{App, Focus, HEADER_HEIGHT};
 use crate::icons;
 use crate::theme::{
-    BUTTON, BUTTON_SMALL, ISLAND_MARGIN, RADIUS_ROW, SIDEBAR_HEADER, TOP_BAR,
+    BUTTON, BUTTON_SMALL, ISLAND_MARGIN, RADIUS_ISLAND, SIDEBAR_HEADER, TOP_BAR,
 };
 
 const PAD_X: f32 = 10.0;
@@ -256,7 +256,7 @@ fn draw_entry_row(
         None
     };
     if let Some(fill) = bg {
-        frame.rect_clipped(row, RADIUS_ROW, fill, clip);
+        frame.rect_clipped(row, RADIUS_ISLAND, fill, clip);
     }
 
     // 左上角 5×5 状态小点（与顶部标签页共用绘制、TabMark 语义与配色）。
@@ -398,8 +398,8 @@ fn draw_entry_row(
     }
 }
 
-/// 绘制紧凑锁形图标（10×11 逻辑像素，线宽 1.25px，与 `icons.rs` 风格一致）。
-fn draw_lock_icon(
+/// 绘制紧凑锁形图标（10×11 逻辑像素，线宽 1.25px，与 `icons.rs` 风格一致，供 Agent 面板与窗格工具栏共用）。
+pub(super) fn draw_lock_icon(
     frame: &mut Frame<'_>,
     (cx, cy): (f32, f32),
     locked: bool,

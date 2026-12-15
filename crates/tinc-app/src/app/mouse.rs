@@ -54,17 +54,26 @@ impl TincApp {
                 },
                 Some(if mac { "⇧⌘A" } else { "Ctrl+Shift+A" }),
             ),
-            HeaderHit::Split => (
-                if mac {
-                    tr("向右拆分终端（⇧⌘D 向下拆分）", "Split Right (⇧⌘D to Split Down)")
-                } else {
-                    tr("向右拆分终端", "Split Right")
-                },
-                Some(if mac { "⌘D" } else { "Ctrl+Shift+D" }),
-            ),
-            HeaderHit::ZoomPane => (tr("还原分屏布局", "Restore Split Layout"), Some(if mac { "⇧⌘↩" } else { "Ctrl+Shift+Enter" })),
             HeaderHit::BroadcastInput => (tr("关闭广播输入", "Stop Broadcasting Input"), Some(if mac { "⌥⌘I" } else { "Alt+Ctrl+Shift+I" })),
-            HeaderHit::LockPane(_) => (tr("已锁定，点击解锁", "Locked — click to unlock"), Some(if mac { "⇧⌘L" } else { "Ctrl+Shift+L" })),
+            HeaderHit::LockPane(id) => (
+                if self.is_pane_locked(id) {
+                    tr("已锁定，点击解锁", "Locked — click to unlock")
+                } else {
+                    tr("锁定窗格（防止外部写入）", "Lock pane (prevent external writes)")
+                },
+                Some(if mac { "⇧⌘L" } else { "Ctrl+Shift+L" }),
+            ),
+            HeaderHit::PaneSplitRight(_) => (tr("向右拆分", "Split Right"), Some(if mac { "⌘D" } else { "Ctrl+Shift+D" })),
+            HeaderHit::PaneSplitDown(_) => (tr("向下拆分", "Split Down"), Some(if mac { "⇧⌘D" } else { "Ctrl+Shift+E" })),
+            HeaderHit::PaneZoom(_) => (
+                if self.active_tab_zoomed() {
+                    tr("还原分屏", "Restore Split")
+                } else {
+                    tr("放大窗格", "Zoom Pane")
+                },
+                Some(if mac { "⇧⌘↩" } else { "Ctrl+Shift+Enter" }),
+            ),
+            HeaderHit::PaneClose(_) => (tr("关闭窗格", "Close Pane"), Some(if mac { "⌘W" } else { "Ctrl+Shift+W" })),
             HeaderHit::Find => (tr("查找", "Find"), Some(if mac { "⌘F" } else { "Ctrl+Shift+F" })),
             HeaderHit::Close(_) => (tr("关闭标签", "Close Tab"), Some(if mac { "⌘W" } else { "Ctrl+Shift+W" })),
             HeaderHit::Unpin(_) => (tr("取消固定", "Unpin"), None),
@@ -199,24 +208,32 @@ impl TincApp {
         self.tooltip.leaving = None;
     }
 
-    /// 处理鼠标离开窗口。
-    pub fn on_cursor_left(&mut self) {
-        if self.hover.is_some()
-            || self.settings.hover.is_some()
-            || self.agent_panel.hover.is_some()
+    /// 清空主区域（顶栏/窗格/分隔线/色带/吸顶/链接）的所有悬停状态，返回是否有字段被清空。
+    fn clear_main_hover(&mut self) -> bool {
+        let had = self.hover.is_some()
             || self.hover_split.is_some()
+            || self.hover_pane.is_some()
             || self.hover_band.is_some()
             || self.hover_sticky
-            || self.hover_link.is_some()
-            || self.tooltip.since.is_some()
-        {
+            || self.hover_link.is_some();
+        if had {
             self.hover = None;
-            self.settings.hover = None;
-            self.agent_panel.hover = None;
             self.hover_split = None;
+            self.hover_pane = None;
             self.hover_band = None;
             self.hover_sticky = false;
             self.hover_link = None;
+        }
+        had
+    }
+
+    /// 处理鼠标离开窗口。
+    pub fn on_cursor_left(&mut self) {
+        let had_main = self.clear_main_hover();
+        let had_overlay = self.settings.hover.take().is_some()
+            || self.agent_panel.hover.take().is_some()
+            || self.tooltip.since.is_some();
+        if had_main || had_overlay {
             self.refresh_tooltip_target();
             self.update_cursor_icon();
             self.request_redraw();
@@ -437,17 +454,8 @@ impl TincApp {
 
         if !self.sidebar_button_rect().contains(x, y) && self.in_agent_sidebar(x, y) {
             let hit = self.agent_panel.hit_at(x, y);
-            let had_other = self.hover.is_some()
-                || self.hover_split.is_some()
-                || self.hover_band.is_some()
-                || self.hover_sticky
-                || self.hover_link.is_some();
+            let had_other = self.clear_main_hover();
             if hit != self.agent_panel.hover || had_other {
-                self.hover = None;
-                self.hover_split = None;
-                self.hover_band = None;
-                self.hover_sticky = false;
-                self.hover_link = None;
                 self.agent_panel.hover = hit;
                 self.refresh_tooltip_target();
                 self.update_cursor_icon();
@@ -467,6 +475,11 @@ impl TincApp {
         } else {
             None
         };
+        let pane = if split.is_none() {
+            self.pane_id_at(x, y)
+        } else {
+            None
+        };
         let sticky = hit.is_none() && split.is_none() && self.sticky_at(x, y);
         let band = if hit.is_none() && split.is_none() && !sticky {
             self.band_at(x, y)
@@ -481,6 +494,7 @@ impl TincApp {
         if sidebar_hover_cleared
             || hit != self.hover
             || split != self.hover_split
+            || pane != self.hover_pane
             || band != self.hover_band
             || sticky != self.hover_sticky
             || link != self.hover_link
@@ -488,6 +502,7 @@ impl TincApp {
             let tip_target_changed = sidebar_hover_cleared || hit != self.hover;
             self.hover = hit;
             self.hover_split = split;
+            self.hover_pane = pane;
             self.hover_band = band;
             self.hover_sticky = sticky;
             self.hover_link = link;
@@ -570,10 +585,12 @@ impl TincApp {
             HeaderHit::Unpin(i) => self.toggle_pin_tab(i),
             HeaderHit::New => self.new_tab(self.active_cwd()),
             HeaderHit::AgentPanel => self.toggle_agent_panel(),
-            HeaderHit::Split => self.split_active_tab(),
-            HeaderHit::ZoomPane => self.toggle_zoom_pane(),
             HeaderHit::BroadcastInput => self.toggle_broadcast_input(),
             HeaderHit::LockPane(id) => self.toggle_lock_pane(id),
+            HeaderHit::PaneSplitRight(id) => self.split_pane_axis(id, SplitAxis::Horizontal),
+            HeaderHit::PaneSplitDown(id) => self.split_pane_axis(id, SplitAxis::Vertical),
+            HeaderHit::PaneZoom(id) => self.toggle_zoom_pane_by_id(id),
+            HeaderHit::PaneClose(id) => self.close_pane_with_confirm(id),
             HeaderHit::Find => {
                 let on_active = self.find.as_ref().is_some_and(|f| {
                     self.tabs.get(self.active).is_some_and(|t| t.id == f.tab)

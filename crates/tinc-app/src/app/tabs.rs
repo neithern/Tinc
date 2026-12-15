@@ -375,14 +375,22 @@ impl TincApp {
 
     fn split_active_tab_axis(&mut self, axis: SplitAxis) {
         self.finish_rename(true);
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(id) = self.tabs.get(self.active).map(|t| t.id) else {
             self.new_tab(Vec::new());
             return;
         };
-        let (id, cwd) = (tab.id, tab.cwd.clone());
+        self.split_pane_axis(id, axis);
+    }
+
+    /// 沿指定方向拆分指定窗格（供窗格右上角浮动工具栏与快捷键共用）。
+    pub(super) fn split_pane_axis(&mut self, pane_id: u16, axis: SplitAxis) {
+        self.finish_rename(true);
+        let Some(cwd) = self.pane_by_id(pane_id).map(|p| p.cwd.clone()) else {
+            return;
+        };
         self.pending_spawns.push(PendingSpawn {
             cwd,
-            split_into: Some((id, axis)),
+            split_into: Some((pane_id, axis)),
             shell: None,
             tag: None,
             ssh_session: None,
@@ -394,20 +402,32 @@ impl TincApp {
 
     /// 临时最大化当前活动窗格，或从最大化状态还原分屏布局（`⇧⌘↩`）。
     pub fn toggle_zoom_pane(&mut self) {
+        let Some(active_id) = self.tabs.get(self.active).map(|t| t.id) else {
+            return;
+        };
+        self.toggle_zoom_pane_by_id(active_id);
+    }
+
+    /// 临时最大化指定窗格，或从最大化状态还原分屏布局。
+    pub(super) fn toggle_zoom_pane_by_id(&mut self, pane_id: u16) {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
         if tab.pane_count() < 2 {
             return;
         }
-        let active_id = tab.id;
+        if let Some(pos) = tab.split_order().iter().position(|p| p.id == pane_id)
+            && pos != tab.pane_at()
+        {
+            self.focus_pane(pos);
+        }
         let Some(layout) = self.split_layouts.get_mut(self.active) else {
             return;
         };
-        if layout.zoomed == Some(active_id) {
+        if layout.zoomed == Some(pane_id) {
             layout.zoomed = None;
         } else {
-            layout.zoomed = Some(active_id);
+            layout.zoomed = Some(pane_id);
         }
         if self.focus == Focus::Find && self.find_bar_rect().is_none() {
             self.set_focus(Focus::Terminal);
@@ -436,16 +456,14 @@ impl TincApp {
         }
     }
 
-    /// 若当前活动标签正处于单窗格放大状态，返回 `(当前窗格序号从1起, 总窗格数)`。
-    pub(crate) fn active_tab_zoomed(&self) -> Option<(usize, usize)> {
-        let tab = self.tabs.get(self.active)?;
-        let total = tab.pane_count();
-        let layout = self.split_layouts.get(self.active)?;
-        if layout.is_zoomed(total) {
-            Some((tab.pane_at() + 1, total))
-        } else {
-            None
-        }
+    /// 判断当前活动标签是否正处于单窗格放大状态。
+    pub(crate) fn active_tab_zoomed(&self) -> bool {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return false;
+        };
+        self.split_layouts
+            .get(self.active)
+            .is_some_and(|layout| layout.is_zoomed(tab.pane_count()))
     }
 
     /// 切换当前活动标签的广播输入状态（`⌥⌘I`，至少 2 个窗格时可用）。
@@ -555,13 +573,17 @@ impl TincApp {
 
     /// 关闭当前活动终端窗格；若为标签内最后一个窗格则关闭整个标签。
     pub fn close_active_pane(&mut self) {
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(id) = self.tabs.get(self.active).map(|t| t.id) else {
             self.should_close = true;
             return;
         };
-        let id = tab.id;
+        self.close_pane_with_confirm(id);
+    }
+
+    /// 关闭指定终端窗格（有前台进程且未关闭二次确认时先弹出确认框）。
+    pub(super) fn close_pane_with_confirm(&mut self, id: u16) {
         if self.config.terminal_confirm_close != Some(false)
-            && let Some(name) = tab.busy()
+            && let Some(name) = self.pane_by_id(id).and_then(|p| p.busy())
         {
             let title = t!("terminal-close-confirm", name = name);
             self.open_confirm(

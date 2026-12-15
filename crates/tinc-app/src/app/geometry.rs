@@ -347,6 +347,18 @@ impl TincApp {
         self.active_pane_layout().1
     }
 
+    /// 返回窗口坐标 `(x, y)` 命中的活动标签内窗格 ID（无匹配时为 `None`）。
+    pub(super) fn pane_id_at(&self, x: f32, y: f32) -> Option<u16> {
+        let tab = self.tabs.get(self.active)?;
+        let (rects, _) = self.active_pane_layout();
+        for (pane, rect) in tab.split_order().into_iter().zip(rects) {
+            if rect.is_some_and(|r| r.contains(x, y)) {
+                return Some(pane.id);
+            }
+        }
+        None
+    }
+
     /// 返回第 `index` 条分隔线的方向轴，用于切换左右/上下调整光标。
     pub(super) fn split_divider_axis(&self, index: usize) -> Option<SplitAxis> {
         self.split_dividers().get(index).map(|d| d.axis)

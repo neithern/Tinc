@@ -253,10 +253,14 @@ pub(crate) enum HeaderHit {
     AgentPanel,
     /// 窗格右上角的锁定状态指示点（点击解锁指定窗格）。
     LockPane(u16),
-    /// 拆分终端按钮。
-    Split,
-    /// 顶栏单窗格放大还原胶囊按钮。
-    ZoomPane,
+    /// 窗格右上角浮动工具栏：向右拆分指定窗格。
+    PaneSplitRight(u16),
+    /// 窗格右上角浮动工具栏：向下拆分指定窗格。
+    PaneSplitDown(u16),
+    /// 窗格右上角浮动工具栏：放大或还原指定窗格。
+    PaneZoom(u16),
+    /// 窗格右上角浮动工具栏：关闭指定窗格。
+    PaneClose(u16),
     /// 顶栏广播输入状态胶囊按钮。
     BroadcastInput,
     /// 查找按钮（放大镜）。
@@ -503,6 +507,8 @@ pub struct TincApp {
     pub(crate) tooltip: TooltipState,
     /// 当前鼠标悬停的拆分分隔线序号。
     pub(crate) hover_split: Option<usize>,
+    /// 当前鼠标悬停的活动标签内窗格 ID（用于显示窗格右上角浮动工具栏）。
+    pub(crate) hover_pane: Option<u16>,
     /// 当前鼠标悬停的命令块色带序号。
     pub(crate) hover_band: Option<usize>,
     /// 当前鼠标是否悬停在吸顶命令行上。
@@ -775,6 +781,7 @@ impl TincApp {
             hover: None,
             tooltip: TooltipState::default(),
             hover_split: None,
+            hover_pane: None,
             hover_band: None,
             hover_sticky: false,
             hover_link: None,

@@ -635,7 +635,7 @@ impl TincApp {
             ));
         }
         let pane_count = self.tabs.get(self.active).map_or(0, |t| t.pane_count());
-        let zoomed = self.active_tab_zoomed().is_some();
+        let zoomed = self.active_tab_zoomed();
         let broadcasting = self.active_tab_broadcast().is_some();
         // 分屏与窗格布局
         entries.push(PopupEntry::Separator);

@@ -73,24 +73,15 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     };
 
     let find = Rect::new(header.right() - BUTTONS_END - BUTTON, button_y, BUTTON, BUTTON);
-    let split = Rect::new(find.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
-    let connect = Rect::new(split.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
-    let zoomed_pill = app.active_tab_zoomed().map(|(cur, total)| {
-        let text = if is_en() { format!("Zoom {cur}/{total}") } else { format!("放大 {cur}/{total}") };
+    let connect = Rect::new(find.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
+    let broadcast_pill = app.active_tab_broadcast().map(|total| {
+        let text = if is_en() { format!("Broadcast {total}") } else if is_zh_hant() { format!("廣播 {total}") } else { format!("广播 {total}") };
         let tw = frame.measure(Font::ui(app.fonts.ui_small), &text);
         let pw = (tw + 14.0).ceil();
         let rect = Rect::new(connect.x - TAB_GAP - pw, button_y, pw, BUTTON);
         (rect, text)
     });
-    let after_zoom = zoomed_pill.as_ref().map_or(connect.x, |(r, _)| r.x);
-    let broadcast_pill = app.active_tab_broadcast().map(|total| {
-        let text = if is_en() { format!("Broadcast {total}") } else if is_zh_hant() { format!("廣播 {total}") } else { format!("广播 {total}") };
-        let tw = frame.measure(Font::ui(app.fonts.ui_small), &text);
-        let pw = (tw + 14.0).ceil();
-        let rect = Rect::new(after_zoom - TAB_GAP - pw, button_y, pw, BUTTON);
-        (rect, text)
-    });
-    let right_edge = broadcast_pill.as_ref().map_or(after_zoom, |(r, _)| r.x);
+    let right_edge = broadcast_pill.as_ref().map_or(connect.x, |(r, _)| r.x);
     let room = (right_edge - TAB_GAP - BUTTON - TAB_GAP - left).max(0.0);
     let area = Rect::new(left, header.y, room, header.h).intersect(header);
     app.tab_area = area;
@@ -107,15 +98,6 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
         hits.push((pill, HeaderHit::BroadcastInput));
     }
 
-    if let Some((pill, text)) = zoomed_pill {
-        let hovered = app.hover == Some(HeaderHit::ZoomPane);
-        let fill = if hovered { p.accent } else { p.accent.alpha(0.18) };
-        let fg = if hovered { p.editor_bg } else { p.accent };
-        frame.rect_clipped(pill, pill.h / 2.0, fill, header);
-        ui_text_small(frame, app, pill.x + 7.0, pill, &text, fg, header);
-        hits.push((pill, HeaderHit::ZoomPane));
-    }
-
     let new = Rect::new(new_x, button_y, BUTTON, BUTTON);
     draw_button(frame, p, new, header, app.hover == Some(HeaderHit::New), false);
     icons::plus(frame, center(new), 9.0, p.text_muted, header);
@@ -130,17 +112,6 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     };
     icons::remote(frame, center(connect), connect_color, header);
     hits.push((connect, HeaderHit::ConnectMenu));
-
-    draw_button(
-        frame,
-        p,
-        split,
-        header,
-        app.hover == Some(HeaderHit::Split),
-        false,
-    );
-    icons::split(frame, center(split), p.text_muted, header);
-    hits.push((split, HeaderHit::Split));
 
     draw_button(
         frame,
@@ -511,7 +482,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
     let focused_at = tab.pane_at();
     let pane_ids: Vec<u16> = tab.split_order().into_iter().map(|p| p.id).collect();
     let pane_count = pane_ids.len();
-    let zoomed = app.active_tab_zoomed().is_some();
+    let zoomed = app.active_tab_zoomed();
     let broadcasting = app.active_tab_broadcast().is_some();
     let find_bar = app.find_bar_rect();
 
@@ -547,12 +518,21 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
                 border,
                 rect,
             );
-        } else if zoomed && is_active_pane {
-            frame.rect_clipped(Rect::new(rect.x, rect.y, rect.w, 2.0), 0.0, p.accent, rect);
         }
 
         let flash_alpha = app.external_write_alpha(pane_id);
         let locked = app.is_pane_locked(pane_id);
+        let show_toolbar = app.hover_pane == Some(pane_id)
+            && !app.settings.open
+            && app.confirm.is_none()
+            && rect.w >= 148.0
+            && rect.h >= 60.0;
+        let find_overlap = find_bar.is_some_and(|bar| {
+            bar.right() > rect.right() - 160.0
+                && bar.x < rect.right()
+                && bar.y < rect.y + 44.0
+                && bar.bottom() > rect.y
+        });
         if flash_alpha > 0.01 {
             let edge = p.accent.alpha(flash_alpha);
             frame.rect_clipped(Rect::new(rect.x, rect.y, rect.w, 2.0), 0.0, edge, rect);
@@ -570,74 +550,169 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>) {
                 rect,
             );
         }
-        if flash_alpha > 0.01 || locked {
-            let find_overlap = find_bar.is_some_and(|bar| {
-                bar.right() > rect.right() - 160.0
-                    && bar.x < rect.right()
-                    && bar.y < rect.y + 44.0
-                    && bar.bottom() > rect.y
-            });
-            let mut badge_right = rect.right() - 10.0;
-            let badge_y = if find_overlap {
-                rect.y + 42.0
-            } else {
-                rect.y + 6.0
-            };
-            if locked {
-                let hovered = app.hover == Some(HeaderHit::LockPane(pane_id));
-                let cx = rect.right() - 10.0;
-                let cy = if find_overlap { rect.y + 52.0 } else { rect.y + 10.0 };
-                let hit = Rect::new(cx - 9.0, cy - 9.0, 18.0, 18.0).intersect(rect);
-                if hovered {
-                    let bg = Rect::new(cx - 8.0, cy - 8.0, 16.0, 16.0);
-                    frame.rect_clipped(bg, bg.h / 2.0, p.warning.alpha(0.22), rect);
-                }
-                draw_solid_lock_icon(frame, (cx, cy), p.warning, rect);
-                if hit.w > 0.0 && hit.h > 0.0 {
-                    app.header_hits.push((hit, HeaderHit::LockPane(pane_id)));
-                }
-                badge_right = cx - 12.0;
-            }
-            if flash_alpha > 0.01 {
-                let badge_h = 20.0;
-                let text = tr("Agent 写入", "Agent Write");
-                let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
-                let bw = (tw + 14.0).ceil();
-                let badge = Rect::new(badge_right - bw, badge_y, bw, badge_h);
-                frame.rect_clipped(badge, badge.h / 2.0, p.accent.alpha(0.24 * flash_alpha), rect);
-                ui_text_small(
-                    frame,
-                    app,
-                    badge.x + 7.0,
-                    badge,
-                    text,
-                    p.accent.alpha(flash_alpha),
-                    rect,
-                );
-            }
+        let overlay_top = if find_overlap {
+            rect.y + 44.0
+        } else {
+            rect.y + 8.0
+        };
+        let overlay_cy = overlay_top + (BUTTON_SMALL + 4.0) / 2.0;
+        let mut badge_right = rect.right() - 10.0;
+        if show_toolbar || (locked && rect.w >= 40.0 && rect.h >= 40.0) {
+            let toolbar = draw_pane_toolbar(
+                app,
+                frame,
+                p,
+                rect,
+                pane_id,
+                show_toolbar,
+                locked,
+                pane_count > 1,
+                zoomed && is_active_pane,
+                overlay_top,
+            );
+            badge_right = toolbar.x - 8.0;
+        }
+        if flash_alpha > 0.01 {
+            let badge_h = 20.0;
+            let text = tr("Agent 写入", "Agent Write");
+            let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
+            let bw = (tw + 14.0).ceil();
+            let badge = Rect::new(badge_right - bw, overlay_cy - badge_h / 2.0, bw, badge_h);
+            frame.rect_clipped(badge, badge.h / 2.0, p.accent.alpha(0.24 * flash_alpha), rect);
+            ui_text_small(
+                frame,
+                app,
+                badge.x + 7.0,
+                badge,
+                text,
+                p.accent.alpha(flash_alpha),
+                rect,
+            );
         }
         frame.round_surface_corners(rect, app.island_corners(rect), p.frame_bg);
     }
 }
 
-/// 绘制实心锁形图标（与 Agent 面板锁图标同尺寸比例，锁体实心填充，用于窗格右上角锁定指示）。
-fn draw_solid_lock_icon(
+/// 在窗格右上角绘制与终端同底色同圆角的浮动工具栏（避免与底层终端文字重叠）：
+/// - 悬停窗格时展示完整 5 按钮：锁定/解锁、向右拆分、向下拆分、放大/还原窗格、关闭窗格；
+/// - 未悬停但窗格处于锁定状态时，仅保留同风格的锁定状态按钮常驻提示。
+#[allow(clippy::too_many_arguments)]
+fn draw_pane_toolbar(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    pane_rect: Rect,
+    pane_id: u16,
+    expanded: bool,
+    locked: bool,
+    can_zoom: bool,
+    is_zoomed: bool,
+    bar_y: f32,
+) -> Rect {
+    const PAD: f32 = 2.0;
+    const GAP: f32 = 2.0;
+    let btn = BUTTON_SMALL;
+    let all_items = [
+        HeaderHit::LockPane(pane_id),
+        HeaderHit::PaneSplitRight(pane_id),
+        HeaderHit::PaneSplitDown(pane_id),
+        HeaderHit::PaneZoom(pane_id),
+        HeaderHit::PaneClose(pane_id),
+    ];
+    let items: &[HeaderHit] = if expanded { &all_items } else { &all_items[..1] };
+    let count = items.len() as f32;
+    let bar_w = count * btn + (count - 1.0).max(0.0) * GAP + 2.0 * PAD;
+    let bar_h = btn + 2.0 * PAD;
+    let bar_x = pane_rect.right() - 8.0 - bar_w;
+    let bar = Rect::new(bar_x, bar_y, bar_w, bar_h);
+    frame.rect_clipped(bar, RADIUS_ISLAND, p.editor_bg, pane_rect);
+
+    for (idx, &hit_kind) in items.iter().enumerate() {
+        let bx = bar.x + PAD + idx as f32 * (btn + GAP);
+        let btn_rect = Rect::new(bx, bar.y + PAD, btn, btn);
+        let hovered = app.hover == Some(hit_kind);
+        let active = matches!(hit_kind, HeaderHit::PaneZoom(_)) && is_zoomed;
+        let disabled = matches!(hit_kind, HeaderHit::PaneZoom(_)) && !can_zoom;
+        if matches!(hit_kind, HeaderHit::LockPane(_)) && locked {
+            let fill = p.warning.alpha(if hovered { 0.28 } else { 0.16 });
+            frame.rect_clipped(btn_rect, RADIUS_ROW, fill, pane_rect);
+        } else if !disabled {
+            draw_button(frame, p, btn_rect, pane_rect, hovered, active);
+        }
+        let color = if disabled {
+            p.text_dim
+        } else if matches!(hit_kind, HeaderHit::LockPane(_)) && locked {
+            p.warning
+        } else if active {
+            p.accent
+        } else if hovered && matches!(hit_kind, HeaderHit::PaneClose(_)) {
+            p.error
+        } else if hovered {
+            p.text
+        } else {
+            p.text_muted
+        };
+        let c = center(btn_rect);
+        match hit_kind {
+            HeaderHit::LockPane(_) => {
+                super::agent_panel::draw_lock_icon(frame, c, locked, color, pane_rect);
+            }
+            HeaderHit::PaneSplitRight(_) => {
+                icons::split_scaled(frame, c, 0.86, false, color, pane_rect);
+            }
+            HeaderHit::PaneSplitDown(_) => {
+                icons::split_scaled(frame, c, 0.86, true, color, pane_rect);
+            }
+            HeaderHit::PaneZoom(_) => {
+                draw_zoom_icon(frame, c, is_zoomed, color, pane_rect);
+            }
+            HeaderHit::PaneClose(_) => {
+                icons::close(frame, c, 7.5, color, pane_rect);
+            }
+            _ => {}
+        }
+        if !disabled {
+            let hit_rect = btn_rect.intersect(pane_rect);
+            if hit_rect.w > 0.0 && hit_rect.h > 0.0 {
+                app.header_hits.push((hit_rect, hit_kind));
+            }
+        }
+    }
+    bar
+}
+
+/// 绘制窗格放大（对角外扩双箭头）或还原（对角内收双箭头）图标。
+fn draw_zoom_icon(
     frame: &mut Frame<'_>,
     (cx, cy): (f32, f32),
+    restore: bool,
     color: Color,
     clip: Rect,
 ) {
     let cx = cx.round();
     let cy = cy.round();
-    let body = Rect::new(cx - 4.0, cy - 0.5, 8.0, 5.5);
-    frame.rect_clipped(body, 1.4, color, clip);
-
-    let shackle = [
-        Stroke::Line(cx - 2.2, cy - 0.5, cx - 2.2, cy - 2.5),
-        Stroke::Arc(cx, cy - 2.5, 2.2, std::f32::consts::PI, 2.0 * std::f32::consts::PI),
-        Stroke::Line(cx + 2.2, cy - 2.5, cx + 2.2, cy - 0.5),
-    ];
-    frame.stroke(&shackle, 1.35, color, clip);
+    let strokes = if restore {
+        // 对角内收：从左上/右下指向中心
+        [
+            Stroke::Line(cx - 5.0, cy - 5.0, cx - 1.5, cy - 1.5),
+            Stroke::Line(cx - 4.5, cy - 1.5, cx - 1.5, cy - 1.5),
+            Stroke::Line(cx - 1.5, cy - 4.5, cx - 1.5, cy - 1.5),
+            Stroke::Line(cx + 5.0, cy + 5.0, cx + 1.5, cy + 1.5),
+            Stroke::Line(cx + 4.5, cy + 1.5, cx + 1.5, cy + 1.5),
+            Stroke::Line(cx + 1.5, cy + 4.5, cx + 1.5, cy + 1.5),
+        ]
+    } else {
+        // 对角外扩：指向左上角与右下角
+        [
+            Stroke::Line(cx - 1.5, cy - 1.5, cx - 5.0, cy - 5.0),
+            Stroke::Line(cx - 5.0, cy - 2.0, cx - 5.0, cy - 5.0),
+            Stroke::Line(cx - 2.0, cy - 5.0, cx - 5.0, cy - 5.0),
+            Stroke::Line(cx + 1.5, cy + 1.5, cx + 5.0, cy + 5.0),
+            Stroke::Line(cx + 5.0, cy + 2.0, cx + 5.0, cy + 5.0),
+            Stroke::Line(cx + 2.0, cy + 5.0, cx + 5.0, cy + 5.0),
+        ]
+    };
+    frame.stroke(&strokes, 1.25, color, clip);
 }
 
 /// 绘制单个终端窗格，返回 `(ime_cursor, restart_button_rect)`。
