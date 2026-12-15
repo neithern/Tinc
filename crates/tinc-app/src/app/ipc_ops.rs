@@ -575,7 +575,7 @@ pub(crate) fn pane_agent_name(pane: &TermTab) -> Option<&str> {
 }
 
 /// 解析单个窗格对应的 `(Option<AgentKind>, 展示名称)`，供 Agent 面板列表与发送目标选择共用。
-pub(super) fn pane_agent_info(
+pub(crate) fn pane_agent_info(
     pane: &TermTab,
 ) -> Option<(Option<crate::agent_setup::AgentKind>, &str)> {
     let raw = pane_agent_name(pane)?;

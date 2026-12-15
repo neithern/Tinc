@@ -9,6 +9,10 @@ use super::*;
 pub(crate) const DEFAULT_SIDEBAR_WIDTH: f32 = 260.0;
 /// 左侧 Agent 总览边栏展开/收起滑动动画时长。
 pub(crate) const SIDEBAR_ANIM: Duration = Duration::from_millis(160);
+/// 浮层（Toast 与窗格小网格）滑入淡入动画时长（对齐 Winc `POPUP_IN`）。
+pub(crate) const POPUP_IN: Duration = Duration::from_millis(150);
+/// 浮层原地淡出动画时长（对齐 Winc `POPUP_OUT`）。
+pub(crate) const POPUP_OUT: Duration = Duration::from_millis(110);
 
 /// Agent 状态总览边栏内的可点击命中项。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,17 +29,23 @@ pub(crate) enum AgentPanelHit {
     SendTarget(u16),
     /// 快捷发送 `y` 回车以批准 `blocked` 窗格。
     Approve(u16),
-    /// 切换指定窗格的防外部写入锁。
-    ToggleLock(u16),
+    /// 多窗格标签右上角窗格数角标（悬停触发窗格小网格工具提示）。
+    PaneBadge(usize),
+    /// 浮动窗格小网格中的单个窗格格子（点击直接定位到该窗格）。
+    PaneCell(u16),
+    /// 浮动窗格小网格面板本体或过渡桥（保持浮层展开并阻止点击穿透）。
+    Popover(usize),
     /// 边栏空白主体（阻止点击穿透到终端）。
     Sidebar,
 }
 
-/// 总览边栏中展示的单条窗格快照。
+/// 总览边栏中展示的单条快照（普通模式每项对应一个标签页；选目标模式对应单个目标窗格）。
 #[derive(Debug, Clone)]
 pub(crate) struct AgentPanelEntry {
     pub pane_id: u16,
     pub tab_idx: usize,
+    /// 该标签包含的窗格总数（>= 2 时悬停弹出缩略窗格小网格）。
+    pub pane_count: usize,
     pub is_active: bool,
     pub agent_kind: Option<crate::agent_setup::AgentKind>,
     pub has_agent: bool,
@@ -46,7 +56,6 @@ pub(crate) struct AgentPanelEntry {
     pub heading: String,
     /// 预格式化的第二行副标题（状态 + 摘要/目录，随缓存复用）。
     pub subtitle: String,
-    pub locked: bool,
     pub ended: bool,
     pub priority: u8,
 }
@@ -75,6 +84,13 @@ pub(crate) struct AgentPanelUi {
     pub hover: Option<AgentPanelHit>,
     /// 本帧绘制的命中区域列表（先加入的优先命中）。
     pub hits: Vec<(Rect, AgentPanelHit)>,
+    /// 本帧需要绘制的多窗格小网格锚点 `(tab_idx, badge_rect, row_rect)`。
+    pub popover_anchor: Option<(usize, Rect, Rect)>,
+    /// 当前多窗格小网格开始滑入淡入的时刻 `(tab_idx, started_at)`。
+    pub popover_entered: Option<(usize, Instant)>,
+    /// 离开后正在原地淡出的多窗格小网格 `(tab_pane_id, badge_rect, row_rect, left_at)`。
+    /// 存代表窗格 ID 而非 `tab_idx`，避免关闭或重排标签时误画其他标签布局。
+    pub popover_leaving: Option<(u16, Rect, Rect, Instant)>,
     /// 缓存的窗格总览列表，避免悬停/滚动/侧边栏动画帧重复扫描终端行并排序分配。
     pub(crate) cached_entries: Vec<AgentPanelEntry>,
     /// `cached_entries` 是否需要重建。
@@ -101,6 +117,9 @@ impl Default for AgentPanelUi {
             pending_payload: None,
             hover: None,
             hits: Vec::new(),
+            popover_anchor: None,
+            popover_entered: None,
+            popover_leaving: None,
             cached_entries: Vec::new(),
             cache_dirty: true,
             cached_key: (usize::MAX, None, false, false, winc_i18n::Locale::ZhCn),
@@ -166,92 +185,76 @@ impl TincApp {
         self.agent_panel.cached_attention
     }
 
-    /// 构建按紧急度排序的窗格总览列表（Blocked > Error > Working > Done > Agent Idle > 普通 Shell）。
+    /// 构建左侧边栏条目列表：
+    /// - 普通浏览模式：每项与顶栏一致只对应一个标签页，多窗格标签在悬停时通过浮动小网格定位具体窗格；
+    /// - 「选择目标发送」模式：按窗格平铺并按紧急度排序，便于直接选中目标 Agent。
     pub(crate) fn agent_panel_entries(&self) -> Vec<AgentPanelEntry> {
+        let picking_target = self.agent_panel.pending_payload.is_some();
         let mut out = Vec::new();
         for (tab_idx, tab) in self.tabs.iter().enumerate() {
-            let active_pane_id = tab.id;
-            for pane in tab.split_order() {
-                let is_active = tab_idx == self.active && pane.id == active_pane_id;
-                let eff = effective_status(pane);
-                let status = eff.as_ref().map(|(s, _)| s);
-                let (agent_kind, agent) = match ipc_ops::pane_agent_info(pane) {
-                    Some((kind, name)) => (kind, Some(name.to_owned())),
-                    None => (None, None),
+            let pane_count = tab.pane_count();
+            if picking_target {
+                let active_pane_id = tab.id;
+                for pane in tab.split_order() {
+                    let is_active = tab_idx == self.active && pane.id == active_pane_id;
+                    out.push(self.build_panel_entry(tab_idx, pane_count, pane, is_active, false));
+                }
+            } else {
+                let agent_count = tab
+                    .panes()
+                    .filter(|p| ipc_ops::pane_agent_info(p).is_some())
+                    .count();
+                let has_agent = agent_count > 0;
+                if self.agent_panel.agents_only && !has_agent {
+                    continue;
+                }
+                let pane_count = if self.agent_panel.agents_only {
+                    agent_count
+                } else {
+                    tab.pane_count()
                 };
-                let state = status.map(|s| s.state);
-                let kind = status.and_then(|s| s.kind);
-                let progress = status.and_then(|s| s.progress);
-                let priority = match state {
-                    Some(StatusState::Blocked) => 5,
-                    Some(StatusState::Error) => 4,
-                    Some(StatusState::Working) => 3,
-                    Some(StatusState::Done) => 2,
-                    Some(StatusState::Idle) if agent.is_some() => 1,
-                    _ if agent.is_some() => 1,
-                    _ => 0,
-                };
-                let summary = status
-                    .and_then(|s| {
-                        let parts: Vec<&str> = [s.title.as_deref(), s.msg.as_deref()]
-                            .into_iter()
-                            .flatten()
-                            .map(str::trim)
-                            .filter(|v| !v.is_empty())
-                            .collect();
-                        (!parts.is_empty()).then(|| parts.join(" · "))
+                // 代表窗格：优先取处于 Blocked/Error 的紧急窗格，否则取标签当前激活窗格；
+                // 「仅 Agent」模式下仅在 Agent 窗格内选取，确保标题、副标题与点击目标直达 Agent。
+                let rep = tab
+                    .split_order()
+                    .into_iter()
+                    .filter(|p| {
+                        !self.agent_panel.agents_only || ipc_ops::pane_agent_info(p).is_some()
                     })
-                    .unwrap_or_else(|| last_nonempty_line(pane));
-                let tag = self.pane_tags.get(&pane.id).map(String::as_str);
-                let label = pane.label();
-                let ended = pane.ended.is_some();
-                let heading = match (agent.as_deref(), tag) {
-                    (Some(a), Some(t)) => format!("{a} #{t}"),
-                    (Some(a), None) => format!("{a} · {label}"),
-                    (None, Some(t)) => format!("#{t} · {label}"),
-                    (None, None) => label.to_owned(),
-                };
-                let state_label = format_status_label(ended, is_active, state, kind, progress);
-                let cwd_short = if summary.is_empty() {
-                    crate::paths::shorten_home(&String::from_utf8_lossy(&pane.cwd))
-                } else {
-                    String::new()
-                };
-                let detail = if !summary.is_empty() {
-                    summary.as_str()
-                } else {
-                    cwd_short.as_str()
-                };
-                let subtitle = if detail.is_empty() {
-                    state_label
-                } else {
-                    format!("{state_label} · {detail}")
-                };
-                let mark = if ended {
-                    None
-                } else if state == Some(StatusState::Blocked) {
-                    Some(TabMark::Blocked)
-                } else {
-                    pane.mark()
-                };
-                out.push(AgentPanelEntry {
-                    pane_id: pane.id,
+                    .max_by_key(|p| {
+                        let s = effective_status(p).map(|(st, _)| st.state);
+                        match s {
+                            Some(StatusState::Blocked) => 3,
+                            Some(StatusState::Error) => 2,
+                            _ if p.id == tab.id => 1,
+                            _ => 0,
+                        }
+                    })
+                    .unwrap_or(tab);
+                let mut entry = self.build_panel_entry(
                     tab_idx,
-                    is_active,
-                    agent_kind,
-                    has_agent: agent.is_some(),
-                    state,
-                    mark,
-                    heading,
-                    subtitle,
-                    locked: self.locked_panes.contains(&pane.id),
-                    ended,
-                    priority,
-                });
+                    pane_count,
+                    rep,
+                    tab_idx == self.active,
+                    !self.agent_panel.agents_only,
+                );
+                if entry.agent_kind.is_none() {
+                    entry.agent_kind = ipc_ops::tab_agent_kind(tab);
+                }
+                entry.has_agent = has_agent;
+                if entry.mark.is_none() {
+                    entry.mark = if self.agent_panel.agents_only {
+                        tab.panes()
+                            .filter(|p| ipc_ops::pane_agent_info(p).is_some())
+                            .find_map(TermTab::mark)
+                    } else {
+                        tab.group_mark()
+                    };
+                }
+                out.push(entry);
             }
         }
-        // 在「选择目标 Agent 发送」模式下优先只展示其他运行中的 Agent 窗格。
-        if self.agent_panel.pending_payload.is_some() {
+        if picking_target {
             let active_id = self.tabs.get(self.active).map(|t| t.id);
             let agents_only: Vec<AgentPanelEntry> = out
                 .iter()
@@ -261,17 +264,108 @@ impl TincApp {
             if !agents_only.is_empty() {
                 out = agents_only;
             }
+            out.sort_by(|a, b| {
+                b.priority
+                    .cmp(&a.priority)
+                    .then_with(|| a.ended.cmp(&b.ended))
+                    .then_with(|| a.tab_idx.cmp(&b.tab_idx))
+                    .then_with(|| a.pane_id.cmp(&b.pane_id))
+            });
         } else if self.agent_panel.agents_only {
             out.retain(|e| e.has_agent);
         }
-        out.sort_by(|a, b| {
-            b.priority
-                .cmp(&a.priority)
-                .then_with(|| a.ended.cmp(&b.ended))
-                .then_with(|| a.tab_idx.cmp(&b.tab_idx))
-                .then_with(|| a.pane_id.cmp(&b.pane_id))
-        });
         out
+    }
+
+    fn build_panel_entry(
+        &self,
+        tab_idx: usize,
+        pane_count: usize,
+        pane: &TermTab,
+        is_active: bool,
+        tab_level: bool,
+    ) -> AgentPanelEntry {
+        let eff = effective_status(pane);
+        let status = eff.as_ref().map(|(s, _)| s);
+        let (agent_kind, agent) = match ipc_ops::pane_agent_info(pane) {
+            Some((kind, name)) => (kind, Some(name.to_owned())),
+            None => (None, None),
+        };
+        let state = status.map(|s| s.state);
+        let kind = status.and_then(|s| s.kind);
+        let progress = status.and_then(|s| s.progress);
+        let priority = match state {
+            Some(StatusState::Blocked) => 5,
+            Some(StatusState::Error) => 4,
+            Some(StatusState::Working) => 3,
+            Some(StatusState::Done) => 2,
+            Some(StatusState::Idle) if agent.is_some() => 1,
+            _ if agent.is_some() => 1,
+            _ => 0,
+        };
+        let summary = status
+            .and_then(|s| {
+                let parts: Vec<&str> = [s.title.as_deref(), s.msg.as_deref()]
+                    .into_iter()
+                    .flatten()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .collect();
+                (!parts.is_empty()).then(|| parts.join(" · "))
+            })
+            .unwrap_or_else(|| last_nonempty_line(pane));
+        let tag = self.pane_tags.get(&pane.id).map(String::as_str);
+        let label = if tab_level {
+            self.tabs
+                .get(tab_idx)
+                .map_or_else(|| pane.label(), TermTab::label)
+        } else {
+            pane.label()
+        };
+        let ended = pane.ended.is_some();
+        let heading = match (agent.as_deref(), tag) {
+            (Some(a), Some(t)) => format!("{a} #{t}"),
+            (Some(a), None) => format!("{a} · {label}"),
+            (None, Some(t)) => format!("#{t} · {label}"),
+            (None, None) => label.to_owned(),
+        };
+        let state_label = format_status_label(ended, is_active, state, kind, progress);
+        let cwd_short = if summary.is_empty() {
+            crate::paths::shorten_home(&String::from_utf8_lossy(&pane.cwd))
+        } else {
+            String::new()
+        };
+        let detail = if !summary.is_empty() {
+            summary.as_str()
+        } else {
+            cwd_short.as_str()
+        };
+        let subtitle = if detail.is_empty() {
+            state_label
+        } else {
+            format!("{state_label} · {detail}")
+        };
+        let mark = if ended {
+            None
+        } else if state == Some(StatusState::Blocked) {
+            Some(TabMark::Blocked)
+        } else {
+            pane.mark()
+        };
+        AgentPanelEntry {
+            pane_id: pane.id,
+            tab_idx,
+            pane_count,
+            is_active,
+            agent_kind,
+            has_agent: agent.is_some(),
+            state,
+            mark,
+            heading,
+            subtitle,
+            ended,
+            priority,
+        }
     }
 
     /// 返回当前窗口内最紧急的 Agent 状态，用于顶栏边栏开关按钮的状态指示点。
@@ -351,6 +445,31 @@ impl TincApp {
             self.close_agent_panel();
         } else {
             self.open_agent_panel(None);
+        }
+    }
+
+    /// 收起多窗格小网格浮层；`fade = true` 时按 Winc 节奏原地淡出，`false` 时立即清除（如滚轮滚动）。
+    pub(crate) fn dismiss_popover(&mut self, fade: bool) {
+        let prev = self.agent_panel.popover_anchor.take();
+        self.agent_panel.popover_entered = None;
+        if fade
+            && self.animations_enabled()
+            && let Some((tab_idx, badge, row)) = prev
+            && let Some(tab) = self.tabs.get(tab_idx)
+        {
+            self.agent_panel.popover_leaving = Some((tab.id, badge, row, Instant::now()));
+        } else if !fade {
+            self.agent_panel.popover_leaving = None;
+        }
+        if matches!(
+            self.agent_panel.hover,
+            Some(
+                AgentPanelHit::PaneBadge(_)
+                    | AgentPanelHit::Popover(_)
+                    | AgentPanelHit::PaneCell(_)
+            )
+        ) {
+            self.agent_panel.hover = None;
         }
     }
 

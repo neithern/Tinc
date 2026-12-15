@@ -63,7 +63,17 @@ pub(crate) struct UploadProgress {
 impl UploadProgress {
     /// 大文件（≥ 1 MiB）立即显示；小文件延迟 250ms 后才显示，避免一闪而过。
     pub(crate) fn visible(&self) -> bool {
-        self.total >= PROGRESS_IMMEDIATE_BYTES || self.started_at.elapsed() >= PROGRESS_SHOW_DELAY
+        self.visible_elapsed().is_some()
+    }
+
+    /// 返回进度 Toast 从实际可见时刻起经过的时长（用于驱动滑入淡入动画）。
+    pub(crate) fn visible_elapsed(&self) -> Option<Duration> {
+        let delay = if self.total >= PROGRESS_IMMEDIATE_BYTES {
+            Duration::ZERO
+        } else {
+            PROGRESS_SHOW_DELAY
+        };
+        self.started_at.elapsed().checked_sub(delay)
     }
 }
 
@@ -989,9 +999,12 @@ fn read_clipboard_image() -> Option<ClipboardImagePayload> {
 impl TincApp {
     /// 显示一条自动消失的右上角提示信息。
     pub(crate) fn show_notice(&mut self, msg: String) {
+        let now = Instant::now();
         self.error = Some(msg);
         self.error_action = None;
-        self.error_until = Some(Instant::now() + Duration::from_secs(6));
+        self.error_leaving = None;
+        self.error_entered = Some(now);
+        self.error_until = Some(now + Duration::from_secs(6));
         self.request_redraw();
     }
 
@@ -1003,9 +1016,28 @@ impl TincApp {
         url: String,
         ttl: Duration,
     ) {
+        let now = Instant::now();
         self.error = Some(msg);
         self.error_action = Some((action_label, url));
-        self.error_until = Some(Instant::now() + ttl);
+        self.error_leaving = None;
+        self.error_entered = Some(now);
+        self.error_until = Some(now + ttl);
+        self.request_redraw();
+    }
+
+    /// 收起当前右上角 Toast（开启动效时原地平滑淡出）。
+    pub(crate) fn dismiss_notice(&mut self) {
+        let msg = self.error.take();
+        let action = self.error_action.take();
+        self.error_until = None;
+        self.error_entered = None;
+        if let Some(msg) = msg
+            && self.animations_enabled()
+        {
+            self.error_leaving = Some((msg, action, Instant::now()));
+        } else {
+            self.error_leaving = None;
+        }
         self.request_redraw();
     }
 

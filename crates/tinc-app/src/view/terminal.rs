@@ -340,9 +340,7 @@ fn draw_terminal_tab(
         })
     });
     if let Some(dot) = top_dot {
-        // 标签外圆角为 `RADIUS_TAB`（8px），状态点贴在左上角圆弧内侧。
-        let at = Rect::new(rect.x + 5.0, rect.y + 3.0, 5.0, 5.0);
-        frame.rect_clipped(at, 2.5, dot, clip);
+        draw_status_dot(frame, rect, dot, clip);
     }
 
     // 底部 2px 进度条（缩进在底边平直段内，优先显示 OSC 7501 进度，其次显示 herdr-core 状态）。
@@ -1491,35 +1489,15 @@ fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<Rect> {
     let progress_pad = 6.0;
     let height = NOTICE_H + detail_h + progress_pad;
     let top = toast_base_top(app, body);
+    let vis_elapsed = up.visible_elapsed().unwrap_or_default();
+    let (opacity, dy) = popup_enter_motion(vis_elapsed, app.animations_enabled(), true);
     let x = (body.right() - NOTICE_MARGIN - width)
         .max(body.x + NOTICE_MARGIN)
         .round();
-    let rect = Rect::new(x, top.round(), width, height);
+    let rect = Rect::new(x, (top + dy).round(), width, height);
     let line_h = (size * NOTICE_LINE_HEIGHT_RATIO).round();
     let title_row = Rect::new(rect.x, rect.y + (NOTICE_H - line_h) / 2.0, rect.w, line_h);
     let detail_row = Rect::new(rect.x, title_row.bottom(), rect.w, detail_h);
-
-    draw_card_frame(frame, p, rect, RADIUS_BAR);
-    frame.rounded(rect, RADIUS_BAR, p.popup_bg);
-
-    let icon_center = (rect.x + NOTICE_ICON_X, title_row.y + title_row.h / 2.0);
-    icons::remote(frame, icon_center, p.accent, rect);
-
-    let text_x = rect.x + NOTICE_TEXT_X;
-    ui_text(frame, app, text_x, title_row, &title, p.text, rect);
-    ui_text_small(frame, app, text_x, detail_row, &detail, p.text_muted, rect);
-
-    let track = Rect::new(rect.x + 6.0, rect.bottom() - 4.0, (rect.w - 12.0).max(0.0), 2.5);
-    frame.rounded(track, 1.25, p.border);
-    let ratio = if up.total > 0 {
-        (up.sent as f32 / up.total as f32).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    if ratio > 0.0 && track.w > 0.0 {
-        let fill_w = (track.w * ratio).max(2.5).min(track.w);
-        frame.rounded(Rect::new(track.x, track.y, fill_w, track.h), 1.25, p.accent);
-    }
 
     let close = Rect::new(
         rect.right() - 6.0 - BUTTON_SMALL,
@@ -1527,17 +1505,40 @@ fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<Rect> {
         BUTTON_SMALL,
         BUTTON_SMALL,
     );
-    let hovered = app.hover == Some(HeaderHit::CancelUpload);
-    draw_button(frame, p, close, rect, hovered, false);
-    icons::close(
-        frame,
-        center(close),
-        6.0,
-        if hovered { p.text } else { p.text_muted },
-        close,
-    );
+    frame.with_opacity(opacity, |frame| {
+        draw_popup_surface(frame, p, rect, RADIUS_BAR);
+
+        let icon_center = (rect.x + NOTICE_ICON_X, title_row.y + title_row.h / 2.0);
+        icons::remote(frame, icon_center, p.accent, rect);
+
+        let text_x = rect.x + NOTICE_TEXT_X;
+        ui_text(frame, app, text_x, title_row, &title, p.text, rect);
+        ui_text_small(frame, app, text_x, detail_row, &detail, p.text_muted, rect);
+
+        let track = Rect::new(rect.x + 6.0, rect.bottom() - 4.0, (rect.w - 12.0).max(0.0), 2.5);
+        frame.rounded(track, 1.25, p.border);
+        let ratio = if up.total > 0 {
+            (up.sent as f32 / up.total as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if ratio > 0.0 && track.w > 0.0 {
+            let fill_w = (track.w * ratio).max(2.5).min(track.w);
+            frame.rounded(Rect::new(track.x, track.y, fill_w, track.h), 1.25, p.accent);
+        }
+
+        let hovered = app.hover == Some(HeaderHit::CancelUpload);
+        draw_button(frame, p, close, rect, hovered, false);
+        icons::close(
+            frame,
+            center(close),
+            6.0,
+            if hovered { p.text } else { p.text_muted },
+            close,
+        );
+    });
     app.header_hits.push((close, HeaderHit::CancelUpload));
-    Some(rect)
+    Some(Rect::new(x, top.round(), width, height))
 }
 
 /// 有活跃终端标签时，在右上角绘制对齐 Winc 标准样式的 Toast 提示卡（左侧状态图标、白/深底浮卡、
@@ -1546,7 +1547,11 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
     if app.tabs.is_empty() {
         return;
     }
-    let Some(err) = app.error.clone() else {
+    let (err, action_label, leaving_at) = if let Some(err) = app.error.clone() {
+        (err, app.error_action.as_ref().map(|(l, _)| l.clone()), None)
+    } else if let Some((err, action, at)) = app.error_leaving.clone() {
+        (err, action.map(|(l, _)| l), Some(at))
+    } else {
         return;
     };
 
@@ -1570,7 +1575,6 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
         || err.starts_with("New version");
     let is_warning = err.contains("已回退") || err.contains("等待") || err.contains("Fell back") || err.contains("Waiting");
 
-    let action_label = app.error_action.as_ref().map(|(label, _)| label.clone());
     let action_btn_w = action_label.as_ref().map_or(0.0, |label| {
         (frame.measure(Font::ui(small), label) + 16.0).max(56.0).ceil()
     });
@@ -1597,33 +1601,23 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
         .map_or(0.0, |_| (small * NOTICE_LINE_HEIGHT_RATIO).round());
     let height = NOTICE_H + detail_h;
     let top = above.map_or_else(|| toast_base_top(app, body), |r| r.bottom() + NOTICE_MARGIN);
+    let (opacity, dy) = if let Some(at) = leaving_at {
+        let op = popup_leave_opacity(at.elapsed(), app.animations_enabled());
+        if op <= 0.01 {
+            return;
+        }
+        (op, 0.0)
+    } else {
+        app.error_entered.map_or((1.0, 0.0), |at| {
+            popup_enter_motion(at.elapsed(), app.animations_enabled(), true)
+        })
+    };
     let x = (body.right() - NOTICE_MARGIN - width)
         .max(body.x + NOTICE_MARGIN)
         .round();
-    let rect = Rect::new(x, top.round(), width, height);
+    let rect = Rect::new(x, (top + dy).round(), width, height);
     let line_h = (size * NOTICE_LINE_HEIGHT_RATIO).round();
     let message_row = Rect::new(rect.x, rect.y + (NOTICE_H - line_h) / 2.0, rect.w, line_h);
-
-    draw_card_frame(frame, p, rect, RADIUS_BAR);
-    frame.rounded(rect, RADIUS_BAR, p.popup_bg);
-
-    let icon_center = (rect.x + NOTICE_ICON_X, message_row.y + message_row.h / 2.0);
-    if action_label.is_some() {
-        icons::check(frame, icon_center, 8.0, p.accent, rect);
-    } else if is_success {
-        icons::check(frame, icon_center, 8.0, p.git_added, rect);
-    } else if is_warning {
-        icons::warning(frame, icon_center, p.warning, rect);
-    } else {
-        icons::error(frame, icon_center, p.error, rect);
-    }
-
-    let text_x = rect.x + NOTICE_TEXT_X;
-    ui_text(frame, app, text_x, message_row, &message, p.text, rect);
-    if let Some(detail) = &detail {
-        let row = Rect::new(rect.x, message_row.bottom(), rect.w, detail_h);
-        ui_text_small(frame, app, text_x, row, detail, p.text_muted, rect);
-    }
 
     let close = Rect::new(
         rect.right() - 6.0 - BUTTON_SMALL,
@@ -1631,43 +1625,71 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
         BUTTON_SMALL,
         BUTTON_SMALL,
     );
-    if let Some(label) = &action_label {
-        let btn_h = 22.0;
-        let btn = Rect::new(
-            (close.x - 6.0 - action_btn_w).round(),
-            (rect.y + (rect.h - btn_h) / 2.0).round(),
-            action_btn_w,
-            btn_h,
-        );
-        let btn_hovered = app.hover == Some(HeaderHit::ErrorAction);
-        let fill = if btn_hovered {
-            p.accent_fill.alpha(0.85)
+    let mut action_btn_rect = None;
+    frame.with_opacity(opacity, |frame| {
+        draw_popup_surface(frame, p, rect, RADIUS_BAR);
+
+        let icon_center = (rect.x + NOTICE_ICON_X, message_row.y + message_row.h / 2.0);
+        if action_label.is_some() {
+            icons::check(frame, icon_center, 8.0, p.accent, rect);
+        } else if is_success {
+            icons::check(frame, icon_center, 8.0, p.git_added, rect);
+        } else if is_warning {
+            icons::warning(frame, icon_center, p.warning, rect);
         } else {
-            p.accent_fill
-        };
-        frame.rect_clipped(btn, btn.h / 2.0, fill, rect);
-        let lw = frame.measure(Font::ui(small), label);
-        ui_text_small(
+            icons::error(frame, icon_center, p.error, rect);
+        }
+
+        let text_x = rect.x + NOTICE_TEXT_X;
+        ui_text(frame, app, text_x, message_row, &message, p.text, rect);
+        if let Some(detail) = &detail {
+            let row = Rect::new(rect.x, message_row.bottom(), rect.w, detail_h);
+            ui_text_small(frame, app, text_x, row, detail, p.text_muted, rect);
+        }
+
+        if let Some(label) = &action_label {
+            let btn_h = 22.0;
+            let btn = Rect::new(
+                (close.x - 6.0 - action_btn_w).round(),
+                (rect.y + (rect.h - btn_h) / 2.0).round(),
+                action_btn_w,
+                btn_h,
+            );
+            let btn_hovered = app.hover == Some(HeaderHit::ErrorAction);
+            let fill = if btn_hovered {
+                p.accent_fill.alpha(0.85)
+            } else {
+                p.accent_fill
+            };
+            frame.rect_clipped(btn, btn.h / 2.0, fill, rect);
+            let lw = frame.measure(Font::ui(small), label);
+            ui_text_small(
+                frame,
+                app,
+                (btn.x + (btn.w - lw) / 2.0).round(),
+                btn,
+                label,
+                p.text_on_accent,
+                rect,
+            );
+            action_btn_rect = Some(btn);
+        }
+        let hovered = app.hover == Some(HeaderHit::DismissError);
+        draw_button(frame, p, close, rect, hovered, false);
+        icons::close(
             frame,
-            app,
-            (btn.x + (btn.w - lw) / 2.0).round(),
-            btn,
-            label,
-            p.text_on_accent,
-            rect,
+            center(close),
+            6.0,
+            if hovered { p.text } else { p.text_muted },
+            close,
         );
-        app.header_hits.push((btn, HeaderHit::ErrorAction));
+    });
+    if leaving_at.is_none() {
+        if let Some(btn) = action_btn_rect {
+            app.header_hits.push((btn, HeaderHit::ErrorAction));
+        }
+        app.header_hits.push((close, HeaderHit::DismissError));
     }
-    let hovered = app.hover == Some(HeaderHit::DismissError);
-    draw_button(frame, p, close, rect, hovered, false);
-    icons::close(
-        frame,
-        center(close),
-        6.0,
-        if hovered { p.text } else { p.text_muted },
-        close,
-    );
-    app.header_hits.push((close, HeaderHit::DismissError));
 }
 
 #[cfg(test)]

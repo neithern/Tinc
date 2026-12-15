@@ -226,10 +226,17 @@ impl TincApp {
         ))
     }
 
-    /// 判断窗口坐标是否落在左侧 Agent 总览边栏（或右边缘拖动手柄）区域内。
+    /// 判断窗口坐标是否落在左侧 Agent 总览边栏（含右边缘拖动手柄与越界展开的窗格小网格浮层）区域内。
     pub(crate) fn in_agent_sidebar(&self, x: f32, y: f32) -> bool {
         self.agent_sidebar_rect().is_some_and(|r| r.contains(x, y))
             || self.agent_sidebar_splitter().is_some_and(|r| r.contains(x, y))
+            || matches!(
+                self.agent_panel.hit_at(x, y),
+                Some(
+                    agent_panel::AgentPanelHit::PaneCell(_)
+                        | agent_panel::AgentPanelHit::Popover(_)
+                )
+            )
     }
 
     /// 顶栏左侧留白（无边栏展开时从边栏切换按钮右侧起步）。

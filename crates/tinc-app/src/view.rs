@@ -193,6 +193,9 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     frame.surface(full, app.palette.frame_bg);
     agent_panel::draw(app, frame);
     terminal::draw(app, frame);
+    if !app.settings.open && app.confirm.is_none() {
+        agent_panel::draw_popover(app, frame);
+    }
     if app.settings.open {
         settings::draw(app, frame, true);
     }
@@ -352,6 +355,54 @@ pub(in crate::view) fn draw_card_frame(frame: &mut Frame<'_>, p: &Palette, rect:
     frame.rect_except(edge, radius + 1.0, p.popup_border, covered);
 }
 
+/// 浮层（Toast 与窗格小网格）出现时的滑入距离（逻辑像素，对齐 Winc `NOTICE_SLIDE`）。
+pub(in crate::view) const POPUP_SLIDE: f32 = 6.0;
+
+/// 绘制与 Toast 卡片一致的浮层表面（柔和阴影 + 1px 外边框 + `p.popup_bg` 填充）。
+pub(in crate::view) fn draw_popup_surface(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    rect: Rect,
+    radius: f32,
+) {
+    draw_card_frame(frame, p, rect, radius);
+    frame.rounded(rect, radius, p.popup_bg);
+}
+
+/// 计算与 Winc Toast 一致的出现动效 `(opacity, dy)`：三次缓出滑入 `6px` + 二次缓出淡入。
+pub(in crate::view) fn popup_enter_motion(
+    elapsed: std::time::Duration,
+    animations: bool,
+    slide_down: bool,
+) -> (f32, f32) {
+    let dur = crate::app::agent_panel::POPUP_IN;
+    if !animations || elapsed >= dur {
+        return (1.0, 0.0);
+    }
+    let t = (elapsed.as_secs_f32() / dur.as_secs_f32()).clamp(0.0, 1.0);
+    let away = (1.0 - t).powi(3);
+    let opacity = 1.0 - (1.0 - t).powi(2);
+    let dy = if slide_down {
+        -POPUP_SLIDE * away
+    } else {
+        POPUP_SLIDE * away
+    };
+    (opacity, dy)
+}
+
+/// 计算与 Winc Toast 一致的收起淡出不透明度（原地淡出）。
+pub(in crate::view) fn popup_leave_opacity(
+    elapsed: std::time::Duration,
+    animations: bool,
+) -> f32 {
+    let dur = crate::app::agent_panel::POPUP_OUT;
+    if !animations || elapsed >= dur {
+        return 0.0;
+    }
+    let t = (elapsed.as_secs_f32() / dur.as_secs_f32()).clamp(0.0, 1.0);
+    1.0 - t * t
+}
+
 /// 绘制输入框的外框（对齐 `winc-app/src/view.rs::field_box`）。
 pub(in crate::view) fn field_box(
     app: &App,
@@ -383,18 +434,30 @@ pub(in crate::view) fn field_box(
     }
 }
 
-/// 顶栏胶囊标签轨道的底色：在窗口 `frame_bg` 上叠加柔和对比，明暗主题自适应。
+/// 顶栏胶囊标签轨道的底色：与设置页分段控件一致，在窗口 `frame_bg` 上叠加 `p.hover`。
 pub(in crate::view) fn tab_track_bg(p: &Palette) -> Color {
-    let tint = if p.dark {
-        Color::hex(0xFFFFFF).alpha(0.055)
-    } else {
-        Color::hex(0x000000).alpha(0.055)
-    };
-    over(p.frame_bg, tint)
+    over(p.frame_bg, p.hover)
 }
 
-/// 分段标签的底：激活项在轨道内凸起成带细边的高亮卡片（圆角与外层 `RADIUS_ISLAND` 同心），
-/// 悬停项叠柔和同心圆角高亮。
+/// 绘制带同心外描边的圆角矩形（顶栏激活分段标签 `0.5px`、侧栏窗格数小胶囊 `1px` 共用）。
+pub(in crate::view) fn draw_bordered_rect(
+    frame: &mut Frame<'_>,
+    rect: Rect,
+    radius: f32,
+    border_w: f32,
+    fill: Color,
+    border: Color,
+    clip: Rect,
+) {
+    frame.rect_clipped(rect, radius, border, clip);
+    let inner = rect.inset(border_w, border_w);
+    if inner.w > 0.0 && inner.h > 0.0 {
+        frame.rect_clipped(inner, (radius - border_w).max(0.0), fill, clip);
+    }
+}
+
+/// 分段标签的底：激活项在轨道内凸起成带 0.5px 细边的高亮卡片（圆角与外层 `RADIUS_ISLAND` 同心，
+/// 配色与描边厚度对齐设置页 `controls::segment_track`），悬停项叠柔和同心圆角高亮。
 pub(in crate::view) fn draw_tab_fill(
     frame: &mut Frame<'_>,
     p: &Palette,
@@ -406,11 +469,7 @@ pub(in crate::view) fn draw_tab_fill(
     let radius = RADIUS_TAB;
     if active {
         let (raised, edge) = segment_colors(p, tab_track_bg(p));
-        frame.rect_clipped(tab, radius, edge, clip);
-        let inner = tab.inset(1.0, 1.0);
-        if inner.w > 0.0 && inner.h > 0.0 {
-            frame.rect_clipped(inner, (radius - 1.0).max(0.0), raised, clip);
-        }
+        draw_bordered_rect(frame, tab, radius, 0.5, raised, edge, clip);
     } else if hovered {
         frame.rect_clipped(tab, radius, p.hover, clip);
     }

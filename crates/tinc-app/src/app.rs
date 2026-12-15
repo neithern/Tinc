@@ -627,6 +627,10 @@ pub struct TincApp {
     pub error: Option<String>,
     /// 非致命错误提示浮条的自动消失时刻。
     error_until: Option<Instant>,
+    /// 右上角 Toast 出现时刻（用于与 Winc 一致的滑入淡入动画）。
+    pub(crate) error_entered: Option<Instant>,
+    /// 正在原地淡出的右上角 Toast `(正文, 可选操作按钮, 开始淡出时刻)`。
+    pub(crate) error_leaving: Option<(String, Option<(String, String)>, Instant)>,
     /// 右上角 Toast 附带的可选操作按钮（按钮文案，目标 URL）。
     pub(crate) error_action: Option<(String, String)>,
     /// 剪贴板句柄。
@@ -841,6 +845,8 @@ impl TincApp {
             upload_seq: 0,
             error: None,
             error_until: None,
+            error_entered: None,
+            error_leaving: None,
             error_action: None,
             clipboard: Clipboard::new().ok(),
             should_close: false,

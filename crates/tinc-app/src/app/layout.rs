@@ -159,6 +159,42 @@ impl SplitNode {
         }
     }
 
+    /// 递归计算缩略预览网格中每个窗格的矩形（按真实拆分比例缩放）。
+    fn mini_layout_into(&self, rect: Rect, gap: f32, out: &mut Vec<(u16, Rect)>) {
+        match self {
+            Self::Pane(id) => out.push((*id, rect)),
+            Self::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => {
+                let (r1, r2) = match axis {
+                    SplitAxis::Horizontal => {
+                        let room = (rect.w - gap).max(0.0);
+                        let w1 = (room * ratio).round().clamp(0.0, room);
+                        let w2 = (room - w1).max(0.0);
+                        (
+                            Rect::new(rect.x, rect.y, w1, rect.h),
+                            Rect::new(rect.x + w1 + gap, rect.y, w2, rect.h),
+                        )
+                    }
+                    SplitAxis::Vertical => {
+                        let room = (rect.h - gap).max(0.0);
+                        let h1 = (room * ratio).round().clamp(0.0, room);
+                        let h2 = (room - h1).max(0.0);
+                        (
+                            Rect::new(rect.x, rect.y, rect.w, h1),
+                            Rect::new(rect.x, rect.y + h1 + gap, rect.w, h2),
+                        )
+                    }
+                };
+                first.mini_layout_into(r1, gap, out);
+                second.mini_layout_into(r2, gap, out);
+            }
+        }
+    }
+
     /// 递归计算每个叶子窗格矩形及所有分隔线。
     fn layout_into(
         &self,
@@ -332,6 +368,13 @@ impl TabLayout {
     /// 当前是否处于单窗格放大状态（仅在多于 1 个窗格时有效）。
     pub(crate) fn is_zoomed(&self, pane_count: usize) -> bool {
         pane_count > 1 && self.zoomed.is_some_and(|id| self.root.contains(id))
+    }
+
+    /// 为左侧边栏浮动小面板计算该标签所有拆分窗格的缩略网格矩形。
+    pub(crate) fn mini_layout(&self, rect: Rect, gap: f32) -> Vec<(u16, Rect)> {
+        let mut out = Vec::new();
+        self.root.mini_layout_into(rect, gap, &mut out);
+        out
     }
 
     /// 计算与 `pane_order` 一一对应的矩形列表（放大模式下隐藏窗格为 `None`）及所有分隔线。

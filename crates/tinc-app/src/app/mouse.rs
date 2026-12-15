@@ -110,13 +110,6 @@ impl TincApp {
         use agent_panel::AgentPanelHit as H;
         Some(match hit {
             H::Approve(_) => (tr("一键允许（发送 y）", "Approve (send y)"), None),
-            H::ToggleLock(id) => {
-                if self.locked_panes.contains(&id) {
-                    (tr("解锁窗格（允许外部写入）", "Unlock pane (allow external writes)"), None)
-                } else {
-                    (tr("锁定窗格（防止外部写入）", "Lock pane (prevent external writes)"), None)
-                }
-            }
             H::SendTarget(_) => (tr("发送到此 Agent", "Send to this Agent"), None),
             H::FilterAgents => {
                 if self.agent_panel.agents_only {
@@ -126,7 +119,12 @@ impl TincApp {
                 }
             }
             H::Close => (tr("取消发送", "Cancel"), Some("Esc")),
-            H::Resize | H::Row(_) | H::Sidebar => return None,
+            H::Resize
+            | H::Row(_)
+            | H::PaneBadge(_)
+            | H::PaneCell(_)
+            | H::Popover(_)
+            | H::Sidebar => return None,
         })
     }
 
@@ -263,7 +261,9 @@ impl TincApp {
         } else if let Some(hit) = self.agent_panel.hover {
             match hit {
                 agent_panel::AgentPanelHit::Resize => CursorIcon::ColResize,
-                agent_panel::AgentPanelHit::Sidebar => CursorIcon::Default,
+                agent_panel::AgentPanelHit::Sidebar | agent_panel::AgentPanelHit::Popover(_) => {
+                    CursorIcon::Default
+                }
                 _ => CursorIcon::Pointer,
             }
         } else if let Some(idx) = self.active_split() {
@@ -627,16 +627,11 @@ impl TincApp {
                 self.request_redraw();
             }
             HeaderHit::DismissError => {
-                self.error = None;
-                self.error_until = None;
-                self.error_action = None;
-                self.request_redraw();
+                self.dismiss_notice();
             }
             HeaderHit::ErrorAction => {
-                let url = self.error_action.take().map(|(_, url)| url);
-                self.error = None;
-                self.error_until = None;
-                self.request_redraw();
+                let url = self.error_action.as_ref().map(|(_, url)| url.clone());
+                self.dismiss_notice();
                 if let Some(url) = url {
                     links::open_url(&url);
                 }
@@ -958,9 +953,17 @@ impl TincApp {
                     Some(agent_panel::AgentPanelHit::Approve(pane_id)) => {
                         self.send_quick_reply(pane_id, "y");
                     }
-                    Some(agent_panel::AgentPanelHit::ToggleLock(pane_id)) => {
-                        self.toggle_lock_pane(pane_id);
+                    Some(agent_panel::AgentPanelHit::PaneBadge(tab_idx)) => {
+                        if let Some(tab) = self.tabs.get(tab_idx) {
+                            let pane_id = tab.id;
+                            self.jump_to_pane(pane_id);
+                        }
                     }
+                    Some(agent_panel::AgentPanelHit::PaneCell(pane_id)) => {
+                        self.jump_to_pane(pane_id);
+                        self.dismiss_popover(true);
+                    }
+                    Some(agent_panel::AgentPanelHit::Popover(_)) => {}
                     Some(agent_panel::AgentPanelHit::Sidebar) | None => {
                         if y < HEADER_HEIGHT {
                             let is_double = self
@@ -1339,6 +1342,7 @@ impl TincApp {
                 MouseScrollDelta::LineDelta(_, y) => y * 36.0,
                 MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / scale,
             };
+            self.dismiss_popover(false);
             self.agent_panel.scroll_by(dy);
             self.request_redraw();
             return;

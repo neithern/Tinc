@@ -85,6 +85,34 @@ impl TincApp {
         let _ = running;
     }
 
+    /// 浮层小网格与 Toast（消息 / 上传进度）是否正在播放进出场动效。
+    ///
+    /// 供 [`Self::has_active_animation`] 与 [`Self::next_wake`] 共用，避免帧调度与
+    /// `DisplayLink` 判定失步；额外保留 20ms 尾帧缓冲以确保终帧落到最终状态。
+    fn has_active_popup_animation(&self) -> bool {
+        let settle = Duration::from_millis(20);
+        self.agent_panel
+            .popover_entered
+            .is_some_and(|(_, at)| at.elapsed() < agent_panel::POPUP_IN + settle)
+            || self
+                .agent_panel
+                .popover_leaving
+                .is_some_and(|(_, _, _, at)| at.elapsed() < agent_panel::POPUP_OUT + settle)
+            || (self.error.is_some()
+                && self
+                    .error_entered
+                    .is_some_and(|at| at.elapsed() < agent_panel::POPUP_IN + settle))
+            || self
+                .error_leaving
+                .as_ref()
+                .is_some_and(|(_, _, at)| at.elapsed() < agent_panel::POPUP_OUT + settle)
+            || self
+                .upload_progress
+                .as_ref()
+                .and_then(paste::UploadProgress::visible_elapsed)
+                .is_some_and(|vis| vis < agent_panel::POPUP_IN + settle)
+    }
+
     /// 当前是否有需要逐帧推进的 UI 动画（用于决定是否保持 `DisplayLink` 运行）。
     fn has_active_animation(&self) -> bool {
         if !self.animations_enabled() {
@@ -112,6 +140,7 @@ impl TincApp {
             .agent_panel
             .motion
             .is_some_and(|(_, at)| at.elapsed() < agent_panel::SIDEBAR_ANIM)
+            || self.has_active_popup_animation()
         {
             return true;
         }
@@ -276,9 +305,7 @@ impl TincApp {
                 .error_until
                 .get_or_insert_with(|| now + Duration::from_secs(6));
             if now >= until {
-                self.error = None;
-                self.error_until = None;
-                self.error_action = None;
+                self.dismiss_notice();
                 redraw = true;
             } else {
                 due = Some(due.map_or(until, |d| d.min(until)));
@@ -383,13 +410,35 @@ impl TincApp {
         let animations = self.animations_enabled();
         let use_display_link = self.has_display_link();
         let mut run_display_link = self.pty_pending_redraw;
+        let mut anim_running = false;
 
         if let Some((_, at)) = self.agent_panel.motion {
             if !animations || now.duration_since(at) >= agent_panel::SIDEBAR_ANIM {
                 self.agent_panel.motion = None;
                 self.sync_terminal_sizes();
                 redraw = true;
-            } else if use_display_link {
+            } else {
+                anim_running = true;
+            }
+        }
+
+        if let Some((_, _, _, at)) = self.agent_panel.popover_leaving
+            && (!animations || now.duration_since(at) >= agent_panel::POPUP_OUT)
+        {
+            self.agent_panel.popover_leaving = None;
+            redraw = true;
+        }
+        if let Some((_, _, at)) = &self.error_leaving
+            && (!animations || now.duration_since(*at) >= agent_panel::POPUP_OUT)
+        {
+            self.error_leaving = None;
+            redraw = true;
+        }
+        if animations && self.has_active_popup_animation() {
+            anim_running = true;
+        }
+        if anim_running {
+            if use_display_link {
                 run_display_link = true;
             } else {
                 let next = now + Duration::from_millis(16);
