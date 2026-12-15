@@ -9,6 +9,8 @@ pub enum MenuCommand {
     Shortcuts,
     /// 打开设置的「关于」页。
     About,
+    /// 在默认浏览器中打开项目 GitHub 仓库主页。
+    OpenGitHub,
     /// 检查是否有新版本。
     CheckForUpdates,
     /// 新建终端标签（`⌘T`）。
@@ -175,6 +177,7 @@ impl MenuCommand {
             Self::SendToAgent => 43,
             Self::ClearSearchHistory => 44,
             Self::CheckForUpdates => 45,
+            Self::OpenGitHub => 46,
             Self::ClosePane => 7,
             Self::CloseWindow => 8,
             Self::Copy => 9,
@@ -340,6 +343,7 @@ impl MenuCommand {
             43 => Self::SendToAgent,
             44 => Self::ClearSearchHistory,
             45 => Self::CheckForUpdates,
+            46 => Self::OpenGitHub,
             _ => return None,
         })
     }

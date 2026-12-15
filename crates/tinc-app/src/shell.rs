@@ -1267,6 +1267,9 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 MenuCommand::Shortcuts => {
                     self.open_settings_window(event_loop, Some(crate::app::settings::Page::Shortcuts));
                 }
+                MenuCommand::OpenGitHub => {
+                    crate::app::open_url(&crate::app::update::repo_url());
+                }
                 MenuCommand::About => {
                     self.open_settings_window(event_loop, Some(crate::app::settings::Page::About));
                 }

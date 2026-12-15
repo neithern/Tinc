@@ -15,7 +15,7 @@ mod helper;
 use helper::{integration_dir, local_env, os_bytes, pty_theme};
 mod keyboard;
 mod links;
-pub(crate) use links::open_paths_with_system;
+pub(crate) use links::{open_paths_with_system, open_url};
 mod ssh_config;
 use ssh_config::{SshUrlSpec, local_ssh_hosts, parse_ssh_url_spec};
 pub(crate) mod agent_panel;

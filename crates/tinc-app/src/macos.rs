@@ -738,6 +738,7 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         MenuCommand::NextAttention => (".", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::Shortcuts
         | MenuCommand::About
+        | MenuCommand::OpenGitHub
         | MenuCommand::CheckForUpdates
         | MenuCommand::RenameTab(_)
         | MenuCommand::NewTabWithShell(_)
@@ -1108,6 +1109,7 @@ unsafe fn build_main_menu() {
         let help_title = tr("帮助", "Help");
         if let Some(menu) = new_menu(help_title) {
             add_cmd_item(&menu, tr("快捷键…", "Keyboard Shortcuts…"), MenuCommand::Shortcuts, "", 0, delegate);
+            add_cmd_item(&menu, tr("GitHub 仓库", "GitHub Repository"), MenuCommand::OpenGitHub, "", 0, delegate);
             add_cmd_item(&menu, tr("关于 Tinc", "About Tinc"), MenuCommand::About, "", 0, delegate);
             append_submenu(main_menu, help_title, &menu);
             let () = msg_send![app, setHelpMenu: &*menu];

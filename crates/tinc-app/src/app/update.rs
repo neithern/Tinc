@@ -30,6 +30,11 @@ const GITHUB_REPO: &str = "neithern/Tinc";
 /// 远端默认分支名。
 const DEFAULT_BRANCH: &str = "main";
 
+/// 构造项目 GitHub 仓库主页 URL。
+pub(crate) fn repo_url() -> String {
+    format!("https://github.com/{GITHUB_REPO}")
+}
+
 /// 构造远端 `VERSION` 文件 URL。
 fn version_url() -> String {
     format!("https://raw.githubusercontent.com/{GITHUB_REPO}/{DEFAULT_BRANCH}/VERSION")

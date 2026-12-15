@@ -28,6 +28,7 @@ impl TincApp {
             MenuCommand::About => {
                 (self.open_settings_cb)(Some(settings::Page::About));
             }
+            MenuCommand::OpenGitHub => links::open_url(&update::repo_url()),
             MenuCommand::CheckForUpdates => self.start_update_check(true),
             MenuCommand::NewTab => self.new_tab(self.active_cwd()),
             MenuCommand::NewTabWithShell(idx) => {

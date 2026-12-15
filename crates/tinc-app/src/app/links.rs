@@ -181,7 +181,7 @@ impl TincApp {
     }
 }
 
-pub(super) fn open_url(uri: &str) {
+pub(crate) fn open_url(uri: &str) {
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(uri).spawn();
     #[cfg(target_os = "linux")]
