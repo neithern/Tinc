@@ -219,6 +219,47 @@ pub fn clipboard_files() -> Vec<PathBuf> {
     }
 }
 
+/// 读取系统通用剪贴板中的纯文本（`public.utf8-plain-text`）。
+pub fn clipboard_text() -> Option<String> {
+    let utf8_type = ns_string("public.utf8-plain-text")?;
+    // SAFETY: 主线程调用 AppKit `NSPasteboard.generalPasteboard` 与 `stringForType:` 公开 API。
+    unsafe {
+        let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+        let pb = pb.as_ref()?;
+        let text: *mut AnyObject = msg_send![pb, stringForType: &*utf8_type];
+        files::rust_string(text.as_ref()?)
+    }
+}
+
+/// 将纯文本写入系统通用剪贴板（`public.utf8-plain-text`）。
+pub fn set_clipboard_text(text: &str) -> bool {
+    const NS_UTF8_STRING_ENCODING: usize = 4;
+    let Some(utf8_type) = ns_string("public.utf8-plain-text") else {
+        return false;
+    };
+    // SAFETY: 使用 `NSString initWithBytes:length:encoding:` 按 UTF-8 字节长度构造（可安全包含 NUL），
+    // 再通过 `NSPasteboard` 公开 API `clearContents` + `setString:forType:` 写入系统剪贴板。
+    unsafe {
+        let alloc: objc2::rc::Allocated<AnyObject> = msg_send![class!(NSString), alloc];
+        let ns_text: Option<Retained<AnyObject>> = msg_send![
+            alloc,
+            initWithBytes: text.as_ptr().cast::<c_void>(),
+            length: text.len(),
+            encoding: NS_UTF8_STRING_ENCODING
+        ];
+        let Some(ns_text) = ns_text else {
+            return false;
+        };
+        let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
+        let Some(pb) = pb.as_ref() else {
+            return false;
+        };
+        let _: isize = msg_send![pb, clearContents];
+        let ok: Bool = msg_send![pb, setString: &*ns_text, forType: &*utf8_type];
+        ok.as_bool()
+    }
+}
+
 
 /// Tinc 的默认 Bundle ID（开发态直接运行二进制时作兜底）。
 const TINC_BUNDLE_ID: &str = "com.deeix.tinc";

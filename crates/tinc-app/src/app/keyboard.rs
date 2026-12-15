@@ -907,7 +907,7 @@ fn handle_field_key(
     event: &KeyEvent,
     m: ModifiersState,
     cmd: bool,
-    clip: Option<&mut arboard::Clipboard>,
+    clip: Option<&mut super::Clipboard>,
 ) {
     if cmd && let Some(c) = key_base_char(event, m) {
         match c {

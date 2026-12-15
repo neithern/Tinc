@@ -43,6 +43,49 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+/// 轻量系统剪贴板文本句柄（macOS 直连 `NSPasteboard`，避免引入 `arboard` 与重复 `objc2-app-kit`）。
+pub(crate) struct Clipboard;
+
+impl Clipboard {
+    pub(crate) fn new() -> Result<Self, ()> {
+        #[cfg(target_os = "macos")]
+        {
+            Ok(Self)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(())
+        }
+    }
+
+    pub(crate) fn get_text(&mut self) -> Result<String, ()> {
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos::clipboard_text().ok_or(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            Err(())
+        }
+    }
+
+    pub(crate) fn set_text(&mut self, text: impl AsRef<str>) -> Result<(), ()> {
+        #[cfg(target_os = "macos")]
+        {
+            if crate::macos::set_clipboard_text(text.as_ref()) {
+                Ok(())
+            } else {
+                Err(())
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = text;
+            Err(())
+        }
+    }
+}
+
 use cpui_render::{
     Color, Font, FontSet, FontSpec, FontStack, FontSystem, FontWeight, Metrics, Rect, Renderer,
 };
@@ -570,7 +613,7 @@ pub struct TincApp {
     /// 右上角 Toast 附带的可选操作按钮（按钮文案，目标 URL）。
     pub(crate) error_action: Option<(String, String)>,
     /// 剪贴板句柄。
-    clipboard: Option<arboard::Clipboard>,
+    clipboard: Option<Clipboard>,
     /// 是否已请求关闭窗口。
     pub should_close: bool,
     /// 唤醒辅助进程消息处理的回调。
@@ -778,7 +821,7 @@ impl TincApp {
             error: None,
             error_until: None,
             error_action: None,
-            clipboard: arboard::Clipboard::new().ok(),
+            clipboard: Clipboard::new().ok(),
             should_close: false,
             wake,
             open_window,
