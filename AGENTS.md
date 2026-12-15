@@ -20,7 +20,7 @@
 - **macOS 原生体验**
   - 原生顶部菜单栏、Dock 菜单、带副标题的原生右键菜单、窗口不透明度与毛玻璃（`NSVisualEffectView`）、`TrafficLights` 全屏适配、Carbon 全局下拉终端（Quick Terminal）、macOS 辅助功能选区暴露。
   - 剪贴板文件/截图粘贴：本地终端直接转义路径或落盘 PNG；SSH 窗格（含 Tinc 发起的 SSH、`herdr-core` 远端与手动 `ssh`）自动复用 OpenSSH `ControlMaster` 后台流式上传并带进度与取消。
-  - 运行时中英双语切换（`zh-CN` / `en-US`）与多窗口/固定标签会话状态持久化。
+  - 运行时多语言切换（`zh-CN` / `zh-Hant` / `en-US`）与多窗口/固定标签会话状态持久化。
 
 ---
 
@@ -79,7 +79,7 @@
   - 基于 `cpui-render` 的自绘 UI：`view/terminal.rs`、`view/agent_panel.rs`、`view/agent_icons.rs`、`view/settings.rs`、`view/confirm.rs`、`view/tooltip.rs`。
 - **控制通道与平台桥接**：
   - `ipc.rs`（Unix Socket 服务端/客户端）、`mcp.rs`（stdio MCP Server）、`cli.rs`（CLI 子命令）、`agent_setup.rs`（多 Agent Hooks/Skill/MCP 探测安装）。
-  - `macos.rs`（AppKit/Carbon 原生菜单、外观/毛玻璃、热键、剪贴板原始数据与后台转码）、`paths.rs`（Tinc 独立配置与缓存目录）、`i18n.rs`（双语文案）。
+  - `macos.rs`（AppKit/Carbon 原生菜单、外观/毛玻璃、热键、剪贴板原始数据与后台转码）、`paths.rs`（Tinc 独立配置与缓存目录）、`i18n.rs` & `i18n/zh_hant.rs`（多语言文案）。
 
 ---
 
@@ -114,6 +114,10 @@
 
 ## 6. 开发、验证与提交规范
 
+- **国际化（i18n）规范**：
+  - 源语言以**简体中文**为主，支持简体中文（`zh-CN`）、繁體中文（`zh-Hant`）与英文（`en-US`）。
+  - 共用词条优先复用上游 `winc-i18n`（`t!("key")`）；Tinc 专属静态文案使用 `i18n::tr(zh, en)` 并在 `crates/tinc-app/src/i18n/zh_hant.rs` 同步补齐繁体映射，动态 `format!` 文案同步覆盖 `is_en()` / `is_zh_hant()` 分支。
+  - 仅维护上述 3 种语言时沿用轻量 `tr()` + `zh_hant.rs` 映射表；未来若扩展第 4 种及以上语言（如日/韩文）或开放社区贡献翻译，再迁移至独立的 Fluent `.ftl` 词典。
 - **构建验证**：
   ```bash
   cargo check --offline -p tinc -p tinc-app
