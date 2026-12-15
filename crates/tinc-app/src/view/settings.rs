@@ -8,7 +8,7 @@ use cpui_render::{Color, Font, Frame, Rect, Stroke};
 use winc_config::{Config, TerminalRightClick};
 use winc_i18n::t;
 
-use crate::i18n::{is_en, tr};
+use crate::i18n::{is_en, is_zh_hant, tr};
 
 use super::*;
 use crate::app::settings::{
@@ -1203,7 +1203,7 @@ fn draw_hc_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rec
         (msg.clone(), if *is_err { p.error } else { p.accent })
     } else if let Some(path) = installed_path {
         let short = crate::paths::shorten_home(path);
-        (if is_en() { format!("Installed ({short})") } else { format!("已安装（{short}）") }, p.text_dim)
+        (if is_en() { format!("Installed ({short})") } else if is_zh_hant() { format!("已安裝（{short}）") } else { format!("已安装（{short}）") }, p.text_dim)
     } else if can_install {
         (tr("未安装，可一键安装至 ~/.local/bin", "Not installed; one-click install to ~/.local/bin").to_owned(), p.text_dim)
     } else {

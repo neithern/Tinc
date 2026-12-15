@@ -1,7 +1,7 @@
 //! Agent 状态总览左侧边栏（参考 Winc 左侧边栏交互）：
 //! 支持折叠/展开、平滑滑动、拖拽调宽、按紧急度排序、一键批准与防外部写入锁定。
 
-use crate::i18n::{is_en, tr};
+use crate::i18n::{is_en, is_zh_hant, locale, tr};
 use super::*;
 
 /// 左侧 Agent 总览边栏默认宽度（逻辑像素）。
@@ -76,8 +76,8 @@ pub(crate) struct AgentPanelUi {
     pub(crate) cached_entries: Vec<AgentPanelEntry>,
     /// `cached_entries` 是否需要重建。
     cache_dirty: bool,
-    /// 上次构建 `cached_entries` 时的视图键 `(active, active_pane_id, agents_only, picking_target, is_en)`。
-    cached_key: (usize, Option<u16>, bool, bool, bool),
+    /// 上次构建 `cached_entries` 时的视图键 `(active, active_pane_id, agents_only, picking_target, locale)`。
+    cached_key: (usize, Option<u16>, bool, bool, winc_i18n::Locale),
     /// `cached_attention` 是否需要重建。
     attention_dirty: bool,
     /// 缓存的顶栏边栏按钮状态指示点。
@@ -100,7 +100,7 @@ impl Default for AgentPanelUi {
             hits: Vec::new(),
             cached_entries: Vec::new(),
             cache_dirty: true,
-            cached_key: (usize::MAX, None, false, false, false),
+            cached_key: (usize::MAX, None, false, false, winc_i18n::Locale::ZhCn),
             attention_dirty: true,
             cached_attention: None,
         }
@@ -144,7 +144,7 @@ impl TincApp {
             self.tabs.get(self.active).map(|t| t.id),
             self.agent_panel.agents_only,
             self.agent_panel.pending_payload.is_some(),
-            is_en(),
+            locale(),
         );
         if self.agent_panel.cache_dirty || self.agent_panel.cached_key != key {
             self.agent_panel.cached_entries = self.agent_panel_entries();
@@ -383,7 +383,7 @@ impl TincApp {
             .filter(|p| p.ended.is_none())
             .map(|p| p.modes)
         else {
-            self.error = Some(if is_en() { format!("Target pane {target_pane} is unavailable or exited") } else { format!("目标窗格 {target_pane} 不可用或已退出") });
+            self.error = Some(if is_en() { format!("Target pane {target_pane} is unavailable or exited") } else if is_zh_hant() { format!("目標窗格 {target_pane} 無法使用或已結束") } else { format!("目标窗格 {target_pane} 不可用或已退出") });
             self.request_redraw();
             return;
         };
@@ -496,9 +496,9 @@ impl TincApp {
             return;
         };
         let payload = if cwd.is_empty() {
-            if is_en() { format!("From terminal pane:\n```\n{text}\n```\n") } else { format!("以下来自终端窗格：\n```\n{text}\n```\n") }
+            if is_en() { format!("From terminal pane:\n```\n{text}\n```\n") } else if is_zh_hant() { format!("以下來自終端機窗格：\n```\n{text}\n```\n") } else { format!("以下来自终端窗格：\n```\n{text}\n```\n") }
         } else {
-            if is_en() { format!("From terminal pane (cwd: {cwd}):\n```\n{text}\n```\n") } else { format!("以下来自终端窗格（目录：{cwd}）：\n```\n{text}\n```\n") }
+            if is_en() { format!("From terminal pane (cwd: {cwd}):\n```\n{text}\n```\n") } else if is_zh_hant() { format!("以下來自終端機窗格（目錄：{cwd}）：\n```\n{text}\n```\n") } else { format!("以下来自终端窗格（目录：{cwd}）：\n```\n{text}\n```\n") }
         };
         self.route_payload_to_agent(source_id, payload);
     }
@@ -539,9 +539,9 @@ impl TincApp {
             let output = lines.join("\n");
             let header = match block.exit {
                 Some(code) if code != 0 => {
-                    if is_en() { format!("Command failed (exit code {code}, cwd: {cwd}):") } else { format!("命令执行失败（退出码 {code}，目录：{cwd}）：") }
+                    if is_en() { format!("Command failed (exit code {code}, cwd: {cwd}):") } else if is_zh_hant() { format!("命令執行失敗（結束代碼 {code}，目錄：{cwd}）：") } else { format!("命令执行失败（退出码 {code}，目录：{cwd}）：") }
                 }
-                _ => if is_en() { format!("Command output (cwd: {cwd}):") } else { format!("命令输出（目录：{cwd}）：") },
+                _ => if is_en() { format!("Command output (cwd: {cwd}):") } else if is_zh_hant() { format!("命令輸出（目錄：{cwd}）：") } else { format!("命令输出（目录：{cwd}）：") },
             };
             let mut text = format!("{header}\n$ {cmd}\n");
             if !output.is_empty() {
@@ -639,6 +639,8 @@ fn format_status_label(
             Some(pct) => {
                 if is_en() {
                     format!("Running {pct}%")
+                } else if is_zh_hant() {
+                    format!("執行 {pct}%")
                 } else {
                     format!("运行 {pct}%")
                 }

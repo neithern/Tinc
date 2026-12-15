@@ -160,11 +160,15 @@ impl TincApp {
                     self.open_confirm(
                         if crate::i18n::is_en() {
                             format!("Run executable \"{name}\"?")
+                        } else if crate::i18n::is_zh_hant() {
+                            format!("執行可執行檔「{name}」？")
                         } else {
                             format!("运行可执行文件“{name}”？")
                         },
                         if crate::i18n::is_en() {
                             format!("{} will be executed by the system default terminal.", path.display())
+                        } else if crate::i18n::is_zh_hant() {
+                            format!("{} 將由系統預設終端機執行。", path.display())
                         } else {
                             format!("{} 将由系统默认终端执行。", path.display())
                         },

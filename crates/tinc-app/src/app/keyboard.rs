@@ -698,6 +698,8 @@ impl TincApp {
             Outcome::Failed(err) => (
                 if crate::i18n::is_en() {
                     format!("Operation failed: {err}")
+                } else if crate::i18n::is_zh_hant() {
+                    format!("操作失敗：{err}")
                 } else {
                     format!("操作失败：{err}")
                 },
@@ -796,6 +798,8 @@ impl TincApp {
                 crate::i18n::tr("确认粘贴多行内容？", "Paste multi-line content?").to_owned(),
                 if crate::i18n::is_en() {
                     format!("Clipboard contains {lines} lines. Pasting directly into the terminal may immediately execute commands.")
+                } else if crate::i18n::is_zh_hant() {
+                    format!("剪貼簿內容包含 {lines} 行，直接貼上到終端機可能會立即執行其中的命令。")
                 } else {
                     format!("剪贴板内容包含 {lines} 行，直接粘贴到终端可能会立即执行其中的命令。")
                 },

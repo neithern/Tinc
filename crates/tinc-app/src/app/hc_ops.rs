@@ -1,6 +1,6 @@
 //! `herdr-core`（`hc`）后端接入、远端机器/会话选择器与 `ssh://` 打开逻辑。
 
-use crate::i18n::{is_en, tr};
+use crate::i18n::{is_en, is_zh_hant, tr};
 use super::*;
 
 impl TincApp {
@@ -129,7 +129,7 @@ impl TincApp {
                                 .unwrap_or_default();
                             let fallback_ssh = removed.and_then(|hp| hp.fallback_ssh);
                             if let Some(ssh_args) = fallback_ssh {
-                                self.error = Some(if is_en() { format!("herdr-core remote launch failed; fell back to local ssh: {msg}") } else { format!("herdr-core 远端启动失败，已回退本地 ssh：{msg}") });
+                                self.error = Some(if is_en() { format!("herdr-core remote launch failed; fell back to local ssh: {msg}") } else if is_zh_hant() { format!("herdr-core 遠端啟動失敗，已回退至本機 ssh：{msg}") } else { format!("herdr-core 远端启动失败，已回退本地 ssh：{msg}") });
                                 let (launch_args, control_path) =
                                     paste::ssh_args_with_control(&ssh_args);
                                 let display_host = ssh_args
@@ -174,7 +174,7 @@ impl TincApp {
                                     });
                                 }
                             } else {
-                                self.error = Some(if is_en() { format!("herdr-core launch failed; fell back to local terminal: {msg}") } else { format!("herdr-core 启动失败，已回退本地终端：{msg}") });
+                                self.error = Some(if is_en() { format!("herdr-core launch failed; fell back to local terminal: {msg}") } else if is_zh_hant() { format!("herdr-core 啟動失敗，已回退至本機終端機：{msg}") } else { format!("herdr-core 启动失败，已回退本地终端：{msg}") });
                                 let cwd = self
                                     .pane_by_id(pane_id)
                                     .map(|p| p.cwd.clone())
@@ -267,7 +267,7 @@ impl TincApp {
                     }
                     match check {
                         hc::HcExitCheck::Live if quick => {
-                            self.error = Some(if is_en() { format!("Failed to reattach herdr-core terminal {addr}") } else { format!("重新附加 herdr-core 终端 {addr} 失败") });
+                            self.error = Some(if is_en() { format!("Failed to reattach herdr-core terminal {addr}") } else if is_zh_hant() { format!("重新附加 herdr-core 終端機 {addr} 失敗") } else { format!("重新附加 herdr-core 终端 {addr} 失败") });
                             self.hc_panes.remove(&pane_id);
                             self.close_pane_by_id(pane_id);
                         }
@@ -295,7 +295,7 @@ impl TincApp {
                             } else {
                                 hc::retry_delay(0)
                             };
-                            self.error = Some(if is_en() { format!("Waiting for herdr-core reconnect ({addr}): {msg}") } else { format!("等待 herdr-core 重连（{addr}）：{msg}") });
+                            self.error = Some(if is_en() { format!("Waiting for herdr-core reconnect ({addr}): {msg}") } else if is_zh_hant() { format!("等待 herdr-core 重新連線（{addr}）：{msg}") } else { format!("等待 herdr-core 重连（{addr}）：{msg}") });
                             hc::spawn_check_exit(
                                 self.hc_config.clone(),
                                 pane_id,
@@ -317,7 +317,7 @@ impl TincApp {
                         self.show_hc_attach_menu(anchor);
                     }
                     Err(msg) => {
-                        self.error = Some(if is_en() { format!("Failed to list herdr-core terminals: {msg}") } else { format!("获取 herdr-core 终端列表失败：{msg}") });
+                        self.error = Some(if is_en() { format!("Failed to list herdr-core terminals: {msg}") } else if is_zh_hant() { format!("取得 herdr-core 終端機清單失敗：{msg}") } else { format!("获取 herdr-core 终端列表失败：{msg}") });
                     }
                 },
                 hc::HcEvent::MachinesListed { anchor, result } => match result {
@@ -326,7 +326,7 @@ impl TincApp {
                         self.show_hc_machines_menu(anchor);
                     }
                     Err(msg) => {
-                        self.error = Some(if is_en() { format!("Failed to list herdr-core remote machines: {msg}") } else { format!("获取 herdr-core 远程机器列表失败：{msg}") });
+                        self.error = Some(if is_en() { format!("Failed to list herdr-core remote machines: {msg}") } else if is_zh_hant() { format!("取得 herdr-core 遠端主機清單失敗：{msg}") } else { format!("获取 herdr-core 远程机器列表失败：{msg}") });
                     }
                 },
                 hc::HcEvent::Installed { result } => {
@@ -335,8 +335,8 @@ impl TincApp {
                     self.settings.refresh_hc_status(&self.hc_config, false);
                     self.hc_available = self.settings.hc_bin_path.is_some();
                     self.settings.hc_install_notice = Some(match result {
-                        Ok(dir) => (if is_en() { format!("Installed to {dir}; applies to new terminals") } else { format!("已安装至 {dir}，新建终端将自动生效") }, false),
-                        Err(err) => (if is_en() { format!("Installation failed: {err}") } else { format!("安装失败：{err}") }, true),
+                        Ok(dir) => (if is_en() { format!("Installed to {dir}; applies to new terminals") } else if is_zh_hant() { format!("已安裝至 {dir}，新建終端機將自動生效") } else { format!("已安装至 {dir}，新建终端将自动生效") }, false),
+                        Err(err) => (if is_en() { format!("Installation failed: {err}") } else if is_zh_hant() { format!("安裝失敗：{err}") } else { format!("安装失败：{err}") }, true),
                     });
                 }
             }
@@ -557,7 +557,7 @@ impl TincApp {
             if self.active >= self.tabs.len() {
                 self.active = self.tabs.len().saturating_sub(1);
             }
-            self.error = Some(if is_en() { format!("Failed to attach herdr-core terminal {addr}") } else { format!("附加 herdr-core 终端 {addr} 失败") });
+            self.error = Some(if is_en() { format!("Failed to attach herdr-core terminal {addr}") } else if is_zh_hant() { format!("附加 herdr-core 終端機 {addr} 失敗") } else { format!("附加 herdr-core 终端 {addr} 失败") });
         }
         self.invalidate_agent_panel_cache();
         self.sync_terminal_sizes();

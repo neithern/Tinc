@@ -4,7 +4,7 @@ use std::process::Command;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::i18n::{is_en, tr};
+use crate::i18n::{is_en, is_zh_hant, tr};
 
 use super::TincApp;
 
@@ -123,6 +123,8 @@ impl TincApp {
                 self.schedule_prefs_save();
                 let msg = if is_en() {
                     format!("New version v{latest}")
+                } else if is_zh_hant() {
+                    format!("發現新版本 v{latest}")
                 } else {
                     format!("发现新版本 v{latest}")
                 };

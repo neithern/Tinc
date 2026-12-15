@@ -4,7 +4,7 @@
 //! 命令块色带、折叠行胶囊、命令结果与耗时、吸顶命令行与阴影、退出提示与重启按钮、查找条（含 `Aa`/`ab`/`.*`
 //! 开关与滚动条匹配刻度）、OSC 8 与纯文本网址 `⌘+悬停` 多行下划线与悬浮卡片、光标与输入法组字。
 
-use crate::i18n::{is_en, tr};
+use crate::i18n::{is_en, is_zh_hant, tr};
 /// 直接零拷贝挂载 `winc-app` 的 Powerline 符号矢量绘制模块。
 #[path = "../../../../vendor/winc/crates/winc-app/src/view/terminal/powerline.rs"]
 mod powerline;
@@ -83,7 +83,7 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     });
     let after_zoom = zoomed_pill.as_ref().map_or(connect.x, |(r, _)| r.x);
     let broadcast_pill = app.active_tab_broadcast().map(|total| {
-        let text = if is_en() { format!("Broadcast {total}") } else { format!("广播 {total}") };
+        let text = if is_en() { format!("Broadcast {total}") } else if is_zh_hant() { format!("廣播 {total}") } else { format!("广播 {total}") };
         let tw = frame.measure(Font::ui(app.fonts.ui_small), &text);
         let pw = (tw + 14.0).ceil();
         let rect = Rect::new(after_zoom - TAB_GAP - pw, button_y, pw, BUTTON);
@@ -1031,7 +1031,7 @@ fn draw_end_notice(
         (tr("终端辅助进程已退出", "Terminal helper exited").to_owned(), p.error)
     } else {
         match tab.ended? {
-            TabEnd::Exited(code) => (if is_en() { format!("Process exited (code {code})") } else { format!("进程已退出（退出码 {code}）") }, p.text_dim),
+            TabEnd::Exited(code) => (if is_en() { format!("Process exited (code {code})") } else if is_zh_hant() { format!("處理程序已結束（結束代碼 {code}）") } else { format!("进程已退出（退出码 {code}）") }, p.text_dim),
             TabEnd::Disconnected => (tr("终端连接已断开", "Terminal disconnected").to_owned(), p.error),
         }
     };
@@ -1333,9 +1333,9 @@ fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<Rect> {
     let (size, small) = (app.fonts.ui, app.fonts.ui_small);
 
     let raw_title = if up.file_count > 1 {
-        if is_en() { format!("Uploading to {} ({}/{})", up.host, up.file_index + 1, up.file_count) } else { format!("正在上传到 {} ({}/{})", up.host, up.file_index + 1, up.file_count) }
+        if is_en() { format!("Uploading to {} ({}/{})", up.host, up.file_index + 1, up.file_count) } else if is_zh_hant() { format!("正在上傳至 {} ({}/{})", up.host, up.file_index + 1, up.file_count) } else { format!("正在上传到 {} ({}/{})", up.host, up.file_index + 1, up.file_count) }
     } else {
-        if is_en() { format!("Uploading to {}", up.host) } else { format!("正在上传到 {}", up.host) }
+        if is_en() { format!("Uploading to {}", up.host) } else if is_zh_hant() { format!("正在上傳至 {}", up.host) } else { format!("正在上传到 {}", up.host) }
     };
     let pct = if up.total > 0 {
         ((up.sent as f64 / up.total as f64) * 100.0).clamp(0.0, 100.0) as u32

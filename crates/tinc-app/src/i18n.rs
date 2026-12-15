@@ -1,6 +1,14 @@
-//! Tinc 专属中英双语界面文案辅助（复用 `winc_i18n` 全局语言状态）。
+//! Tinc 专属多语言界面文案辅助（复用 `winc_i18n` 全局语言状态，支持简体中文、繁體中文与英文）。
+
+mod zh_hant;
 
 use winc_i18n::{Locale, LocaleChoice};
+
+/// 当前界面语言。
+#[inline]
+pub(crate) fn locale() -> Locale {
+    winc_i18n::locale()
+}
 
 /// 当前界面语言是否为英文。
 #[inline]
@@ -8,16 +16,27 @@ pub(crate) fn is_en() -> bool {
     winc_i18n::locale() == Locale::EnUs
 }
 
-/// 按当前界面语言返回中文或英文静态文案。
+/// 当前界面语言是否为繁体中文。
+#[inline]
+pub(crate) fn is_zh_hant() -> bool {
+    winc_i18n::locale() == Locale::ZhHant
+}
+
+/// 按当前界面语言返回简体中文、繁体中文或英文静态文案。
 #[inline]
 pub(crate) fn tr(zh: &'static str, en: &'static str) -> &'static str {
-    if is_en() { en } else { zh }
+    match winc_i18n::locale() {
+        Locale::EnUs => en,
+        Locale::ZhCn => zh,
+        Locale::ZhHant => zh_hant::translate(zh),
+    }
 }
 
 /// 返回汉字字形所用的语言，按界面语言决定（对齐 Winc `cjk_language`）。
 pub(crate) fn cjk_language() -> Option<&'static str> {
     match winc_i18n::locale() {
         Locale::ZhCn => Some("zh-cn"),
+        Locale::ZhHant => Some("zh-hant"),
         Locale::EnUs => None,
     }
 }
@@ -61,4 +80,34 @@ pub(crate) fn init_cli_locale() -> Locale {
     };
     winc_i18n::set_locale(locale);
     locale
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zh_hant_cjk_language_and_translations() {
+        let prev = winc_i18n::locale();
+
+        winc_i18n::set_locale(Locale::ZhHant);
+        assert_eq!(cjk_language(), Some("zh-hant"));
+        assert!(!is_en());
+        assert!(is_zh_hant());
+        assert_eq!(tr("跟随系统", "Auto"), "跟隨系統");
+        assert_eq!(tr("新建标签", "New Tab"), "新增分頁");
+        assert_eq!(tr("GitHub 仓库", "GitHub Repository"), "GitHub 儲存庫");
+        assert_eq!(tr("检查更新…", "Check for Updates…"), "檢查更新…");
+
+        winc_i18n::set_locale(Locale::ZhCn);
+        assert_eq!(cjk_language(), Some("zh-cn"));
+        assert_eq!(tr("新建标签", "New Tab"), "新建标签");
+
+        winc_i18n::set_locale(Locale::EnUs);
+        assert_eq!(cjk_language(), None);
+        assert!(is_en());
+        assert_eq!(tr("新建标签", "New Tab"), "New Tab");
+
+        winc_i18n::set_locale(prev);
+    }
 }

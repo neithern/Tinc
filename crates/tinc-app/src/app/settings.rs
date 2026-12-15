@@ -308,7 +308,7 @@ impl SettingKey {
                 Page::Appearance,
                 tr("语言", "Language"),
                 None,
-                "language locale i18n chinese english 语言 中文 英文 跟随系统",
+                "language locale i18n chinese english traditional 语言 語言 中文 简体 繁體 繁体 英文 跟随系统 跟隨系統",
             ),
             SettingKey::ThemeMode => (
                 Page::Appearance,
@@ -1664,6 +1664,7 @@ fn setting_choices(key: SettingKey, config: &Config, prefs: &TincPrefs) -> Vec<(
             vec![
                 (tr("跟随系统", "Auto"), cur == LocaleChoice::Auto),
                 (Locale::ZhCn.native_name(), cur == LocaleChoice::Fixed(Locale::ZhCn)),
+                (Locale::ZhHant.native_name(), cur == LocaleChoice::Fixed(Locale::ZhHant)),
                 (Locale::EnUs.native_name(), cur == LocaleChoice::Fixed(Locale::EnUs)),
             ]
         }
@@ -1750,7 +1751,8 @@ pub(crate) fn apply_setting_choice(
             let choice = match index {
                 0 => LocaleChoice::Auto,
                 1 => LocaleChoice::Fixed(Locale::ZhCn),
-                2 => LocaleChoice::Fixed(Locale::EnUs),
+                2 => LocaleChoice::Fixed(Locale::ZhHant),
+                3 => LocaleChoice::Fixed(Locale::EnUs),
                 _ => return HitEffect::None,
             };
             config.language = (choice != LocaleChoice::Auto).then_some(choice);

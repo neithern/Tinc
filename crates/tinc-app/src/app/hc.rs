@@ -6,7 +6,7 @@
 //! - Tinc 通过 `winc-pty` 在窗格中运行 `hc attach [--history 1000] <addr>`，
 //!   并在关闭窗格、关闭窗口、异常断线及 `Ctrl+\` 时做好生命周期桥接。
 
-use crate::i18n::{is_en, tr};
+use crate::i18n::{is_en, is_zh_hant, tr};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -458,7 +458,7 @@ fn run_install() -> Result<String, String> {
     if let Some(line) = last_line {
         Err(line.strip_prefix("hc: ").unwrap_or(line).to_owned())
     } else {
-        Err(if is_en() { format!("Install script exited with error ({})", output.status) } else { format!("安装脚本退出异常（{}）", output.status) })
+        Err(if is_en() { format!("Install script exited with error ({})", output.status) } else if is_zh_hant() { format!("安裝指令碼結束異常（{}）", output.status) } else { format!("安装脚本退出异常（{}）", output.status) })
     }
 }
 
@@ -876,7 +876,7 @@ fn hc_run(cfg: &HcConfig, args: &[&str]) -> Result<String, HcError> {
     }
     let output = cmd.output().map_err(|err| HcError {
         kind: "spawn_failed".to_owned(),
-        message: if is_en() { format!("Failed to launch {bin}: {err}") } else { format!("启动 {bin} 失败：{err}") },
+        message: if is_en() { format!("Failed to launch {bin}: {err}") } else if is_zh_hant() { format!("啟動 {bin} 失敗：{err}") } else { format!("启动 {bin} 失败：{err}") },
     })?;
     if output.status.success() {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
@@ -916,7 +916,7 @@ fn parse_hc_error(stderr: &[u8], code: Option<i32>) -> HcError {
     } else {
         HcError {
             kind: String::new(),
-            message: if is_en() { format!("hc exited with code {}", code.unwrap_or(-1)) } else { format!("hc 退出码 {}", code.unwrap_or(-1)) },
+            message: if is_en() { format!("hc exited with code {}", code.unwrap_or(-1)) } else if is_zh_hant() { format!("hc 結束代碼 {}", code.unwrap_or(-1)) } else { format!("hc 退出码 {}", code.unwrap_or(-1)) },
         }
     }
 }

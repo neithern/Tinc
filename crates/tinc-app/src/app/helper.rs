@@ -1,6 +1,6 @@
 //! `winc-pty` 辅助进程生命周期、事件轮询、环境变量与终端主题同步。
 
-use crate::i18n::{is_en, tr};
+use crate::i18n::{is_en, is_zh_hant, tr};
 use super::*;
 
 impl TincApp {
@@ -24,7 +24,7 @@ impl TincApp {
                 self.error = None;
             }
             Err(err) => {
-                self.error = Some(if is_en() { format!("Failed to launch winc-pty: {err}") } else { format!("启动 winc-pty 失败：{err}") });
+                self.error = Some(if is_en() { format!("Failed to launch winc-pty: {err}") } else if is_zh_hant() { format!("啟動 winc-pty 失敗：{err}") } else { format!("启动 winc-pty 失败：{err}") });
             }
         }
     }

@@ -825,6 +825,8 @@ impl TincApp {
             Err(err) => {
                 self.error = Some(if crate::i18n::is_en() {
                     format!("Failed to initialize renderer: {err}")
+                } else if crate::i18n::is_zh_hant() {
+                    format!("轉譯器初始化失敗：{err}")
                 } else {
                     format!("渲染器初始化失败：{err}")
                 });
@@ -1038,6 +1040,8 @@ impl TincApp {
         let err_msg = |err| {
             if crate::i18n::is_en() {
                 format!("Failed to load fonts: {err}")
+            } else if crate::i18n::is_zh_hant() {
+                format!("載入字體失敗：{err}")
             } else {
                 format!("加载字体失败：{err}")
             }
