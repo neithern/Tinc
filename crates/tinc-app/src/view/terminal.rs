@@ -591,7 +591,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color) {
 }
 
 /// 在窗格右上角绘制与终端同底色同圆角的浮动工具栏（避免与底层终端文字重叠）：
-/// - 悬停窗格时展示完整 5 按钮：锁定/解锁、向右拆分、向下拆分、放大/还原窗格、关闭窗格；
+/// - 悬停窗格时展示：关闭窗格（仅多窗格时显示）、放大/还原（仅多窗格时显示）、向右拆分、向下拆分、锁定/解锁；
 /// - 未悬停但窗格处于锁定状态时，仅保留同风格的锁定状态按钮常驻提示。
 #[allow(clippy::too_many_arguments)]
 fn draw_pane_toolbar(
@@ -610,14 +610,18 @@ fn draw_pane_toolbar(
     const PAD: f32 = 2.0;
     const GAP: f32 = 2.0;
     let btn = BUTTON_SMALL;
-    let all_items = [
-        HeaderHit::LockPane(pane_id),
-        HeaderHit::PaneSplitRight(pane_id),
-        HeaderHit::PaneSplitDown(pane_id),
-        HeaderHit::PaneZoom(pane_id),
-        HeaderHit::PaneClose(pane_id),
-    ];
-    let items: &[HeaderHit] = if expanded { &all_items } else { &all_items[..1] };
+    let mut items = Vec::with_capacity(5);
+    if expanded {
+        if can_zoom {
+            items.push(HeaderHit::PaneClose(pane_id));
+            items.push(HeaderHit::PaneZoom(pane_id));
+        }
+        items.push(HeaderHit::PaneSplitRight(pane_id));
+        items.push(HeaderHit::PaneSplitDown(pane_id));
+        items.push(HeaderHit::LockPane(pane_id));
+    } else {
+        items.push(HeaderHit::LockPane(pane_id));
+    }
     let count = items.len() as f32;
     let bar_w = count * btn + (count - 1.0).max(0.0) * GAP + 2.0 * PAD;
     let bar_h = btn + 2.0 * PAD;
@@ -630,11 +634,10 @@ fn draw_pane_toolbar(
         let btn_rect = Rect::new(bx, bar.y + PAD, btn, btn);
         let hovered = app.hover == Some(hit_kind);
         let active = matches!(hit_kind, HeaderHit::PaneZoom(_)) && is_zoomed;
-        let disabled = (matches!(hit_kind, HeaderHit::PaneZoom(_)) && !can_zoom)
-            || (matches!(
-                hit_kind,
-                HeaderHit::PaneSplitRight(_) | HeaderHit::PaneSplitDown(_)
-            ) && !can_split);
+        let disabled = matches!(
+            hit_kind,
+            HeaderHit::PaneSplitRight(_) | HeaderHit::PaneSplitDown(_)
+        ) && !can_split;
         if matches!(hit_kind, HeaderHit::LockPane(_)) && locked {
             let fill = p.warning.alpha(if hovered { 0.28 } else { 0.16 });
             frame.rect_clipped(btn_rect, RADIUS_ROW, fill, pane_rect);

@@ -12,7 +12,7 @@
 - **Agent-First 协作闭环**
   - **可停靠/可缩放左侧 Agent 边栏（`⇧⌘A`）**：实时监控 19 种 CLI Agent（Claude、Codex、Antigravity、DeepSeek、OpenCode 等），支持状态分组、一键批准、外部写入高亮、窗格写入锁定（`⇧⌘L`，拦截外部写入但允许人工输入）以及选中内容/命令块一键发送给 Agent（`⇧⌘E`）。
   - **内置零依赖 MCP Server（`tinc mcp`）**：通过 stdio 提供标准 JSON-RPC 2.0 MCP 服务，暴露 9 个带 `readOnlyHint`/`destructiveHint` 注解的工具，直接桥接本地 Unix Socket IPC。
-  - **本地 Unix Socket IPC & CLI**：GUI 启动时创建仅当前用户可读写的 Unix Domain Socket，并向每个 PTY 注入 `$TINC_SOCKET`、`$TINC_WINDOW`、`$TINC_PANE`、`TERM_PROGRAM=tinc`，支持 `tinc ls / new / split / send / wait / capture / focus / close / tag / preview`。
+  - **本地 Unix Socket IPC & CLI**：GUI 启动时创建仅当前用户可读写的 Unix Domain Socket，并向每个 PTY 注入 `$TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE`、`TERM_PROGRAM=tinc`，支持 `tinc ls / new / split / send / wait / capture / focus / close / tag / cat / preview`。
   - **语义协议支持**：支持 OSC 133 命令块结构化提取（命令文本、CWD、退出码、耗时、输出）以及 OSC 7501 任务状态/进度通知（关闭 / 系统通知 / 仅提示音）。
 - **双终端后端**
   - **内置 `winc-pty` 后端（默认）**：低延迟本地 PTY，支持崩溃/重启输出录制与回放。
@@ -26,15 +26,15 @@
 
 ## 2. 与上游 Winc 的关系（零侵入原则）
 
-本仓库的 `tinc` 分支基于上游 `DEEIX-AI/Winc`（`origin/dev`）演进，核心工程红线是**随时可干净 `git rebase origin/dev`**：
+本仓库为独立主仓（`main` 分支），通过只读 Git Submodule 将上游 `DEEIX-AI/Winc`（`dev` 分支）挂载于 `vendor/winc/`，核心工程红线是**对 `vendor/winc/` 零修改、随时可干净 `git submodule update --remote vendor/winc`**：
 
 1. **严格修改边界**：所有 Tinc 改动必须限定在以下目录/文件内：
    - `crates/tinc/`（二进制入口）
    - `crates/tinc-app/`（应用主体）
-   - `crates/tinc-stub-editor/`、`crates/tinc-stub-backend/`、`crates/tinc-stub-syntax/`（轻量桩 crate）
-   - Tinc 专属的 `xtask` 模块与 CI workflow
-2. **严禁修改上游 crate**：不得改动 `crates/winc-app/`、`crates/winc-config/`、`crates/winc-i18n/`、`crates/winc-pty/`、`crates/winc-core/` 等上游代码。
-3. **警惕符号链接陷阱**：`crates/tinc-app/src/` 下存在指向 `crates/winc-app/src/` 的符号链接（见第 3 节）。**绝不能直接编辑符号链接指向的文件**，否则会实际修改上游 `winc-app`；如需扩展行为，应在 `crates/tinc-app/` 自有模块中补充或包装。
+   - `shims/winc-*`（轻量替代层与桩 crate：`winc-config`、`winc-i18n`、`winc-preview`、`winc-version`、`winc-backend`、`winc-editor`、`winc-syntax`）
+   - `xtask/` 与 `.github/workflows/`
+2. **严禁修改上游子仓**：不得改动 `vendor/winc/` 下的任何文件。
+3. **警惕符号链接陷阱**：`crates/tinc-app/src/` 下存在指向 `vendor/winc/crates/winc-app/src/` 的符号链接（见第 3 节）。**绝不能直接编辑符号链接指向的文件**，否则会实际修改 `vendor/winc/`；如需扩展行为，应在 `crates/tinc-app/` 自有模块中补充或包装。
 
 ---
 
@@ -46,12 +46,12 @@
 
 ### 三种零侵入复用方式
 - **Workspace Crate 直接依赖**（见 `crates/tinc-app/Cargo.toml`）：
-  复用 `cpui-render`、`cpui-icons`、`winc-pty`、`winc-core`、`winc-config`、`winc-emoji`、`winc-i18n`、`winc-version`。
-- **轻量桩依赖（Stub Crates）截断重型依赖**：
-  在 `crates/tinc-app/Cargo.toml` 中将 `winc-editor`、`winc-backend`、`winc-syntax` 重映射到 `tinc-stub-*`，在保留挂载源码 crate 名称兼容的同时彻底截断编辑器、LSP、Markdown、Git 与远端服务依赖，保证二进制体积与编译速度。
+  直接复用 `vendor/winc` 中的 `winc-pty`、`winc-core`、`winc-emoji`、`winc-syntax`、`winc-backend` 等上游 crate 及 `cpui-render`、`cpui-icons`。
+- **轻量替代层与桩依赖（`shims/winc-*`）截断重型依赖**：
+  在 `shims/` 下以同名或重映射 crate 替代上游重型实现（如 `winc-i18n` 静态有序词条表、`winc-config`、`winc-preview` 基于 macOS ImageIO、`winc-version` 读取根目录 `VERSION`，以及 `tinc-stub-{editor,backend,syntax}` 桩），彻底截断编辑器、LSP、Markdown、Git 与重型远端服务依赖，保证二进制体积与编译速度。
 - **源码级零拷贝挂载**：
-  - **符号链接**（保留原目录 `tests.rs` 等子模块解析）：`src/field`、`src/icons`、`src/theme`、`src/macos/{accessibility,display_link,pasteboard,text_input}` 等。
-  - **`#[path]` 挂载**：`src/macos.rs` 挂载 `winc-app/src/macos/{files.rs,window.rs}`；`src/view.rs` 挂载 `winc-app/src/view/{shaped.rs,controls.rs,fields.rs}` 及终端渲染核心。
+  - **符号链接**（保留原目录 `tests.rs` 等子模块解析）：`src/field`、`src/icons`、`src/theme`、`src/macos/{accessibility,display_link,pasteboard,text_input}`、`src/app/terminal/{locate,tab}.rs` 等指向 `vendor/winc/crates/winc-app/src/`。
+  - **`#[path]` 挂载**：`src/macos.rs` 挂载 `vendor/winc/crates/winc-app/src/macos/{files.rs,window.rs,tests.rs}`；`src/view.rs` 挂载 `vendor/winc/crates/winc-app/src/view/{shaped.rs,controls.rs,fields.rs}` 及终端渲染核心（`grid.rs`、`powerline.rs`、`cursor.rs`、`images.rs`）。
   - **最小适配层**：在 `src/lib.rs` 中提供轻量 `winc::WindowProxy` 与 `layout::traffic_lights_end` 供挂载模块回写状态。
 
 ---
@@ -116,7 +116,8 @@
 
 - **国际化（i18n）规范**：
   - 源语言以**简体中文**为主，支持简体中文（`zh-CN`）、繁體中文（`zh-Hant`）与英文（`en-US`）。
-  - 共用词条优先复用上游 `winc-i18n`（`t!("key")`）；Tinc 专属静态文案使用 `i18n::tr(zh, en)` 并在 `crates/tinc-app/src/i18n/zh_hant.rs` 同步补齐繁体映射，动态 `format!` 文案同步覆盖 `is_en()` / `is_zh_hant()` 分支。
+  - 共用词条优先复用 `winc-i18n`（`t!("key")`）；`shims/winc-i18n/src/messages.rs` 是按 key 严格字典序排列的静态二分查找表，同步上游 Winc 新增 `t!()` 词条时需同步补齐该表（并保持排序）。
+  - Tinc 专属静态文案使用 `i18n::tr(zh, en)` 并在 `crates/tinc-app/src/i18n/zh_hant.rs` 同步补齐繁体映射，动态 `format!` 文案同步覆盖 `is_en()` / `is_zh_hant()` 分支。
   - 仅维护上述 3 种语言时沿用轻量 `tr()` + `zh_hant.rs` 映射表；未来若扩展第 4 种及以上语言（如日/韩文）或开放社区贡献翻译，再迁移至独立的 Fluent `.ftl` 词典。
 - **构建验证**：
   ```bash
@@ -124,12 +125,12 @@
   ```
 - **单元测试**：
   ```bash
-  cargo test --offline -p tinc-app -p tinc-stub-editor
+  cargo test --offline -p tinc-stub-preview -p tinc-app
   ```
   如修改了 Tinc 相关 `xtask` 代码，补充运行：
   ```bash
   cargo test --offline -p xtask tinc_dmg
   ```
 - **Git 提交守则**：
-  - 提交前务必检查 `git status -s`，确认没有任何 `crates/winc-*` 改动。
+  - 提交前务必检查 `git status -s`，确认没有任何 `vendor/winc/` 内部文件改动（除非明确更新子仓指针）。
   - 仅在用户明确要求时执行本地 `git commit`；除非用户明确指示，否则绝不执行 `git push`。

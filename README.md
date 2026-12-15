@@ -48,8 +48,9 @@ GUI 启动时会自动创建仅当前用户可读写的本地 Unix Domain Socket
   - **链接与路径直达**：支持 OSC 8 超链接、纯文本 URL 与本地文件路径（含 `path:line:col`）`⌘+悬停` 多行下划线预览与点击直达；
   - **内置语法高亮查看（`tinc cat`）**：直接复用 `winc-syntax` 与 Tinc 当前主题配色，自动识别主流编程语言与 Shebang，输出到终端时启用 24-bit TrueColor 高亮（支持 `-n` 行号、`-l` 指定语言、`--list-languages`），走管道或重定向时自动退回纯文本；
   - **CPUI 渲染引擎**：原生支持宽字符与 Emoji 组合序列、Powerline 矢量符号精准衔接、最低对比度保护以及高帧率流畅滚动。
-- **双终端后端**：默认使用低延迟本地 `winc-pty`（支持异常退出输出录制与重启回放），并可选搭配 `herdr-core`（`hc`）实现持久会话与远端主机托管。
-- **macOS 原生体验**：毛玻璃窗口背景与可调不透明度、全屏红绿灯适配、原生菜单栏与带副标题右键菜单、全局下拉终端（Quick Terminal）、macOS 辅助功能（Accessibility）选区暴露、中英双语实时切换，以及多窗口/固定标签防抖持久化。
+- **岛屿式分屏与标签栏**：终端分屏窗格采用岛屿卡片布局（单标签上限 9 窗格），窗格右上角悬停浮动工具栏支持拆分与锁定，并在多窗格时自动显示关闭与放大/还原按钮；顶部标签栏采用按名称自适应宽度的分段胶囊样式，支持标签内 Agent 图标、状态圆点与 Toast 风格多窗格弹出预览。
+- **双终端后端与会话恢复**：默认使用低延迟本地 `winc-pty`（支持异常退出输出录制与重启回放），并可选搭配 `herdr-core`（`hc`）实现持久会话与远端主机托管；支持 `terminal.restoreSession` 会话恢复与启动目录回退、`terminal.theme` 独立终端主题，以及设置页右上角一键打开配置文件。
+- **macOS 原生体验**：毛玻璃窗口背景与可调不透明度、全屏与按窗口红绿灯适配、原生菜单栏与带副标题右键菜单、全局下拉终端（Quick Terminal）、macOS 辅助功能（Accessibility）选区暴露、简体中文 / 繁體中文 / 英文三语实时切换，以及多窗口/固定标签防抖持久化。
 
 ---
 
@@ -65,11 +66,13 @@ Tinc/
 │   ├── tinc/                          # 二进制入口（GUI + CLI + MCP）
 │   └── tinc-app/                      # 核心应用（复用 vendor/winc 终端与渲染模块）
 ├── shims/                             # 上游 winc-* 轻量替代层
+│   ├── winc-config/                   # 轻量配置加载与序列化替代层
+│   ├── winc-i18n/                     # 静态有序词条表替代层（免 Fluent 运行时开销）
 │   ├── winc-preview/                  # 基于 macOS ImageIO 的轻量图片解码/缩放包
 │   ├── winc-version/                  # 读取根目录 VERSION 的轻量版本包
 │   ├── winc-backend/                  # 纯本地路径桩（截断上游重型远端服务依赖）
 │   ├── winc-editor/                   # 轻量查找/行列解析桩（截断上游编辑器依赖）
-│   └── winc-syntax/                   # 主题标记占位桩（截断上游语法高亮依赖）
+│   └── winc-syntax/                   # 主题标记占位桩（截断上游重型语法高亮依赖）
 ├── xtask/                             # macOS 应用包与 DMG 打包工具
 └── vendor/
     └── winc/                          # Git Submodule -> DEEIX-AI/Winc (dev)
