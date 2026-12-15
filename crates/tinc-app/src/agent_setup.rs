@@ -1031,6 +1031,7 @@ When running inside Tinc (`TERM_PROGRAM=tinc`, `$TINC_SOCKET`, `$TINC_WINDOW`, `
 - `tinc capture [--pane <id> | --tag <t>] [--last-command] [--lines 200] [--json]` — Read recent output, or use `--last-command --json` to capture structured OSC 133 command metadata (`command`, `cwd`, `exit_code`, `duration_ms`, `running`, `text`).
 - `tinc focus [--pane <id> | --tag <t>]` — Focus a pane in Tinc.
 - `tinc close [--pane <id> | --tag <t>]` — Programmatically close a pane without confirmation dialogs.
+- `tinc cat [-n] [-l <lang>] [--color auto|always|never] [file...]` — Print files or stdin with syntax highlighting matching Tinc's active theme (auto-disables color when piped; supports `--list-languages`).
 - `tinc preview <file...>` — Open one or more local images (charts, screenshots, diagrams) with the system default image viewer (supports `-` from stdin).
 - `tinc mcp [--print-config]` — Start the built-in stdio MCP server or print client MCP configuration snippets.
 - `tinc hooks [--install-claude | --install-codex | --install-agy | --install-all]` — Install OSC 7501 status bridges for supported agents.

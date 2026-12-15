@@ -1856,13 +1856,13 @@ dependencies = [
  "tinc-stub-editor",
  "tinc-stub-i18n",
  "tinc-stub-preview",
- "tinc-stub-syntax",
  "tinc-version",
  "tinc-winc-config",
  "unicode-segmentation",
  "winc-core",
  "winc-emoji",
  "winc-pty",
+ "winc-syntax",
  "winit",
 ]
 

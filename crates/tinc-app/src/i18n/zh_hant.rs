@@ -39,7 +39,7 @@ pub(super) fn translate(zh: &'static str) -> &'static str {
         "⇧⌘E / 右键发送选区或失败命令块" => "⇧⌘E / 右鍵傳送選取範圍或失敗的命令區塊",
         "⇧⌘L 阻止外部写入，边框角标高亮" => "⇧⌘L 阻止外部寫入，邊框角標醒目提示",
         "⌘ 点击打开" => "⌘ 點擊開啟",
-        "⌘+点击打开跳行，tinc preview 看图" => "⌘+點擊開啟並跳至該行，tinc preview 檢視圖片",
+        "⌘+点击跳行，tinc cat 语法高亮，tinc preview 看图" => "⌘+點擊跳行，tinc cat 語法突顯，tinc preview 檢視圖片",
         "⌘V 截图落盘，SSH 下自动上传" => "⌘V 截圖存檔，SSH 下自動上傳",
         "一键允许（发送 y）" => "一鍵允許（傳送 y）",
         "一键发给 Agent" => "一鍵傳給 Agent",

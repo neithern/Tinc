@@ -28,6 +28,7 @@ GUI 启动时会自动创建仅当前用户可读写的本地 Unix Domain Socket
   - `tinc new` / `tinc split`：新建标签或水平/垂直拆分窗格，支持绑定语义 `--tag`
   - `tinc send` / `tinc wait`：向指定窗格发送文本并事件驱动等待完成（阻塞时自动拒绝发送）
   - `tinc capture [--last-command]`：抓取最近终端输出或上一条 OSC 133 命令块输出
+  - `tinc cat [-n] [-l <lang>] [file...]`：内置语法高亮查看源码文件（复用 `winc-syntax` 与 Tinc 当前主题，管道自动退回纯文本）
   - `tinc focus` / `tinc close` / `tinc tag` / `tinc status` / `tinc preview`
 
 ### 3. 终端内联图片与剪贴板协同
@@ -44,6 +45,7 @@ GUI 启动时会自动创建仅当前用户可读写的本地 Unix Domain Socket
 - **高效浏览与自研渲染**：
   - **终端查找条**：支持区分大小写（`Aa`）、全字匹配（`ab`）、正则表达式（`.*`），并在滚动条轨道上实时绘制匹配位置刻度；
   - **链接与路径直达**：支持 OSC 8 超链接、纯文本 URL 与本地文件路径（含 `path:line:col`）`⌘+悬停` 多行下划线预览与点击直达；
+  - **内置语法高亮查看（`tinc cat`）**：直接复用 `winc-syntax` 与 Tinc 当前主题配色，自动识别主流编程语言与 Shebang，输出到终端时启用 24-bit TrueColor 高亮（支持 `-n` 行号、`-l` 指定语言、`--list-languages`），走管道或重定向时自动退回纯文本；
   - **CPUI 渲染引擎**：原生支持宽字符与 Emoji 组合序列、Powerline 矢量符号精准衔接、最低对比度保护以及高帧率流畅滚动。
 - **双终端后端**：默认使用低延迟本地 `winc-pty`（支持异常退出输出录制与重启回放），并可选搭配 `herdr-core`（`hc`）实现持久会话与远端主机托管。
 - **macOS 原生体验**：毛玻璃窗口背景与可调不透明度、全屏红绿灯适配、原生菜单栏与带副标题右键菜单、全局下拉终端（Quick Terminal）、macOS 辅助功能（Accessibility）选区暴露、中英双语实时切换，以及多窗口/固定标签防抖持久化。
