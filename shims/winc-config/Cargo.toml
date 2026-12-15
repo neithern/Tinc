@@ -1,0 +1,20 @@
+[package]
+name = "tinc-winc-config"
+description = "tinc-app 用的 winc-config 轻量封装：零拷贝挂载 vendor/winc/crates/winc-config，但链接精简版 tinc-stub-i18n。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "winc_config"
+path = "../../vendor/winc/crates/winc-config/src/lib.rs"
+
+[dependencies]
+regex = { version = "1", default-features = false, features = ["std"] }
+winc-backend = { path = "../../vendor/winc/crates/winc-backend" }
+winc-syntax = { path = "../../vendor/winc/crates/winc-syntax" }
+winc-i18n = { package = "tinc-stub-i18n", path = "../winc-i18n" }
+
+[lints]
+workspace = true

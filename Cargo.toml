@@ -17,12 +17,9 @@ tinc-app = { path = "crates/tinc-app" }
 winc-version = { package = "tinc-version", path = "shims/winc-version" }
 
 # 直接路径依赖上游 Winc 子仓（零改动 vendor/winc）
-winc-config = { path = "vendor/winc/crates/winc-config" }
 winc-core = { path = "vendor/winc/crates/winc-core" }
 winc-emoji = { path = "vendor/winc/crates/winc-emoji" }
-winc-i18n = { path = "vendor/winc/crates/winc-i18n" }
 winc-pty = { path = "vendor/winc/crates/winc-pty" }
-winc-search = { path = "vendor/winc/crates/winc-search" }
 # 仅 xtask 打包 SVG -> ICNS 图标时使用；tinc-app 已用 tinc-stub-preview (ImageIO) 覆盖。
 winc-preview = { path = "vendor/winc/crates/winc-preview" }
 
@@ -31,7 +28,6 @@ cpui-render = "0.3.0"
 cpui-icons = "0.3.0"
 unicode-segmentation = "1"
 winit = "0.30"
-arboard = { version = "3", default-features = false }
 libc = "0.2"
 roxmltree = "0.20"
 png = "0.18"
@@ -83,7 +79,4 @@ opt-level = 2
 opt-level = 2
 
 [profile.release.package.regex-automata]
-opt-level = 2
-
-[profile.release.package.fancy-regex]
 opt-level = 2

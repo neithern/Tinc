@@ -10,18 +10,17 @@ repository.workspace = true
 [dependencies]
 cpui-render.workspace = true
 cpui-icons.workspace = true
-winc-config.workspace = true
 winc-core.workspace = true
 winc-emoji.workspace = true
 winc-pty.workspace = true
-winc-i18n.workspace = true
 winc-version.workspace = true
 winit.workspace = true
-arboard.workspace = true
 unicode-segmentation.workspace = true
 roxmltree.workspace = true
 
-# 轻量桩依赖：保留与 winc-app 挂载源码一致的 crate 名，彻底截断编辑器/LSP/远端等重型依赖。
+# 轻量桩依赖：保留与 winc-app 挂载源码一致的 crate 名，彻底截断编辑器/LSP/远端与全量 Fluent 语言包等重型依赖。
+winc-config = { package = "tinc-winc-config", path = "../../shims/winc-config" }
+winc-i18n = { package = "tinc-stub-i18n", path = "../../shims/winc-i18n" }
 winc-editor = { package = "tinc-stub-editor", path = "../../shims/winc-editor" }
 winc-backend = { package = "tinc-stub-backend", path = "../../shims/winc-backend" }
 winc-syntax = { package = "tinc-stub-syntax", path = "../../shims/winc-syntax" }

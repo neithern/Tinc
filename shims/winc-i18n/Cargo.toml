@@ -1,0 +1,13 @@
+[package]
+name = "tinc-stub-i18n"
+description = "tinc-app 用的轻量 winc-i18n 替代包：只保留 Tinc 与 winc-config 实际用到的文案，移除 fluent-bundle / unic-langid 与 828 KB 全量 .ftl。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+sys-locale = "0.3"
+
+[lints]
+workspace = true

@@ -7,7 +7,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-winc-search.workspace = true
+regex-lite = "0.1"
 
 [lints]
 workspace = true

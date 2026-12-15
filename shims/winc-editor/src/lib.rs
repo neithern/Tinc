@@ -12,9 +12,21 @@ pub const SEARCH_SLICE: Duration = Duration::from_millis(8);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DocumentId(pub u64);
 
-/// 轻量文本查找器（直接复用 `winc-search::Matcher`，支持纯文本与正则查找）。
+/// 轻量文本查找器（使用 `regex-lite` + 原生子串扫描，避免引入 `winc-search` / `fancy-regex` / 全量 Unicode 正则表）。
 #[derive(Debug, Clone)]
-pub struct TextSearch(winc_search::Matcher);
+pub struct TextSearch {
+    mode: SearchMode,
+    whole_word: bool,
+}
+
+#[derive(Debug, Clone)]
+enum SearchMode {
+    Empty,
+    LiteralExact(String),
+    LiteralAsciiFold(String),
+    LiteralUnicodeFold(String),
+    Regex(regex_lite::Regex),
+}
 
 impl TextSearch {
     /// 构造文本查找器（支持纯文本、区分大小写、全字匹配与正则表达式）。
@@ -28,12 +40,27 @@ impl TextSearch {
         whole_word: bool,
         regex: bool,
     ) -> Result<Self, String> {
-        let options = winc_search::Options {
-            case_sensitive,
-            whole_word,
-            regex,
+        if query.is_empty() {
+            return Ok(Self {
+                mode: SearchMode::Empty,
+                whole_word,
+            });
+        }
+        let mode = if regex {
+            let compiled = regex_lite::RegexBuilder::new(query)
+                .case_insensitive(!case_sensitive)
+                .multi_line(true)
+                .build()
+                .map_err(|e| e.to_string())?;
+            SearchMode::Regex(compiled)
+        } else if case_sensitive {
+            SearchMode::LiteralExact(query.to_owned())
+        } else if query.is_ascii() {
+            SearchMode::LiteralAsciiFold(query.to_owned())
+        } else {
+            SearchMode::LiteralUnicodeFold(query.to_lowercase())
         };
-        winc_search::Matcher::new(query, options).map(Self)
+        Ok(Self { mode, whole_word })
     }
 
     /// 返回 `haystack` 中所有匹配的字节范围。
@@ -42,12 +69,84 @@ impl TextSearch {
             return Vec::new();
         }
         let mut out = Vec::new();
-        let _ = self.0.find_all(haystack, |start, end| {
-            out.push((start, end));
-            std::ops::ControlFlow::Continue(())
-        });
+        match &self.mode {
+            SearchMode::Empty => {}
+            SearchMode::LiteralExact(needle) => {
+                for (start, matched) in haystack.match_indices(needle.as_str()) {
+                    let end = start + matched.len();
+                    if !self.whole_word || is_whole_word(haystack, start, end) {
+                        out.push((start, end));
+                    }
+                }
+            }
+            SearchMode::LiteralAsciiFold(needle) => {
+                let hb = haystack.as_bytes();
+                let nb = needle.as_bytes();
+                let mut i = 0;
+                while i + nb.len() <= hb.len() {
+                    if hb[i..i + nb.len()].eq_ignore_ascii_case(nb) {
+                        let end = i + nb.len();
+                        if !self.whole_word || is_whole_word(haystack, i, end) {
+                            out.push((i, end));
+                            i = end;
+                            continue;
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            SearchMode::LiteralUnicodeFold(needle_lower) => {
+                let needle_chars: Vec<char> = needle_lower.chars().collect();
+                let hay_indices: Vec<(usize, char)> = haystack.char_indices().collect();
+                let mut i = 0;
+                while i + needle_chars.len() <= hay_indices.len() {
+                    let matched = needle_chars.iter().enumerate().all(|(k, &nc)| {
+                        let hc = hay_indices[i + k].1;
+                        hc == nc || hc.to_lowercase().next() == Some(nc)
+                    });
+                    if matched {
+                        let start = hay_indices[i].0;
+                        let end = if i + needle_chars.len() < hay_indices.len() {
+                            hay_indices[i + needle_chars.len()].0
+                        } else {
+                            haystack.len()
+                        };
+                        if !self.whole_word || is_whole_word(haystack, start, end) {
+                            out.push((start, end));
+                            i += needle_chars.len();
+                            continue;
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            SearchMode::Regex(re) => {
+                for m in re.find_iter(haystack) {
+                    let (start, end) = (m.start(), m.end());
+                    if start < end && (!self.whole_word || is_whole_word(haystack, start, end)) {
+                        out.push((start, end));
+                    }
+                }
+            }
+        }
         out
     }
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+fn is_whole_word(haystack: &str, start: usize, end: usize) -> bool {
+    let before_ok = haystack[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !is_word_char(c));
+    let after_ok = haystack[end..]
+        .chars()
+        .next()
+        .is_none_or(|c| !is_word_char(c));
+    before_ok && after_ok
 }
 
 /// 路径行列号解析工具。
