@@ -650,6 +650,8 @@ impl TincApp {
             self.rect_select = None;
         }
         self.pane_tags.remove(&id);
+        self.pane_shell_titles.remove(&id);
+        self.pane_command_titles.remove(&id);
         self.locked_panes.remove(&id);
         self.external_writes.remove(&id);
         self.requests.retain(|&(_, tab_id, _)| tab_id != id);

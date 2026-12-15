@@ -1,6 +1,7 @@
 //! Agent 状态总览左侧边栏（参考 Winc 左侧边栏交互）：
 //! 支持折叠/展开、平滑滑动、拖拽调宽、按紧急度排序、一键批准与防外部写入锁定。
 
+use crate::app::terminal::TabMark;
 use crate::i18n::{is_en, is_zh_hant, locale, tr};
 use super::*;
 
@@ -39,6 +40,8 @@ pub(crate) struct AgentPanelEntry {
     pub agent_kind: Option<crate::agent_setup::AgentKind>,
     pub has_agent: bool,
     pub state: Option<StatusState>,
+    /// 左上角状态小点（与顶部标签页共用 `TabMark` 语义与配色）。
+    pub mark: Option<TabMark>,
     /// 预格式化的第一行标题（随缓存复用，避免每帧 `format!` / `clone`）。
     pub heading: String,
     /// 预格式化的第二行副标题（状态 + 摘要/目录，随缓存复用）。
@@ -172,14 +175,10 @@ impl TincApp {
                 let is_active = tab_idx == self.active && pane.id == active_pane_id;
                 let eff = effective_status(pane);
                 let status = eff.as_ref().map(|(s, _)| s);
-                let raw_agent = status
-                    .and_then(|s| s.app.as_deref())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| ipc_ops::detect_agent_name(pane));
-                let agent_kind = raw_agent.and_then(crate::agent_setup::AgentKind::from_name);
-                let agent = agent_kind
-                    .map(|k| k.display_name().to_owned())
-                    .or_else(|| raw_agent.map(str::to_owned));
+                let (agent_kind, agent) = match ipc_ops::pane_agent_info(pane) {
+                    Some((kind, name)) => (kind, Some(name.to_owned())),
+                    None => (None, None),
+                };
                 let state = status.map(|s| s.state);
                 let kind = status.and_then(|s| s.kind);
                 let progress = status.and_then(|s| s.progress);
@@ -228,6 +227,13 @@ impl TincApp {
                 } else {
                     format!("{state_label} · {detail}")
                 };
+                let mark = if ended {
+                    None
+                } else if state == Some(StatusState::Blocked) {
+                    Some(TabMark::Blocked)
+                } else {
+                    pane.mark()
+                };
                 out.push(AgentPanelEntry {
                     pane_id: pane.id,
                     tab_idx,
@@ -235,6 +241,7 @@ impl TincApp {
                     agent_kind,
                     has_agent: agent.is_some(),
                     state,
+                    mark,
                     heading,
                     subtitle,
                     locked: self.locked_panes.contains(&pane.id),
@@ -411,24 +418,20 @@ impl TincApp {
                 if pane.id == exclude_pane || pane.ended.is_some() {
                     continue;
                 }
-                let raw_agent = pane
-                    .status
-                    .as_ref()
-                    .and_then(|s| s.app.as_deref())
-                    .filter(|s| !s.is_empty())
-                    .or_else(|| ipc_ops::detect_agent_name(pane));
-                let agent = raw_agent.map(|name| {
-                    crate::agent_setup::AgentKind::from_name(name)
-                        .map(|k| k.display_name().to_owned())
-                        .unwrap_or_else(|| name.to_owned())
-                });
-                if let Some(agent) = agent {
+                if let Some((_, agent)) = ipc_ops::pane_agent_info(pane) {
                     let tag = self
                         .pane_tags
                         .get(&pane.id)
                         .map(|t| format!(" #{t}"))
                         .unwrap_or_default();
-                    out.push((pane.id, if is_en() { format!("{agent} · Pane {}{tag}", pane.id) } else { format!("{agent} · 窗格 {}{tag}", pane.id) }));
+                    out.push((
+                        pane.id,
+                        if is_en() {
+                            format!("{agent} · Pane {}{tag}", pane.id)
+                        } else {
+                            format!("{agent} · 窗格 {}{tag}", pane.id)
+                        },
+                    ));
                 }
             }
         }

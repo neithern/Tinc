@@ -94,8 +94,8 @@ impl TincApp {
                 if let Some(tag) = self.pane_tags.get(&pane.id) {
                     obj.push_str(&format!(r#","tag":{}"#, json_string(tag)));
                 }
-                if let Some(agent) = detect_agent_name(pane) {
-                    obj.push_str(&format!(r#","agent":"{agent}""#));
+                if let Some(agent) = pane_agent_name(pane) {
+                    obj.push_str(&format!(r#","agent":{}"#, json_string(agent)));
                 }
                 if let Some((status, inferred)) = effective_status(pane) {
                     obj.push_str(&format!(r#","status":{}"#, status_to_json(&status, inferred)));
@@ -490,8 +490,22 @@ fn ipc_cmd_shell(cmd: &str) -> (String, Vec<String>) {
     (prog, vec!["-lc".to_owned(), cmd.to_owned()])
 }
 
-/// 根据前台进程名或窗口标题轻量识别常见 AI Agent CLI（按词边界匹配，避免 `pi`/`amp` 等短名误判）。
+/// 判断窗格是否已退出或已回到空闲 Shell 提示符（此时残留的窗口标题或 OSC 7501 `app` 不再代表运行中的 Agent）。
+pub(super) fn is_idle_shell_prompt(tab: &TermTab) -> bool {
+    if tab.ended.is_some() {
+        return true;
+    }
+    if tab.remote_target.is_some() {
+        return tab.blocks.last().is_some_and(|b| !b.running());
+    }
+    tab.busy().is_none()
+}
+
+/// 根据前台进程名或窗口标题轻量识别当前运行中的常见 AI Agent CLI（按词边界匹配，避免 `pi`/`amp` 等短名误判）。
 pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
+    if is_idle_shell_prompt(tab) {
+        return None;
+    }
     const AGENTS: &[&str] = &[
         "claude",
         "codex",
@@ -533,12 +547,66 @@ pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
         }
         None
     };
-    match_text(&tab.process).or_else(|| match_text(&tab.title))
+    match_text(&tab.process)
+        .or_else(|| match_text(&tab.title))
+        .or_else(|| {
+            let trimmed = tab.title.trim_start();
+            trimmed
+                .strip_prefix('π')
+                .filter(|rest| {
+                    rest.is_empty()
+                        || rest.starts_with(|c: char| c.is_whitespace() || matches!(c, '-' | '·' | ':' | '/'))
+                })
+                .map(|_| "pi")
+        })
+}
+
+/// 返回窗格当前运行中的 Agent 名称（优先 OSC 7501 `app`，其次进程名与窗口标题；
+/// 已退出或已回到空闲 Shell 提示符时返回 `None`，避免退出 Agent 后残留旧类型）。
+pub(crate) fn pane_agent_name(pane: &TermTab) -> Option<&str> {
+    if is_idle_shell_prompt(pane) {
+        return None;
+    }
+    pane.status
+        .as_ref()
+        .and_then(|s| s.app.as_deref())
+        .filter(|s| !s.is_empty())
+        .or_else(|| detect_agent_name(pane))
+}
+
+/// 解析单个窗格对应的 `(Option<AgentKind>, 展示名称)`，供 Agent 面板列表与发送目标选择共用。
+pub(super) fn pane_agent_info(
+    pane: &TermTab,
+) -> Option<(Option<crate::agent_setup::AgentKind>, &str)> {
+    let raw = pane_agent_name(pane)?;
+    let kind = crate::agent_setup::AgentKind::from_name(raw);
+    let display = kind.map_or(raw, |k| k.display_name());
+    Some((kind, display))
+}
+
+/// 解析单个窗格对应的内置 `AgentKind`（优先 OSC 7501 `app`，其次进程名与窗口标题）。
+pub(crate) fn pane_agent_kind(pane: &TermTab) -> Option<crate::agent_setup::AgentKind> {
+    pane_agent_info(pane).and_then(|(kind, _)| kind)
+}
+
+/// 解析标签组对应的内置 `AgentKind`（优先当前聚焦窗格，其次同标签内其他分屏窗格）。
+pub(crate) fn tab_agent_kind(tab: &TermTab) -> Option<crate::agent_setup::AgentKind> {
+    pane_agent_kind(tab).or_else(|| {
+        tab.panes()
+            .filter(|p| p.id != tab.id)
+            .find_map(pane_agent_kind)
+    })
 }
 
 /// 返回窗格当前有效状态 `(status, inferred)`：优先原生 OSC 7501，缺失时对已识别 Agent 做轻量屏幕启发式回退。
+/// 若窗格已回到空闲 Shell 提示符，则过滤残留的 `Working`/`Blocked` 状态。
 pub(super) fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {
     if let Some(status) = &tab.status {
+        if is_idle_shell_prompt(tab)
+            && matches!(status.state, StatusState::Working | StatusState::Blocked)
+        {
+            return None;
+        }
         return Some((status.clone(), false));
     }
     let agent = detect_agent_name(tab)?;
@@ -720,8 +788,8 @@ fn wait_response_json(tab: &TermTab, event: &str) -> String {
         crate::ipc::json_string(event),
         if tab.ended.is_some() { "true" } else { "false" },
     );
-    if let Some(agent) = detect_agent_name(tab) {
-        out.push_str(&format!(",\"agent\":\"{agent}\""));
+    if let Some(agent) = pane_agent_name(tab) {
+        out.push_str(&format!(",\"agent\":{}", crate::ipc::json_string(agent)));
     }
     if let Some((status, inferred)) = effective_status(tab) {
         out.push_str(&format!(

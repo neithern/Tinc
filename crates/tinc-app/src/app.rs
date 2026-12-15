@@ -19,7 +19,7 @@ pub(crate) use links::{open_paths_with_system, open_url};
 mod ssh_config;
 use ssh_config::{SshUrlSpec, local_ssh_hosts, parse_ssh_url_spec};
 pub(crate) mod agent_panel;
-mod ipc_ops;
+pub(crate) mod ipc_ops;
 use ipc_ops::effective_status;
 /// 嵌套二叉分屏布局树与单窗格最大化。
 pub(crate) mod layout;
@@ -564,6 +564,10 @@ pub struct TincApp {
     ipc_waiters: Vec<IpcWaiter>,
     /// 窗格语义标签映射表（`pane_id -> tag`，供 Agent 按角色/任务名定位窗格）。
     pub(crate) pane_tags: HashMap<u16, String>,
+    /// 各窗格在空闲 Shell 状态下最近一次由 Shell 设置的 OSC 标题，供命令/Agent 退出后恢复。
+    pub(crate) pane_shell_titles: HashMap<u16, String>,
+    /// 各窗格在命令/Agent 运行期间设置的 OSC 标题，用于在退出回到 Shell 后清理残留标题。
+    pub(crate) pane_command_titles: HashMap<u16, String>,
     /// 已锁定的窗格编号集合（锁定后拒绝外部 IPC 写入）。
     pub(crate) locked_panes: HashSet<u16>,
     /// 外部写入高亮记录（`pane_id -> 写入时刻`，用于边框与角标淡出提示）。
@@ -797,6 +801,8 @@ impl TincApp {
             requests: Vec::new(),
             ipc_waiters: Vec::new(),
             pane_tags: HashMap::new(),
+            pane_shell_titles: HashMap::new(),
+            pane_command_titles: HashMap::new(),
             locked_panes: HashSet::new(),
             external_writes: HashMap::new(),
             agent_panel: agent_panel::AgentPanelUi::default(),

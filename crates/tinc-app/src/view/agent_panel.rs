@@ -250,7 +250,11 @@ fn draw_entry_row(
             Some(p.selected_unfocused)
         }
     } else if entry.is_active && !picking_target {
-        Some(p.selected_unfocused)
+        Some(if app.focused {
+            p.selected
+        } else {
+            p.selected_unfocused
+        })
     } else if row_hovered {
         Some(p.hover)
     } else {
@@ -260,19 +264,17 @@ fn draw_entry_row(
         frame.rect_clipped(row, RADIUS_ROW, fill, clip);
     }
 
-    // 当前活动终端窗格左侧 2px 强调竖条。
-    if entry.is_active {
-        let bar = Rect::new(row.x + 1.0, row.y + 8.0, 2.0, (row.h - 16.0).max(4.0));
-        frame.rect_clipped(bar, 1.0, p.accent, clip);
+    // 左上角 5×5 状态小点（与顶部标签页共用绘制、TabMark 语义与配色）。
+    if let Some(mark) = entry.mark {
+        super::terminal::draw_status_dot(frame, row, super::terminal::mark_color(p, mark), clip);
     }
 
-    let dot_color = status_dot_color(p, entry);
     let top_y = row.y + 4.0;
     let top_h = BUTTON_SMALL;
-    if let Some(kind) = entry.agent_kind {
+    let text_x = if let Some(kind) = entry.agent_kind {
         let icon_size = 14.0;
         let icon_rect = Rect::new(
-            row.x + 7.0,
+            row.x + 9.0,
             top_y + (top_h - icon_size) / 2.0,
             icon_size,
             icon_size,
@@ -285,16 +287,10 @@ fn draw_entry_row(
             p.text_muted
         };
         agent_icons::draw(frame, kind, icon_rect, icon_color, clip);
-
-        // 右下角 5×5 状态小点 + 底色描边，保留实时状态色辨识度。
-        let dot_bg = bg.map(|fill| over(p.frame_bg, fill)).unwrap_or(p.frame_bg);
-        let dot = Rect::new(icon_rect.right() - 3.5, icon_rect.bottom() - 3.5, 5.0, 5.0);
-        frame.rect_clipped(dot.inset(-1.0, -1.0), 3.5, dot_bg, clip);
-        frame.rect_clipped(dot, 2.5, dot_color, clip);
+        row.x + 28.0
     } else {
-        let dot = Rect::new(row.x + 10.5, top_y + (top_h - 7.0) / 2.0, 7.0, 7.0);
-        frame.rect_clipped(dot, 3.5, dot_color, clip);
-    }
+        row.x + 10.0
+    };
 
     // 第一行右侧紧凑图标按钮（悬停显示工具提示：允许 / 锁定解锁 / 发送到此 Agent）。
     let mut right_x = row.right() - 5.0;
@@ -365,7 +361,6 @@ fn draw_entry_row(
     }
 
     // 第一行标题：直接使用缓存中预格式化的 Agent / 语义标签 / 窗格名。
-    let text_x = row.x + 26.0;
     let top_w = (right_x - text_x - 2.0).max(24.0);
     let top_row = Rect::new(text_x, top_y, top_w, top_h);
     let shown_heading = truncate_end(frame, &entry.heading, app.fonts.ui, top_row.w);
@@ -435,25 +430,5 @@ fn draw_lock_icon(
             Stroke::Arc(cx, cy - 3.0, 2.2, PI, 1.82 * PI),
         ];
         frame.stroke(&shackle, 1.25, color, clip);
-    }
-}
-
-fn status_dot_color(p: &Palette, entry: &AgentPanelEntry) -> Color {
-    if entry.ended {
-        return p.text_dim;
-    }
-    match entry.state {
-        Some(StatusState::Blocked) => p.warning,
-        Some(StatusState::Error) => p.error,
-        Some(StatusState::Working) => p.accent,
-        Some(StatusState::Done) => p.git_added,
-        Some(StatusState::Idle) => p.text_dim,
-        None => {
-            if entry.is_active {
-                p.accent
-            } else {
-                p.text_dim
-            }
-        }
     }
 }

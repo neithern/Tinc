@@ -206,14 +206,26 @@ impl TincApp {
             }
             FromHelper::Event { tab: id, event } => match event {
                 Event::Title(title) => {
-                    if let Some(tab) = self.pane_by_id_mut(id)
-                        && tab.title != title
-                    {
-                        tab.title = title;
-                        true
-                    } else {
-                        false
+                    let mut changed = false;
+                    let mut is_idle = None;
+                    if let Some(tab) = self.pane_by_id_mut(id) {
+                        is_idle = Some(ipc_ops::is_idle_shell_prompt(tab));
+                        if tab.title != title {
+                            tab.title = title.clone();
+                            changed = true;
+                        }
                     }
+                    match is_idle {
+                        Some(true) => {
+                            self.pane_shell_titles.insert(id, title);
+                            self.pane_command_titles.remove(&id);
+                        }
+                        Some(false) => {
+                            self.pane_command_titles.insert(id, title);
+                        }
+                        None => {}
+                    }
+                    changed
                 }
                 Event::Cwd(path) => {
                     let mut changed = false;
@@ -361,7 +373,9 @@ impl TincApp {
                 let is_viewed = self.is_pane_viewed(id);
                 let mut notify_attention = false;
                 let mut unseen_changed = false;
+                let mut was_busy = false;
                 if let Some(tab) = self.pane_by_id_mut(id) {
+                    was_busy = !ipc_ops::is_idle_shell_prompt(tab);
                     let prev_last = tab.blocks.last().map(|b| (b.id, b.exit));
                     let new_done = blocks.last().and_then(|b| {
                         let exit = b.exit?;
@@ -382,21 +396,25 @@ impl TincApp {
                         }
                     }
                 }
+                let restored = self.restore_pane_after_command_exit(id, was_busy);
                 if notify_attention {
                     self.request_attention();
                 }
                 self.notify_ipc_waiters(id, WaitEvent::Blocks);
-                is_active || unseen_changed
+                is_active || unseen_changed || restored
             }
             FromHelper::Process { tab: id, name } => {
-                if let Some(tab) = self.pane_by_id_mut(id)
-                    && tab.process != name
-                {
-                    tab.process = name;
-                    true
-                } else {
-                    false
+                let mut changed = false;
+                let mut was_busy = false;
+                if let Some(tab) = self.pane_by_id_mut(id) {
+                    was_busy = !ipc_ops::is_idle_shell_prompt(tab);
+                    if tab.process != name {
+                        tab.process = name;
+                        changed = true;
+                    }
                 }
+                let restored = self.restore_pane_after_command_exit(id, was_busy);
+                changed || restored
             }
             FromHelper::Exited { tab: id, code } => {
                 if self
@@ -434,6 +452,38 @@ impl TincApp {
                 true
             }
         }
+    }
+
+    /// 当命令或 Agent 退出并回到空闲 Shell 提示符时，恢复此前 Shell 标题（或清空以回退进程名），
+    /// 并清理残留的 `Working`/`Blocked` 状态，确保顶部标签栏与 Agent 面板标题与状态点同步更新。
+    fn restore_pane_after_command_exit(&mut self, id: u16, was_busy: bool) -> bool {
+        if !was_busy {
+            return false;
+        }
+        let now_idle = self
+            .pane_by_id(id)
+            .is_some_and(ipc_ops::is_idle_shell_prompt);
+        if !now_idle {
+            return false;
+        }
+        let cmd_title = self.pane_command_titles.remove(&id);
+        let fallback_title = self.pane_shell_titles.get(&id).cloned().unwrap_or_default();
+        let mut changed = false;
+        if let Some(tab) = self.pane_by_id_mut(id) {
+            if cmd_title.as_deref() == Some(tab.title.as_str()) && tab.title != fallback_title {
+                tab.title = fallback_title;
+                changed = true;
+            }
+            if tab
+                .status
+                .as_ref()
+                .is_some_and(|s| matches!(s.state, StatusState::Working | StatusState::Blocked))
+            {
+                tab.status = None;
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub(super) fn is_pane_viewed(&self, id: u16) -> bool {

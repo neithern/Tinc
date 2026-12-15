@@ -192,11 +192,18 @@ fn draw_header_tabs(
     }
 
     let font = Font::ui(app.fonts.ui);
-    // 每个标签按名字宽度 + 左右留白/关闭按钮（42px）算期望宽度。
+    // 每个标签按名字宽度 + 左右留白/关闭按钮（42px）算期望宽度；命中 Agent 图标时额外预留 18px。
     let names: Vec<f32> = app
         .tabs
         .iter()
-        .map(|tab| (frame.measure(font, tab.label()) + 42.0).ceil())
+        .map(|tab| {
+            let icon_extra = if crate::app::ipc_ops::tab_agent_kind(tab).is_some() {
+                18.0
+            } else {
+                0.0
+            };
+            (frame.measure(font, tab.label()) + 42.0 + icon_extra).ceil()
+        })
         .collect();
     let widths = fit_named_tabs(&names, area.w);
     let total: f32 =
@@ -331,7 +338,8 @@ fn draw_terminal_tab(
         (true, _) => p.text,
         _ => p.text_muted,
     };
-    draw_tab_label(app, frame, rect, clip, tab.label(), color);
+    let agent_kind = crate::app::ipc_ops::tab_agent_kind(tab);
+    draw_tab_label(app, frame, rect, clip, tab.label(), color, agent_kind);
 
     // 左上角 5×5 状态点（优先显示 OSC/命令状态，其次显示 herdr-core 托管状态）。
     let hc_badge = app.tab_hc_badge(tab);
@@ -343,8 +351,7 @@ fn draw_terminal_tab(
         })
     });
     if let Some(dot) = top_dot {
-        let at = Rect::new(rect.x + 3.0, rect.y + 3.0, 5.0, 5.0);
-        frame.rect_clipped(at, 2.5, dot, clip);
+        draw_status_dot(frame, rect, dot, clip);
     }
 
     // 底部 2px 进度条（优先显示 OSC 7501 进度，其次显示 herdr-core 异常/连接/附加指示）。
@@ -406,8 +413,14 @@ fn draw_terminal_tab(
     None
 }
 
-/// 标签状态点颜色（对齐 Winc `mark_color`）。
-fn mark_color(p: &Palette, mark: TabMark) -> Color {
+/// 在卡片（顶部标签或 Agent 面板行）左上角绘制统一的 `5×5` 状态小圆点。
+pub(super) fn draw_status_dot(frame: &mut Frame<'_>, rect: Rect, color: Color, clip: Rect) {
+    let at = Rect::new(rect.x + 3.0, rect.y + 3.0, 5.0, 5.0);
+    frame.rect_clipped(at, 2.5, color, clip);
+}
+
+/// 标签与 Agent 面板共用的状态点颜色（对齐 Winc `mark_color`）。
+pub(super) fn mark_color(p: &Palette, mark: TabMark) -> Color {
     match mark {
         TabMark::Blocked => p.warning,
         TabMark::Failed => p.error,
@@ -416,7 +429,7 @@ fn mark_color(p: &Palette, mark: TabMark) -> Color {
     }
 }
 
-/// 标签名称：路径中间省略，命令和进程名末尾截断（与 Winc 一致）。
+/// 标签名称（可选左侧 Agent 图标）：路径中间省略，命令和进程名末尾截断（与 Winc 一致）。
 fn draw_tab_label(
     app: &App,
     frame: &mut Frame<'_>,
@@ -424,8 +437,30 @@ fn draw_tab_label(
     clip: Rect,
     label: &str,
     color: Color,
+    agent_kind: Option<crate::agent_setup::AgentKind>,
 ) {
-    let text = Rect::new(rect.x + 10.0, rect.y, (rect.w - 32.0).max(0.0), TAB_HEIGHT);
+    let text_left = if let Some(kind) = agent_kind {
+        const ICON_SIZE: f32 = 13.0;
+        let icon_rect = Rect::new(
+            rect.x + 10.0,
+            rect.y + ((TAB_HEIGHT - ICON_SIZE) / 2.0).floor(),
+            ICON_SIZE,
+            ICON_SIZE,
+        );
+        let icon_clip = rect.intersect(clip);
+        if icon_clip.w > 0.0 && icon_clip.h > 0.0 {
+            super::agent_icons::draw(frame, kind, icon_rect, color, icon_clip);
+        }
+        28.0
+    } else {
+        10.0
+    };
+    let text = Rect::new(
+        rect.x + text_left,
+        rect.y,
+        (rect.w - text_left - 22.0).max(0.0),
+        TAB_HEIGHT,
+    );
     let label = if label.contains(['/', '\\']) {
         ellipsize(frame, label, app.fonts.ui, text.w)
     } else {
