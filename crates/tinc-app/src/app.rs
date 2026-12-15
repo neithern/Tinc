@@ -442,6 +442,9 @@ impl TextMetrics {
     }
 }
 
+type ToastAction = (String, String);
+type LeavingToast = (String, Option<ToastAction>, Instant);
+
 /// Tinc 单窗口状态：只保留终端主窗口必需字段。
 pub struct TincApp {
     /// 窗口编号（由外壳分配，用于 `TINC_WINDOW` 环境变量与 IPC 标识）。
@@ -657,9 +660,9 @@ pub struct TincApp {
     /// 右上角 Toast 出现时刻（用于与 Winc 一致的滑入淡入动画）。
     pub(crate) error_entered: Option<Instant>,
     /// 正在原地淡出的右上角 Toast `(正文, 可选操作按钮, 开始淡出时刻)`。
-    pub(crate) error_leaving: Option<(String, Option<(String, String)>, Instant)>,
+    pub(crate) error_leaving: Option<LeavingToast>,
     /// 右上角 Toast 附带的可选操作按钮（按钮文案，目标 URL）。
-    pub(crate) error_action: Option<(String, String)>,
+    pub(crate) error_action: Option<ToastAction>,
     /// 剪贴板句柄。
     clipboard: Option<Clipboard>,
     /// 是否已请求关闭窗口。
@@ -693,7 +696,7 @@ pub struct TincApp {
     /// 显示链接当前是否处于运行状态（空闲时自动暂停，零后台开销）。
     #[cfg(target_os = "macos")]
     display_link_running: bool,
-    /// 是否有尚未在下一 VSync 帧绘制的 PTY 输出变更。
+    /// 是否有尚未在下一 `VSync` 帧绘制的 PTY 输出变更。
     pty_pending_redraw: bool,
     /// 后台检查更新结果接收端。
     update_check_rx: Option<mpsc::Receiver<update::UpdateCheckResult>>,

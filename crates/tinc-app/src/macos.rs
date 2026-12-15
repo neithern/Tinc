@@ -705,8 +705,8 @@ unsafe fn is_winit_window(window: &AnyObject) -> bool {
     })
 }
 
-/// 当键盘焦点位于系统面板（如 `NSOpenPanel` 通过 ViewBridge 承载的跨进程窗口）或系统原生 `NSText`
-/// 控件时，将标准编辑命令（`⌘C`/`⌘V`/`⌘A`）沿 AppKit 响应链派发给系统，避免被 Tinc 主菜单截获。
+/// 当键盘焦点位于系统面板（如 `NSOpenPanel` 通过 `ViewBridge` 承载的跨进程窗口）或系统原生 `NSText`
+/// 控件时，将标准编辑命令（`⌘C`/`⌘V`/`⌘A`）沿 `AppKit` 响应链派发给系统，避免被 Tinc 主菜单截获。
 fn dispatch_system_edit_action(cmd: MenuCommand) -> bool {
     let action = match cmd {
         MenuCommand::Copy => sel!(copy:),
@@ -1848,7 +1848,7 @@ pub fn system_is_dark() -> bool {
 /// 应用窗口外观、背景不透明度（40%–100%）与 macOS 毛玻璃（`NSVisualEffectView`）。
 ///
 /// 当 `follow_system` 为 `true`（主题模式为「跟随系统」）时，必须将 `NSWindow.appearance`
-/// 设为 `nil` 以继承系统外观；若强行给窗口锁定 `Aqua`/`DarkAqua`，AppKit 将不再向窗口派发
+/// 设为 `nil` 以继承系统外观；若强行给窗口锁定 `Aqua`/`DarkAqua`，`AppKit` 将不再向窗口派发
 /// `viewDidChangeEffectiveAppearance`（`WindowEvent::ThemeChanged`），导致跟随系统失效。
 pub fn apply_window_appearance(
     window: &Window,

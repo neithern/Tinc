@@ -59,21 +59,21 @@ impl TincApp {
                     if let Some(cb) = &mut self.clipboard
                         && !self.settings.search.selected_text().is_empty()
                     {
-                        let _ = cb.set_text(self.settings.search.selected_text().to_owned());
+                        let _ = cb.set_text(self.settings.search.selected_text());
                     }
                 }
                 Focus::Rename => {
                     if let (Some((_, field)), Some(cb)) = (&self.rename, &mut self.clipboard)
                         && !field.selected_text().is_empty()
                     {
-                        let _ = cb.set_text(field.selected_text().to_owned());
+                        let _ = cb.set_text(field.selected_text());
                     }
                 }
                 Focus::Find => {
                     if let (Some(find), Some(cb)) = (&self.find, &mut self.clipboard)
                         && !find.field.selected_text().is_empty()
                     {
-                        let _ = cb.set_text(find.field.selected_text().to_owned());
+                        let _ = cb.set_text(find.field.selected_text());
                     }
                 }
                 Focus::AgentPanel => {}

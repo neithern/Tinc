@@ -244,8 +244,7 @@ fn draw_header_tabs(
     let mut rename = app.rename.take();
     let mut x = tabs_clip.x - app.tab_scroll;
 
-    for i in 0..n {
-        let w = widths[i];
+    for (i, &w) in widths.iter().enumerate() {
         let rect = Rect::new(x, y, w, TAB_PILL_HEIGHT);
         app.tab_rects.push(rect);
         let is_dragged = dragging.is_some_and(|(idx, _)| idx == i);
@@ -482,11 +481,10 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color) {
     let broadcasting = app.active_tab_broadcast().is_some();
     let find_bar = app.find_bar_rect();
 
-    for i in 0..pane_count {
+    for (i, &pane_id) in pane_ids.iter().enumerate() {
         let Some(rect) = rects.get(i).copied().flatten() else {
             continue;
         };
-        let pane_id = pane_ids[i];
         let is_active_pane = i == focused_at;
         let pane_focused = app.focused && is_active_pane && app.focus == Focus::Terminal;
         // 每个终端窗格（含拆分后的子窗格）独立成一张岛屿卡片。

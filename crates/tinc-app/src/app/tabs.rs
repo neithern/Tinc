@@ -332,7 +332,7 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 在新标签中启动 SSH 会话并注入 OpenSSH ControlMaster 复用参数，供后续拖入/粘贴文件免密上传。
+    /// 在新标签中启动 SSH 会话并注入 `OpenSSH` `ControlMaster` 复用参数，供后续拖入/粘贴文件免密上传。
     pub(super) fn new_tab_with_ssh(&mut self, base_args: Vec<String>, display_host: String) {
         let (launch_args, control_path) = paste::ssh_args_with_control(&base_args);
         let session = paste::SshSession {

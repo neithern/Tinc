@@ -854,6 +854,7 @@ fn draw_popup_row(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_font_row(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -874,6 +875,7 @@ fn draw_font_row(
 }
 
 /// 绘制深色或浅色主题分组：4 列 16:10 `mini_window` 缩略图 + 双环选中边框 + 居中名称（与 Winc 一致）。
+#[allow(clippy::too_many_arguments)]
 fn draw_theme_section(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -1529,7 +1531,9 @@ fn draw_shortcuts_page(
         "Ctrl+Shift+"
     };
     let drag_key = tr("拖动", "Drag");
-    let groups: [(&str, Vec<(&str, Vec<&str>)>); 3] = [
+    type ShortcutRow<'a> = (&'a str, Vec<&'a str>);
+    type ShortcutGroup<'a> = (&'a str, Vec<ShortcutRow<'a>>);
+    let groups: [ShortcutGroup<'_>; 3] = [
         (
             tr("标签与窗格", "Tabs & Panes"),
             vec![
@@ -1791,8 +1795,9 @@ fn draw_tinc_logo(frame: &mut Frame<'_>, rect: Rect, clip: Rect, elapsed_ms: Opt
     };
 
     if let Some(static_morph) = plateau {
-        static CACHE_MAIN: OnceLock<Mutex<Option<(u32, Vec<u8>)>>> = OnceLock::new();
-        static CACHE_TI: OnceLock<Mutex<Option<(u32, Vec<u8>)>>> = OnceLock::new();
+        type LogoCache = Mutex<Option<(u32, Vec<u8>)>>;
+        static CACHE_MAIN: OnceLock<LogoCache> = OnceLock::new();
+        static CACHE_TI: OnceLock<LogoCache> = OnceLock::new();
         let cache = if static_morph > 0.5 {
             &CACHE_MAIN
         } else {

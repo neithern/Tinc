@@ -13,11 +13,11 @@ use crate::ipc::json_string;
 pub enum AgentKind {
     /// Anthropic Claude Code (`~/.claude/`).
     Claude,
-    /// OpenAI Codex CLI (`~/.codex/`).
+    /// `OpenAI Codex CLI` (`~/.codex/`).
     Codex,
-    /// Antigravity (`~/.gemini/`).
+    /// `Antigravity` (`~/.gemini/`).
     Agy,
-    /// OpenCode (`~/.config/opencode/`).
+    /// `OpenCode` (`~/.config/opencode/`).
     OpenCode,
     /// GitHub Copilot CLI (`~/.copilot/`).
     Copilot,
@@ -41,7 +41,7 @@ pub enum AgentKind {
     Cline,
     /// Kiro CLI (`~/.kiro/`).
     Kiro,
-    /// OpenHands (`~/.openhands/`).
+    /// `OpenHands` (`~/.openhands/`).
     OpenHands,
     /// dsh (`~/.dsh/`).
     Dsh,
@@ -310,24 +310,6 @@ fn search_path_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
-fn is_executable_file(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
 /// 检测指定 Agent 是否已安装在本机（可执行文件存在 || 对应配置目录存在）。
 pub fn is_agent_installed(kind: AgentKind) -> bool {
     let home = home_dir().ok();
@@ -337,11 +319,9 @@ pub fn is_agent_installed(kind: AgentKind) -> bool {
         return true;
     }
     let dirs = search_path_dirs(home.as_deref());
-    for dir in &dirs {
-        for bin in kind.binary_names() {
-            if is_executable_file(&dir.join(bin)) {
-                return true;
-            }
+    for bin in kind.binary_names() {
+        if crate::paths::find_in_dirs(bin, dirs.iter().map(PathBuf::as_path)).is_some() {
+            return true;
         }
     }
     false
@@ -466,6 +446,10 @@ pub fn detect_installed_agents() -> Vec<(AgentKind, AgentStatus)> {
 }
 
 /// 安装或更新指定 Agent 的 `SKILL.md`。
+///
+/// # Errors
+///
+/// 当 `$HOME` 缺失、目录创建失败或文件写入失败时返回错误描述。
 pub fn install_skill(kind: AgentKind) -> Result<String, String> {
     let home = home_dir()?;
     let target = skill_path(&home, kind);
@@ -477,6 +461,10 @@ pub fn install_skill(kind: AgentKind) -> Result<String, String> {
 }
 
 /// 生成指定 Agent 的 Hooks / Notify 配置片段（不修改文件）。
+///
+/// # Errors
+///
+/// 当 `$HOME` 缺失或该 Agent 不使用 Hooks 桥接脚本时返回错误描述。
 pub fn hooks_snippet(kind: AgentKind) -> Result<(PathBuf, String), String> {
     let home = home_dir()?;
     let Some((script_path, _, _)) = hook_paths(&home, kind) else {
@@ -493,6 +481,10 @@ pub fn hooks_snippet(kind: AgentKind) -> Result<(PathBuf, String), String> {
 }
 
 /// 安装指定 Agent 的 OSC 7501 Hooks / Notify 桥接脚本并安全合并配置。
+///
+/// # Errors
+///
+/// 当 `$HOME` 缺失、脚本写入失败或配置文件写入失败时返回错误描述。
 pub fn install_hooks(kind: AgentKind) -> Result<String, String> {
     let home = home_dir()?;
     let Some((script_path, config_path, marker)) = hook_paths(&home, kind) else {
@@ -537,6 +529,10 @@ pub fn install_hooks(kind: AgentKind) -> Result<String, String> {
 }
 
 /// 一键为指定 Agent 安装 Skill 与（若支持）Hooks 桥接。
+///
+/// # Errors
+///
+/// 当 Skill 或 Hooks 安装失败时返回错误描述。
 pub fn install_all_for(kind: AgentKind) -> Result<String, String> {
     let skill_msg = install_skill(kind)?;
     if kind.supports_hooks() {
@@ -1049,3 +1045,76 @@ Tinc natively renders OSC 7501 status indicators, progress bars, and macOS notif
 - Error: `printf '\e]7501;state=error\e\\'`
 - Clear: `printf '\e]7501;state=clear\e\\'`
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_hooks_json_escapes_single_quotes_in_script_path() {
+        let json = claude_hooks_json("/Users/O'Brien/.config/tinc/hooks/claude.sh");
+        let parsed = winc_config::Json::parse(&json).expect("valid JSON");
+        let root = parsed.as_object().unwrap();
+        let hooks = root.get("hooks").unwrap().as_object().unwrap();
+        let stop = hooks.get("Stop").unwrap().as_array().unwrap();
+        let cmd = stop[0]
+            .as_object()
+            .unwrap()
+            .get("hooks")
+            .unwrap()
+            .as_array()
+            .unwrap()[0]
+            .as_object()
+            .unwrap()
+            .get("command")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            cmd,
+            "'/Users/O'\\''Brien/.config/tinc/hooks/claude.sh' done"
+        );
+    }
+
+    #[test]
+    fn merge_json_hooks_handles_valid_json_and_preserves_jsonc() {
+        let dir = std::env::temp_dir().join(format!("tinc-agent-setup-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let settings = dir.join("settings.json");
+        let script = dir.join("claude.sh");
+        let snippet = claude_hooks_json(&script.to_string_lossy());
+
+        std::fs::write(&settings, "{\n  \"theme\": \"dark\"\n}\n").unwrap();
+        let msg = merge_json_hooks(&settings, &script, "claude.sh", &snippet).unwrap();
+        assert!(!msg.contains("manually") && !msg.contains("手动"));
+        let merged = std::fs::read_to_string(&settings).unwrap();
+        assert!(winc_config::Json::parse(&merged).is_some());
+        assert!(merged.contains("hooks"));
+
+        // JSONC（带注释/尾逗号）不可盲目拼接，应保持原文件不变并提示手动合并。
+        let jsonc = "{\n  \"theme\": \"dark\", // comment\n}\n";
+        std::fs::write(&settings, jsonc).unwrap();
+        let _ = merge_json_hooks(&settings, &script, "claude.sh", &snippet).unwrap();
+        assert_eq!(std::fs::read_to_string(&settings).unwrap(), jsonc);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_codex_toml_places_notify_before_sections() {
+        let dir = std::env::temp_dir().join(format!("tinc-codex-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let config = dir.join("config.toml");
+        let script = dir.join("codex.sh");
+        let snippet = codex_notify_toml(&script.to_string_lossy());
+
+        std::fs::write(&config, "[model]\nname = \"o3\"\n").unwrap();
+        let _ = merge_codex_toml(&config, &script, "codex.sh", &snippet).unwrap();
+        let out = std::fs::read_to_string(&config).unwrap();
+        let notify_pos = out.find("notify =").unwrap();
+        let section_pos = out.find("[model]").unwrap();
+        assert!(notify_pos < section_pos);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

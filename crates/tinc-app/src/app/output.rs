@@ -156,6 +156,8 @@ pub(crate) fn prune_in_background(dir: PathBuf, keep: HashSet<String>) {
     if let Err(error) = spawned {
         if crate::i18n::is_en() {
             eprintln!("tinc: failed to prune terminal outputs: {error}");
+        } else if crate::i18n::is_zh_hant() {
+            eprintln!("tinc: 無法清理終端機輸出：{error}");
         } else {
             eprintln!("tinc: 无法清理终端输出：{error}");
         }
@@ -235,6 +237,21 @@ mod tests {
         mark_clean_exit(&marker);
         assert!(!marker.exists());
         assert!(!mark_session_started(&marker));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_output_rejects_path_traversal_names() {
+        let dir = std::env::temp_dir().join(format!("tinc-output-traversal-{}", new_name()));
+        let secret = dir.join("secret.txt");
+        let sub = dir.join("outputs");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(&secret, b"TOP_SECRET").unwrap();
+
+        let started = start_output(&sub, Some("../secret.txt"));
+        assert_ne!(started.name, "../secret.txt");
+        assert!(started.replay.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

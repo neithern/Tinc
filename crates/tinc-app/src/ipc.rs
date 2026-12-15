@@ -9,7 +9,7 @@
 use std::io::{BufRead, BufReader, Read as _, Write};
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{OnceLock, mpsc};
@@ -303,7 +303,7 @@ impl Drop for IpcGuard {
         let _ = std::fs::remove_file(&self.path);
         let ptr = pointer_path();
         if let Ok(saved) = std::fs::read_to_string(&ptr)
-            && PathBuf::from(saved.trim()) == self.path
+            && Path::new(saved.trim()) == self.path
         {
             let _ = std::fs::remove_file(ptr);
         }
@@ -437,12 +437,20 @@ fn handle_connection(
 }
 
 /// 客户端向运行中的 Tinc GUI 发送一条 JSON 请求并读取单行 JSON 响应（默认 5 秒超时）。
+///
+/// # Errors
+///
+/// 当未找到活跃 Tinc 实例、Socket 连接/收发失败或响应超出长度限制时返回错误描述。
 #[cfg(unix)]
 pub fn send_request(payload: &str) -> Result<String, String> {
     send_request_with_timeout(payload, Duration::from_secs(5))
 }
 
 /// 客户端向运行中的 Tinc GUI 发送一条 JSON 请求并指定读取超时。
+///
+/// # Errors
+///
+/// 当未找到活跃 Tinc 实例、Socket 连接/收发超时或响应超出长度限制时返回错误描述。
 #[cfg(unix)]
 pub fn send_request_with_timeout(payload: &str, read_timeout: Duration) -> Result<String, String> {
     let mut stream = connect_client_socket()?;
@@ -455,6 +463,8 @@ pub fn send_request_with_timeout(payload: &str, read_timeout: Duration) -> Resul
         .map_err(|e| {
             if crate::i18n::is_en() {
                 format!("Failed to send request: {e}")
+            } else if crate::i18n::is_zh_hant() {
+                format!("傳送請求失敗：{e}")
             } else {
                 format!("发送请求失败：{e}")
             }
@@ -464,6 +474,8 @@ pub fn send_request_with_timeout(payload: &str, read_timeout: Duration) -> Resul
     reader.read_line(&mut line).map_err(|e| {
         if crate::i18n::is_en() {
             format!("Failed to read response: {e}")
+        } else if crate::i18n::is_zh_hant() {
+            format!("讀取回應失敗：{e}")
         } else {
             format!("读取响应失败：{e}")
         }
@@ -521,6 +533,8 @@ fn connect_client_socket() -> Result<UnixStream, String> {
     if let Some((sock, err)) = last_err {
         return Err(if crate::i18n::is_en() {
             format!("Failed to connect to Tinc instance ({}): {err}", sock.display())
+        } else if crate::i18n::is_zh_hant() {
+            format!("無法連線至 Tinc 執行個體（{}）：{err}", sock.display())
         } else {
             format!("无法连接到 Tinc 实例（{}）：{err}", sock.display())
         });
@@ -570,19 +584,44 @@ pub fn json_string(s: &str) -> String {
     out
 }
 
-/// 解析客户端发来的单层 JSON 对象请求（零外部依赖）。
+fn json_u64(val: &winc_config::Json) -> Option<u64> {
+    val.as_number().and_then(|n| {
+        (n.is_finite() && n >= 0.0 && n.fract() == 0.0 && n <= u64::MAX as f64)
+            .then_some(n as u64)
+    })
+}
+
+fn json_u64_array(val: &winc_config::Json) -> Option<Vec<u64>> {
+    val.as_array()
+        .and_then(|arr| arr.iter().map(json_u64).collect())
+}
+
+fn json_str_array(val: &winc_config::Json) -> Option<Vec<String>> {
+    val.as_array()
+        .and_then(|arr| arr.iter().map(|v| v.as_str().map(str::to_owned)).collect())
+}
+
+/// 解析客户端发来的 JSON 对象请求（复用 `winc_config::Json`）。
 fn parse_request(input: &str) -> Result<IpcRequest, String> {
-    let map = parse_flat_json_object(input)?;
+    let root = winc_config::Json::parse(input)
+        .ok_or_else(|| "invalid JSON request".to_owned())?;
+    let map = root
+        .as_object()
+        .ok_or_else(|| "expected JSON object".to_owned())?;
     let cmd = map
         .get("op")
-        .and_then(|v| v.as_str())
+        .and_then(winc_config::Json::as_str)
         .ok_or_else(|| "missing field 'op'".to_owned())?;
     let parse_pane = |key: &str| {
         map.get(key)
-            .and_then(|v| v.as_u64())
+            .and_then(json_u64)
             .and_then(|n| u16::try_from(n).ok())
     };
-    let parse_str = |key: &str| map.get(key).and_then(|v| v.as_str()).map(str::to_owned);
+    let parse_str = |key: &str| {
+        map.get(key)
+            .and_then(winc_config::Json::as_str)
+            .map(str::to_owned)
+    };
     match cmd {
         "ls" => Ok(IpcRequest::List),
         "new" => Ok(IpcRequest::New {
@@ -591,7 +630,7 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
             tag: parse_str("tag"),
         }),
         "split" => {
-            let direction = match map.get("direction").and_then(|v| v.as_str()) {
+            let direction = match map.get("direction").and_then(winc_config::Json::as_str) {
                 Some(s) => SplitDirection::parse(s)
                     .ok_or_else(|| format!("invalid direction '{s}' (expected h|v)"))?,
                 None => SplitDirection::Horizontal,
@@ -608,18 +647,21 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
         "send" => {
             let text = map
                 .get("text")
-                .and_then(|v| v.as_str())
+                .and_then(winc_config::Json::as_str)
                 .ok_or_else(|| "missing field 'text'".to_owned())?
                 .to_owned();
-            let enter = map.get("enter").and_then(|v| v.as_bool()).unwrap_or(false);
-            let wait = match map.get("wait").and_then(|v| v.as_str()) {
+            let enter = map
+                .get("enter")
+                .and_then(winc_config::Json::as_bool)
+                .unwrap_or(false);
+            let wait = match map.get("wait").and_then(winc_config::Json::as_str) {
                 Some(s) => Some(
                     WaitCondition::parse(s)
                         .ok_or_else(|| format!("invalid wait condition '{s}'"))?,
                 ),
                 None => None,
             };
-            let timeout_ms = map.get("timeout_ms").and_then(|v| v.as_u64());
+            let timeout_ms = map.get("timeout_ms").and_then(json_u64);
             Ok(IpcRequest::Send {
                 pane: parse_pane("pane"),
                 tag: parse_str("tag"),
@@ -630,31 +672,30 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
             })
         }
         "wait" => {
-            let until = match map.get("until").and_then(|v| v.as_str()) {
+            let until = match map.get("until").and_then(winc_config::Json::as_str) {
                 Some(s) => WaitCondition::parse(s)
                     .ok_or_else(|| format!("invalid wait condition '{s}'"))?,
                 None => WaitCondition::Done,
             };
-            let mode = match map.get("mode").and_then(|v| v.as_str()) {
+            let mode = match map.get("mode").and_then(winc_config::Json::as_str) {
                 Some(s) => WaitMode::parse(s)
                     .ok_or_else(|| format!("invalid wait mode '{s}' (expected any|all)"))?,
                 None => WaitMode::Any,
             };
             let panes = map
                 .get("panes")
-                .and_then(|v| v.as_u64_array())
+                .and_then(json_u64_array)
                 .map(|arr| {
-                    arr.iter()
-                        .filter_map(|&n| u16::try_from(n).ok())
+                    arr.into_iter()
+                        .filter_map(|n| u16::try_from(n).ok())
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
             let tags = map
                 .get("tags")
-                .and_then(|v| v.as_str_array())
-                .map(|arr| arr.to_vec())
+                .and_then(json_str_array)
                 .unwrap_or_default();
-            let timeout_ms = map.get("timeout_ms").and_then(|v| v.as_u64());
+            let timeout_ms = map.get("timeout_ms").and_then(json_u64);
             Ok(IpcRequest::Wait {
                 pane: parse_pane("pane"),
                 panes,
@@ -668,12 +709,12 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
         "capture" => {
             let lines = map
                 .get("lines")
-                .and_then(|v| v.as_u64())
+                .and_then(json_u64)
                 .map(|n| (n as usize).clamp(1, 5000))
                 .unwrap_or(200);
             let last_command = map
                 .get("last_command")
-                .and_then(|v| v.as_bool())
+                .and_then(winc_config::Json::as_bool)
                 .unwrap_or(false);
             Ok(IpcRequest::Capture {
                 pane: parse_pane("pane"),
@@ -697,7 +738,7 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
         "tag" => {
             let tag = map
                 .get("tag")
-                .and_then(|v| v.as_str())
+                .and_then(winc_config::Json::as_str)
                 .ok_or_else(|| "missing field 'tag'".to_owned())?
                 .to_owned();
             Ok(IpcRequest::Tag {
@@ -706,11 +747,13 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
             })
         }
         "preview" => {
-            let close = map.get("close").and_then(|v| v.as_bool()).unwrap_or(false);
+            let close = map
+                .get("close")
+                .and_then(winc_config::Json::as_bool)
+                .unwrap_or(false);
             let paths = map
                 .get("paths")
-                .and_then(|v| v.as_str_array())
-                .map(|arr| arr.to_vec())
+                .and_then(json_str_array)
                 .unwrap_or_default();
             if !close && paths.is_empty() {
                 return Err("missing field 'paths'".to_owned());
@@ -726,220 +769,47 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
     }
 }
 
-#[derive(Debug)]
-enum JsonVal {
-    Str(String),
-    StrArr(Vec<String>),
-    NumArr(Vec<u64>),
-    Num(u64),
-    Bool(bool),
-    Null,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl JsonVal {
-    fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::Str(s) => Some(s.as_str()),
-            _ => None,
-        }
+    #[test]
+    fn json_string_escapes_controls_and_quotes() {
+        assert_eq!(
+            json_string("a\"b\\c\n\x08\x0c\x01"),
+            "\"a\\\"b\\\\c\\n\\b\\f\\u0001\""
+        );
     }
-    fn as_str_array(&self) -> Option<&[String]> {
-        match self {
-            Self::StrArr(v) => Some(v.as_slice()),
-            _ => None,
-        }
-    }
-    fn as_u64_array(&self) -> Option<&[u64]> {
-        match self {
-            Self::NumArr(v) => Some(v.as_slice()),
-            _ => None,
-        }
-    }
-    fn as_u64(&self) -> Option<u64> {
-        match self {
-            Self::Num(n) => Some(*n),
-            _ => None,
-        }
-    }
-    fn as_bool(&self) -> Option<bool> {
-        match self {
-            Self::Bool(b) => Some(*b),
-            _ => None,
-        }
-    }
-}
 
-fn parse_flat_json_object(s: &str) -> Result<std::collections::BTreeMap<String, JsonVal>, String> {
-    let mut chars = s.chars().peekable();
-    let skip_ws = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
-        while it.peek().is_some_and(|c| c.is_whitespace()) {
-            it.next();
-        }
-    };
-    skip_ws(&mut chars);
-    if chars.next() != Some('{') {
-        return Err("expected '{'".to_owned());
+    #[test]
+    fn json_is_ok_checks_top_level_bool_only() {
+        assert!(json_is_ok(r#"{"ok":true,"pane":1}"#));
+        assert!(!json_is_ok(r#"{"ok":false,"text":"\"ok\":true"}"#));
+        assert!(!json_is_ok("not json"));
     }
-    let mut map = std::collections::BTreeMap::new();
-    loop {
-        skip_ws(&mut chars);
-        if chars.peek() == Some(&'}') {
-            chars.next();
-            break;
-        }
-        let key = parse_json_str(&mut chars)?;
-        skip_ws(&mut chars);
-        if chars.next() != Some(':') {
-            return Err("expected ':'".to_owned());
-        }
-        skip_ws(&mut chars);
-        let val = match chars.peek().copied() {
-            Some('"') => JsonVal::Str(parse_json_str(&mut chars)?),
-            Some('[') => parse_json_array(&mut chars)?,
-            Some('t') => {
-                consume_lit(&mut chars, "true")?;
-                JsonVal::Bool(true)
-            }
-            Some('f') => {
-                consume_lit(&mut chars, "false")?;
-                JsonVal::Bool(false)
-            }
-            Some('n') => {
-                consume_lit(&mut chars, "null")?;
-                JsonVal::Null
-            }
-            Some(c) if c.is_ascii_digit() => {
-                let mut num = String::new();
-                while chars.peek().is_some_and(|c| c.is_ascii_digit()) {
-                    num.push(chars.next().unwrap_or('0'));
-                }
-                let n = num.parse::<u64>().map_err(|_| "invalid number".to_owned())?;
-                JsonVal::Num(n)
-            }
-            _ => return Err("unexpected value token".to_owned()),
-        };
-        map.insert(key, val);
-        skip_ws(&mut chars);
-        match chars.peek().copied() {
-            Some(',') => {
-                chars.next();
-            }
-            Some('}') => {
-                chars.next();
-                break;
-            }
-            _ => return Err("expected ',' or '}'".to_owned()),
-        }
-    }
-    Ok(map)
-}
 
-fn parse_json_array(
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
-) -> Result<JsonVal, String> {
-    let skip_ws = |it: &mut std::iter::Peekable<std::str::Chars<'_>>| {
-        while it.peek().is_some_and(|c| c.is_whitespace()) {
-            it.next();
-        }
-    };
-    if chars.next() != Some('[') {
-        return Err("expected '['".to_owned());
-    }
-    skip_ws(chars);
-    if chars.peek() == Some(&']') {
-        chars.next();
-        return Ok(JsonVal::StrArr(Vec::new()));
-    }
-    if chars.peek().is_some_and(|c| c.is_ascii_digit()) {
-        let mut nums = Vec::new();
-        loop {
-            skip_ws(chars);
-            let mut num = String::new();
-            while chars.peek().is_some_and(|c| c.is_ascii_digit()) {
-                num.push(chars.next().unwrap_or('0'));
+    #[test]
+    fn parse_request_validates_fields_and_numbers() {
+        let req = parse_request(
+            r#"{"op":"wait","panes":[1,2],"tags":["build"],"mode":"all","until":"idle","timeout_ms":5000}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            req,
+            IpcRequest::Wait {
+                mode: WaitMode::All,
+                until: WaitCondition::Idle,
+                timeout_ms: Some(5000),
+                ..
             }
-            if num.is_empty() {
-                return Err("expected number in array".to_owned());
-            }
-            let n = num.parse::<u64>().map_err(|_| "invalid number".to_owned())?;
-            nums.push(n);
-            skip_ws(chars);
-            match chars.peek().copied() {
-                Some(',') => {
-                    chars.next();
-                }
-                Some(']') => {
-                    chars.next();
-                    break;
-                }
-                _ => return Err("expected ',' or ']'".to_owned()),
-            }
-        }
-        return Ok(JsonVal::NumArr(nums));
-    }
-    let mut out = Vec::new();
-    loop {
-        skip_ws(chars);
-        out.push(parse_json_str(chars)?);
-        skip_ws(chars);
-        match chars.peek().copied() {
-            Some(',') => {
-                chars.next();
-            }
-            Some(']') => {
-                chars.next();
-                break;
-            }
-            _ => return Err("expected ',' or ']'".to_owned()),
-        }
-    }
-    Ok(JsonVal::StrArr(out))
-}
+        ));
 
-fn consume_lit(
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
-    lit: &str,
-) -> Result<(), String> {
-    for expected in lit.chars() {
-        if chars.next() != Some(expected) {
-            return Err(format!("expected '{lit}'"));
-        }
-    }
-    Ok(())
-}
+        // 负数或浮点不应被当作有效整数。
+        let cap = parse_request(r#"{"op":"capture","lines":-5}"#).unwrap();
+        assert!(matches!(cap, IpcRequest::Capture { lines: 200, .. }));
 
-fn parse_json_str(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Result<String, String> {
-    if chars.next() != Some('"') {
-        return Err("expected '\"'".to_owned());
+        assert!(parse_request(r#"{"op":"unknown"}"#).is_err());
+        assert!(parse_request(r#"{"op":"send"}"#).is_err());
+        assert!(parse_request(r#"{"op":"focus"}"#).is_err());
     }
-    let mut out = String::new();
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return Ok(out),
-            '\\' => match chars.next() {
-                Some('"') => out.push('"'),
-                Some('\\') => out.push('\\'),
-                Some('/') => out.push('/'),
-                Some('b') => out.push('\x08'),
-                Some('f') => out.push('\x0c'),
-                Some('n') => out.push('\n'),
-                Some('r') => out.push('\r'),
-                Some('t') => out.push('\t'),
-                Some('u') => {
-                    let mut hex = String::with_capacity(4);
-                    for _ in 0..4 {
-                        hex.push(chars.next().ok_or_else(|| "incomplete \\u escape".to_owned())?);
-                    }
-                    let code = u32::from_str_radix(&hex, 16)
-                        .map_err(|_| "invalid \\u hex escape".to_owned())?;
-                    if let Some(ch) = char::from_u32(code) {
-                        out.push(ch);
-                    }
-                }
-                _ => return Err("invalid escape sequence".to_owned()),
-            },
-            other => out.push(other),
-        }
-    }
-    Err("unterminated string".to_owned())
 }

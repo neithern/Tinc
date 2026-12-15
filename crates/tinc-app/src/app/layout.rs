@@ -652,4 +652,26 @@ mod tests {
         let decoded = SavedLayout::from_json(&parsed).unwrap();
         assert_eq!(saved, decoded);
     }
+
+    #[test]
+    fn from_saved_rejects_duplicate_or_missing_pane_indices() {
+        let dup = SavedLayout::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.5,
+            first: Box::new(SavedLayout::Pane(0)),
+            second: Box::new(SavedLayout::Pane(0)),
+        };
+        assert!(SplitNode::from_saved(&dup, &[10, 20]).is_none());
+
+        let missing = SavedLayout::Pane(0);
+        assert!(SplitNode::from_saved(&missing, &[10, 20]).is_none());
+
+        let valid = SavedLayout::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.5,
+            first: Box::new(SavedLayout::Pane(0)),
+            second: Box::new(SavedLayout::Pane(1)),
+        };
+        assert!(SplitNode::from_saved(&valid, &[10, 20]).is_some());
+    }
 }

@@ -413,7 +413,7 @@ fn draw_entry_row(
             0.16,
             clip,
             hits,
-            |frame, pt, fg, clip| icons::return_key(frame, pt, fg, clip),
+            icons::return_key,
         );
         sub_right = action_btn.x - 4.0;
     } else if entry.state == Some(StatusState::Blocked) {

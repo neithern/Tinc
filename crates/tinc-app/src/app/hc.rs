@@ -7,6 +7,7 @@
 //!   并在关闭窗格、关闭窗口、异常断线及 `Ctrl+\` 时做好生命周期桥接。
 
 use crate::i18n::{is_en, is_zh_hant, tr};
+use crate::ipc::json_string;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -357,7 +358,8 @@ pub(crate) fn attach_args(addr: &str, with_history: bool) -> Vec<String> {
     }
 }
 
-static HC_BIN_CACHE: OnceLock<Mutex<Option<(Option<String>, Option<String>)>>> = OnceLock::new();
+type HcBinCacheEntry = Option<(Option<String>, Option<String>)>;
+static HC_BIN_CACHE: OnceLock<Mutex<HcBinCacheEntry>> = OnceLock::new();
 
 /// 使 `hc` 可执行路径缓存失效（在安装 `hc` 或用户显式刷新集成页时调用）。
 pub(crate) fn invalidate_hc_bin_cache() {
@@ -396,7 +398,7 @@ fn resolve_hc_bin_uncached(cfg: &HcConfig) -> Option<String> {
         let local_bin = PathBuf::from(home).join(".local").join("bin");
         for name in ["hc", "herdr-core"] {
             let p = local_bin.join(name);
-            if is_executable(&p) {
+            if crate::paths::is_executable_file(&p) {
                 return Some(p.to_string_lossy().into_owned());
             }
         }
@@ -404,7 +406,7 @@ fn resolve_hc_bin_uncached(cfg: &HcConfig) -> Option<String> {
     for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
         for name in ["hc", "herdr-core"] {
             let p = Path::new(dir).join(name);
-            if is_executable(&p) {
+            if crate::paths::is_executable_file(&p) {
                 return Some(p.to_string_lossy().into_owned());
             }
         }
@@ -1165,13 +1167,13 @@ fn resolve_custom_path(raw: &str) -> Option<String> {
     if !expanded.is_absolute() && expanded.components().count() == 1 {
         return find_in_path(trimmed);
     }
-    if is_executable(&expanded) {
+    if crate::paths::is_executable_file(&expanded) {
         return Some(expanded.to_string_lossy().into_owned());
     }
     if expanded.is_dir() {
         for name in ["hc", "herdr-core"] {
             let p = expanded.join(name);
-            if is_executable(&p) {
+            if crate::paths::is_executable_file(&p) {
                 return Some(p.to_string_lossy().into_owned());
             }
         }
@@ -1181,49 +1183,9 @@ fn resolve_custom_path(raw: &str) -> Option<String> {
 
 fn find_in_path(bin: &str) -> Option<String> {
     let path_var = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(bin);
-        if is_executable(&candidate) {
-            return Some(candidate.to_string_lossy().into_owned());
-        }
-    }
-    None
-}
-
-fn is_executable(path: &Path) -> bool {
-    let Ok(meta) = std::fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
-}
-
-fn json_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path_var).collect();
+    crate::paths::find_in_dirs(bin, dirs.iter().map(PathBuf::as_path))
+        .map(|p| p.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

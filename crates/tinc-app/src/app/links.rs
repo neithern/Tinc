@@ -260,12 +260,12 @@ impl TincApp {
             }
             spans.reverse();
             // 向下扩展同一折行 URL（其必从下一行第 0 格继续）。
-            for idx in (hit_idx + 1)..group_nos.len() {
+            for (idx, &line_num) in group_nos.iter().enumerate().skip(hit_idx + 1) {
                 if let Some((s, e, u)) = terminal::locate::url_across(&group_lines, idx, 0)
                     && u == uri
                     && s == 0
                 {
-                    spans.push((group_nos[idx], s, e));
+                    spans.push((line_num, s, e));
                 } else {
                     break;
                 }
@@ -480,13 +480,15 @@ fn should_confirm_executable(path: &Path, bundle_id: Option<&str>) -> bool {
     false
 }
 
+type LocalPathHit = (usize, usize, PathBuf, Option<u32>, Option<u32>);
+
 /// 非阻塞版本：仅查短 TTL 缓存，未命中时派发后台线程探测并在完成后 `wake`。
 fn local_path_at_col_cached(
     line: &winc_pty::protocol::Line,
     col: usize,
     cwd: &[u8],
     wake: Arc<dyn Fn() + Send + Sync>,
-) -> Option<(usize, usize, PathBuf, Option<u32>, Option<u32>)> {
+) -> Option<LocalPathHit> {
     for loc in terminal::locate::locations(line, true) {
         if col < loc.start || col >= loc.end {
             continue;
@@ -527,7 +529,7 @@ fn local_path_at_col(
     line: &winc_pty::protocol::Line,
     col: usize,
     cwd: &[u8],
-) -> Option<(usize, usize, PathBuf, Option<u32>, Option<u32>)> {
+) -> Option<LocalPathHit> {
     for loc in terminal::locate::locations(line, true) {
         if col < loc.start || col >= loc.end {
             continue;

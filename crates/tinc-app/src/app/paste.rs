@@ -34,10 +34,10 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(80);
 /// 本地与远端粘贴缓存文件的保留时长（7 天）。
 const KEEP_DURATION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// 窗格关联的 SSH 连接信息（用于复用 ControlMaster 上传文件）。
+/// 窗格关联的 SSH 连接信息（用于复用 `ControlMaster` 上传文件）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SshSession {
-    /// 传给 `ssh` 的连接参数（不含程序名与 ControlMaster 选项，保留 `-p`/`-i`/`-J`/`-l`/`-F`/`--`/`target`）。
+    /// 传给 `ssh` 的连接参数（不含程序名与 `ControlMaster` 选项，保留 `-p`/`-i`/`-J`/`-l`/`-F`/`--`/`target`）。
     pub ssh_args: Vec<String>,
     /// 界面提示用的简短主机名。
     pub display_host: String,
@@ -1067,7 +1067,7 @@ impl TincApp {
     }
 
     /// 识别指定窗格当前是否处于 SSH 远端会话中（纯内存判断，不在 UI 线程执行 `ps` 或文件 I/O）：
-    /// 1. Tinc 发起的 SSH 标签（带 OpenSSH ControlMaster 复用）；
+    /// 1. Tinc 发起的 SSH 标签（带 `OpenSSH` `ControlMaster` 复用）；
     /// 2. `herdr-core`（`hc`）远端机器窗格；
     /// 3. 本地 Shell 中手动运行的 `ssh`（优先 OSC 133 运行中命令块，否则标记由后台 `ps` 探测）。
     fn resolve_pane_ssh(&self, pane_id: u16) -> Option<SshTarget> {
@@ -1121,6 +1121,7 @@ impl TincApp {
     /// - 文件优先于文字（从 Finder 复制文件时剪贴板同时带文件名文字）；
     /// - 图片仅在剪贴板无文字（`text_empty` 为真）时处理；
     /// - 本地窗格直接粘贴路径/落盘 PNG，SSH 窗格在后台上传到远端后粘贴远端路径。
+    ///
     /// 返回 `true` 表示已接管处理；返回 `false` 时由调用方按普通文本粘贴。
     pub(super) fn paste_files_or_image(&mut self, pane_id: u16, text_empty: bool) -> bool {
         let files = read_clipboard_files();

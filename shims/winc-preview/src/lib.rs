@@ -150,7 +150,32 @@ pub mod image {
             if src.width == dst_w && src.height == dst_h {
                 return src.clone();
             }
-            resize_via_cg(src, dst_w as usize, dst_h as usize).unwrap_or_else(|| src.clone())
+            resize_via_cg(src, dst_w as usize, dst_h as usize)
+                .unwrap_or_else(|| resize_nearest(src, dst_w, dst_h))
+        }
+
+        fn resize_nearest(src: &Pixels, dst_w: u32, dst_h: u32) -> Pixels {
+            let sw = src.width.max(1) as usize;
+            let sh = src.height.max(1) as usize;
+            let dw = dst_w.max(1) as usize;
+            let dh = dst_h.max(1) as usize;
+            let mut rgba = vec![0u8; dw * dh * 4];
+            if src.rgba.len() >= sw * sh * 4 {
+                for y in 0..dh {
+                    let sy = y * sh / dh;
+                    for x in 0..dw {
+                        let sx = x * sw / dw;
+                        let s_off = (sy * sw + sx) * 4;
+                        let d_off = (y * dw + x) * 4;
+                        rgba[d_off..d_off + 4].copy_from_slice(&src.rgba[s_off..s_off + 4]);
+                    }
+                }
+            }
+            Pixels {
+                width: dst_w,
+                height: dst_h,
+                rgba,
+            }
         }
 
         fn resize_via_cg(src: &Pixels, dst_w: usize, dst_h: usize) -> Option<Pixels> {

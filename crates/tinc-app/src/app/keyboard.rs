@@ -919,7 +919,7 @@ fn handle_field_key(
                 if let Some(cb) = clip
                     && !field.selected_text().is_empty()
                 {
-                    let _ = cb.set_text(field.selected_text().to_owned());
+                    let _ = cb.set_text(field.selected_text());
                 }
                 return;
             }

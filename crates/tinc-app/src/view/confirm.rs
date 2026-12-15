@@ -1,6 +1,6 @@
 //! 窗口内非阻塞确认浮层绘制（对齐 `winc-app/src/view/alert.rs` 样式）。
 //!
-//! 替代原生 `NSAlert::runModal`，避免在 `winit` 事件回调中启动嵌套 RunLoop 导致
+//! 替代原生 `NSAlert::runModal`，避免在 `winit` 事件回调中启动嵌套 `RunLoop` 导致
 //! macOS 窗口析构重入崩溃。
 
 use cpui_render::{Font, Frame, Rect};
@@ -55,7 +55,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         .measure(Font::ui(title_size), &title_text)
         .max(frame.measure(Font::ui(detail_size), &detail_text))
         .max(buttons_w);
-    let max_w = (full.w - 32.0).max(200.0).min(MAX_W);
+    let max_w = (full.w - 32.0).clamp(200.0, MAX_W);
     let card_w = (natural_text_w + PAD * 2.0)
         .clamp(MIN_W.min(max_w), max_w)
         .round();

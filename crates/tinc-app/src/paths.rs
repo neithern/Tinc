@@ -20,6 +20,39 @@ pub(crate) fn cached_home() -> Option<&'static str> {
         .as_deref()
 }
 
+/// 判断 `path` 是否为可执行普通文件。
+pub(crate) fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// 在给定目录列表中按顺序查找首个匹配的可执行文件。
+pub(crate) fn find_in_dirs<'a>(
+    bin: &str,
+    dirs: impl IntoIterator<Item = &'a Path>,
+) -> Option<PathBuf> {
+    for dir in dirs {
+        let candidate = dir.join(bin);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 /// 原子写入文本文件：先在同目录创建唯一临时文件落盘，再 `rename` 覆盖目标。
 ///
 /// `private` 为 `true` 时，在 Unix 上以 `0600` 权限创建临时文件，确保含环境变量或 IPC 路径的文件

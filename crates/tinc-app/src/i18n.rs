@@ -32,6 +32,17 @@ pub(crate) fn tr(zh: &'static str, en: &'static str) -> &'static str {
     }
 }
 
+/// 按当前界面语言在简体中文、繁体中文与英文动态值之间选择。
+#[inline]
+#[allow(dead_code)]
+pub(crate) fn pick3<T>(zh_cn: T, zh_hant: T, en: T) -> T {
+    match winc_i18n::locale() {
+        Locale::EnUs => en,
+        Locale::ZhCn => zh_cn,
+        Locale::ZhHant => zh_hant,
+    }
+}
+
 /// 返回汉字字形所用的语言，按界面语言决定（对齐 Winc `cjk_language`）。
 pub(crate) fn cjk_language() -> Option<&'static str> {
     match winc_i18n::locale() {

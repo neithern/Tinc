@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
+use crate::ipc::json_string;
 use winc_config::{Json, WindowFrame};
 
 /// 默认窗口逻辑宽度（与 `shell.rs` 一致）。
@@ -317,7 +318,7 @@ fn parse_saved_window(obj: &BTreeMap<String, Json>) -> SavedWindow {
         .get("agentSidebarWidth")
         .and_then(Json::as_number)
         .map(|w| w as f32)
-        .filter(|&w| w >= crate::theme::MIN_PANEL_WIDTH && w <= 1200.0);
+        .filter(|&w| (crate::theme::MIN_PANEL_WIDTH..=1200.0).contains(&w));
     let mut tabs = Vec::new();
     if let Some(arr) = obj.get("tabs").and_then(Json::as_array) {
         for item in arr {
@@ -405,11 +406,11 @@ fn parse_window_frame(obj: &BTreeMap<String, Json>) -> Option<WindowFrame> {
         let width = win
             .get("width")
             .and_then(Json::as_number)
-            .filter(|&w| w >= MIN_WIDTH && w <= 8000.0)?;
+            .filter(|&w| (MIN_WIDTH..=8000.0).contains(&w))?;
         let height = win
             .get("height")
             .and_then(Json::as_number)
-            .filter(|&h| h >= MIN_HEIGHT && h <= 6000.0)?;
+            .filter(|&h| (MIN_HEIGHT..=6000.0).contains(&h))?;
         let position = win
             .get("x")
             .and_then(Json::as_number)
@@ -417,7 +418,7 @@ fn parse_window_frame(obj: &BTreeMap<String, Json>) -> Option<WindowFrame> {
         let scale = win
             .get("scale")
             .and_then(Json::as_number)
-            .filter(|&s| s >= 0.25 && s <= 8.0)
+            .filter(|&s| (0.25..=8.0).contains(&s))
             .unwrap_or(1.0);
         let maximized = win
             .get("maximized")
@@ -435,11 +436,11 @@ fn parse_window_frame(obj: &BTreeMap<String, Json>) -> Option<WindowFrame> {
     let width = obj
         .get("width")
         .and_then(Json::as_number)
-        .filter(|&w| w >= MIN_WIDTH && w <= 8000.0)?;
+        .filter(|&w| (MIN_WIDTH..=8000.0).contains(&w))?;
     let height = obj
         .get("height")
         .and_then(Json::as_number)
-        .filter(|&h| h >= MIN_HEIGHT && h <= 6000.0)?;
+        .filter(|&h| (MIN_HEIGHT..=6000.0).contains(&h))?;
     Some(WindowFrame {
         position: None,
         width,
@@ -447,24 +448,6 @@ fn parse_window_frame(obj: &BTreeMap<String, Json>) -> Option<WindowFrame> {
         scale: 1.0,
         maximized: false,
     })
-}
-
-fn json_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 #[cfg(test)]

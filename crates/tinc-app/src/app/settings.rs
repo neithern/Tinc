@@ -739,7 +739,7 @@ pub(crate) enum HitEffect {
     RefreshIntegration { force: bool },
 }
 
-/// 设置「集成」页后台探测的结果快照（避免在 UI 线程同步阻塞文件系统 / PATH / LaunchServices）。
+/// 设置「集成」页后台探测的结果快照（避免在 UI 线程同步阻塞文件系统 / PATH / `LaunchServices`）。
 pub(crate) struct SettingsProbeResult {
     pub hc_bin_path: Option<String>,
     pub installed_agents: Vec<(crate::agent_setup::AgentKind, crate::agent_setup::AgentStatus)>,
@@ -820,7 +820,7 @@ pub(crate) struct SettingsUi {
     action_rx: Option<mpsc::Receiver<SettingsActionResult>>,
     /// 是否正在后台探测系统集成与 AI Agent 状态。
     pub probe_in_flight: bool,
-    /// 最近一次后台探测完成时刻（用于 TTL 缓存）。
+    /// 最近一次后台探测完成时刻（用于 `TTL` 缓存）。
     probe_at: Option<Instant>,
     /// 当前弹出的通用设置项下拉菜单所属的设置项。
     pub active_popup_key: Option<SettingKey>,
@@ -1146,7 +1146,7 @@ impl SettingsUi {
 pub(crate) enum QuickTerminalHotkey {
     /// 关闭全局热键。
     Off,
-    /// `⌃\``（Control + 反引号）。
+    /// `⌃ + 反引号`（Control + 反引号）。
     CtrlGrave,
     /// `⌥Space`（Option + 空格）。
     OptionSpace,
@@ -1225,7 +1225,7 @@ pub(crate) struct TincPrefs {
     pub window_opacity: u8,
     /// 是否启用 macOS 毛玻璃背景（默认开启）。
     pub window_vibrancy: bool,
-    /// 全局下拉终端热键（macOS 默认 `⌃\``）。
+    /// 全局下拉终端热键（macOS 默认 `⌃ + 反引号`）。
     pub quick_terminal_hotkey: QuickTerminalHotkey,
     /// 下拉终端占屏幕高度百分比（`30..=80`，默认 `45`）。
     pub quick_terminal_height: u8,

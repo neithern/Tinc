@@ -56,9 +56,11 @@ pub(in crate::view) fn draw(
     frame.pixels((x, y), px, px, &rgba, clip);
 }
 
+type RgbaIconCache = Mutex<HashMap<(AgentKind, u32, [u8; 4]), Arc<[u8]>>>;
+type MaskIconCache = Mutex<HashMap<(AgentKind, u32), Arc<[u8]>>>;
+
 fn cached_tinted_rgba(kind: AgentKind, size: u32, rgba_color: [u8; 4]) -> Arc<[u8]> {
-    static RGBA_CACHE: OnceLock<Mutex<HashMap<(AgentKind, u32, [u8; 4]), Arc<[u8]>>>> =
-        OnceLock::new();
+    static RGBA_CACHE: OnceLock<RgbaIconCache> = OnceLock::new();
     let cache = RGBA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let key = (kind, size, rgba_color);
     {
@@ -98,7 +100,7 @@ fn cached_tinted_rgba(kind: AgentKind, size: u32, rgba_color: [u8; 4]) -> Arc<[u
 }
 
 fn cached_mask(kind: AgentKind, size: u32) -> Arc<[u8]> {
-    static CACHE: OnceLock<Mutex<HashMap<(AgentKind, u32), Arc<[u8]>>>> = OnceLock::new();
+    static CACHE: OnceLock<MaskIconCache> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     {
         let guard = cache.lock().unwrap_or_else(|e| e.into_inner());

@@ -297,6 +297,8 @@ impl TincShell {
             Err(err) => {
                 if crate::i18n::is_en() {
                     eprintln!("tinc: failed to initialize font system: {err}");
+                } else if crate::i18n::is_zh_hant() {
+                    eprintln!("tinc: 無法初始化字型系統：{err}");
                 } else {
                     eprintln!("tinc: 无法初始化字体系统：{err}");
                 }
@@ -451,6 +453,8 @@ impl TincShell {
             Err(err) => {
                 if crate::i18n::is_en() {
                     eprintln!("tinc: failed to create window: {err}");
+                } else if crate::i18n::is_zh_hant() {
+                    eprintln!("tinc: 無法建立視窗：{err}");
                 } else {
                     eprintln!("tinc: 无法创建窗口：{err}");
                 }
@@ -533,6 +537,8 @@ impl TincShell {
             Err(err) => {
                 if crate::i18n::is_en() {
                     eprintln!("tinc: failed to create settings window: {err}");
+                } else if crate::i18n::is_zh_hant() {
+                    eprintln!("tinc: 無法建立設定視窗：{err}");
                 } else {
                     eprintln!("tinc: 无法创建设置窗口：{err}");
                 }
@@ -748,6 +754,8 @@ impl TincShell {
             }
             return Err(if crate::i18n::is_en() {
                 format!("No pane found with tag '{tag}'")
+            } else if crate::i18n::is_zh_hant() {
+                format!("找不到標籤為 '{tag}' 的窗格")
             } else {
                 format!("未找到标签为 '{tag}' 的窗格")
             });
@@ -924,7 +932,13 @@ impl TincShell {
                         .find(|s| s.app.ipc_has_pane(id))
                         .map(|s| &mut s.app)
                     else {
-                        let _ = reply.send(crate::ipc::json_error(&if crate::i18n::is_en() { format!("Pane {id} not found") } else { format!("未找到窗格 {id}") }));
+                        let _ = reply.send(crate::ipc::json_error(&if crate::i18n::is_en() {
+                            format!("Pane {id} not found")
+                        } else if crate::i18n::is_zh_hant() {
+                            format!("找不到窗格 {id}")
+                        } else {
+                            format!("未找到窗格 {id}")
+                        }));
                         return;
                     };
                     app.ipc_wait_pane(Some(id), until, timeout_ms, reply);
@@ -932,7 +946,13 @@ impl TincShell {
                 }
                 for &id in &resolved_ids {
                     if !self.windows.iter().any(|s| s.app.ipc_has_pane(id)) {
-                        let _ = reply.send(crate::ipc::json_error(&if crate::i18n::is_en() { format!("Pane {id} not found") } else { format!("未找到窗格 {id}") }));
+                        let _ = reply.send(crate::ipc::json_error(&if crate::i18n::is_en() {
+                            format!("Pane {id} not found")
+                        } else if crate::i18n::is_zh_hant() {
+                            format!("找不到窗格 {id}")
+                        } else {
+                            format!("未找到窗格 {id}")
+                        }));
                         return;
                     }
                 }
@@ -1494,6 +1514,8 @@ pub fn run() {
         Err(err) => {
             if crate::i18n::is_en() {
                 eprintln!("tinc: failed to create event loop: {err}");
+            } else if crate::i18n::is_zh_hant() {
+                eprintln!("tinc: 無法建立事件迴圈：{err}");
             } else {
                 eprintln!("tinc: 无法创建事件循环：{err}");
             }
@@ -1517,6 +1539,8 @@ pub fn run() {
     if let Err(err) = event_loop.run_app(&mut shell) {
         if crate::i18n::is_en() {
             eprintln!("tinc: event loop exited abnormally: {err}");
+        } else if crate::i18n::is_zh_hant() {
+            eprintln!("tinc: 事件迴圈異常結束：{err}");
         } else {
             eprintln!("tinc: 事件循环异常退出：{err}");
         }

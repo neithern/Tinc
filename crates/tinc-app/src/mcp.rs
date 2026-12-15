@@ -160,6 +160,8 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
                 let Some(dir) = SplitDirection::parse(raw_dir) else {
                     let msg = if crate::i18n::is_en() {
                         format!("Unsupported split direction: {raw_dir} (expected h|v)")
+                    } else if crate::i18n::is_zh_hant() {
+                        format!("不支援的分割方向：{raw_dir}（可選 h|v）")
                     } else {
                         format!("不支持的拆分方向：{raw_dir}（可选 h|v）")
                     };
@@ -201,6 +203,8 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
                 let Some(cond) = WaitCondition::parse(raw_w) else {
                     let msg = if crate::i18n::is_en() {
                         format!("Unsupported wait condition: {raw_w} (expected done|blocked|error|idle|any)")
+                    } else if crate::i18n::is_zh_hant() {
+                        format!("不支援的 wait 條件：{raw_w}（可選 done|blocked|error|idle|any）")
                     } else {
                         format!("不支持的 wait 条件：{raw_w}（可选 done|blocked|error|idle|any）")
                     };
@@ -261,6 +265,8 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
                 let Some(cond) = WaitCondition::parse(raw_u) else {
                     let msg = if crate::i18n::is_en() {
                         format!("Unsupported until condition: {raw_u} (expected done|blocked|error|idle|any)")
+                    } else if crate::i18n::is_zh_hant() {
+                        format!("不支援的 until 條件：{raw_u}（可選 done|blocked|error|idle|any）")
                     } else {
                         format!("不支持的 until 条件：{raw_u}（可选 done|blocked|error|idle|any）")
                     };
@@ -274,6 +280,8 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
                 let Some(m) = WaitMode::parse(raw_m) else {
                     let msg = if crate::i18n::is_en() {
                         format!("Unsupported mode: {raw_m} (expected any|all)")
+                    } else if crate::i18n::is_zh_hant() {
+                        format!("不支援的 mode：{raw_m}（可選 any|all）")
                     } else {
                         format!("不支持的 mode：{raw_m}（可选 any|all）")
                     };
@@ -406,6 +414,8 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
         Err(err) => {
             let msg = if crate::i18n::is_en() {
                 format!("Failed to connect to Tinc IPC: {err}")
+            } else if crate::i18n::is_zh_hant() {
+                format!("連線至 Tinc IPC 失敗：{err}")
             } else {
                 format!("连接 Tinc IPC 失败：{err}")
             };

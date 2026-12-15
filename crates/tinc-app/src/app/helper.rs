@@ -40,11 +40,8 @@ impl TincApp {
         let started = Instant::now();
         let mut count = 0usize;
         let mut hit_budget = false;
-        loop {
-            let Some(client) = &self.client else {
-                break;
-            };
-            match client.poll() {
+        while let Some(poll) = self.client.as_ref().map(Client::poll) {
+            match poll {
                 Poll::Message(msg) => {
                     let is_frame = matches!(msg, FromHelper::Frame { .. });
                     if is_frame {
@@ -488,7 +485,13 @@ impl TincApp {
                 ..
             } => {
                 self.close_pane_by_id(id);
-                self.error = Some(if is_en() { format!("Failed to start {program}: {error}") } else { format!("启动 {program} 失败：{error}") });
+                self.error = Some(if is_en() {
+                    format!("Failed to start {program}: {error}")
+                } else if is_zh_hant() {
+                    format!("啟動 {program} 失敗：{error}")
+                } else {
+                    format!("启动 {program} 失败：{error}")
+                });
                 true
             }
         }

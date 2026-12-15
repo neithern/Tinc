@@ -651,211 +651,19 @@ impl TincApp {
         }
     }
 
-    /// 处理鼠标按键。
+    /// 处理鼠标按键，按叠层优先级依次分发给确认框、设置页、松开结算、Agent 边栏或主终端区。
     pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) {
         let (x, y) = self.mouse;
         if self.confirm.is_some() {
-            if button == MouseButton::Left {
-                match state {
-                    ElementState::Pressed => {
-                        self.deferred_confirm_hit = self.confirm.as_ref().and_then(|c| c.hit_at(x, y));
-                    }
-                    ElementState::Released => {
-                        let pressed = self.deferred_confirm_hit.take();
-                        let current = self.confirm.as_ref().and_then(|c| c.hit_at(x, y));
-                        if pressed.is_some() && pressed == current {
-                            match pressed {
-                                Some(ConfirmHit::Confirm) => self.accept_confirm(),
-                                Some(ConfirmHit::Cancel) => self.dismiss_confirm(),
-                                None => {}
-                            }
-                        }
-                    }
-                }
-            }
+            self.on_mouse_confirm(state, button, x, y);
             return;
         }
         if self.settings.open {
-            if state == ElementState::Released && self.drag == Drag::Field {
-                self.drag = Drag::None;
-                self.update_cursor_icon();
-                return;
-            }
-            if state == ElementState::Pressed && button == MouseButton::Left {
-                self.dismiss_tooltip();
-                let hit = self.settings.hit_at(x, y);
-                let header_h = crate::theme::SETTINGS_HEADER;
-                if self.is_settings_window
-                    && matches!(hit, None | Some(settings::Hit::Card))
-                    && y < header_h
-                {
-                    if self.focus == Focus::SettingsSearch {
-                        self.set_focus(Focus::Terminal);
-                    }
-                    let now = Instant::now();
-                    let is_double = self
-                        .title_click
-                        .is_some_and(|at| now.duration_since(at) <= MULTI_CLICK);
-                    self.title_click = if is_double { None } else { Some(now) };
-                    if let Some(window) = &self.window {
-                        if is_double {
-                            #[cfg(target_os = "macos")]
-                            crate::macos::title_bar_double_click(window);
-                            #[cfg(not(target_os = "macos"))]
-                            window.set_maximized(!window.is_maximized());
-                        } else {
-                            let _ = window.drag_window();
-                        }
-                    }
-                    self.request_redraw();
-                    return;
-                }
-                let count = self.next_click_count(x, y);
-                if let Some(hit) = hit {
-                    let effect = settings::apply_hit(
-                        &mut self.settings,
-                        hit,
-                        &mut self.config,
-                        &mut self.hc_config,
-                        &mut self.prefs,
-                        &self.themes,
-                    );
-                    if self.focus == Focus::SettingsSearch
-                        && !matches!(effect, settings::HitEffect::FocusSearch)
-                        && (!self.settings.open || hit != settings::Hit::Search)
-                    {
-                        self.set_focus(Focus::Terminal);
-                    }
-                    match effect {
-                        settings::HitEffect::ConfigChanged => {
-                            self.save_config();
-                        }
-                        settings::HitEffect::HcConfigChanged => {
-                            self.hc_config.save();
-                            self.spawn_settings_probe(true, true);
-                            (self.notify_config)();
-                            self.request_redraw();
-                        }
-                        settings::HitEffect::RefreshIntegration { force } => {
-                            self.spawn_settings_probe(true, force);
-                            self.request_redraw();
-                        }
-                        settings::HitEffect::PrefsChanged => {
-                            self.schedule_prefs_save();
-                            self.apply_window_appearance();
-                            self.place_traffic_lights();
-                            (self.notify_config)();
-                            self.request_redraw();
-                        }
-                        settings::HitEffect::FocusSearch => {
-                            self.set_focus(Focus::SettingsSearch);
-                            self.click_field(x, y, count);
-                        }
-                        settings::HitEffect::OpenUiFontMenu => {
-                            self.show_ui_font_menu();
-                        }
-                        settings::HitEffect::OpenTermFontMenu => {
-                            self.show_term_font_menu();
-                        }
-                        settings::HitEffect::OpenDefaultShellMenu => {
-                            self.show_default_shell_menu();
-                        }
-                        settings::HitEffect::OpenStartFolderMenu => {
-                            self.show_start_folder_menu();
-                        }
-                        settings::HitEffect::OpenSettingMenu(key) => {
-                            self.show_setting_menu(key);
-                        }
-                        #[cfg(target_os = "macos")]
-                        settings::HitEffect::ToggleDefaultTerminal => {
-                            let next = !self.settings.default_terminal;
-                            self.settings
-                                .spawn_toggle_default_terminal(next, Arc::clone(&self.wake));
-                            self.request_redraw();
-                        }
-                        #[cfg(target_os = "macos")]
-                        settings::HitEffect::ToggleShellCommand => {
-                            self.toggle_shell_command();
-                        }
-                        settings::HitEffect::InstallHerdrCore => {
-                            self.install_herdr_core();
-                        }
-                        settings::HitEffect::InstallAgent(kind) => {
-                            self.settings
-                                .spawn_install_agent(kind, Arc::clone(&self.wake));
-                            self.request_redraw();
-                        }
-                        settings::HitEffect::CopyMcpConfig => {
-                            if let Some(cb) = &mut self.clipboard {
-                                let _ = cb.set_text(crate::agent_setup::mcp_json_snippet());
-                            }
-                            self.request_redraw();
-                        }
-                        settings::HitEffect::OpenConfig => {
-                            self.open_config_file();
-                        }
-                        settings::HitEffect::CheckUpdates => {
-                            (self.check_updates_cb)();
-                            self.request_redraw();
-                        }
-                        settings::HitEffect::None => {
-                            self.request_redraw();
-                        }
-                    }
-                }
-            }
+            self.on_mouse_settings(state, button, x, y);
             return;
         }
         if state == ElementState::Released {
-            self.auto_scroll_at = None;
-            if button == MouseButton::Left
-                && let Some(pressed) = self.deferred_header_hit.take()
-            {
-                let current = self
-                    .header_hits
-                    .iter()
-                    .find(|(r, _)| r.contains(x, y))
-                    .map(|&(_, hit)| hit);
-                if current == Some(pressed) {
-                    self.execute_header_hit(pressed);
-                }
-                self.update_cursor_icon();
-                return;
-            }
-            match std::mem::replace(&mut self.drag, Drag::None) {
-                Drag::Select => {
-                    if let Some(point) = self.pending_click_move.take() {
-                        let is_plain_click = self.tabs.get(self.active).is_some_and(|tab| {
-                            tab.selection.as_ref().is_some_and(|sel| {
-                                sel.unit == Unit::Char && sel.anchor == point && sel.head == point
-                            })
-                        });
-                        if is_plain_click && self.move_shell_cursor_to(point) {
-                            self.rect_select = None;
-                            if let Some(tab) = self.tabs.get_mut(self.active) {
-                                tab.selection = None;
-                            }
-                            self.request_redraw();
-                        }
-                    }
-                    if self.config.terminal_copy_on_select == Some(true) {
-                        self.copy_selection(false);
-                    }
-                }
-                Drag::TermMouse(btn) => {
-                    if let Some(cell) = self.screen_cell_at(x, y) {
-                        self.report_mouse(btn, MouseAction::Release, cell);
-                    }
-                }
-                Drag::Tab { active: true, .. } => {
-                    self.request_redraw();
-                }
-                Drag::AgentSidebar { .. } => {
-                    self.request_redraw();
-                }
-                Drag::Tab { .. } | Drag::Split(_) | Drag::Scrollbar | Drag::Field | Drag::None => {}
-            }
-            self.update_cursor_icon();
+            self.on_mouse_released(button, x, y);
             return;
         }
 
@@ -876,83 +684,7 @@ impl TincApp {
 
         if !self.sidebar_button_rect().contains(x, y) && self.in_agent_sidebar(x, y) {
             if button == MouseButton::Left {
-                self.finish_rename(true);
-                match self.agent_panel.hit_at(x, y) {
-                    Some(agent_panel::AgentPanelHit::Resize) => {
-                        if count == 2 {
-                            self.agent_panel.width = agent_panel::DEFAULT_SIDEBAR_WIDTH;
-                            self.agent_panel.motion = None;
-                            self.sync_terminal_sizes();
-                            self.mark_state_dirty();
-                            self.request_redraw();
-                        } else {
-                            self.drag = Drag::AgentSidebar {
-                                start_x: x,
-                                start_width: self.agent_sidebar_full_w(),
-                            };
-                            self.update_cursor_icon();
-                        }
-                    }
-                    Some(agent_panel::AgentPanelHit::FilterAgents) => {
-                        self.agent_panel.agents_only = !self.agent_panel.agents_only;
-                        self.agent_panel.scroll = 0.0;
-                        self.agent_panel.selected = 0;
-                        self.request_redraw();
-                    }
-                    Some(agent_panel::AgentPanelHit::Close) => {
-                        self.cancel_agent_pick();
-                    }
-                    Some(agent_panel::AgentPanelHit::Row(pane_id))
-                    | Some(agent_panel::AgentPanelHit::SendTarget(pane_id)) => {
-                        if let Some(idx) = self
-                            .ensure_agent_panel_entries()
-                            .iter()
-                            .position(|e| e.pane_id == pane_id)
-                        {
-                            self.agent_panel.selected = idx;
-                        }
-                        if let Some(payload) = self.agent_panel.pending_payload.clone() {
-                            self.send_payload_to_pane(pane_id, &payload);
-                        } else {
-                            self.jump_to_pane(pane_id);
-                        }
-                    }
-                    Some(agent_panel::AgentPanelHit::Approve(pane_id)) => {
-                        self.send_quick_reply(pane_id, "y");
-                    }
-                    Some(agent_panel::AgentPanelHit::PaneBadge(tab_idx)) => {
-                        if let Some(tab) = self.tabs.get(tab_idx) {
-                            let pane_id = tab.id;
-                            self.jump_to_pane(pane_id);
-                        }
-                    }
-                    Some(agent_panel::AgentPanelHit::PaneCell(pane_id)) => {
-                        self.jump_to_pane(pane_id);
-                        self.dismiss_popover(true);
-                    }
-                    Some(agent_panel::AgentPanelHit::Popover(_)) => {}
-                    Some(agent_panel::AgentPanelHit::Sidebar) | None => {
-                        if y < HEADER_HEIGHT {
-                            let is_double = self
-                                .title_click
-                                .is_some_and(|at| now.duration_since(at) <= MULTI_CLICK);
-                            self.title_click = if is_double { None } else { Some(now) };
-                            if let Some(window) = &self.window {
-                                if is_double {
-                                    #[cfg(target_os = "macos")]
-                                    crate::macos::title_bar_double_click(window);
-                                    #[cfg(not(target_os = "macos"))]
-                                    window.set_maximized(!window.is_maximized());
-                                } else {
-                                    let _ = window.drag_window();
-                                }
-                            }
-                        } else if self.focus == Focus::AgentPanel {
-                            self.set_focus(Focus::Terminal);
-                            self.request_redraw();
-                        }
-                    }
-                }
+                self.on_mouse_agent_panel(x, y, count, now);
             }
             return;
         }
@@ -960,6 +692,276 @@ impl TincApp {
             self.set_focus(Focus::Terminal);
         }
 
+        self.on_mouse_pressed(button, x, y, count, now);
+    }
+
+    fn on_mouse_confirm(&mut self, state: ElementState, button: MouseButton, x: f32, y: f32) {
+        if button != MouseButton::Left {
+            return;
+        }
+        match state {
+            ElementState::Pressed => {
+                self.deferred_confirm_hit = self.confirm.as_ref().and_then(|c| c.hit_at(x, y));
+            }
+            ElementState::Released => {
+                let pressed = self.deferred_confirm_hit.take();
+                let current = self.confirm.as_ref().and_then(|c| c.hit_at(x, y));
+                if pressed.is_some() && pressed == current {
+                    match pressed {
+                        Some(ConfirmHit::Confirm) => self.accept_confirm(),
+                        Some(ConfirmHit::Cancel) => self.dismiss_confirm(),
+                        None => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_mouse_settings(&mut self, state: ElementState, button: MouseButton, x: f32, y: f32) {
+        if state == ElementState::Released && self.drag == Drag::Field {
+            self.drag = Drag::None;
+            self.update_cursor_icon();
+            return;
+        }
+        if state != ElementState::Pressed || button != MouseButton::Left {
+            return;
+        }
+        self.dismiss_tooltip();
+        let hit = self.settings.hit_at(x, y);
+        let header_h = crate::theme::SETTINGS_HEADER;
+        if self.is_settings_window
+            && matches!(hit, None | Some(settings::Hit::Card))
+            && y < header_h
+        {
+            if self.focus == Focus::SettingsSearch {
+                self.set_focus(Focus::Terminal);
+            }
+            let now = Instant::now();
+            let is_double = self
+                .title_click
+                .is_some_and(|at| now.duration_since(at) <= MULTI_CLICK);
+            self.title_click = if is_double { None } else { Some(now) };
+            if let Some(window) = &self.window {
+                if is_double {
+                    #[cfg(target_os = "macos")]
+                    crate::macos::title_bar_double_click(window);
+                    #[cfg(not(target_os = "macos"))]
+                    window.set_maximized(!window.is_maximized());
+                } else {
+                    let _ = window.drag_window();
+                }
+            }
+            self.request_redraw();
+            return;
+        }
+        let count = self.next_click_count(x, y);
+        let Some(hit) = hit else {
+            return;
+        };
+        let effect = settings::apply_hit(
+            &mut self.settings,
+            hit,
+            &mut self.config,
+            &mut self.hc_config,
+            &mut self.prefs,
+            &self.themes,
+        );
+        if self.focus == Focus::SettingsSearch
+            && !matches!(effect, settings::HitEffect::FocusSearch)
+            && (!self.settings.open || hit != settings::Hit::Search)
+        {
+            self.set_focus(Focus::Terminal);
+        }
+        match effect {
+            settings::HitEffect::ConfigChanged => {
+                self.save_config();
+            }
+            settings::HitEffect::HcConfigChanged => {
+                self.hc_config.save();
+                self.spawn_settings_probe(true, true);
+                (self.notify_config)();
+                self.request_redraw();
+            }
+            settings::HitEffect::RefreshIntegration { force } => {
+                self.spawn_settings_probe(true, force);
+                self.request_redraw();
+            }
+            settings::HitEffect::PrefsChanged => {
+                self.schedule_prefs_save();
+                self.apply_window_appearance();
+                self.place_traffic_lights();
+                (self.notify_config)();
+                self.request_redraw();
+            }
+            settings::HitEffect::FocusSearch => {
+                self.set_focus(Focus::SettingsSearch);
+                self.click_field(x, y, count);
+            }
+            settings::HitEffect::OpenUiFontMenu => self.show_ui_font_menu(),
+            settings::HitEffect::OpenTermFontMenu => self.show_term_font_menu(),
+            settings::HitEffect::OpenDefaultShellMenu => self.show_default_shell_menu(),
+            settings::HitEffect::OpenStartFolderMenu => self.show_start_folder_menu(),
+            settings::HitEffect::OpenSettingMenu(key) => self.show_setting_menu(key),
+            #[cfg(target_os = "macos")]
+            settings::HitEffect::ToggleDefaultTerminal => {
+                let next = !self.settings.default_terminal;
+                self.settings
+                    .spawn_toggle_default_terminal(next, Arc::clone(&self.wake));
+                self.request_redraw();
+            }
+            #[cfg(target_os = "macos")]
+            settings::HitEffect::ToggleShellCommand => self.toggle_shell_command(),
+            settings::HitEffect::InstallHerdrCore => self.install_herdr_core(),
+            settings::HitEffect::InstallAgent(kind) => {
+                self.settings
+                    .spawn_install_agent(kind, Arc::clone(&self.wake));
+                self.request_redraw();
+            }
+            settings::HitEffect::CopyMcpConfig => {
+                if let Some(cb) = &mut self.clipboard {
+                    let _ = cb.set_text(crate::agent_setup::mcp_json_snippet());
+                }
+                self.request_redraw();
+            }
+            settings::HitEffect::OpenConfig => self.open_config_file(),
+            settings::HitEffect::CheckUpdates => {
+                (self.check_updates_cb)();
+                self.request_redraw();
+            }
+            settings::HitEffect::None => self.request_redraw(),
+        }
+    }
+
+    fn on_mouse_released(&mut self, button: MouseButton, x: f32, y: f32) {
+        self.auto_scroll_at = None;
+        if button == MouseButton::Left
+            && let Some(pressed) = self.deferred_header_hit.take()
+        {
+            let current = self
+                .header_hits
+                .iter()
+                .find(|(r, _)| r.contains(x, y))
+                .map(|&(_, hit)| hit);
+            if current == Some(pressed) {
+                self.execute_header_hit(pressed);
+            }
+            self.update_cursor_icon();
+            return;
+        }
+        match std::mem::replace(&mut self.drag, Drag::None) {
+            Drag::Select => {
+                if let Some(point) = self.pending_click_move.take() {
+                    let is_plain_click = self.tabs.get(self.active).is_some_and(|tab| {
+                        tab.selection.as_ref().is_some_and(|sel| {
+                            sel.unit == Unit::Char && sel.anchor == point && sel.head == point
+                        })
+                    });
+                    if is_plain_click && self.move_shell_cursor_to(point) {
+                        self.rect_select = None;
+                        if let Some(tab) = self.tabs.get_mut(self.active) {
+                            tab.selection = None;
+                        }
+                        self.request_redraw();
+                    }
+                }
+                if self.config.terminal_copy_on_select == Some(true) {
+                    self.copy_selection(false);
+                }
+            }
+            Drag::TermMouse(btn) => {
+                if let Some(cell) = self.screen_cell_at(x, y) {
+                    self.report_mouse(btn, MouseAction::Release, cell);
+                }
+            }
+            Drag::Tab { active: true, .. } | Drag::AgentSidebar { .. } => {
+                self.request_redraw();
+            }
+            Drag::Tab { .. } | Drag::Split(_) | Drag::Scrollbar | Drag::Field | Drag::None => {}
+        }
+        self.update_cursor_icon();
+    }
+
+    fn on_mouse_agent_panel(&mut self, x: f32, y: f32, count: u8, now: Instant) {
+        self.finish_rename(true);
+        match self.agent_panel.hit_at(x, y) {
+            Some(agent_panel::AgentPanelHit::Resize) => {
+                if count == 2 {
+                    self.agent_panel.width = agent_panel::DEFAULT_SIDEBAR_WIDTH;
+                    self.agent_panel.motion = None;
+                    self.sync_terminal_sizes();
+                    self.mark_state_dirty();
+                    self.request_redraw();
+                } else {
+                    self.drag = Drag::AgentSidebar {
+                        start_x: x,
+                        start_width: self.agent_sidebar_full_w(),
+                    };
+                    self.update_cursor_icon();
+                }
+            }
+            Some(agent_panel::AgentPanelHit::FilterAgents) => {
+                self.agent_panel.agents_only = !self.agent_panel.agents_only;
+                self.agent_panel.scroll = 0.0;
+                self.agent_panel.selected = 0;
+                self.request_redraw();
+            }
+            Some(agent_panel::AgentPanelHit::Close) => {
+                self.cancel_agent_pick();
+            }
+            Some(agent_panel::AgentPanelHit::Row(pane_id))
+            | Some(agent_panel::AgentPanelHit::SendTarget(pane_id)) => {
+                if let Some(idx) = self
+                    .ensure_agent_panel_entries()
+                    .iter()
+                    .position(|e| e.pane_id == pane_id)
+                {
+                    self.agent_panel.selected = idx;
+                }
+                if let Some(payload) = self.agent_panel.pending_payload.clone() {
+                    self.send_payload_to_pane(pane_id, &payload);
+                } else {
+                    self.jump_to_pane(pane_id);
+                }
+            }
+            Some(agent_panel::AgentPanelHit::Approve(pane_id)) => {
+                self.send_quick_reply(pane_id, "y");
+            }
+            Some(agent_panel::AgentPanelHit::PaneBadge(tab_idx)) => {
+                if let Some(tab) = self.tabs.get(tab_idx) {
+                    let pane_id = tab.id;
+                    self.jump_to_pane(pane_id);
+                }
+            }
+            Some(agent_panel::AgentPanelHit::PaneCell(pane_id)) => {
+                self.jump_to_pane(pane_id);
+                self.dismiss_popover(true);
+            }
+            Some(agent_panel::AgentPanelHit::Popover(_)) => {}
+            Some(agent_panel::AgentPanelHit::Sidebar) | None => {
+                if y < HEADER_HEIGHT {
+                    let is_double = self
+                        .title_click
+                        .is_some_and(|at| now.duration_since(at) <= MULTI_CLICK);
+                    self.title_click = if is_double { None } else { Some(now) };
+                    if let Some(window) = &self.window {
+                        if is_double {
+                            #[cfg(target_os = "macos")]
+                            crate::macos::title_bar_double_click(window);
+                            #[cfg(not(target_os = "macos"))]
+                            window.set_maximized(!window.is_maximized());
+                        } else {
+                            let _ = window.drag_window();
+                        }
+                    }
+                } else if self.focus == Focus::AgentPanel {
+                    self.set_focus(Focus::Terminal);
+                    self.request_redraw();
+                }
+            }
+        }
+    }
+
+    fn on_mouse_pressed(&mut self, button: MouseButton, x: f32, y: f32, count: u8, now: Instant) {
         let control_click = cfg!(target_os = "macos")
             && button == MouseButton::Left
             && self.modifiers.control_key()

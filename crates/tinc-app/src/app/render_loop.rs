@@ -54,7 +54,7 @@ impl TincApp {
         true
     }
 
-    /// 是否存在可用的硬件 VSync 显示链接。
+    /// 是否存在可用的硬件 `VSync` 显示链接。
     fn has_display_link(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
