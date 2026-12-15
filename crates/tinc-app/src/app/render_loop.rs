@@ -154,17 +154,13 @@ impl TincApp {
         false
     }
 
-    /// 调整 macOS 红绿灯按钮位置使其在顶栏中垂直居中，并同步顶栏左侧避让宽度。
+    /// 调整 macOS 红绿灯按钮位置使其在顶栏中垂直居中，并按窗口更新红绿灯右沿偏移。
     pub(crate) fn place_traffic_lights(&mut self) {
         #[cfg(target_os = "macos")]
         if let Some(lights) = &self.traffic_lights {
             let zoom = f64::from(self.config.ui_zoom.unwrap_or(100)) / 100.0;
             lights.set_zoom(zoom);
-            if let Some(end) = lights.place()
-                && !self.is_settings_window
-            {
-                crate::layout::set_traffic_lights_end(end as f32);
-            }
+            lights.place();
         }
     }
 

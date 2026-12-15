@@ -21,8 +21,8 @@ use winc_pty::width::cells;
 
 use super::*;
 use crate::app::terminal::{
-    BAND_X, FIND_OPTIONS_MIN, MARK_W, TAB_GAP, TAB_MIN, TabEnd, TabMark, TermTab, ViewRow,
-    fit_named_tabs, format_duration,
+    BAND_X, FIND_OPTIONS_MIN, MARK_W, TAB_GAP, TabEnd, TabMark, TermTab, ViewRow, fit_named_tabs,
+    format_duration,
 };
 use crate::app::{App, Focus, HEADER_HEIGHT, HeaderHit, TAB_PILL_HEIGHT, TermFind};
 use crate::field::TextField;
@@ -160,8 +160,7 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     app.header_hits = hits;
 }
 
-/// 绘制横向标签列表：自适应宽度（[`fit_named_tabs`]）、超出时横向滚动与两端渐隐、
-/// 两个普通相邻标签之间画半高 `tab_divider`。
+/// 绘制横向标签列表：按名称自适应宽度（[`fit_named_tabs`]）、超出时横向滚动与两端渐隐。
 fn draw_header_tabs(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -192,7 +191,11 @@ fn draw_header_tabs(
             } else {
                 0.0
             };
-            (frame.measure(font, tab.label()) + 46.0 + icon_extra).ceil()
+            let label = match &app.rename {
+                Some((id, field)) if *id == tab.id => field.text(),
+                _ => tab.label(),
+            };
+            (frame.measure(font, label) + 46.0 + icon_extra).ceil()
         })
         .collect();
     let widths = fit_named_tabs(&names, inner_room);
@@ -207,7 +210,7 @@ fn draw_header_tabs(
     for w in &widths[..app.active.min(n)] {
         active_x += *w + TAB_GAP;
     }
-    let active_w = widths.get(app.active).copied().unwrap_or(TAB_MIN);
+    let active_w = widths.get(app.active).copied().unwrap_or(0.0);
     if active_x < app.tab_scroll {
         app.tab_scroll = active_x;
     } else if active_x + active_w > app.tab_scroll + inner_room {
@@ -240,31 +243,12 @@ fn draw_header_tabs(
 
     let mut rename = app.rename.take();
     let mut x = tabs_clip.x - app.tab_scroll;
-    let mut prev_plain = false;
 
     for i in 0..n {
         let w = widths[i];
         let rect = Rect::new(x, y, w, TAB_PILL_HEIGHT);
         app.tab_rects.push(rect);
         let is_dragged = dragging.is_some_and(|(idx, _)| idx == i);
-        let active = i == app.active;
-        let hovered = matches!(
-            app.hover,
-            Some(HeaderHit::Tab(j) | HeaderHit::Close(j) | HeaderHit::Unpin(j)) if j == i
-        );
-        let plain = !active && !hovered;
-        // 两个未激活标签之间画一条居中短竖线，与高亮激活胶囊相邻的一侧隐藏。
-        if i > 0 && prev_plain && plain && rect.x > tabs_clip.x && rect.x < tabs_clip.right() {
-            let dh = (TAB_PILL_HEIGHT * 0.5).round();
-            let div = Rect::new(
-                (rect.x - TAB_GAP / 2.0).round(),
-                y + (TAB_PILL_HEIGHT - dh) / 2.0,
-                1.0,
-                dh,
-            );
-            frame.rect_clipped(div, 0.0, p.tab_divider, tabs_clip);
-        }
-        prev_plain = plain;
 
         if !is_dragged && rect.right() > tabs_clip.x && rect.x < tabs_clip.right() {
             let caret = draw_terminal_tab(app, frame, i, rect, tabs_clip, hits, rename.as_mut());

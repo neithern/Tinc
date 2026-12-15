@@ -39,8 +39,6 @@ pub(crate) use tab::{
     col_at, logical_text,
 };
 
-/// 标签最窄宽度（逻辑像素，对齐 `winc-app/src/app/terminal/strip.rs`）。
-pub(crate) const TAB_MIN: f32 = 120.0;
 /// 标签最宽宽度（逻辑像素）。
 pub(crate) const TAB_MAX: f32 = 220.0;
 /// 标签多、窗口窄时一起变窄的最小宽度（逻辑像素）。
@@ -99,31 +97,19 @@ pub(crate) fn format_duration(ms: u32) -> String {
     }
 }
 
-/// 按名字需要的宽度 `names`（含内边距）排出放进 `room` 的各标签宽度
+/// 按各标签名字需要的宽度 `names`（含内边距，整数逻辑像素）排出放进 `room` 的各标签宽度
 /// （对齐 `winc-app/src/app/terminal/strip.rs::fit_named_tabs`）。
+///
+/// 标签宽度随名字，最宽 [`TAB_MAX`]，没有固定的下限，放得下时不把多余的空间分给标签；
+/// 放不下时按 [`fit_tabs`] 一起收窄。
 pub(crate) fn fit_named_tabs(names: &[f32], room: f32) -> Vec<f32> {
-    let names: Vec<f32> = names
-        .iter()
-        .map(|&w| w.clamp(TAB_SQUEEZED, TAB_MAX))
-        .collect();
-    let wanted: Vec<f32> = names.iter().map(|&w| w.max(TAB_MIN)).collect();
-    let gaps = TAB_GAP * names.len().saturating_sub(1) as f32;
-    let spare = room - gaps - names.iter().sum::<f32>();
-    if spare <= 0.0 {
-        let mut widths = names;
-        fit_tabs(&mut widths, room);
-        return widths;
-    }
-    let blanks: Vec<f32> = wanted.iter().zip(&names).map(|(w, n)| w - n).collect();
-    let limit = shared_limit(&blanks, spare);
-    names
-        .iter()
-        .zip(&blanks)
-        .map(|(name, blank)| (name + blank.min(limit)).floor())
-        .collect()
+    let mut widths: Vec<f32> = names.iter().map(|&w| w.min(TAB_MAX)).collect();
+    fit_tabs(&mut widths, room);
+    widths
 }
 
-/// 标签加起来放不下 `room` 时一起变窄，最窄到 [`TAB_SQUEEZED`]。
+/// 标签加起来放不下 `room` 时一起变窄：最宽的先窄，窄到一样宽以后一起窄。原本就比
+/// [`TAB_SQUEEZED`] 窄的标签保持原宽，其余最窄到 [`TAB_SQUEEZED`]。
 pub(crate) fn fit_tabs(widths: &mut [f32], room: f32) {
     let gaps = TAB_GAP * widths.len().saturating_sub(1) as f32;
     let room = room - gaps;
@@ -132,7 +118,8 @@ pub(crate) fn fit_tabs(widths: &mut [f32], room: f32) {
     }
     let cap = shared_limit(widths, room);
     for w in widths {
-        *w = w.min(cap).max(TAB_SQUEEZED).floor();
+        let least = w.min(TAB_SQUEEZED);
+        *w = w.min(cap).max(least).floor();
     }
 }
 

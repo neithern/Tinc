@@ -63,23 +63,6 @@ pub(crate) mod winc {
     }
 }
 
-/// 供零拷贝挂载的 `winc-app/src/macos/window.rs` 回写红绿灯右边缘位置的轻量适配层。
-#[cfg(target_os = "macos")]
-pub(crate) mod layout {
-    use std::sync::atomic::{AtomicU32, Ordering};
-
-    static TRAFFIC_LIGHTS_END: AtomicU32 =
-        AtomicU32::new(crate::theme::TRAFFIC_LIGHTS_END.to_bits());
-
-    pub(crate) fn set_traffic_lights_end(end: f32) -> bool {
-        TRAFFIC_LIGHTS_END.swap(end.to_bits(), Ordering::Relaxed) != end.to_bits()
-    }
-
-    pub(crate) fn traffic_lights_end() -> f32 {
-        f32::from_bits(TRAFFIC_LIGHTS_END.load(Ordering::Relaxed))
-    }
-}
-
 /// 启动 Tinc 独立终端应用（命令行命中控制子命令时以无界面 CLI 模式执行）。
 pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();

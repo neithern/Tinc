@@ -71,8 +71,12 @@ impl TincApp {
             .as_ref()
             .is_some_and(|w| w.fullscreen().is_some());
         #[cfg(target_os = "macos")]
-        if !fullscreen && self.traffic_lights.as_ref().is_none_or(|l| l.windowed()) {
-            crate::layout::traffic_lights_end()
+        if !fullscreen {
+            match &self.traffic_lights {
+                Some(lights) if lights.windowed() => lights.end(),
+                Some(_) => 0.0,
+                None => crate::theme::TRAFFIC_LIGHTS_END,
+            }
         } else {
             0.0
         }
