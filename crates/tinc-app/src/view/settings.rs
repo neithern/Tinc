@@ -1185,7 +1185,7 @@ fn draw_mcp_server_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Re
     }
 }
 
-/// 绘制 `herdr-core` 安装状态与一键安装/更新按钮（参考 Mayoi `hcinstall.go`）。
+/// 绘制 `herdr-core` 安装状态与一键安装/更新按钮。
 fn draw_hc_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
     use crate::app::hc;
 

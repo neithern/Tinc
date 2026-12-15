@@ -335,7 +335,7 @@ impl TincApp {
                     self.settings.refresh_hc_status(&self.hc_config, false);
                     self.hc_available = self.settings.hc_bin_path.is_some();
                     self.settings.hc_install_notice = Some(match result {
-                        Ok(dir) => (if is_en() { format!("Installed to {dir}; applies to new terminals") } else if is_zh_hant() { format!("已安裝至 {dir}，新建終端機將自動生效") } else { format!("已安装至 {dir}，新建终端将自动生效") }, false),
+                        Ok(msg) => (msg, false),
                         Err(err) => (if is_en() { format!("Installation failed: {err}") } else if is_zh_hant() { format!("安裝失敗：{err}") } else { format!("安装失败：{err}") }, true),
                     });
                 }

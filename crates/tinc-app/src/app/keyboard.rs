@@ -716,7 +716,7 @@ impl TincApp {
         }
         self.settings.hc_installing = true;
         self.settings.hc_install_notice = None;
-        hc::spawn_install(self.hc_tx.clone(), Arc::clone(&self.wake));
+        hc::spawn_install(self.hc_config.clone(), self.hc_tx.clone(), Arc::clone(&self.wake));
         self.request_redraw();
     }
 

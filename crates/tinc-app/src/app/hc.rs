@@ -1,6 +1,6 @@
 //! `herdr-core`（`hc`）终端后端集成。
 //!
-//! 采用与 Mayoi 一致的「PTY 套壳 `hc attach`」双后端方案：
+//! 采用「PTY 套壳 `hc attach`」双后端方案：
 //! - 无需重写 `winc-pty` 的 VT 解析与渲染层；
 //! - `herdr-core` 负责托管真实 Shell / Agent 进程并跨窗口重启与远程保活；
 //! - Tinc 通过 `winc-pty` 在窗格中运行 `hc attach [--history 1000] <addr>`，
@@ -407,7 +407,7 @@ pub(crate) fn is_available(cfg: &HcConfig) -> bool {
     resolve_hc_bin(cfg).is_some()
 }
 
-/// `herdr-core` 官方安装脚本地址（与 Mayoi `hcinstall.go` 保持一致）。
+/// `herdr-core` 官方安装脚本地址。
 pub(crate) const HC_INSTALLER_URL: &str = "https://releases.herdr.dev/core/install.sh";
 
 /// 当前平台是否支持通过官方脚本安装 `herdr-core`（macOS / Linux）。
@@ -422,22 +422,31 @@ pub(crate) fn hc_local_bin() -> Option<PathBuf> {
 }
 
 
-/// 在后台线程执行 `herdr-core` 官方安装脚本（先完整下载再执行，并校验发布哈希），完成后通知主线程。
-pub(crate) fn spawn_install(tx: Sender<HcEvent>, wake: Arc<dyn Fn() + Send + Sync>) {
+/// 在后台线程安装或更新 `herdr-core`：
+/// - 若本机已安装 `hc`，优先调用 `hc update --json` 安全热更新（已是最新时不覆写正在运行的 bundle，有新版时保持终端存活）；
+/// - 若尚未安装，则执行官方安装脚本（先完整下载再执行，并校验发布哈希）。
+pub(crate) fn spawn_install(
+    cfg: HcConfig,
+    tx: Sender<HcEvent>,
+    wake: Arc<dyn Fn() + Send + Sync>,
+) {
     let _ = std::thread::Builder::new()
         .name("tinc-hc-install".to_owned())
         .spawn(move || {
-            let result = run_install();
+            let result = run_install(&cfg);
             let _ = tx.send(HcEvent::Installed { result });
             wake();
         });
 }
 
-fn run_install() -> Result<String, String> {
+fn run_install(cfg: &HcConfig) -> Result<String, String> {
+    if let Some(bin) = resolve_hc_bin(cfg) {
+        return run_hc_update(&bin);
+    }
     let Some(install_dir) = hc_local_bin() else {
         return Err(tr("无法确定用户主目录（HOME）", "Unable to determine user home directory (HOME)").to_owned());
     };
-    // 与 Mayoi 一致：先通过 curl 完整下载脚本，失败时直接报错而不把空内容传给 sh。
+    // 先通过 curl 完整下载脚本，失败时直接报错而不把空内容传给 sh。
     const SCRIPT: &str = r#"s=$(curl -fsSL "$1") || { echo "hc: cannot download $1" >&2; exit 1; }; printf '%s\n' "$s" | sh"#;
     let output = Command::new("/bin/sh")
         .args(["-c", SCRIPT, "sh", HC_INSTALLER_URL])
@@ -445,21 +454,147 @@ fn run_install() -> Result<String, String> {
         .output()
         .map_err(|e| e.to_string())?;
     if output.status.success() {
-        return Ok(crate::paths::shorten_home(&install_dir.to_string_lossy()));
+        let dir = crate::paths::shorten_home(&install_dir.to_string_lossy());
+        return Ok(if is_en() {
+            format!("Installed to {dir}; applies to new terminals")
+        } else if is_zh_hant() {
+            format!("已安裝至 {dir}，新建終端機將自動生效")
+        } else {
+            format!("已安装至 {dir}，新建终端将自动生效")
+        });
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let last_line = stderr
-        .lines()
-        .rev()
-        .chain(stdout.lines().rev())
-        .map(str::trim)
-        .find(|line| !line.is_empty());
-    if let Some(line) = last_line {
-        Err(line.strip_prefix("hc: ").unwrap_or(line).to_owned())
+    if let Some(msg) = extract_hc_error(&stderr, &stdout) {
+        Err(msg)
     } else {
-        Err(if is_en() { format!("Install script exited with error ({})", output.status) } else if is_zh_hant() { format!("安裝指令碼結束異常（{}）", output.status) } else { format!("安装脚本退出异常（{}）", output.status) })
+        Err(if is_en() {
+            format!("Install script exited with error ({})", output.status)
+        } else if is_zh_hant() {
+            format!("安裝指令碼結束異常（{}）", output.status)
+        } else {
+            format!("安装脚本退出异常（{}）", output.status)
+        })
     }
+}
+
+/// 通过已安装的 `hc update --json` 检查并安全热更新 `herdr-core`。
+fn run_hc_update(bin: &str) -> Result<String, String> {
+    let output = Command::new(bin)
+        .args(["update", "--json"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() {
+        let parsed = Json::parse(&stdout);
+        let obj = parsed.as_ref().and_then(Json::as_object);
+        let updated = obj
+            .and_then(|o| o.get("updated"))
+            .and_then(Json::as_bool)
+            .unwrap_or(true);
+        let ver = obj
+            .and_then(|o| {
+                o.get("release").and_then(Json::as_str).or_else(|| {
+                    o.get("now")
+                        .and_then(Json::as_str)
+                        .map(|s| s.strip_prefix("hc ").unwrap_or(s))
+                })
+            })
+            .unwrap_or("");
+        return Ok(if !updated {
+            if ver.is_empty() {
+                if is_en() {
+                    "Already up to date".to_owned()
+                } else {
+                    "已是最新版本".to_owned()
+                }
+            } else if is_en() {
+                format!("Already up to date (v{ver})")
+            } else {
+                format!("已是最新版本（v{ver}）")
+            }
+        } else if ver.is_empty() {
+            if is_en() {
+                "Updated herdr-core; running terminals were kept".to_owned()
+            } else if is_zh_hant() {
+                "已更新 herdr-core，執行中的終端機已保留".to_owned()
+            } else {
+                "已更新 herdr-core，运行中的终端已保留".to_owned()
+            }
+        } else if is_en() {
+            format!("Updated to v{ver}; running terminals were kept")
+        } else if is_zh_hant() {
+            format!("已更新至 v{ver}，執行中的終端機已保留")
+        } else {
+            format!("已更新至 v{ver}，运行中的终端已保留")
+        });
+    }
+    if let Some(msg) = extract_hc_error(&stderr, &stdout) {
+        Err(msg)
+    } else {
+        Err(if is_en() {
+            format!("hc update exited with error ({})", output.status)
+        } else if is_zh_hant() {
+            format!("hc update 結束異常（{}）", output.status)
+        } else {
+            format!("hc update 退出异常（{}）", output.status)
+        })
+    }
+}
+
+/// 从 `hc update` 或 `install.sh` 的输出中提取最具体的错误行（避免只保留泛化尾行掩盖根因），
+/// 并在 macOS 遇到 App 管理权限拦截时补充排查提示。
+fn extract_hc_error(stderr: &str, stdout: &str) -> Option<String> {
+    // 优先解析 `hc --json` 的结构化错误对象（`{"error": {"message": ...}}`）。
+    for raw in [stderr, stdout] {
+        if let Some(json) = Json::parse(raw.trim())
+            && let Some(msg) = json
+                .as_object()
+                .and_then(|o| o.get("error"))
+                .and_then(Json::as_object)
+                .and_then(|e| e.get("message"))
+                .and_then(Json::as_str)
+            && !msg.trim().is_empty()
+        {
+            return Some(append_macos_app_mgmt_hint(msg.trim()));
+        }
+    }
+    let lines: Vec<&str> = stderr
+        .lines()
+        .chain(stdout.lines())
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    // 跳过仅总结失败的泛化尾行，优先取前面带具体原因的 `hc:` 报错行。
+    let picked = lines
+        .iter()
+        .copied()
+        .find(|l| {
+            !l.ends_with("installing Herdr Core.app failed")
+                && !l.ends_with("restarting the core failed")
+                && !l.ends_with("(see above)")
+        })
+        .unwrap_or_else(|| *lines.last().unwrap());
+    let cleaned = picked.strip_prefix("hc: ").unwrap_or(picked);
+    Some(append_macos_app_mgmt_hint(cleaned))
+}
+
+fn append_macos_app_mgmt_hint(msg: &str) -> String {
+    #[cfg(target_os = "macos")]
+    if msg.contains("belongs to system package manager") {
+        return if is_en() {
+            format!("{msg} (on macOS, allow Tinc in System Settings → Privacy & Security → App Management)")
+        } else if is_zh_hant() {
+            format!("{msg}（macOS 請在「系統設定 → 隱私權與安全性 → App 管理」中允許 Tinc）")
+        } else {
+            format!("{msg}（macOS 请在「系统设置 → 隐私与安全性 → App 管理」中允许 Tinc）")
+        };
+    }
+    msg.to_owned()
 }
 
 /// 在后台线程执行 `hc run --bg` 创建托管终端（本地或指定远程机器），完成后通过 `tx` 通知主线程并唤醒事件循环。
