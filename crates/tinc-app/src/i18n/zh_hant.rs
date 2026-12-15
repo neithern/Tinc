@@ -18,10 +18,12 @@ pub(super) fn translate(zh: &'static str) -> &'static str {
         "Ctrl+点击打开" => "Ctrl+點擊開啟",
         "GitHub 仓库" => "GitHub 儲存庫",
         "Herdr 集成" => "Herdr 整合",
+        "IPC 响应超出最大长度限制" => "IPC 回應超出最大長度限制",
         "OSC 7501 状态条、通知与 ⇧⌘. 跳转" => "OSC 7501 狀態列、通知與 ⇧⌘. 跳轉",
         "agent_blocked: 目标窗格当前处于等待处理状态，已取消发送" => {
             "agent_blocked: 目標窗格目前處於等待處理狀態，已取消傳送"
         }
+        "hc 命令执行超时" => "hc 命令執行逾時",
         "hc get 返回了无法解析的 JSON" => "hc get 回傳了無法解析的 JSON",
         "hc get 返回的不是 JSON 对象" => "hc get 回傳的不是 JSON 物件",
         "hc ls 返回了无法解析的 JSON" => "hc ls 回傳了無法解析的 JSON",
@@ -34,6 +36,7 @@ pub(super) fn translate(zh: &'static str) -> &'static str {
         "tinc mcp（stdio），暴露 9 个终端工具" => "tinc mcp（stdio），提供 9 個終端機工具",
         "tinc preview: 标准输入为空" => "tinc preview: 標準輸入為空",
         "tinc wait（any|all）与 send --wait" => "tinc wait（any|all）與 send --wait",
+        "herdr-core 连接已断开，正在自动重连…" => "herdr-core 連線已斷開，正在自動重新連線…",
         "winc-pty 协议版本不匹配" => "winc-pty 通訊協定版本不符",
         "⇧⌘A 左侧栏：筛选会话、一键批准与锁定" => "⇧⌘A 左側欄：篩選工作階段、一鍵批准與鎖定",
         "⇧⌘E / 右键发送选区或失败命令块" => "⇧⌘E / 右鍵傳送選取範圍或失敗的命令區塊",
@@ -171,6 +174,7 @@ pub(super) fn translate(zh: &'static str) -> &'static str {
         "当前没有选中的终端文本" => "目前沒有選取的終端機文字",
         "当前窗口没有可用窗格" => "目前視窗沒有可用窗格",
         "当前窗格没有选区或可发送的命令输出" => "目前窗格沒有選取範圍或可傳送的命令輸出",
+        "当前窗格过窄，无法显示查找条" => "目前窗格過窄，無法顯示尋找列",
         "快捷键" => "快捷鍵",
         "快捷键…" => "快捷鍵…",
         "恢复系统终端" => "還原系統終端機",
@@ -248,6 +252,8 @@ pub(super) fn translate(zh: &'static str) -> &'static str {
         "正在下载并安装 herdr-core…" => "正在下載並安裝 herdr-core…",
         "正在检测已安装的 AI Agent…" => "正在偵測已安裝的 AI Agent…",
         "正在等待系统授权…" => "正在等待系統授權…",
+        "正在连接 herdr-core…" => "正在連線 herdr-core…",
+        "正在配置…" => "正在設定…",
         "每日自动检查更新" => "每日自動檢查更新",
         "毛玻璃背景" => "毛玻璃背景",
         "没有可上传的文件" => "沒有可上傳的檔案",
@@ -276,6 +282,7 @@ pub(super) fn translate(zh: &'static str) -> &'static str {
         "粗体同时使用亮色" => "粗體同時使用亮色",
         "粗体显示为亮色" => "粗體顯示為亮色",
         "粘贴" => "貼上",
+        "粘贴到此 Agent（不自动回车）" => "貼上至此 Agent（不自動 Enter）",
         "系统" => "系統",
         "系统通知" => "系統通知",
         "终端" => "終端機",
@@ -316,6 +323,7 @@ pub(super) fn translate(zh: &'static str) -> &'static str {
         "远端未返回保存路径" => "遠端未回傳儲存路徑",
         "连接中" => "連線中",
         "连接到 SSH 主机" => "連線至 SSH 主機",
+        "配置中…" => "設定中…",
         "退出 Tinc" => "結束 Tinc",
         "选择目录…" => "選擇資料夾…",
         "选择目标发送" => "選擇目標傳送",
@@ -363,6 +371,7 @@ pub(super) fn translate(zh: &'static str) -> &'static str {
         }
         "剪贴板 TIFF 图片转换 PNG 失败" => "剪貼簿 TIFF 圖片轉換 PNG 失敗",
         "单个终端最多支持 9 个窗格" => "單一終端機最多支援 9 個窗格",
+        "剪切" => "剪下",
         "右键单击时打开终端上下文菜单" => "右鍵單擊時開啟終端機右鍵選單",
         "启动时恢复上次的窗口、标签页和工作目录" => {
             "啟動時還原上次的視窗、分頁與工作目錄"

@@ -7,7 +7,7 @@ use crate::i18n::tr;
 use std::f32::consts::PI;
 
 use cpui_render::{Color, Frame, Rect, Stroke};
-use winc_pty::protocol::StatusState;
+use winc_pty::protocol::{StatusKind, StatusState};
 
 use super::*;
 use crate::app::agent_panel::{AgentPanelEntry, AgentPanelHit};
@@ -177,6 +177,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         } else {
             entries.len() as f32 * ROW_H + entries.len().saturating_sub(1) as f32 * ROW_GAP
         };
+        app.agent_panel.list_height = list_rect.h;
         app.agent_panel.max_scroll = (total_h - list_rect.h).max(0.0);
         app.agent_panel.scroll = app.agent_panel.scroll.clamp(0.0, app.agent_panel.max_scroll);
 
@@ -382,6 +383,16 @@ fn draw_entry_row(
         badge_rect = Some(badge);
         top_right = badge.x - 4.0;
     }
+    if entry.locked {
+        draw_lock_icon(
+            frame,
+            (top_right - 6.0, top_y + top_h / 2.0),
+            true,
+            p.warning,
+            clip,
+        );
+        top_right -= 16.0;
+    }
 
     let top_w = (top_right - text_x - 2.0).max(24.0);
     let top_row = Rect::new(text_x, top_y, top_w, top_h);
@@ -413,10 +424,14 @@ fn draw_entry_row(
             0.16,
             clip,
             hits,
-            icons::return_key,
+            icons::external,
         );
         sub_right = action_btn.x - 4.0;
-    } else if entry.state == Some(StatusState::Blocked) {
+    } else if !entry.ended
+        && entry.state == Some(StatusState::Blocked)
+        && matches!(entry.status_kind, None | Some(StatusKind::Permission))
+        && !app.is_approve_cooling_down(entry.pane_id)
+    {
         draw_row_action_btn(
             app,
             frame,

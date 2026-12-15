@@ -334,17 +334,28 @@ fn draw_label_with_reset(
         (row, None)
     };
     let x = row.x + SETTINGS_INSET;
-    let end = ui_text(frame, app, x, title_rect, label, p.text, clip);
+    let has_reset = key.is_some_and(|k| is_changed(&app.config, &app.hc_config, &app.prefs, k));
+    let reset_label = tr("恢复默认", "Reset");
+    let reset_reserve = if has_reset {
+        frame.measure(Font::ui(app.fonts.ui), reset_label) + 18.0
+    } else {
+        8.0
+    };
+    let label_max_w = (control_x - reset_reserve - x).max(24.0);
+    let shown_label = truncate_end(frame, label, app.fonts.ui, label_max_w);
+    let end = ui_text(frame, app, x, title_rect, &shown_label, p.text, clip);
     if let Some(key) = key
-        && is_changed(&app.config, &app.hc_config, &app.prefs, key)
+        && has_reset
     {
         let hovered = app.settings.hover == Some(Hit::Reset(key));
         let color = if hovered { p.accent } else { p.text_dim };
         let rx = end + 10.0;
-        let last = ui_text(frame, app, rx, title_rect, tr("恢复默认", "Reset"), color, clip);
-        let hit = Rect::new(rx - 4.0, title_rect.y, last - rx + 8.0, title_rect.h).intersect(clip);
-        if hit.h > 0.0 && hit.w > 0.0 {
-            app.settings.hits.push((hit, Hit::Reset(key)));
+        if rx + 16.0 < control_x {
+            let last = ui_text(frame, app, rx, title_rect, reset_label, color, clip);
+            let hit = Rect::new(rx - 4.0, title_rect.y, last - rx + 8.0, title_rect.h).intersect(clip);
+            if hit.h > 0.0 && hit.w > 0.0 {
+                app.settings.hits.push((hit, Hit::Reset(key)));
+            }
         }
     }
     if let (Some(desc), Some(bottom)) = (desc, desc_rect) {
@@ -1051,12 +1062,17 @@ fn draw_integration_page(
         btn_size,
         btn_size,
     );
-    let refresh_hovered = app.settings.hover == Some(Hit::RefreshAgents);
+    let refreshing = app.settings.probe_in_flight;
+    let refresh_hovered = !refreshing && app.settings.hover == Some(Hit::RefreshAgents);
     draw_button(frame, p, refresh_btn, clip, refresh_hovered, false);
     let refresh_color = if refresh_hovered { p.text } else { p.text_dim };
-    icons::refresh(frame, center(refresh_btn), refresh_color, clip);
+    if refreshing {
+        icons::refresh_turned(frame, center(refresh_btn), icons::spin_turn(), refresh_color, clip);
+    } else {
+        icons::refresh(frame, center(refresh_btn), refresh_color, clip);
+    }
     let refresh_hit = refresh_btn.intersect(clip);
-    if refresh_hit.h > 0.0 && refresh_hit.w > 0.0 {
+    if !refreshing && refresh_hit.h > 0.0 && refresh_hit.w > 0.0 {
         app.settings.hits.push((refresh_hit, Hit::RefreshAgents));
     }
     let y = heading_rect.bottom();
@@ -1204,8 +1220,11 @@ fn draw_agent_integration_row(
     } else {
         (status.summary().to_owned(), p.text_dim)
     };
+    let installing = app.settings.installing_agents.contains(&kind);
     let complete = status.is_complete();
-    let btn_label = if complete {
+    let btn_label = if installing {
+        tr("配置中…", "Configuring…")
+    } else if complete {
         tr("更新配置", "Update")
     } else if status.supports_hooks {
         tr("一键配置", "Configure")
@@ -1222,8 +1241,8 @@ fn draw_agent_integration_row(
             hint_color,
             btn_label,
             hit: Hit::InstallAgent(kind),
-            primary: !complete,
-            clickable: true,
+            primary: !installing && !complete,
+            clickable: !installing,
         },
         clip,
     );
@@ -1318,6 +1337,7 @@ fn draw_default_terminal_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, cl
     } else {
         tr("接管 .command、可执行文件与 ssh://", "Handle .command, executables, and ssh://")
     };
+    let toggling = app.settings.toggling_default_terminal;
     let btn_label = if is_default {
         tr("恢复系统终端", "Restore Terminal.app")
     } else {
@@ -1333,8 +1353,8 @@ fn draw_default_terminal_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, cl
             hint_color: p.text_dim,
             btn_label,
             hit: Hit::ToggleDefaultTerminal,
-            primary: !is_default,
-            clickable: true,
+            primary: !toggling && !is_default,
+            clickable: !toggling,
         },
         clip,
     );
@@ -1530,6 +1550,17 @@ fn draw_shortcuts_page(
     } else {
         "Ctrl+Shift+"
     };
+    let prev_tab_keys = if cfg!(target_os = "macos") {
+        vec![m, "⇧", "[", " / ", "]"]
+    } else {
+        vec![m, "[", " / ", "]"]
+    };
+    let quick_hotkey = match app.prefs.quick_terminal_hotkey {
+        crate::app::settings::QuickTerminalHotkey::Off => vec![tr("关闭", "Off")],
+        crate::app::settings::QuickTerminalHotkey::CtrlGrave => vec!["⌃", "`"],
+        crate::app::settings::QuickTerminalHotkey::OptionSpace => vec!["⌥", "Space"],
+        crate::app::settings::QuickTerminalHotkey::CtrlSpace => vec!["⌃", "Space"],
+    };
     let drag_key = tr("拖动", "Drag");
     type ShortcutRow<'a> = (&'a str, Vec<&'a str>);
     type ShortcutGroup<'a> = (&'a str, Vec<ShortcutRow<'a>>);
@@ -1543,9 +1574,9 @@ fn draw_shortcuts_page(
                 (tr("向下拆分终端", "Split Down"), vec![m, "⇧", "D"]),
                 (tr("放大 / 还原当前窗格", "Zoom / Restore Current Pane"), vec![m, "⇧", "↩"]),
                 (tr("广播输入到所有窗格", "Broadcast Input to All Panes"), vec![m, "⌥", "I"]),
-                (tr("显示 / 隐藏下拉终端（全局）", "Toggle Quick Terminal (Global)"), vec!["⌃", "`"]),
+                (tr("显示 / 隐藏下拉终端（全局）", "Toggle Quick Terminal (Global)"), quick_hotkey),
                 (tr("新建独立窗口", "New Window"), vec![m, "N"]),
-                (tr("切换上一个 / 下一个标签", "Previous / Next Tab"), vec![m, "⇧", "[", " / ", "]"]),
+                (tr("切换上一个 / 下一个标签", "Previous / Next Tab"), prev_tab_keys),
                 (tr("切换上一个 / 下一个窗格", "Previous / Next Pane"), vec![m, "[", " / ", "]"]),
                 (tr("按方向切换窗格", "Focus Pane by Direction"), vec![m, "⌥", "←", " / ", "→", " / ", "↑", " / ", "↓"]),
                 (tr("跳到需要关注的终端", "Jump to Terminal Needing Attention"), vec![m, "⇧", "."]),
@@ -1587,16 +1618,18 @@ fn draw_shortcuts_page(
             if i > 0 {
                 draw_separator(frame, p, x, row.y, w, clip);
             }
-            ui_text(frame, app, row.x + SETTINGS_INSET, row, label, p.text, clip);
-            draw_keycaps(app, frame, row, keys, clip);
+            let keycaps_left = draw_keycaps(app, frame, row, keys, clip);
+            let label_max_w = (keycaps_left - (row.x + SETTINGS_INSET) - 10.0).max(24.0);
+            let shown = truncate_end(frame, label, app.fonts.ui, label_max_w);
+            ui_text(frame, app, row.x + SETTINGS_INSET, row, &shown, p.text, clip);
         }
         y = group.bottom();
     }
     y
 }
 
-/// 在行右侧绘制 Winc 风格按键帽组（`CHIP_H = 20.0`，`selected_inactive` 底色）。
-fn draw_keycaps(app: &App, frame: &mut Frame<'_>, row: Rect, keys: &[&str], clip: Rect) {
+/// 在行右侧绘制 Winc 风格按键帽组（`CHIP_H = 20.0`，`selected_inactive` 底色），并返回最左侧边界。
+fn draw_keycaps(app: &App, frame: &mut Frame<'_>, row: Rect, keys: &[&str], clip: Rect) -> f32 {
     let p = &*app.palette;
     let font = Font::ui(app.fonts.ui_small);
     let mut right = row.right() - SETTINGS_INSET;
@@ -1617,6 +1650,7 @@ fn draw_keycaps(app: &App, frame: &mut Frame<'_>, row: Rect, keys: &[&str], clip
         caps_label(frame, app, app.fonts.ui_small, (tx, chip), part, p.text, clip);
         right -= 4.0;
     }
+    right
 }
 
 /// 关于页（对齐 Winc `draw_product` 居中图标 + 名称 + 点击复制版本号 + 信息卡片）。
@@ -2099,7 +2133,7 @@ fn draw_search_results(
     let matches = |key: SettingKey| -> bool {
         let spec = key.spec();
         spec.title.to_lowercase().contains(&q)
-            || spec.keywords.contains(&q)
+            || spec.keywords.to_lowercase().contains(&q)
             || spec.desc.is_some_and(|d| d.to_lowercase().contains(&q))
     };
 

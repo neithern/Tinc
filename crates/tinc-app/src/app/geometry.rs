@@ -358,16 +358,23 @@ impl TincApp {
         self.active_pane_layout().1
     }
 
-    /// 返回窗口坐标 `(x, y)` 命中的活动标签内窗格 ID（无匹配时为 `None`）。
-    pub(super) fn pane_id_at(&self, x: f32, y: f32) -> Option<u16> {
+    /// 返回窗口坐标 `(x, y)` 命中的活动标签内窗格与布局矩形（无匹配时为 `None`）。
+    pub(super) fn pane_and_rect_at(&self, x: f32, y: f32) -> Option<(&TermTab, Rect)> {
         let tab = self.tabs.get(self.active)?;
         let (rects, _) = self.active_pane_layout();
         for (pane, rect) in tab.split_order().into_iter().zip(rects) {
-            if rect.is_some_and(|r| r.contains(x, y)) {
-                return Some(pane.id);
+            if let Some(r) = rect
+                && r.contains(x, y)
+            {
+                return Some((pane, r));
             }
         }
         None
+    }
+
+    /// 返回窗口坐标 `(x, y)` 命中的活动标签内窗格 ID（无匹配时为 `None`）。
+    pub(super) fn pane_id_at(&self, x: f32, y: f32) -> Option<u16> {
+        self.pane_and_rect_at(x, y).map(|(pane, _)| pane.id)
     }
 
     /// 返回第 `index` 条分隔线的方向轴，用于切换左右/上下调整光标。
@@ -509,10 +516,10 @@ impl TincApp {
         Some(Point { line, col })
     }
 
-    /// 把窗口坐标换算成屏幕相对格 `(col, row)`（用于终端鼠标上报）。
+    /// 把窗口坐标换算成鼠标所在分屏窗格的屏幕相对格 `(col, row)`（用于终端鼠标上报）。
     pub(super) fn screen_cell_at(&self, x: f32, y: f32) -> Option<(u16, u16)> {
-        let tab = self.tabs.get(self.active)?;
-        let grid = Self::grid_rect_for(self.active_pane_rect());
+        let (tab, pane_rect) = self.pane_and_rect_at(x, y)?;
+        let grid = Self::grid_rect_for(pane_rect);
         if !grid.contains(x, y) {
             return None;
         }
@@ -543,7 +550,9 @@ impl TincApp {
         let view_row = tab.row_at(first + row_offset)?;
         match view_row {
             ViewRow::Fold(block, _) => Some(block),
-            ViewRow::Line(line) if x < grid.x => tab.block_at(line),
+            ViewRow::Line(line) if x < grid.x => tab
+                .block_at(line)
+                .filter(|&idx| tab.blocks.get(idx).is_some_and(|b| b.output.is_some())),
             ViewRow::Line(_) => None,
         }
     }

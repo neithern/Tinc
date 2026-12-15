@@ -1003,6 +1003,7 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         MenuCommand::ClosePane | MenuCommand::CloseTab(_) => ("w", MOD_COMMAND),
         MenuCommand::CloseWindow => ("w", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::Copy => ("c", MOD_COMMAND),
+        MenuCommand::Cut => ("x", MOD_COMMAND),
         MenuCommand::Paste => ("v", MOD_COMMAND),
         MenuCommand::SelectAll => ("a", MOD_COMMAND),
         MenuCommand::Find => ("f", MOD_COMMAND),
@@ -1203,6 +1204,7 @@ unsafe fn build_main_menu() {
         // 3. 「编辑」菜单。
         let edit_title = tr("编辑", "Edit");
         if let Some(menu) = new_menu(edit_title) {
+            add_cmd_item(&menu, tr("剪切", "Cut"), MenuCommand::Cut, "x", MOD_COMMAND, delegate);
             add_cmd_item(&menu, tr("复制", "Copy"), MenuCommand::Copy, "c", MOD_COMMAND, delegate);
             add_cmd_item(&menu, tr("粘贴", "Paste"), MenuCommand::Paste, "v", MOD_COMMAND, delegate);
             add_cmd_item(&menu, tr("全选", "Select All"), MenuCommand::SelectAll, "a", MOD_COMMAND, delegate);
@@ -2190,6 +2192,30 @@ pub fn show_quick_window(window: &Window, height_pct: u8) {
         }
         let nil: *const AnyObject = std::ptr::null();
         let _: () = msg_send![ns_win, makeKeyAndOrderFront: nil];
+    }
+}
+
+/// 在下拉终端保持打开且不抢占焦点的前提下，按新高度比例原地调整窗口高度。
+pub fn resize_quick_window_in_place(window: &Window, height_pct: u8) {
+    let Some(ns_win) = ns_window(window) else {
+        return;
+    };
+    let pct = f64::from(height_pct.clamp(30, 80)) / 100.0;
+    // SAFETY: 主线程查询当前窗口所在屏幕的可见区域并更新 NSWindow 高度。
+    unsafe {
+        let scr: Option<Retained<AnyObject>> = msg_send![ns_win, screen];
+        let scr = scr.or_else(|| msg_send![class!(NSScreen), mainScreen]);
+        if let Some(scr) = scr {
+            let vf: CGRect = msg_send![&*scr, visibleFrame];
+            let h = (vf.size.height * pct)
+                .max(crate::app::state::MIN_HEIGHT)
+                .min(vf.size.height);
+            let rect = CGRect::new(
+                CGPoint::new(vf.origin.x, vf.origin.y + vf.size.height - h),
+                CGSize::new(vf.size.width, h),
+            );
+            let _: () = msg_send![ns_win, setFrame: rect, display: Bool::YES, animate: Bool::NO];
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 //! 终端 OSC 8 超链接、纯文本网址与本地文件路径检测及系统/编辑器打开。
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use super::*;
@@ -22,7 +22,7 @@ static LOCAL_LINK_CACHE: OnceLock<Mutex<HashMap<LinkCacheKey, (Instant, LinkCach
     OnceLock::new();
 static LINK_PROBE_IN_FLIGHT: OnceLock<Mutex<HashSet<LinkCacheKey>>> = OnceLock::new();
 static LINK_PROBE_TX: OnceLock<std::sync::mpsc::Sender<LinkProbeReq>> = OnceLock::new();
-static LINK_PROBE_DIRTY: AtomicBool = AtomicBool::new(false);
+static LINK_PROBE_GEN: AtomicU64 = AtomicU64::new(0);
 
 fn link_cache() -> &'static Mutex<HashMap<LinkCacheKey, (Instant, LinkCacheVal)>> {
     LOCAL_LINK_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -67,7 +67,7 @@ fn enqueue_link_probe(raw: String, cwd: Vec<u8>, wake: Arc<dyn Fn() + Send + Syn
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&key);
-                    LINK_PROBE_DIRTY.store(true, Ordering::Release);
+                    LINK_PROBE_GEN.fetch_add(1, Ordering::Release);
                     (req.wake)();
                 }
             });
@@ -81,9 +81,9 @@ fn enqueue_link_probe(raw: String, cwd: Vec<u8>, wake: Arc<dyn Fn() + Send + Syn
     }
 }
 
-/// 若后台本地链接探测有新结果到达则返回 `true` 并重置脏标记。
-pub(super) fn take_link_probe_dirty() -> bool {
-    LINK_PROBE_DIRTY.swap(false, Ordering::AcqRel)
+/// 返回当前进程级后台链接探测完成代数（由各窗口独立比对，避免多窗口竞态丢失）。
+pub(super) fn link_probe_gen() -> u64 {
+    LINK_PROBE_GEN.load(Ordering::Acquire)
 }
 
 fn line_cell_width(line: &winc_pty::protocol::Line) -> usize {
@@ -100,12 +100,16 @@ impl TincApp {
         } else {
             self.modifiers.control_key()
         };
-        if !link_mod {
+        if !link_mod
+            || self.settings.open
+            || self.confirm.is_some()
+            || self.in_agent_sidebar(x, y)
+        {
             self.hover_link_key = None;
             return None;
         }
-        let tab = self.tabs.get(self.active)?;
-        let grid = Self::grid_rect_for(self.active_pane_rect());
+        let (tab, pane_rect) = self.pane_and_rect_at(x, y)?;
+        let grid = Self::grid_rect_for(pane_rect);
         if !grid.contains(x, y) {
             self.hover_link_key = None;
             return None;
@@ -130,11 +134,14 @@ impl TincApp {
 
     /// 后台本地路径探测完成后刷新当前光标位置的悬停链接。
     pub(super) fn refresh_hover_link(&mut self) -> bool {
-        if !matches!(self.drag, Drag::None)
+        if self.settings.open
+            || self.confirm.is_some()
+            || !matches!(self.drag, Drag::None)
             || self.hover.is_some()
             || self.hover_split.is_some()
             || self.hover_sticky
             || self.hover_band.is_some()
+            || self.in_agent_sidebar(self.mouse.0, self.mouse.1)
         {
             return false;
         }
@@ -149,18 +156,22 @@ impl TincApp {
         false
     }
 
-    /// 检测按住 `⌘` 时鼠标位置是否命中 OSC 8 超链接或纯文本网址（支持折行多段）。
+    /// 检测按住 `⌘` 时鼠标位置是否命中 OSC 8 超链接或纯文本网址（支持折行多段与非活动分屏）。
     pub(super) fn link_at(&self, x: f32, y: f32) -> Option<HoveredLink> {
         let link_mod = if cfg!(target_os = "macos") {
             self.modifiers.super_key()
         } else {
             self.modifiers.control_key()
         };
-        if !link_mod {
+        if !link_mod
+            || self.settings.open
+            || self.confirm.is_some()
+            || self.in_agent_sidebar(x, y)
+        {
             return None;
         }
-        let tab = self.tabs.get(self.active)?;
-        let grid = Self::grid_rect_for(self.active_pane_rect());
+        let (tab, pane_rect) = self.pane_and_rect_at(x, y)?;
+        let grid = Self::grid_rect_for(pane_rect);
         if !grid.contains(x, y) {
             return None;
         }

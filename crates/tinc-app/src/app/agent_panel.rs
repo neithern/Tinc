@@ -50,6 +50,9 @@ pub(crate) struct AgentPanelEntry {
     pub agent_kind: Option<crate::agent_setup::AgentKind>,
     pub has_agent: bool,
     pub state: Option<StatusState>,
+    pub status_kind: Option<StatusKind>,
+    pub approve_enter_only: bool,
+    pub locked: bool,
     /// 左上角状态小点（与顶部标签页共用 `TabMark` 语义与配色）。
     pub mark: Option<TabMark>,
     /// 预格式化的第一行标题（随缓存复用，避免每帧 `format!` / `clone`）。
@@ -78,6 +81,8 @@ pub(crate) struct AgentPanelUi {
     pub scroll: f32,
     /// 最大滚动距离（绘制时更新）。
     pub max_scroll: f32,
+    /// 列表可见高度（绘制时更新，用于键盘导航自动滚动到选中项）。
+    pub list_height: f32,
     /// 若由「发送给 Agent」在多 Agent 场景下打开，则暂存待注入文本。
     pub pending_payload: Option<String>,
     /// 当前鼠标悬停命中项。
@@ -114,6 +119,7 @@ impl Default for AgentPanelUi {
             selected: 0,
             scroll: 0.0,
             max_scroll: 0.0,
+            list_height: 0.0,
             pending_payload: None,
             hover: None,
             hits: Vec::new(),
@@ -294,6 +300,10 @@ impl TincApp {
         let state = status.map(|s| s.state);
         let kind = status.and_then(|s| s.kind);
         let progress = status.and_then(|s| s.progress);
+        let approve_enter_only = state == Some(StatusState::Blocked)
+            && matches!(kind, None | Some(StatusKind::Permission))
+            && ipc_ops::heuristic_press_enter_only(pane);
+        let locked = self.is_pane_locked(pane.id);
         let priority = match state {
             Some(StatusState::Blocked) => 5,
             Some(StatusState::Error) => 4,
@@ -360,6 +370,9 @@ impl TincApp {
             agent_kind,
             has_agent: agent.is_some(),
             state,
+            status_kind: kind,
+            approve_enter_only,
+            locked,
             mark,
             heading,
             subtitle,
@@ -494,11 +507,31 @@ impl TincApp {
         }
     }
 
+    /// 判断指定窗格的一键批准按钮是否仍处于刚点击后的防重冷却期内。
+    pub(crate) fn is_approve_cooling_down(&self, pane_id: u16) -> bool {
+        self.approve_cooldowns
+            .get(&pane_id)
+            .is_some_and(|&until| Instant::now() < until)
+    }
+
     /// 在面板内向指定窗格发送快捷回复文本（追加回车，人工操作不受外部写入锁限制）。
     pub(crate) fn send_quick_reply(&mut self, pane_id: u16, text: &str) {
+        if self.is_approve_cooling_down(pane_id) {
+            return;
+        }
+        let Some(pane) = self.pane_by_id_mut(pane_id) else {
+            return;
+        };
+        if pane.ended.is_some() {
+            return;
+        }
+        pane.mark_seen();
         let mut bytes = text.as_bytes().to_vec();
         bytes.push(b'\r');
         self.send_bytes_to_pane(pane_id, bytes);
+        self.approve_cooldowns
+            .insert(pane_id, Instant::now() + Duration::from_millis(900));
+        self.invalidate_agent_panel_cache();
         self.request_redraw();
     }
 
@@ -509,8 +542,16 @@ impl TincApp {
             .filter(|p| p.ended.is_none())
             .map(|p| p.modes)
         else {
-            self.error = Some(if is_en() { format!("Target pane {target_pane} is unavailable or exited") } else if is_zh_hant() { format!("目標窗格 {target_pane} 無法使用或已結束") } else { format!("目标窗格 {target_pane} 不可用或已退出") });
-            self.request_redraw();
+            self.show_notice_level(
+                NoticeLevel::Warning,
+                if is_en() {
+                    format!("Target pane {target_pane} is unavailable or exited")
+                } else if is_zh_hant() {
+                    format!("目標窗格 {target_pane} 無法使用或已結束")
+                } else {
+                    format!("目标窗格 {target_pane} 不可用或已退出")
+                },
+            );
             return;
         };
         let mut bytes = Vec::new();
@@ -562,11 +603,11 @@ impl TincApp {
         let targets = self.agent_target_panes(source_pane);
         match targets.as_slice() {
             [] => {
-                self.error = Some(
+                self.show_notice_level(
+                    NoticeLevel::Info,
                     tr("未检测到其他运行中的 Agent 窗格：请先在另一标签或分屏启动 Claude / Antigravity / Codex 等 CLI Agent", "No other running Agent pane detected: start a CLI Agent (Claude / Antigravity / Codex) in another tab or split first")
                         .to_owned(),
                 );
-                self.request_redraw();
             }
             [(only_id, _)] => {
                 self.send_payload_to_pane(*only_id, &payload);
@@ -597,8 +638,10 @@ impl TincApp {
         if let Some(id) = block_id {
             self.send_block_to_agent(id);
         } else {
-            self.error = Some(tr("当前窗格没有选区或可发送的命令输出", "No selection or command output to send in this pane").to_owned());
-            self.request_redraw();
+            self.show_notice_level(
+                NoticeLevel::Info,
+                tr("当前窗格没有选区或可发送的命令输出", "No selection or command output to send in this pane").to_owned(),
+            );
         }
     }
 
@@ -613,8 +656,10 @@ impl TincApp {
             let cwd = String::from_utf8_lossy(&tab.cwd).into_owned();
             Some((tab.id, cwd, trimmed.to_owned()))
         }) else {
-            self.error = Some(tr("当前没有选中的终端文本", "No terminal text selected").to_owned());
-            self.request_redraw();
+            self.show_notice_level(
+                NoticeLevel::Info,
+                tr("当前没有选中的终端文本", "No terminal text selected").to_owned(),
+            );
             return;
         };
         let payload = if cwd.is_empty() {
@@ -676,8 +721,10 @@ impl TincApp {
             }
             Some((tab.id, text))
         }) else {
-            self.error = Some(tr("未找到可发送的命令块内容", "No command block content found to send").to_owned());
-            self.request_redraw();
+            self.show_notice_level(
+                NoticeLevel::Info,
+                tr("未找到可发送的命令块内容", "No command block content found to send").to_owned(),
+            );
             return;
         };
         self.route_payload_to_agent(source_id, payload);
@@ -705,12 +752,14 @@ impl TincApp {
                     } else {
                         self.agent_panel.selected - 1
                     };
+                    self.scroll_agent_panel_selected_into_view();
                     self.request_redraw();
                 }
             }
             Key::Named(NamedKey::ArrowDown) => {
                 if count > 0 {
                     self.agent_panel.selected = (self.agent_panel.selected + 1) % count;
+                    self.scroll_agent_panel_selected_into_view();
                     self.request_redraw();
                 }
             }
@@ -730,6 +779,22 @@ impl TincApp {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn scroll_agent_panel_selected_into_view(&mut self) {
+        const ROW_STEP: f32 = 54.0;
+        const ROW_H: f32 = 50.0;
+        let top = self.agent_panel.selected as f32 * ROW_STEP;
+        let bottom = top + ROW_H;
+        let vh = self.agent_panel.list_height;
+        if vh <= 0.0 {
+            return;
+        }
+        if top < self.agent_panel.scroll {
+            self.agent_panel.scroll = top.clamp(0.0, self.agent_panel.max_scroll);
+        } else if bottom > self.agent_panel.scroll + vh {
+            self.agent_panel.scroll = (bottom - vh).clamp(0.0, self.agent_panel.max_scroll);
         }
     }
 }

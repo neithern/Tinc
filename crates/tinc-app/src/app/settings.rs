@@ -816,8 +816,15 @@ pub(crate) struct SettingsUi {
     pub mcp_copied: bool,
     /// 后台异步探测结果通道（仅在进入「集成」页或显式刷新时触发）。
     probe_rx: Option<mpsc::Receiver<SettingsProbeResult>>,
-    /// 后台设置操作（安装 Agent、切换默认终端）结果通道。
-    action_rx: Option<mpsc::Receiver<SettingsActionResult>>,
+    /// 后台设置操作（安装 Agent、切换默认终端）持久化结果发送端（避免并发点击互相覆盖）。
+    action_tx: mpsc::Sender<SettingsActionResult>,
+    /// 后台设置操作持久化结果接收端。
+    action_rx: mpsc::Receiver<SettingsActionResult>,
+    /// 正在执行「一键配置」的 AI Agent 集合（防止重复并发触发）。
+    pub installing_agents: std::collections::HashSet<crate::agent_setup::AgentKind>,
+    /// 是否正在后台切换系统默认终端。
+    #[cfg(target_os = "macos")]
+    pub toggling_default_terminal: bool,
     /// 是否正在后台探测系统集成与 AI Agent 状态。
     pub probe_in_flight: bool,
     /// 最近一次后台探测完成时刻（用于 `TTL` 缓存）。
@@ -828,6 +835,7 @@ pub(crate) struct SettingsUi {
 
 impl Default for SettingsUi {
     fn default() -> Self {
+        let (action_tx, action_rx) = mpsc::channel();
         Self {
             open: false,
             page: Page::Appearance,
@@ -853,7 +861,11 @@ impl Default for SettingsUi {
             agent_notice: None,
             mcp_copied: false,
             probe_rx: None,
-            action_rx: None,
+            action_tx,
+            action_rx,
+            installing_agents: std::collections::HashSet::new(),
+            #[cfg(target_os = "macos")]
+            toggling_default_terminal: false,
             probe_in_flight: false,
             probe_at: None,
             active_popup_key: None,
@@ -966,8 +978,10 @@ impl SettingsUi {
         kind: crate::agent_setup::AgentKind,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) {
-        let (tx, rx) = mpsc::channel();
-        self.action_rx = Some(rx);
+        if !self.installing_agents.insert(kind) {
+            return;
+        }
+        let tx = self.action_tx.clone();
         self.agent_notice = Some((
             kind,
             tr("正在配置…", "Configuring…").to_owned(),
@@ -998,8 +1012,11 @@ impl SettingsUi {
         next: bool,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) {
-        let (tx, rx) = mpsc::channel();
-        self.action_rx = Some(rx);
+        if self.toggling_default_terminal {
+            return;
+        }
+        self.toggling_default_terminal = true;
+        let tx = self.action_tx.clone();
         self.default_terminal = next;
         let _ = std::thread::Builder::new()
             .name("tinc-default-term".to_owned())
@@ -1013,20 +1030,9 @@ impl SettingsUi {
 
     /// 非阻塞消费后台设置操作结果，若有更新返回 `true`。
     pub(crate) fn poll_action(&mut self) -> bool {
-        let Some(rx) = &self.action_rx else {
-            return false;
-        };
         let mut items = Vec::new();
-        let mut disconnected = false;
-        loop {
-            match rx.try_recv() {
-                Ok(item) => items.push(item),
-                Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    disconnected = true;
-                    break;
-                }
-            }
+        while let Ok(item) = self.action_rx.try_recv() {
+            items.push(item);
         }
         let changed = !items.is_empty();
         for item in items {
@@ -1035,37 +1041,38 @@ impl SettingsUi {
                     kind,
                     result,
                     installed_agents,
-                } => match result {
-                    Ok(()) => {
-                        self.installed_agents = installed_agents;
-                        let status = self
-                            .installed_agents
-                            .iter()
-                            .find(|(k, _)| *k == kind)
-                            .map(|(_, s)| s.summary())
-                            .unwrap_or(tr("已配置", "Configured"));
-                        self.agent_notice = Some((
-                            kind,
-                            if crate::i18n::is_en() {
-                                format!("Done ({status})")
-                            } else {
-                                format!("已完成（{status}）")
-                            },
-                            false,
-                        ));
+                } => {
+                    self.installing_agents.remove(&kind);
+                    match result {
+                        Ok(()) => {
+                            self.installed_agents = installed_agents;
+                            let status = self
+                                .installed_agents
+                                .iter()
+                                .find(|(k, _)| *k == kind)
+                                .map(|(_, s)| s.summary())
+                                .unwrap_or(tr("已配置", "Configured"));
+                            self.agent_notice = Some((
+                                kind,
+                                if crate::i18n::is_en() {
+                                    format!("Done ({status})")
+                                } else {
+                                    format!("已完成（{status}）")
+                                },
+                                false,
+                            ));
+                        }
+                        Err(err) => {
+                            self.agent_notice = Some((kind, err, true));
+                        }
                     }
-                    Err(err) => {
-                        self.agent_notice = Some((kind, err, true));
-                    }
-                },
+                }
                 #[cfg(target_os = "macos")]
                 SettingsActionResult::DefaultTerminalToggled(actual) => {
+                    self.toggling_default_terminal = false;
                     self.default_terminal = actual;
                 }
             }
-        }
-        if disconnected {
-            self.action_rx = None;
         }
         changed
     }

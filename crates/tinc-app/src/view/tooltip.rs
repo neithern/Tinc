@@ -21,6 +21,10 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     // 主窗口下的即时提示：`⌘+悬停` 链接地址卡。
     if !app.settings.open
         && let Some(link) = app.hover_link.clone()
+        && app
+            .tabs
+            .get(app.active)
+            .is_some_and(|tab| tab.id == link.tab)
     {
         let lh = app.fonts.terminal_line_height;
         let anchor = Rect::new(app.mouse.0 - 8.0, app.mouse.1 - lh * 0.5, 16.0, lh);

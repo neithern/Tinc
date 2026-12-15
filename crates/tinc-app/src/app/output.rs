@@ -123,7 +123,11 @@ pub(super) fn start_output(dir: &Path, saved: Option<&str>) -> OutputStart {
             .and_then(|file| file.take(REPLAY_BYTES).read_to_end(&mut bytes));
         if read.is_ok_and(|n| n > 0) {
             let note = winc_i18n::t!("terminal-output-restored");
-            bytes.extend_from_slice(format!("\x1b[0;2m{note}\x1b[0m\r\n").as_bytes());
+            // 崩溃前可能处于备用屏幕或隐藏光标状态，先复位常见终端模式再打印提示。
+            bytes.extend_from_slice(
+                format!("\r\n\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[0m\x1b[0;2m{note}\x1b[0m\r\n")
+                    .as_bytes(),
+            );
         } else {
             bytes.clear();
         }

@@ -910,6 +910,26 @@ fn draw_pane(
         frame.rect_clipped(thumb, 2.0, color, card);
     }
 
+    // `herdr-core` 启动中 / 断线重连中轻量顶部提示胶囊（避免空白窗格无反馈）。
+    if tab.ended.is_none()
+        && let Some((msg, is_lost)) = app.hc_pane_status_banner(pane_id)
+    {
+        let pill_h = 24.0;
+        let max_w = (view.w - 16.0).max(80.0);
+        let text = truncate_end(frame, msg, app.fonts.ui_small, (max_w - 20.0).max(40.0));
+        let tw = frame.measure(Font::ui(app.fonts.ui_small), &text);
+        let pw = (tw + 20.0).min(max_w);
+        let pill = Rect::new(
+            (card.x + (card.w - pw) / 2.0).round(),
+            (card.y + 8.0).round(),
+            pw,
+            pill_h,
+        );
+        draw_popup_surface(frame, p, pill, RADIUS_BAR);
+        let fg = if is_lost { p.warning } else { p.text_muted };
+        ui_text_small(frame, app, pill.x + 10.0, pill, &text, fg, pill);
+    }
+
     // 终端已退出或断开时的底部提示 + 「重新启动」按钮。
     if tab.ended.is_some() || app.crashed {
         if let Some(y) = cursor_y {
@@ -1165,14 +1185,21 @@ fn draw_end_notice(
         }
     };
     frame.surface_clipped(row, 0.0, p.editor_bg, clip);
-    ui_text(frame, app, row.x, row, &note, color, clip);
     let label = tr("重新启动", "Restart");
-    let note_w = frame.measure(Font::ui(app.fonts.ui), &note);
     let label_w = frame.measure(Font::ui(app.fonts.ui), label);
+    let btn_w = label_w + RESTART_ICON + 12.0;
+    let note_max_w = (row.w - btn_w - 14.0).max(0.0);
+    let shown_note = truncate_end(frame, &note, app.fonts.ui, note_max_w);
+    let note_w = if note_max_w > 12.0 {
+        ui_text(frame, app, row.x, row, &shown_note, color, clip);
+        frame.measure(Font::ui(app.fonts.ui), &shown_note) + 10.0
+    } else {
+        0.0
+    };
     let button = Rect::new(
-        row.x + note_w + 10.0,
+        (row.x + note_w).min((row.right() - btn_w).max(row.x)),
         row.y,
-        label_w + RESTART_ICON + 12.0,
+        btn_w.min(row.w),
         row.h,
     );
     let hovered = is_active_pane && app.hover == Some(HeaderHit::Restart);
@@ -1183,8 +1210,9 @@ fn draw_end_notice(
         button.y + button.h / 2.0,
     );
     icons::return_key(frame, icon, p.text, clip);
-    ui_text(frame, app, button.x + 6.0 + RESTART_ICON, row, label, p.text, clip);
-    is_active_pane.then_some(button)
+    ui_text(frame, app, button.x + 6.0 + RESTART_ICON, row, label, p.text, button.intersect(clip));
+    let hit = button.intersect(clip);
+    (is_active_pane && hit.w > 0.0 && hit.h > 0.0).then_some(hit)
 }
 
 /// 查找匹配刻度使用的单次折叠行映射快照（避免每条刻度重复调用 `tab.display_of` 重建折叠表）。
@@ -1267,7 +1295,7 @@ fn draw_find_marks(
     };
     let step = find.matches.len().div_ceil(MAX_MARKS).max(1);
     for at in (0..find.matches.len()).step_by(step) {
-        mark(frame, at, p.search_current);
+        mark(frame, at, p.search_match);
     }
     if let Some(current) = find.current.filter(|&i| i < find.matches.len()) {
         mark(frame, current, p.accent);
@@ -1556,10 +1584,15 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
     if app.tabs.is_empty() {
         return;
     }
-    let (err, action_label, leaving_at) = if let Some(err) = app.error.clone() {
-        (err, app.error_action.as_ref().map(|(l, _)| l.clone()), None)
-    } else if let Some((err, action, at)) = app.error_leaving.clone() {
-        (err, action.map(|(l, _)| l), Some(at))
+    let (err, level, action_label, leaving_at) = if let Some(err) = app.error.clone() {
+        (
+            err,
+            app.error_level,
+            app.error_action.as_ref().map(|(l, _)| l.clone()),
+            None,
+        )
+    } else if let Some((err, level, action, at)) = app.error_leaving.clone() {
+        (err, level, action.map(|(l, _)| l), Some(at))
     } else {
         return;
     };
@@ -1574,15 +1607,6 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
         }
         _ => (err.as_str(), None),
     };
-    let is_success = err.starts_with("已上传至")
-        || err.starts_with("剪贴板图片已保存")
-        || err.starts_with("已是最新版本")
-        || err.starts_with("发现新版本")
-        || err.starts_with("Uploaded to")
-        || err.starts_with("Clipboard image saved")
-        || err.starts_with("You're up to date")
-        || err.starts_with("New version");
-    let is_warning = err.contains("已回退") || err.contains("等待") || err.contains("Fell back") || err.contains("Waiting");
 
     let action_btn_w = action_label.as_ref().map_or(0.0, |label| {
         (frame.measure(Font::ui(small), label) + 16.0).max(56.0).ceil()
@@ -1595,8 +1619,8 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
 
     let close_w = BUTTON_SMALL + 6.0;
     let pad = NOTICE_TEXT_X + 16.0;
-    let max_room = (body.w - 2.0 * NOTICE_MARGIN - 20.0 - pad - close_w - action_slot_w)
-        .clamp(80.0, 480.0);
+    let max_toast_w = (body.w - 2.0 * NOTICE_MARGIN).max(120.0);
+    let max_room = (max_toast_w - 20.0 - pad - close_w - action_slot_w).clamp(40.0, 480.0);
     let message = truncate_end(frame, raw_msg, size, max_room);
     let detail = raw_detail.map(|d| truncate_end(frame, d, small, max_room));
     let text_w = frame.measure(Font::ui(size), &message).max(
@@ -1604,7 +1628,9 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
             .as_ref()
             .map_or(0.0, |d| frame.measure(Font::ui(small), d)),
     );
-    let width = (text_w + pad + action_slot_w + close_w).ceil();
+    let width = (text_w + pad + action_slot_w + close_w)
+        .ceil()
+        .min(max_toast_w);
     let detail_h = detail
         .as_ref()
         .map_or(0.0, |_| (small * NOTICE_LINE_HEIGHT_RATIO).round());
@@ -1641,12 +1667,21 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
         let icon_center = (rect.x + NOTICE_ICON_X, message_row.y + message_row.h / 2.0);
         if action_label.is_some() {
             icons::check(frame, icon_center, 8.0, p.accent, rect);
-        } else if is_success {
-            icons::check(frame, icon_center, 8.0, p.git_added, rect);
-        } else if is_warning {
-            icons::warning(frame, icon_center, p.warning, rect);
         } else {
-            icons::error(frame, icon_center, p.error, rect);
+            match level {
+                crate::app::NoticeLevel::Success => {
+                    icons::check(frame, icon_center, 8.0, p.git_added, rect);
+                }
+                crate::app::NoticeLevel::Warning => {
+                    icons::warning(frame, icon_center, p.warning, rect);
+                }
+                crate::app::NoticeLevel::Info => {
+                    icons::info(frame, icon_center, p.accent, rect);
+                }
+                crate::app::NoticeLevel::Error => {
+                    icons::error(frame, icon_center, p.error, rect);
+                }
+            }
         }
 
         let text_x = rect.x + NOTICE_TEXT_X;

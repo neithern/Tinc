@@ -112,14 +112,15 @@ pub(crate) fn fit_named_tabs(names: &[f32], room: f32) -> Vec<f32> {
 /// [`TAB_SQUEEZED`] 窄的标签保持原宽，其余最窄到 [`TAB_SQUEEZED`]。
 pub(crate) fn fit_tabs(widths: &mut [f32], room: f32) {
     let gaps = TAB_GAP * widths.len().saturating_sub(1) as f32;
-    let room = room - gaps;
+    let room = (room - gaps).max(0.0);
     if widths.iter().sum::<f32>() <= room {
         return;
     }
     let cap = shared_limit(widths, room);
+    let floor = room.min(TAB_SQUEEZED);
     for w in widths {
-        let least = w.min(TAB_SQUEEZED);
-        *w = w.min(cap).max(least).floor();
+        let least = w.min(floor);
+        *w = w.min(cap).max(least).floor().max(0.0);
     }
 }
 

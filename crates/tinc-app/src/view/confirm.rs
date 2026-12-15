@@ -42,6 +42,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let cancel_label = t!("common-cancel");
     let destructive = confirm.destructive;
     let hover = confirm.hover;
+    let focused_btn = confirm.focused;
 
     let action_w = (frame.measure(Font::ui(detail_size), &action_label) + 28.0)
         .ceil()
@@ -61,12 +62,35 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         .round();
     let text_w = (card_w - PAD * 2.0).max(120.0);
 
-    let title_lines = wrap_lines(frame, title_size, &title_text, text_w);
-    let detail_lines = if detail_text.is_empty() {
+    let mut title_lines = wrap_lines(frame, title_size, &title_text, text_w);
+    let mut detail_lines = if detail_text.is_empty() {
         Vec::new()
     } else {
         wrap_lines(frame, detail_size, &detail_text, text_w)
     };
+
+    let max_card_h = (full.h - 24.0).max(PAD * 3.0 + BUTTON_H + TITLE_LINE);
+    let max_text_h = (max_card_h - (PAD * 3.0 + BUTTON_H)).max(TITLE_LINE);
+    let max_title_lines = ((max_text_h / TITLE_LINE).floor() as usize).max(1);
+    if title_lines.len() > max_title_lines {
+        title_lines.truncate(max_title_lines);
+        if let Some(last) = title_lines.last_mut() {
+            *last = truncate_end(frame, &format!("{last}…"), title_size, text_w).into_owned();
+        }
+    }
+    let used_title_h = title_lines.len() as f32 * TITLE_LINE;
+    let rem_h = (max_text_h - used_title_h - 6.0).max(0.0);
+    let max_detail_lines = (rem_h / DETAIL_LINE).floor() as usize;
+    if detail_lines.len() > max_detail_lines {
+        if max_detail_lines == 0 {
+            detail_lines.clear();
+        } else {
+            detail_lines.truncate(max_detail_lines);
+            if let Some(last) = detail_lines.last_mut() {
+                *last = truncate_end(frame, &format!("{last}…"), detail_size, text_w).into_owned();
+            }
+        }
+    }
 
     let text_h = title_lines.len() as f32 * TITLE_LINE
         + if detail_lines.is_empty() {
@@ -74,7 +98,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         } else {
             6.0 + detail_lines.len() as f32 * DETAIL_LINE
         };
-    let card_h = (PAD + text_h + PAD + BUTTON_H + PAD).round();
+    let card_h = (PAD + text_h + PAD + BUTTON_H + PAD)
+        .min(max_card_h)
+        .round();
     let card = Rect::new(
         ((full.w - card_w) / 2.0).round(),
         ((full.h - card_h) / 2.0).round(),
@@ -117,6 +143,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         base_fill
     };
     frame.rect_clipped(confirm_rect, confirm_rect.h / 2.0, confirm_fill, card);
+    if focused_btn == ConfirmHit::Confirm {
+        draw_focus_ring(frame, confirm_rect, confirm_rect.h / 2.0, p.accent, card);
+    }
     let tw = frame.measure(Font::ui(detail_size), &action_label);
     let tx = (confirm_rect.x + (confirm_rect.w - tw) / 2.0).round();
     ui_text_small(frame, app, tx, confirm_rect, &action_label, p.text_on_accent, card);
@@ -128,6 +157,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         p.hover
     };
     frame.rect_clipped(cancel_rect, cancel_rect.h / 2.0, cancel_fill, card);
+    if focused_btn == ConfirmHit::Cancel {
+        draw_focus_ring(frame, cancel_rect, cancel_rect.h / 2.0, p.accent, card);
+    }
     let cw = frame.measure(Font::ui(detail_size), cancel_label);
     let cx = (cancel_rect.x + (cancel_rect.w - cw) / 2.0).round();
     ui_text_small(frame, app, cx, cancel_rect, cancel_label, p.text, card);
@@ -136,6 +168,23 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         confirm.confirm_rect = confirm_rect;
         confirm.cancel_rect = cancel_rect;
     }
+}
+
+fn draw_focus_ring(
+    frame: &mut Frame<'_>,
+    rect: Rect,
+    radius: f32,
+    color: cpui_render::Color,
+    clip: Rect,
+) {
+    let ring = color.alpha(0.7);
+    let t = 1.5;
+    let r = Rect::new(rect.x - 1.5, rect.y - 1.5, rect.w + 3.0, rect.h + 3.0);
+    let _ = radius;
+    frame.rect_clipped(Rect::new(r.x, r.y, r.w, t), 0.0, ring, clip);
+    frame.rect_clipped(Rect::new(r.x, r.bottom() - t, r.w, t), 0.0, ring, clip);
+    frame.rect_clipped(Rect::new(r.x, r.y, t, r.h), 0.0, ring, clip);
+    frame.rect_clipped(Rect::new(r.right() - t, r.y, t, r.h), 0.0, ring, clip);
 }
 
 /// 按字符宽度将文本折行为不超过 `max_w` 的多行（保留显式换行）。

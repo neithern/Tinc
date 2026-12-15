@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::i18n::{is_en, is_zh_hant, tr};
 
-use super::TincApp;
+use super::{NoticeLevel, TincApp};
 
 /// 每日自动检查更新的时间间隔（24 小时）。
 pub(crate) const AUTO_UPDATE_INTERVAL_SECS: u64 = 24 * 60 * 60;
@@ -129,6 +129,7 @@ impl TincApp {
                     format!("发现新版本 v{latest}")
                 };
                 self.show_notice_with_action(
+                    NoticeLevel::Success,
                     msg,
                     tr("前往更新", "Update").to_owned(),
                     url,
@@ -144,7 +145,7 @@ impl TincApp {
                     } else {
                         format!("已是最新版本 v{current}")
                     };
-                    self.show_notice(msg);
+                    self.show_notice_level(NoticeLevel::Success, msg);
                 }
             }
             UpdateCheckOutcome::Failed => {
@@ -154,7 +155,7 @@ impl TincApp {
                         "Update check failed: Could not reach GitHub",
                     )
                     .to_owned();
-                    self.show_notice(msg);
+                    self.show_notice_level(NoticeLevel::Error, msg);
                 }
             }
         }

@@ -142,7 +142,10 @@ impl TincApp {
                                 .unwrap_or_default();
                             let fallback_ssh = removed.and_then(|hp| hp.fallback_ssh);
                             if let Some(ssh_args) = fallback_ssh {
-                                self.error = Some(if is_en() { format!("herdr-core remote launch failed; fell back to local ssh: {msg}") } else if is_zh_hant() { format!("herdr-core 遠端啟動失敗，已回退至本機 ssh：{msg}") } else { format!("herdr-core 远端启动失败，已回退本地 ssh：{msg}") });
+                                self.show_notice_level(
+                                    NoticeLevel::Warning,
+                                    if is_en() { format!("herdr-core remote launch failed; fell back to local ssh: {msg}") } else if is_zh_hant() { format!("herdr-core 遠端啟動失敗，已回退至本機 ssh：{msg}") } else { format!("herdr-core 远端启动失败，已回退本地 ssh：{msg}") },
+                                );
                                 let (launch_args, control_path) =
                                     paste::ssh_args_with_control(&ssh_args);
                                 let display_host = ssh_args
@@ -187,7 +190,10 @@ impl TincApp {
                                     });
                                 }
                             } else {
-                                self.error = Some(if is_en() { format!("herdr-core launch failed; fell back to local terminal: {msg}") } else if is_zh_hant() { format!("herdr-core 啟動失敗，已回退至本機終端機：{msg}") } else { format!("herdr-core 启动失败，已回退本地终端：{msg}") });
+                                self.show_notice_level(
+                                    NoticeLevel::Warning,
+                                    if is_en() { format!("herdr-core launch failed; fell back to local terminal: {msg}") } else if is_zh_hant() { format!("herdr-core 啟動失敗，已回退至本機終端機：{msg}") } else { format!("herdr-core 启动失败，已回退本地终端：{msg}") },
+                                );
                                 let cwd = self
                                     .pane_by_id(pane_id)
                                     .map(|p| p.cwd.clone())
@@ -292,7 +298,10 @@ impl TincApp {
                     }
                     match check {
                         hc::HcExitCheck::Live if quick => {
-                            self.error = Some(if is_en() { format!("Failed to reattach herdr-core terminal {addr}") } else if is_zh_hant() { format!("重新附加 herdr-core 終端機 {addr} 失敗") } else { format!("重新附加 herdr-core 终端 {addr} 失败") });
+                            self.show_notice_level(
+                                NoticeLevel::Error,
+                                if is_en() { format!("Failed to reattach herdr-core terminal {addr}") } else if is_zh_hant() { format!("重新附加 herdr-core 終端機 {addr} 失敗") } else { format!("重新附加 herdr-core 终端 {addr} 失败") },
+                            );
                             self.hc_panes.remove(&pane_id);
                             self.close_pane_by_id(pane_id);
                         }
@@ -309,6 +318,9 @@ impl TincApp {
                                 client.send(&ToHelper::Close { tab: pane_id });
                             }
                             let _ = self.spawn_hc_attach(pane_id, &addr, true);
+                            if self.error_level == NoticeLevel::Warning {
+                                self.dismiss_notice();
+                            }
                             self.sync_terminal_sizes();
                         }
                         hc::HcExitCheck::Unreachable(msg) => {
@@ -320,7 +332,10 @@ impl TincApp {
                             } else {
                                 (hc::retry_delay(0), 0)
                             };
-                            self.error = Some(if is_en() { format!("Waiting for herdr-core reconnect ({addr}): {msg}") } else if is_zh_hant() { format!("等待 herdr-core 重新連線（{addr}）：{msg}") } else { format!("等待 herdr-core 重连（{addr}）：{msg}") });
+                            self.show_notice_level(
+                                NoticeLevel::Warning,
+                                if is_en() { format!("Waiting for herdr-core reconnect ({addr}): {msg}") } else if is_zh_hant() { format!("等待 herdr-core 重新連線（{addr}）：{msg}") } else { format!("等待 herdr-core 重连（{addr}）：{msg}") },
+                            );
                             hc::spawn_check_exit(
                                 self.hc_config.clone(),
                                 pane_id,
@@ -345,7 +360,10 @@ impl TincApp {
                             self.show_hc_attach_menu(anchor);
                         }
                         Err(msg) => {
-                            self.error = Some(if is_en() { format!("Failed to list herdr-core terminals: {msg}") } else if is_zh_hant() { format!("取得 herdr-core 終端機清單失敗：{msg}") } else { format!("获取 herdr-core 终端列表失败：{msg}") });
+                            self.show_notice_level(
+                                NoticeLevel::Error,
+                                if is_en() { format!("Failed to list herdr-core terminals: {msg}") } else if is_zh_hant() { format!("取得 herdr-core 終端機清單失敗：{msg}") } else { format!("获取 herdr-core 终端列表失败：{msg}") },
+                            );
                         }
                     }
                 }
@@ -357,7 +375,10 @@ impl TincApp {
                             self.show_hc_machines_menu(anchor);
                         }
                         Err(msg) => {
-                            self.error = Some(if is_en() { format!("Failed to list herdr-core remote machines: {msg}") } else if is_zh_hant() { format!("取得 herdr-core 遠端主機清單失敗：{msg}") } else { format!("获取 herdr-core 远程机器列表失败：{msg}") });
+                            self.show_notice_level(
+                                NoticeLevel::Error,
+                                if is_en() { format!("Failed to list herdr-core remote machines: {msg}") } else if is_zh_hant() { format!("取得 herdr-core 遠端主機清單失敗：{msg}") } else { format!("获取 herdr-core 远程机器列表失败：{msg}") },
+                            );
                         }
                     }
                 }
@@ -481,10 +502,10 @@ impl TincApp {
         }
         self.hc_available = hc::is_available(&self.hc_config);
         if !self.hc_available {
-            self.error = Some(
+            self.show_notice_level(
+                NoticeLevel::Warning,
                 tr("未找到 hc（herdr-core）可执行文件，请先安装或在 hc.json 中配置路径", "hc (herdr-core) binary not found; install it or set its path in hc.json").to_owned(),
             );
-            self.request_redraw();
             return;
         }
         self.hc_live_in_flight = true;
@@ -599,7 +620,10 @@ impl TincApp {
             if self.active >= self.tabs.len() {
                 self.active = self.tabs.len().saturating_sub(1);
             }
-            self.error = Some(if is_en() { format!("Failed to attach herdr-core terminal {addr}") } else if is_zh_hant() { format!("附加 herdr-core 終端機 {addr} 失敗") } else { format!("附加 herdr-core 终端 {addr} 失败") });
+            self.show_notice_level(
+                NoticeLevel::Error,
+                if is_en() { format!("Failed to attach herdr-core terminal {addr}") } else if is_zh_hant() { format!("附加 herdr-core 終端機 {addr} 失敗") } else { format!("附加 herdr-core 终端 {addr} 失败") },
+            );
         }
         self.invalidate_agent_panel_cache();
         self.sync_terminal_sizes();
@@ -614,10 +638,10 @@ impl TincApp {
         }
         self.hc_available = hc::is_available(&self.hc_config);
         if !self.hc_available {
-            self.error = Some(
+            self.show_notice_level(
+                NoticeLevel::Warning,
                 tr("未找到 hc（herdr-core）可执行文件，请先安装或在 hc.json 中配置路径", "hc (herdr-core) binary not found; install it or set its path in hc.json").to_owned(),
             );
-            self.request_redraw();
             return;
         }
         self.hc_machines_in_flight = true;
@@ -627,6 +651,27 @@ impl TincApp {
             self.hc_tx.clone(),
             Arc::clone(&self.wake),
         );
+    }
+
+    /// 返回 `herdr-core` 窗格当前处于启动中或断线重连中的状态提示 `(文案, 是否断线警告)`。
+    pub(crate) fn hc_pane_status_banner(&self, pane_id: u16) -> Option<(&'static str, bool)> {
+        let hp = self.hc_panes.get(&pane_id)?;
+        if hp.lost {
+            Some((
+                tr(
+                    "herdr-core 连接已断开，正在自动重连…",
+                    "herdr-core disconnected; reconnecting…",
+                ),
+                true,
+            ))
+        } else if hp.starting {
+            Some((
+                tr("正在连接 herdr-core…", "Connecting to herdr-core…"),
+                false,
+            ))
+        } else {
+            None
+        }
     }
 
     #[cfg(target_os = "macos")]

@@ -17,7 +17,11 @@ impl TincApp {
         if !state.alt_key() {
             self.option_side = (false, false);
         }
-        if !self.settings.open && matches!(self.drag, Drag::None) {
+        if !self.settings.open
+            && self.confirm.is_none()
+            && matches!(self.drag, Drag::None)
+            && !self.in_agent_sidebar(self.mouse.0, self.mouse.1)
+        {
             let link = if self.hover.is_none()
                 && self.hover_split.is_none()
                 && !self.hover_sticky
@@ -187,7 +191,20 @@ impl TincApp {
     }
 
     pub(super) fn report_mouse(&mut self, button: TermButton, action: MouseAction, cell: (u16, u16)) -> bool {
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(pane_id) = self.tabs.get(self.active).map(|t| t.id) else {
+            return false;
+        };
+        self.report_mouse_to(pane_id, button, action, cell)
+    }
+
+    pub(super) fn report_mouse_to(
+        &mut self,
+        pane_id: u16,
+        button: TermButton,
+        action: MouseAction,
+        cell: (u16, u16),
+    ) -> bool {
+        let Some(modes) = self.pane_by_id(pane_id).map(|t| t.modes) else {
             return false;
         };
         let mods = Mods {
@@ -196,8 +213,9 @@ impl TincApp {
             ctrl: self.modifiers.control_key(),
         };
         let mut bytes = Vec::new();
-        if input::mouse(button, action, cell, mods, tab.modes, &mut bytes) {
-            self.send_input(bytes);
+        if input::mouse(button, action, cell, mods, modes, &mut bytes) {
+            self.send_bytes_to_pane(pane_id, bytes);
+            self.request_redraw_with(perf::RedrawCause::Input);
             true
         } else {
             false
@@ -289,9 +307,19 @@ impl TincApp {
             m.control_key() && m.shift_key()
         };
 
-        if self.confirm.is_some() {
+        if let Some(confirm) = &mut self.confirm {
             match event.logical_key {
-                Key::Named(NamedKey::Enter) => self.accept_confirm(),
+                Key::Named(NamedKey::Tab | NamedKey::ArrowLeft | NamedKey::ArrowRight) => {
+                    confirm.focused = match confirm.focused {
+                        ConfirmHit::Confirm => ConfirmHit::Cancel,
+                        ConfirmHit::Cancel => ConfirmHit::Confirm,
+                    };
+                    self.request_redraw();
+                }
+                Key::Named(NamedKey::Enter | NamedKey::Space) => match confirm.focused {
+                    ConfirmHit::Confirm => self.accept_confirm(),
+                    ConfirmHit::Cancel => self.dismiss_confirm(),
+                },
                 Key::Named(NamedKey::Escape) => self.dismiss_confirm(),
                 _ => {}
             }
@@ -329,6 +357,9 @@ impl TincApp {
                 }
             }
             if event.logical_key == Key::Named(NamedKey::Escape) {
+                if self.focus == Focus::SettingsSearch && !self.ime.field_preedit.is_empty() {
+                    return;
+                }
                 if self.settings.searching() {
                     self.settings.search.set_text("");
                     self.settings.scroll = 0.0;
@@ -339,6 +370,16 @@ impl TincApp {
                 return;
             }
             if self.focus == Focus::SettingsSearch {
+                if !self.ime.field_preedit.is_empty()
+                    && matches!(
+                        event.logical_key,
+                        Key::Named(
+                            NamedKey::Enter | NamedKey::ArrowUp | NamedKey::ArrowDown
+                        )
+                    )
+                {
+                    return;
+                }
                 let clip = self.clipboard.as_mut();
                 handle_field_key(&mut self.settings.search, event, self.modifiers, cmd, clip);
                 self.settings.scroll = 0.0;
@@ -348,8 +389,16 @@ impl TincApp {
             return;
         }
         if self.focus == Focus::AgentPanel {
-            self.on_key_agent_panel(event);
-            return;
+            if cmd {
+                if self.agent_panel.pending_payload.is_some() {
+                    self.cancel_agent_pick();
+                } else {
+                    self.set_focus(Focus::Terminal);
+                }
+            } else {
+                self.on_key_agent_panel(event);
+                return;
+            }
         }
         if self.focus == Focus::Rename {
             self.on_key_rename(event, cmd);
@@ -360,8 +409,12 @@ impl TincApp {
             return;
         }
 
-        // 终端已退出或崩溃时，按 Enter 重新启动（与 Winc 一致）。
+        // 终端已退出或崩溃时，仅无修饰键的 Enter 重新启动（避免 `⇧⌘↩` 放大/还原分屏误重启）。
         if event.logical_key == Key::Named(NamedKey::Enter)
+            && !cmd
+            && !m.shift_key()
+            && !m.alt_key()
+            && !m.control_key()
             && (self.crashed
                 || self
                     .tabs
@@ -592,6 +645,7 @@ impl TincApp {
 
     /// 切换独立设置窗口的目标页面并刷新视图（用于快捷键/关于入口聚焦单例设置窗口）。
     pub(crate) fn open_settings_page(&mut self, page: Option<settings::Page>) {
+        let open_search = page.is_none();
         if let Some(page) = page {
             if page == settings::Page::About {
                 self.settings.search.set_text("");
@@ -600,6 +654,9 @@ impl TincApp {
             self.settings.scroll = 0.0;
         }
         self.open_settings();
+        if open_search {
+            self.set_focus(Focus::SettingsSearch);
+        }
         self.request_redraw();
     }
 
@@ -722,6 +779,14 @@ impl TincApp {
 
 
     pub(super) fn on_key_rename(&mut self, event: &KeyEvent, cmd: bool) {
+        if !self.ime.field_preedit.is_empty()
+            && matches!(
+                event.logical_key,
+                Key::Named(NamedKey::Enter | NamedKey::Escape)
+            )
+        {
+            return;
+        }
         match &event.logical_key {
             Key::Named(NamedKey::Enter) => self.finish_rename(true),
             Key::Named(NamedKey::Escape) => self.finish_rename(false),
@@ -737,6 +802,19 @@ impl TincApp {
     }
 
     pub(super) fn on_key_find(&mut self, event: &KeyEvent, cmd: bool) {
+        if !self.ime.field_preedit.is_empty()
+            && matches!(
+                event.logical_key,
+                Key::Named(
+                    NamedKey::Escape
+                        | NamedKey::Enter
+                        | NamedKey::ArrowUp
+                        | NamedKey::ArrowDown
+                )
+            )
+        {
+            return;
+        }
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => self.close_find(),
             Key::Named(NamedKey::Enter) => {
@@ -775,9 +853,16 @@ impl TincApp {
         let Some(cb) = self.clipboard.as_mut() else {
             return;
         };
-        let Some((pane, modes)) = self.tabs.get(self.active).map(|t| (t.id, t.modes)) else {
+        let Some((pane, modes, ended)) = self
+            .tabs
+            .get(self.active)
+            .map(|t| (t.id, t.modes, t.ended.is_some()))
+        else {
             return;
         };
+        if self.crashed || ended {
+            return;
+        }
         // 剪贴板里没有文字时（比如刚截的图）仍然走粘贴编码：开了括号粘贴的程序会收到空括号
         // 粘贴，借此知道用户按了粘贴并自己读系统剪贴板（如 Claude Code、Codex）；未开括号粘贴
         // 时编码为空，不会往终端写任何字节。
@@ -845,6 +930,9 @@ impl TincApp {
 
     /// 处理输入法组字更新（`Ime::Preedit`）。
     pub fn on_ime_preedit(&mut self, text: &str, cursor: Option<(usize, usize)>) {
+        if self.confirm.is_some() {
+            return;
+        }
         self.preedit_cursor = cursor;
         match self.focus {
             Focus::Terminal => {
@@ -863,6 +951,9 @@ impl TincApp {
 
     /// 处理输入法提交的文字（`Ime::Commit`）。
     pub fn on_ime_commit(&mut self, text: &str) {
+        if self.confirm.is_some() {
+            return;
+        }
         self.preedit.clear();
         self.ime.field_preedit.clear();
         self.preedit_cursor = None;
@@ -920,6 +1011,16 @@ fn handle_field_key(
                     && !field.selected_text().is_empty()
                 {
                     let _ = cb.set_text(field.selected_text());
+                }
+                return;
+            }
+            'x' => {
+                let selected = field.selected_text().to_owned();
+                if !selected.is_empty() {
+                    if let Some(cb) = clip {
+                        let _ = cb.set_text(&selected);
+                    }
+                    field.insert("");
                 }
                 return;
             }

@@ -64,7 +64,7 @@ impl TincApp {
                 Some(if mac { "⇧⌘L" } else { "Ctrl+Shift+L" }),
             ),
             HeaderHit::PaneSplitRight(_) => (tr("向右拆分", "Split Right"), Some(if mac { "⌘D" } else { "Ctrl+Shift+D" })),
-            HeaderHit::PaneSplitDown(_) => (tr("向下拆分", "Split Down"), Some(if mac { "⇧⌘D" } else { "Ctrl+Shift+E" })),
+            HeaderHit::PaneSplitDown(_) => (tr("向下拆分", "Split Down"), Some(if mac { "⇧⌘D" } else { "Ctrl+Shift+D" })),
             HeaderHit::PaneZoom(_) => (
                 if self.active_tab_zoomed() {
                     tr("还原分屏", "Restore Split")
@@ -78,8 +78,8 @@ impl TincApp {
             HeaderHit::Close(_) => (tr("关闭标签", "Close Tab"), Some(if mac { "⌘W" } else { "Ctrl+Shift+W" })),
             HeaderHit::Unpin(_) => (tr("取消固定", "Unpin"), None),
             HeaderHit::FindHistory => (tr("搜索历史", "Search History"), None),
-            HeaderHit::FindPrev => (tr("上一处", "Previous Match"), Some("⇧↩")),
-            HeaderHit::FindNext => (tr("下一处", "Next Match"), Some("↩")),
+            HeaderHit::FindPrev => (tr("上一处", "Previous Match"), Some("↩")),
+            HeaderHit::FindNext => (tr("下一处", "Next Match"), Some("⇧↩")),
             HeaderHit::FindClose => (tr("关闭", "Close"), Some("Esc")),
             HeaderHit::FindCase => (tr("区分大小写", "Match Case"), None),
             HeaderHit::FindWord => (tr("全字匹配", "Whole Word"), None),
@@ -110,7 +110,7 @@ impl TincApp {
         use agent_panel::AgentPanelHit as H;
         Some(match hit {
             H::Approve(_) => (tr("一键允许（发送 y）", "Approve (send y)"), None),
-            H::SendTarget(_) => (tr("发送到此 Agent", "Send to this Agent"), None),
+            H::SendTarget(_) => (tr("粘贴到此 Agent（不自动回车）", "Paste to this Agent (no Enter)"), None),
             H::FilterAgents => {
                 if self.agent_panel.agents_only {
                     (tr("显示全部终端窗格", "Show all terminal panes"), None)
@@ -207,7 +207,7 @@ impl TincApp {
     }
 
     /// 清空主区域（顶栏/窗格/分隔线/色带/吸顶/链接）的所有悬停状态，返回是否有字段被清空。
-    fn clear_main_hover(&mut self) -> bool {
+    pub(super) fn clear_main_hover(&mut self) -> bool {
         let had = self.hover.is_some()
             || self.hover_split.is_some()
             || self.hover_pane.is_some()
@@ -477,7 +477,16 @@ impl TincApp {
         } else {
             None
         };
-        let pane = if split.is_none() {
+        let over_toast = matches!(
+            hit,
+            Some(
+                HeaderHit::Toast
+                    | HeaderHit::DismissError
+                    | HeaderHit::ErrorAction
+                    | HeaderHit::CancelUpload
+            )
+        );
+        let pane = if split.is_none() && !over_toast {
             self.pane_id_at(x, y)
         } else {
             None
@@ -673,7 +682,7 @@ impl TincApp {
         let count = self.next_click_count(x, y);
 
         if button == MouseButton::Middle
-            && let Some(&(_, HeaderHit::Tab(i))) =
+            && let Some(&(_, HeaderHit::Tab(i) | HeaderHit::Close(i))) =
                 self.header_hits.iter().find(|(r, _)| r.contains(x, y))
         {
             if !self.is_tab_pinned(i) {
@@ -924,11 +933,21 @@ impl TincApp {
                 }
             }
             Some(agent_panel::AgentPanelHit::Approve(pane_id)) => {
-                self.send_quick_reply(pane_id, "y");
+                let enter_only = self
+                    .ensure_agent_panel_entries()
+                    .iter()
+                    .find(|e| e.pane_id == pane_id)
+                    .is_some_and(|e| e.approve_enter_only);
+                self.send_quick_reply(pane_id, if enter_only { "" } else { "y" });
             }
             Some(agent_panel::AgentPanelHit::PaneBadge(tab_idx)) => {
-                if let Some(tab) = self.tabs.get(tab_idx) {
-                    let pane_id = tab.id;
+                let target_id = self
+                    .ensure_agent_panel_entries()
+                    .iter()
+                    .find(|e| e.tab_idx == tab_idx)
+                    .map(|e| e.pane_id)
+                    .or_else(|| self.tabs.get(tab_idx).map(|t| t.id));
+                if let Some(pane_id) = target_id {
                     self.jump_to_pane(pane_id);
                 }
             }
@@ -953,6 +972,8 @@ impl TincApp {
                             let _ = window.drag_window();
                         }
                     }
+                } else if self.agent_panel.pending_payload.is_some() {
+                    self.cancel_agent_pick();
                 } else if self.focus == Focus::AgentPanel {
                     self.set_focus(Focus::Terminal);
                     self.request_redraw();
@@ -969,6 +990,12 @@ impl TincApp {
             && !self.modifiers.alt_key();
         if control_click {
             self.deferred_header_hit = None;
+            if y >= HEADER_HEIGHT && !self.in_agent_sidebar(x, y) {
+                self.finish_rename(true);
+                if self.focus == Focus::Find {
+                    self.set_focus(Focus::Terminal);
+                }
+            }
             self.show_context_menu(x, y);
             return;
         }
@@ -1183,18 +1210,25 @@ impl TincApp {
             } else {
                 TermButton::Middle
             };
-            let wants_mouse = self
-                .tabs
-                .get(self.active)
-                .is_some_and(|t| input::wants_mouse(t.modes))
-                && !self.modifiers.shift_key();
-            if wants_mouse && let Some(cell) = self.screen_cell_at(x, y) {
+            let hovered_pane = self
+                .pane_and_rect_at(x, y)
+                .map(|(pane, _)| (pane.id, input::wants_mouse(pane.modes)));
+            if let Some((pane_id, true)) = hovered_pane
+                && !self.modifiers.shift_key()
+                && let Some(cell) = self.screen_cell_at(x, y)
+            {
                 self.last_mouse_cell = Some(cell);
-                self.report_mouse(term_btn, MouseAction::Press, cell);
+                self.report_mouse_to(pane_id, term_btn, MouseAction::Press, cell);
                 self.drag = Drag::TermMouse(term_btn);
                 return;
             }
             if button == MouseButton::Right {
+                if y >= HEADER_HEIGHT && !self.in_agent_sidebar(x, y) {
+                    self.finish_rename(true);
+                    if self.focus == Focus::Find {
+                        self.set_focus(Focus::Terminal);
+                    }
+                }
                 if y >= HEADER_HEIGHT
                     && self.config.terminal_right_click == Some(TerminalRightClick::CopyOrPaste)
                     && !self.modifiers.alt_key()
@@ -1350,13 +1384,19 @@ impl TincApp {
         if delta_lines.abs() < 1e-4 {
             return;
         }
+        let target_id = self
+            .pane_and_rect_at(self.mouse.0, self.mouse.1)
+            .map(|(p, _)| p.id)
+            .or_else(|| self.tabs.get(self.active).map(|t| t.id));
+        let Some(target_id) = target_id else {
+            return;
+        };
         let wants_mouse = self
-            .tabs
-            .get(self.active)
+            .pane_by_id(target_id)
             .is_some_and(|t| input::wants_mouse(t.modes))
             && !self.modifiers.shift_key();
         if wants_mouse && let Some(cell) = self.screen_cell_at(self.mouse.0, self.mouse.1) {
-            let steps = if let Some(tab) = self.tabs.get_mut(self.active) {
+            let steps = if let Some(tab) = self.pane_by_id_mut(target_id) {
                 tab.scroll_rest += delta_lines;
                 let whole = tab.scroll_rest.trunc() as isize;
                 tab.scroll_rest -= whole as f32;
@@ -1371,18 +1411,17 @@ impl TincApp {
                     TermButton::WheelDown
                 };
                 for _ in 0..steps.unsigned_abs().min(5) {
-                    self.report_mouse(btn, MouseAction::Press, cell);
+                    self.report_mouse_to(target_id, btn, MouseAction::Press, cell);
                 }
             }
             return;
         }
         // 备用屏开启 ALT_SCROLL 时（如 less/man/git diff），把滚轮转成 Up/Down 方向键。
         let alt_scroll = self
-            .tabs
-            .get(self.active)
+            .pane_by_id(target_id)
             .is_some_and(|t| t.modes.has(Modes::ALT_SCREEN) && t.modes.has(Modes::ALT_SCROLL));
         if alt_scroll {
-            let (steps, modes, keyboard) = if let Some(tab) = self.tabs.get_mut(self.active) {
+            let (steps, modes, keyboard) = if let Some(tab) = self.pane_by_id_mut(target_id) {
                 tab.scroll_rest += delta_lines;
                 let whole = tab.scroll_rest.trunc() as isize;
                 tab.scroll_rest -= whole as f32;
@@ -1400,15 +1439,16 @@ impl TincApp {
                 for _ in 0..steps.unsigned_abs().min(8) {
                     input::encode(key, Mods::default(), modes, keyboard, &mut bytes);
                 }
-                self.send_input(bytes);
+                self.send_bytes_to_pane(target_id, bytes);
+                self.request_redraw_with(perf::RedrawCause::Input);
             }
             return;
         }
-        if let Some(tab) = self.tabs.get_mut(self.active) {
+        if let Some(tab) = self.pane_by_id_mut(target_id) {
             let (pos, _) = tab.scroll_position();
             tab.set_scroll_position(pos + f64::from(delta_lines));
         }
-        self.fetch_missing_history();
+        self.fetch_missing_history_for(target_id);
         self.request_redraw_with(perf::RedrawCause::Wheel);
     }
 

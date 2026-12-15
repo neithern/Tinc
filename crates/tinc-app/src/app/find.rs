@@ -5,6 +5,9 @@ use super::*;
 impl TincApp {
     /// 打开查找条（`⌘F`）。
     pub(super) fn open_find(&mut self) {
+        if self.agent_panel.pending_payload.is_some() {
+            self.cancel_agent_pick();
+        }
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
@@ -29,10 +32,22 @@ impl TincApp {
                 immutable_end: history.1,
                 stale: false,
                 refreshed: None,
+                restore_match: None,
             });
             if !loaded {
                 self.request_history(id, history, ReqKind::Find);
             }
+        }
+        if self.find_bar_rect().is_none() {
+            self.find = None;
+            self.requests.retain(|_, &mut (_, k)| k != ReqKind::Find);
+            self.settle_focus();
+            self.show_notice_level(
+                NoticeLevel::Info,
+                crate::i18n::tr("当前窗格过窄，无法显示查找条", "Pane too narrow to show find bar")
+                    .to_owned(),
+            );
+            return;
         }
         if let Some(find) = &mut self.find {
             if !find.field.recalling() {
@@ -41,6 +56,8 @@ impl TincApp {
             }
             find.field.select_all();
         }
+        self.preedit.clear();
+        self.preedit_cursor = None;
         self.ime.field_preedit.clear();
         self.set_focus(Focus::Find);
         self.reset_blink();
@@ -128,6 +145,20 @@ impl TincApp {
         }
     }
 
+    /// 重新计算查找条的全部匹配，但尽量保留当前高亮命中的绝对坐标（用于异步历史回传完毕）。
+    pub(super) fn recompute_find_preserve_current(&mut self) {
+        let prev = self
+            .find
+            .as_ref()
+            .and_then(|f| f.current.and_then(|i| f.matches.get(i)).copied());
+        self.restart_find();
+        if let Some(find) = &mut self.find {
+            find.restore_match = prev;
+        }
+        let _ = self.continue_find(FIRST_FIND_SLICE);
+        self.request_redraw();
+    }
+
     /// 重新计算查找条的全部匹配（先跑 3ms 初始时间片，剩余部分在后续事件循环增量扫描）。
     pub(super) fn recompute_find(&mut self) {
         self.restart_find();
@@ -142,6 +173,7 @@ impl TincApp {
         let query = find.field.text();
         find.matches.clear();
         find.current = None;
+        find.restore_match = None;
         find.invalid = false;
         find.matcher = None;
         find.scan = None;
@@ -322,6 +354,12 @@ impl TincApp {
         }
 
         find.scan = None;
+        if let Some(target) = find.restore_match.take()
+            && let Some(pos) = find.matches.iter().position(|&m| m == target)
+        {
+            find.current = Some(pos);
+            return (find.matches.len() != prev_len, false);
+        }
         let should_reveal = find.current.is_none() && !find.matches.is_empty();
         if should_reveal {
             find.current = Some(find.matches.len() - 1);
@@ -409,7 +447,12 @@ impl TincApp {
             let origin = grid.y - cut * lh;
             let display = tab.display_of(start.line);
             let y = origin + display.saturating_sub(first) as f32 * lh;
-            let right = grid.x + end.col as f32 * cell;
+            let right_col = if end.line > start.line {
+                usize::from(tab.size.cols)
+            } else {
+                end.col
+            };
+            let right = grid.x + right_col as f32 * cell;
             if display >= first && y < bar.bottom() && right > bar.x {
                 Some(f64::from(((bar.bottom() - y) / lh.max(1.0)).ceil()))
             } else {

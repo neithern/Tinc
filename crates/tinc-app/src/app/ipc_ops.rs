@@ -212,6 +212,16 @@ impl TincApp {
     ) -> Result<u16, String> {
         let target_id = self.resolve_target_pane_id(pane)?;
         if self.locked_panes.contains(&target_id) {
+            self.show_notice_level(
+                NoticeLevel::Warning,
+                if is_en() {
+                    format!("Blocked external write: Pane {target_id} is locked (⇧⌘L to unlock)")
+                } else if is_zh_hant() {
+                    format!("已攔截外部寫入：窗格 {target_id} 已鎖定（按 ⇧⌘L 解鎖）")
+                } else {
+                    format!("已拦截外部写入：窗格 {target_id} 已锁定（按 ⇧⌘L 解锁）")
+                },
+            );
             return Err(pane_locked_err(target_id));
         }
         let mut bytes = text.as_bytes().to_vec();
@@ -421,6 +431,16 @@ impl TincApp {
             }
         };
         if self.locked_panes.contains(&target_id) {
+            self.show_notice_level(
+                NoticeLevel::Warning,
+                if is_en() {
+                    format!("Blocked external write: Pane {target_id} is locked (⇧⌘L to unlock)")
+                } else if is_zh_hant() {
+                    format!("已攔截外部寫入：窗格 {target_id} 已鎖定（按 ⇧⌘L 解鎖）")
+                } else {
+                    format!("已拦截外部写入：窗格 {target_id} 已锁定（按 ⇧⌘L 解锁）")
+                },
+            );
             let _ = reply.send(crate::ipc::json_error(&pane_locked_err(target_id)));
             return;
         }
@@ -690,6 +710,48 @@ pub(super) fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {
         },
         true,
     ))
+}
+
+/// 当启发式状态为 `Blocked` 时，判断是否仅命中 `"press enter"` 而未出现 `[y/n]` 等字符选项。
+pub(super) fn heuristic_press_enter_only(tab: &TermTab) -> bool {
+    if tab.status.is_some() || detect_agent_name(tab).is_none() {
+        return false;
+    }
+    let contains_ci = |haystack: &str, needle: &str| -> bool {
+        let h = haystack.as_bytes();
+        let n = needle.as_bytes();
+        h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+    };
+    let mut saw_press_enter = false;
+    for line in tab
+        .rows
+        .iter()
+        .rev()
+        .map(|row| logical_text(row).trim())
+        .filter(|s| !s.is_empty())
+        .take(8)
+    {
+        if [
+            "[y/n]",
+            "(y/n)",
+            "allow once",
+            "allow always",
+            "do you want to",
+            "approve",
+            "permission",
+            "confirm",
+            "yes / no",
+        ]
+        .iter()
+        .any(|pat| contains_ci(line, pat))
+        {
+            return false;
+        }
+        if contains_ci(line, "press enter") {
+            saw_press_enter = true;
+        }
+    }
+    saw_press_enter
 }
 
 fn status_to_json(status: &ProgramStatus, inferred: bool) -> String {

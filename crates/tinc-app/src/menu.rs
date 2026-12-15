@@ -39,6 +39,8 @@ pub enum MenuCommand {
     CloseWindow,
     /// 复制（`⌘C`）。
     Copy,
+    /// 剪切（`⌘X`，仅单行输入框生效）。
+    Cut,
     /// 粘贴（`⌘V`）。
     Paste,
     /// 全选（`⌘A`）。
@@ -181,6 +183,7 @@ impl MenuCommand {
             Self::ClosePane => 7,
             Self::CloseWindow => 8,
             Self::Copy => 9,
+            Self::Cut => 47,
             Self::Paste => 10,
             Self::SelectAll => 11,
             Self::Find => 12,
@@ -344,6 +347,7 @@ impl MenuCommand {
             44 => Self::ClearSearchHistory,
             45 => Self::CheckForUpdates,
             46 => Self::OpenGitHub,
+            47 => Self::Cut,
             _ => return None,
         })
     }

@@ -631,6 +631,9 @@ impl TincShell {
                         .is_some_and(|w| crate::macos::is_window_visible(w))
             });
             crate::macos::hide_quick_window(window, !other_visible);
+            if self.focused_key == Some(qkey) {
+                self.focused_key = None;
+            }
             return;
         }
         let qkey = match self.quick_key {
@@ -665,32 +668,66 @@ impl TincShell {
 
     fn terminal_window_mut(&mut self) -> Option<&mut TincApp> {
         if let Some(key) = self.focused_key
-            && let Some(pos) = self
-                .windows
-                .iter()
-                .position(|s| s.key == key && !s.app.is_settings_window && !s.app.should_close)
+            && let Some(pos) = self.windows.iter().position(|s| {
+                s.key == key
+                    && !s.app.is_settings_window
+                    && !s.app.should_close
+                    && (!s.app.is_quick_terminal || Self::is_slot_visible(s))
+            })
         {
             return Some(&mut self.windows[pos].app);
         }
-        self.windows
-            .iter_mut()
-            .find(|s| !s.app.is_settings_window && !s.app.should_close)
-            .map(|s| &mut s.app)
+        let pos = self
+            .windows
+            .iter()
+            .position(|s| {
+                !s.app.is_settings_window && !s.app.should_close && !s.app.is_quick_terminal
+            })
+            .or_else(|| {
+                self.windows
+                    .iter()
+                    .position(|s| !s.app.is_settings_window && !s.app.should_close)
+            })?;
+        Some(&mut self.windows[pos].app)
     }
 
     fn terminal_window(&self) -> Option<&TincApp> {
         if let Some(key) = self.focused_key
-            && let Some(slot) = self
-                .windows
-                .iter()
-                .find(|s| s.key == key && !s.app.is_settings_window && !s.app.should_close)
+            && let Some(slot) = self.windows.iter().find(|s| {
+                s.key == key
+                    && !s.app.is_settings_window
+                    && !s.app.should_close
+                    && (!s.app.is_quick_terminal || Self::is_slot_visible(s))
+            })
         {
             return Some(&slot.app);
         }
         self.windows
             .iter()
-            .find(|s| !s.app.is_settings_window && !s.app.should_close)
+            .find(|s| {
+                !s.app.is_settings_window && !s.app.should_close && !s.app.is_quick_terminal
+            })
+            .or_else(|| {
+                self.windows
+                    .iter()
+                    .find(|s| !s.app.is_settings_window && !s.app.should_close)
+            })
             .map(|s| &s.app)
+    }
+
+    fn is_slot_visible(slot: &WindowSlot) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            slot.app
+                .window
+                .as_deref()
+                .is_some_and(crate::macos::is_window_visible)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = slot;
+            true
+        }
     }
 
     fn drop_closed(&mut self, event_loop: &ActiveEventLoop) {
@@ -706,19 +743,22 @@ impl TincShell {
                 }
             }
         }
-        // 最后一个终端窗口关闭时，连带关闭独立设置窗口并退出应用。
-        if self
-            .windows
-            .iter()
-            .all(|slot| slot.app.should_close || slot.app.is_settings_window)
-        {
+        // 最后一个普通终端窗口关闭时，连带关闭独立设置窗口和已隐藏的下拉终端并退出应用。
+        if self.windows.iter().all(|slot| {
+            slot.app.should_close
+                || slot.app.is_settings_window
+                || (slot.app.is_quick_terminal && !Self::is_slot_visible(slot))
+        }) {
             for slot in &mut self.windows {
-                if slot.app.is_settings_window && !slot.app.should_close {
+                if (slot.app.is_settings_window || slot.app.is_quick_terminal)
+                    && !slot.app.should_close
+                {
                     slot.app.flush_pending_config_saves();
                     slot.app.should_close = true;
                 }
             }
             self.settings_key = None;
+            self.quick_key = None;
         }
         self.save_all_windows();
         for slot in &mut self.windows {
@@ -1273,10 +1313,49 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     self.toggle_quick_terminal(event_loop);
                 }
                 other => {
+                    if self.focused_key.is_some() && self.focused_key == self.settings_key {
+                        if matches!(other, MenuCommand::Find)
+                            && let Some(app) = self.target_window_mut()
+                        {
+                            app.set_focus(crate::app::Focus::SettingsSearch);
+                            app.request_redraw();
+                            self.drop_closed(event_loop);
+                            return;
+                        }
+                        let allowed_in_settings = matches!(
+                            other,
+                            MenuCommand::Copy
+                                | MenuCommand::Paste
+                                | MenuCommand::Cut
+                                | MenuCommand::SelectAll
+                                | MenuCommand::ClosePane
+                                | MenuCommand::CloseWindow
+                                | MenuCommand::ZoomIn
+                                | MenuCommand::ZoomOut
+                                | MenuCommand::ZoomReset
+                                | MenuCommand::CheckForUpdates
+                                | MenuCommand::UiFontDefault
+                                | MenuCommand::UiFont(_)
+                                | MenuCommand::UiFallbackFont(_)
+                                | MenuCommand::TermFontDefault
+                                | MenuCommand::TermFont(_)
+                                | MenuCommand::TermFallbackFont(_)
+                                | MenuCommand::DefaultShellSystem
+                                | MenuCommand::DefaultShell(_)
+                                | MenuCommand::StartFolderDefault
+                                | MenuCommand::StartFolderChoose
+                                | MenuCommand::SettingChoice(_)
+                        );
+                        if !allowed_in_settings {
+                            self.drop_closed(event_loop);
+                            return;
+                        }
+                    }
                     let window_local = matches!(
                         other,
                         MenuCommand::Copy
                             | MenuCommand::Paste
+                            | MenuCommand::Cut
                             | MenuCommand::SelectAll
                             | MenuCommand::ClosePane
                             | MenuCommand::CloseWindow
@@ -1316,24 +1395,29 @@ impl ApplicationHandler<TincEvent> for TincShell {
             }
             #[cfg(target_os = "macos")]
             TincEvent::OpenTargets(targets) => {
-                if !self
-                    .windows
-                    .iter()
-                    .any(|s| !s.app.is_settings_window && !s.app.should_close)
-                {
+                if !self.windows.iter().any(|s| {
+                    !s.app.is_settings_window && !s.app.is_quick_terminal && !s.app.should_close
+                }) {
                     self.spawn_window(event_loop);
                 }
                 let target_key = self
                     .focused_key
                     .filter(|&k| {
-                        self.windows
-                            .iter()
-                            .any(|s| s.key == k && !s.app.is_settings_window && !s.app.should_close)
+                        self.windows.iter().any(|s| {
+                            s.key == k
+                                && !s.app.is_settings_window
+                                && !s.app.is_quick_terminal
+                                && !s.app.should_close
+                        })
                     })
                     .or_else(|| {
                         self.windows
                             .iter()
-                            .find(|s| !s.app.is_settings_window && !s.app.should_close)
+                            .find(|s| {
+                                !s.app.is_settings_window
+                                    && !s.app.is_quick_terminal
+                                    && !s.app.should_close
+                            })
                             .map(|s| s.key)
                     });
                 if let Some(key) = target_key {
@@ -1407,6 +1491,9 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     && crate::macos::is_window_visible(window)
                 {
                     crate::macos::hide_quick_window(window, false);
+                    if self.focused_key == Some(key) {
+                        self.focused_key = None;
+                    }
                 }
             }
             WindowEvent::ModifiersChanged(mods) => {
@@ -1465,6 +1552,11 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 && !self.windows.iter().any(|slot| slot.key == skey)
             {
                 self.settings_key = None;
+            }
+            if let Some(qkey) = self.quick_key
+                && !self.windows.iter().any(|slot| slot.key == qkey)
+            {
+                self.quick_key = None;
             }
             if self.windows.is_empty() {
                 event_loop.exit();

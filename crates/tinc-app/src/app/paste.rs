@@ -903,24 +903,54 @@ fn upload_to_remote(
             return (host, Some(UploadOutcome::Cancelled));
         }
 
-        let output = match child.wait_with_output() {
-            Ok(o) => o,
-            Err(e) => {
-                let msg = if crate::i18n::is_en() {
-                    format!("Failed waiting for ssh upload: {e}")
-                } else if crate::i18n::is_zh_hant() {
-                    format!("等待 ssh 上傳完成失敗：{e}")
-                } else {
-                    format!("等待 ssh 上传完成失败：{e}")
-                };
-                return (host, Some(UploadOutcome::Failed(msg)));
+        let stdout_handle = child.stdout.take().map(|mut out| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = io::Read::read_to_end(&mut out, &mut buf);
+                buf
+            })
+        });
+        let stderr_handle = child.stderr.take().map(|mut err| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = io::Read::read_to_end(&mut err, &mut buf);
+                buf
+            })
+        });
+        let status = loop {
+            if ctx.cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return (host, Some(UploadOutcome::Cancelled));
+            }
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let msg = if crate::i18n::is_en() {
+                        format!("Failed waiting for ssh upload: {e}")
+                    } else if crate::i18n::is_zh_hant() {
+                        format!("等待 ssh 上傳完成失敗：{e}")
+                    } else {
+                        format!("等待 ssh 上传完成失败：{e}")
+                    };
+                    return (host, Some(UploadOutcome::Failed(msg)));
+                }
             }
         };
         if ctx.cancel.load(Ordering::Relaxed) {
             return (host, Some(UploadOutcome::Cancelled));
         }
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        let stdout_bytes = stdout_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        let stderr_bytes = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        if !status.success() {
+            let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_owned();
             let reason = if !stderr.is_empty() {
                 stderr
                     .lines()
@@ -937,7 +967,7 @@ fn upload_to_remote(
                     format!("向远端写入数据失败：{e}")
                 }
             } else {
-                let code = output.status.code().unwrap_or(-1);
+                let code = status.code().unwrap_or(-1);
                 if crate::i18n::is_en() {
                     format!("ssh exited with code {code}")
                 } else if crate::i18n::is_zh_hant() {
@@ -958,7 +988,7 @@ fn upload_to_remote(
             };
             return (host, Some(UploadOutcome::Failed(msg)));
         }
-        let remote_path = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let remote_path = String::from_utf8_lossy(&stdout_bytes).trim().to_owned();
         if remote_path.is_empty() {
             return (
                 host,
@@ -1014,10 +1044,16 @@ fn read_clipboard_image() -> Option<ClipboardImagePayload> {
 }
 
 impl TincApp {
-    /// 显示一条自动消失的右上角提示信息。
+    /// 显示一条自动消失的右上角提示信息（默认为 Error 级别；成功/警告/提示请使用 [`Self::show_notice_level`]）。
     pub(crate) fn show_notice(&mut self, msg: String) {
+        self.show_notice_level(NoticeLevel::Error, msg);
+    }
+
+    /// 按显式严重级别显示一条自动消失的右上角 Toast。
+    pub(crate) fn show_notice_level(&mut self, level: NoticeLevel, msg: String) {
         let now = Instant::now();
         self.error = Some(msg);
+        self.error_level = level;
         self.error_action = None;
         self.error_leaving = None;
         self.error_entered = Some(now);
@@ -1028,6 +1064,7 @@ impl TincApp {
     /// 显示一条带操作按钮的右上角 Toast（点击按钮打开目标链接并关闭）。
     pub(crate) fn show_notice_with_action(
         &mut self,
+        level: NoticeLevel,
         msg: String,
         action_label: String,
         url: String,
@@ -1035,6 +1072,7 @@ impl TincApp {
     ) {
         let now = Instant::now();
         self.error = Some(msg);
+        self.error_level = level;
         self.error_action = Some((action_label, url));
         self.error_leaving = None;
         self.error_entered = Some(now);
@@ -1045,13 +1083,14 @@ impl TincApp {
     /// 收起当前右上角 Toast（开启动效时原地平滑淡出）。
     pub(crate) fn dismiss_notice(&mut self) {
         let msg = self.error.take();
+        let level = self.error_level;
         let action = self.error_action.take();
         self.error_until = None;
         self.error_entered = None;
         if let Some(msg) = msg
             && self.animations_enabled()
         {
-            self.error_leaving = Some((msg, action, Instant::now()));
+            self.error_leaving = Some((msg, level, action, Instant::now()));
         } else {
             self.error_leaving = None;
         }
@@ -1174,18 +1213,54 @@ impl TincApp {
 
     /// 处理从 Finder 拖入的文件或目录：SSH 窗格自动上传到远端，本地窗格直接粘贴转义路径。
     pub(super) fn handle_dropped_file(&mut self, path: &Path) {
-        if self.settings.open {
+        if self.settings.open || self.confirm.is_some() {
             return;
         }
-        let Some(pane_id) = self.tabs.get(self.active).map(|t| t.id) else {
+        let Some((pane_id, ended)) = self.tabs.get(self.active).map(|t| (t.id, t.ended.is_some())) else {
             return;
         };
-        if let Some(target) = self.resolve_pane_ssh(pane_id) {
-            self.start_remote_upload(pane_id, target, UploadPayload::Files(vec![path.to_path_buf()]));
+        if self.crashed || ended {
+            return;
+        }
+        if self.resolve_pane_ssh(pane_id).is_some() {
+            // `winit` 会对一次多文件拖放连续派发多个 `DroppedFile` 事件，短窗口聚合避免后者取消前者。
+            let deadline = Instant::now() + Duration::from_millis(50);
+            if let Some((cur_pane, files, due)) = &mut self.pending_ssh_drops {
+                if *cur_pane == pane_id {
+                    files.push(path.to_path_buf());
+                    *due = deadline;
+                    return;
+                }
+                self.flush_pending_ssh_drops();
+            }
+            self.pending_ssh_drops = Some((pane_id, vec![path.to_path_buf()], deadline));
             return;
         }
         let quoted = format!("{} ", crate::paths::shell_quote_path(path));
         self.paste_text_to_active(&quoted);
+    }
+
+    /// 排空已到期的多文件 SSH 拖放批次并合并为单次远端上传。
+    pub(super) fn flush_pending_ssh_drops(&mut self) {
+        let Some((pane_id, files, _)) = self.pending_ssh_drops.take() else {
+            return;
+        };
+        if files.is_empty() {
+            return;
+        }
+        if let Some(target) = self.resolve_pane_ssh(pane_id) {
+            self.start_remote_upload(pane_id, target, UploadPayload::Files(files));
+        } else {
+            let quoted = files
+                .iter()
+                .map(|p| crate::paths::shell_quote_path(p))
+                .collect::<Vec<_>>()
+                .join(" ")
+                + " ";
+            if self.tabs.get(self.active).is_some_and(|t| t.id == pane_id) {
+                self.paste_text_to_active(&quoted);
+            }
+        }
     }
 
     fn start_remote_upload(&mut self, pane_id: u16, target: SshTarget, payload: UploadPayload) {
@@ -1304,8 +1379,23 @@ impl TincApp {
                             let text = crate::paths::shell_quote_path(&path);
                             if self.tabs.get(self.active).is_some_and(|t| t.id == pane) {
                                 self.paste_text_to_active(&text);
+                            } else if let Some(modes) = self
+                                .pane_by_id(pane)
+                                .filter(|p| p.ended.is_none())
+                                .map(|p| p.modes)
+                            {
+                                let mut bytes = Vec::new();
+                                input::paste(&text, modes, &mut bytes);
+                                self.send_bytes_to_pane(pane, bytes);
+                                self.show_notice_level(NoticeLevel::Success, if crate::i18n::is_en() {
+                                    format!("Clipboard image saved to {text}")
+                                } else if crate::i18n::is_zh_hant() {
+                                    format!("剪貼簿圖片已儲存至 {text}")
+                                } else {
+                                    format!("剪贴板图片已保存至 {text}")
+                                });
                             } else {
-                                self.show_notice(if crate::i18n::is_en() {
+                                self.show_notice_level(NoticeLevel::Success, if crate::i18n::is_en() {
                                     format!("Clipboard image saved to {text}")
                                 } else if crate::i18n::is_zh_hant() {
                                     format!("剪貼簿圖片已儲存至 {text}")
@@ -1315,7 +1405,7 @@ impl TincApp {
                             }
                         }
                         Err(err) => {
-                            self.show_notice(if crate::i18n::is_en() {
+                            self.show_notice_level(NoticeLevel::Error, if crate::i18n::is_en() {
                                 format!("Failed to save clipboard image: {err}")
                             } else if crate::i18n::is_zh_hant() {
                                 format!("儲存剪貼簿圖片失敗：{err}")
@@ -1366,7 +1456,16 @@ impl TincApp {
                             if self.tabs.get(self.active).is_some_and(|t| t.id == pane) {
                                 self.paste_text_to_active(&text);
                             } else {
-                                self.show_notice(if crate::i18n::is_en() {
+                                if let Some(modes) = self
+                                    .pane_by_id(pane)
+                                    .filter(|p| p.ended.is_none())
+                                    .map(|p| p.modes)
+                                {
+                                    let mut bytes = Vec::new();
+                                    input::paste(&text, modes, &mut bytes);
+                                    self.send_bytes_to_pane(pane, bytes);
+                                }
+                                self.show_notice_level(NoticeLevel::Success, if crate::i18n::is_en() {
                                     format!("Uploaded to {host}: {text}")
                                 } else if crate::i18n::is_zh_hant() {
                                     format!("已上傳至 {host}：{text}")
@@ -1383,6 +1482,14 @@ impl TincApp {
                                 .join(" ");
                             if self.tabs.get(self.active).is_some_and(|t| t.id == pane) {
                                 self.paste_text_to_active(&text);
+                            } else if let Some(modes) = self
+                                .pane_by_id(pane)
+                                .filter(|p| p.ended.is_none())
+                                .map(|p| p.modes)
+                            {
+                                let mut bytes = Vec::new();
+                                input::paste(&text, modes, &mut bytes);
+                                self.send_bytes_to_pane(pane, bytes);
                             }
                         }
                         UploadOutcome::Cancelled => {}

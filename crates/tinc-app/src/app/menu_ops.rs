@@ -13,6 +13,9 @@ pub(super) const MENU_BELOW_OFFSET: f32 = MENU_GAP + MENU_TOP_PADDING;
 impl TincApp {
     /// 执行顶部菜单栏或右键菜单触发的命令。
     pub fn execute_menu_command(&mut self, cmd: MenuCommand) {
+        if self.confirm.is_some() {
+            return;
+        }
         match cmd {
             MenuCommand::Settings => {
                 if self.is_settings_window || self.settings.open {
@@ -54,6 +57,49 @@ impl TincApp {
                 }
             }
             MenuCommand::CloseWindow => self.request_close_window(),
+            MenuCommand::Cut => match self.focus {
+                Focus::SettingsSearch => {
+                    let selected = self.settings.search.selected_text().to_owned();
+                    if !selected.is_empty() {
+                        if let Some(cb) = &mut self.clipboard {
+                            let _ = cb.set_text(&selected);
+                        }
+                        self.settings.search.insert("");
+                        self.settings.scroll = 0.0;
+                        self.request_redraw();
+                    }
+                }
+                Focus::Rename => {
+                    if let Some((_, field)) = &mut self.rename {
+                        let selected = field.selected_text().to_owned();
+                        if !selected.is_empty() {
+                            if let Some(cb) = &mut self.clipboard {
+                                let _ = cb.set_text(&selected);
+                            }
+                            field.insert("");
+                            self.request_redraw();
+                        }
+                    }
+                }
+                Focus::Find => {
+                    let mut changed = false;
+                    if let Some(find) = &mut self.find {
+                        let selected = find.field.selected_text().to_owned();
+                        if !selected.is_empty() {
+                            if let Some(cb) = &mut self.clipboard {
+                                let _ = cb.set_text(&selected);
+                            }
+                            find.field.insert("");
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        self.recompute_find();
+                        self.request_redraw();
+                    }
+                }
+                Focus::AgentPanel | Focus::Terminal => {}
+            },
             MenuCommand::Copy => match self.focus {
                 Focus::SettingsSearch => {
                     if let Some(cb) = &mut self.clipboard
@@ -578,6 +624,10 @@ impl TincApp {
         }
         if y < HEADER_HEIGHT || self.in_agent_sidebar(x, y) {
             return;
+        }
+        self.finish_rename(true);
+        if self.focus == Focus::Find {
+            self.set_focus(Focus::Terminal);
         }
         if let Some(tab) = self.tabs.get(self.active) {
             let rects = self.pane_rects_opt(self.active, tab);

@@ -10,7 +10,8 @@ impl TincApp {
             return;
         }
         let Some(path) = helper_path() else {
-            self.error = Some(
+            self.show_notice_level(
+                NoticeLevel::Error,
                 tr("未找到 winc-pty（请先构建 winc-pty 或设置环境变量 WINC_PTY）", "winc-pty not found (build winc-pty or set WINC_PTY)").to_owned(),
             );
             return;
@@ -21,10 +22,13 @@ impl TincApp {
                 client.send(&ToHelper::Theme(pty_theme(&self.terminal_palette)));
                 self.client = Some(client);
                 self.crashed = false;
-                self.error = None;
+                self.dismiss_notice();
             }
             Err(err) => {
-                self.error = Some(if is_en() { format!("Failed to launch winc-pty: {err}") } else if is_zh_hant() { format!("啟動 winc-pty 失敗：{err}") } else { format!("启动 winc-pty 失败：{err}") });
+                self.show_notice_level(
+                    NoticeLevel::Error,
+                    if is_en() { format!("Failed to launch winc-pty: {err}") } else if is_zh_hant() { format!("啟動 winc-pty 失敗：{err}") } else { format!("启动 winc-pty 失败：{err}") },
+                );
             }
         }
     }
@@ -72,6 +76,19 @@ impl TincApp {
                     self.client = None;
                     self.ready = false;
                     self.crashed = true;
+                    let hc_ids: HashSet<u16> = self.hc_panes.keys().copied().collect();
+                    for tab in &mut self.tabs {
+                        if !hc_ids.contains(&tab.id) && tab.ended.is_none() {
+                            tab.ended = Some(TabEnd::Disconnected);
+                        }
+                        if let Some(split) = &mut tab.split {
+                            for pane in &mut split.others {
+                                if !hc_ids.contains(&pane.id) && pane.ended.is_none() {
+                                    pane.ended = Some(TabEnd::Disconnected);
+                                }
+                            }
+                        }
+                    }
                     changed = true;
                     break;
                 }
@@ -83,14 +100,21 @@ impl TincApp {
         if invalidate_panel {
             self.invalidate_agent_panel_cache();
             self.last_agent_panel_frame_inval = None;
-        } else if frame_only_msg
-            && self.agent_panel.open
-            && self
+            self.agent_panel_inval_due = None;
+        } else if frame_only_msg {
+            let now = Instant::now();
+            if self
                 .last_agent_panel_frame_inval
-                .is_none_or(|t| t.elapsed() >= PANEL_FRAME_INVAL_INTERVAL)
-        {
-            self.invalidate_agent_panel_cache();
-            self.last_agent_panel_frame_inval = Some(Instant::now());
+                .is_none_or(|t| now.duration_since(t) >= PANEL_FRAME_INVAL_INTERVAL)
+            {
+                self.invalidate_agent_panel_cache();
+                self.last_agent_panel_frame_inval = Some(now);
+                self.agent_panel_inval_due = None;
+            } else if self.agent_panel_inval_due.is_none()
+                && let Some(last) = self.last_agent_panel_frame_inval
+            {
+                self.agent_panel_inval_due = Some(last + PANEL_FRAME_INVAL_INTERVAL);
+            }
         }
         if self.poll_hc_events() {
             changed = true;
@@ -105,8 +129,12 @@ impl TincApp {
         if self.settings.poll_action() {
             changed = true;
         }
-        if links::take_link_probe_dirty() && self.refresh_hover_link() {
-            changed = true;
+        let probe_gen = links::link_probe_gen();
+        if probe_gen != self.last_link_probe_gen {
+            self.last_link_probe_gen = probe_gen;
+            if self.refresh_hover_link() {
+                changed = true;
+            }
         }
         if self.poll_update_check() {
             changed = true;
@@ -127,7 +155,10 @@ impl TincApp {
                     self.flush_spawns();
                 } else {
                     self.client = None;
-                    self.error = Some(tr("winc-pty 协议版本不匹配", "winc-pty protocol version mismatch").to_owned());
+                    self.show_notice_level(
+                        NoticeLevel::Error,
+                        tr("winc-pty 协议版本不匹配", "winc-pty protocol version mismatch").to_owned(),
+                    );
                 }
                 true
             }
@@ -185,7 +216,7 @@ impl TincApp {
                             }
                             if !more {
                                 find.loaded = true;
-                                self.recompute_find();
+                                self.recompute_find_preserve_current();
                                 return true;
                             }
                         }
@@ -414,6 +445,7 @@ impl TincApp {
                 if let Some(tab) = self.pane_by_id_mut(id) {
                     was_busy = !ipc_ops::is_idle_shell_prompt(tab);
                     let prev_last = tab.blocks.last().map(|b| (b.id, b.exit));
+                    let new_last_id = blocks.last().map(|b| b.id);
                     let new_done = blocks.last().and_then(|b| {
                         let exit = b.exit?;
                         if prev_last == Some((b.id, Some(exit))) {
@@ -423,6 +455,15 @@ impl TincApp {
                         long_or_failed.then_some(exit != 0)
                     });
                     tab.set_blocks(blocks);
+                    if new_last_id != prev_last.map(|(bid, _)| bid)
+                        && tab.status.as_ref().is_some_and(|s| {
+                            matches!(s.state, StatusState::Error | StatusState::Done)
+                        })
+                        && ipc_ops::detect_agent_name(tab).is_none()
+                    {
+                        tab.status = None;
+                        unseen_changed = true;
+                    }
                     if let Some(failed) = new_done {
                         if !is_viewed {
                             tab.unseen = Some(failed);
@@ -485,13 +526,16 @@ impl TincApp {
                 ..
             } => {
                 self.close_pane_by_id(id);
-                self.error = Some(if is_en() {
-                    format!("Failed to start {program}: {error}")
-                } else if is_zh_hant() {
-                    format!("啟動 {program} 失敗：{error}")
-                } else {
-                    format!("启动 {program} 失败：{error}")
-                });
+                self.show_notice_level(
+                    NoticeLevel::Error,
+                    if is_en() {
+                        format!("Failed to start {program}: {error}")
+                    } else if is_zh_hant() {
+                        format!("啟動 {program} 失敗：{error}")
+                    } else {
+                        format!("启动 {program} 失败：{error}")
+                    },
+                );
                 true
             }
         }
@@ -746,7 +790,7 @@ impl TincApp {
         if self.client.is_none() {
             return;
         }
-        let credit_due = {
+        let (credit_due, cleared_status) = {
             let Some(pane) = self.pane_by_id_mut(pane_id) else {
                 return;
             };
@@ -756,8 +800,22 @@ impl TincApp {
             pane.scroll = 0;
             pane.scroll_frac = 0.0;
             pane.jump = None;
-            std::mem::take(&mut pane.credit_due)
+            let cleared_status = if ipc_ops::is_idle_shell_prompt(pane)
+                && pane
+                    .status
+                    .as_ref()
+                    .is_some_and(|s| matches!(s.state, StatusState::Error | StatusState::Done))
+            {
+                pane.status = None;
+                true
+            } else {
+                false
+            };
+            (std::mem::take(&mut pane.credit_due), cleared_status)
         };
+        if cleared_status {
+            self.invalidate_agent_panel_cache();
+        }
         let Some(client) = &self.client else {
             return;
         };

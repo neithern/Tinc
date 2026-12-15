@@ -122,14 +122,29 @@ impl TincApp {
 
     /// 关闭除 `keep_index` 与已固定标签外的所有其他标签。
     pub(crate) fn close_other_tabs(&mut self, keep_index: usize) {
+        let busy: Vec<&str> = if self.crashed {
+            Vec::new()
+        } else {
+            self.tabs
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != keep_index && !self.is_tab_pinned(i))
+                .flat_map(|(_, tab)| tab.panes())
+                .filter(|p| {
+                    !self
+                        .hc_panes
+                        .get(&p.id)
+                        .is_some_and(|hp| hp.mode == hc::HcMode::Attached)
+                })
+                .filter_map(|p| p.busy())
+                .collect()
+        };
         let mut ids = Vec::new();
-        let mut busy = Vec::new();
         for (i, tab) in self.tabs.iter().enumerate() {
             if i == keep_index || self.is_tab_pinned(i) {
                 continue;
             }
             ids.extend(tab.panes().map(|p| p.id));
-            busy.extend(tab.panes().filter_map(|p| p.busy()));
         }
         if ids.is_empty() {
             return;
@@ -203,6 +218,12 @@ impl TincApp {
                 .get(self.active)
                 .map(|t| t.cwd.clone())
                 .unwrap_or_default();
+            if !self.is_quick_terminal
+                && let Some(snapshot) = self.snapshot_state()
+                && !snapshot.tabs.is_empty()
+            {
+                self.restore_state = Some(snapshot);
+            }
             let old_ids: Vec<u16> = self.tabs.iter().flat_map(|t| t.panes()).map(|p| p.id).collect();
             for old_id in old_ids {
                 self.cleanup_pane_metadata(old_id);
@@ -211,14 +232,16 @@ impl TincApp {
             self.tabs.clear();
             self.split_layouts.clear();
             self.active = 0;
-            self.pending_spawns.push(PendingSpawn {
-                id: None,
-                cwd,
-                split_into: None,
-                shell: None,
-                tag: None,
-                ssh_session: None,
-            });
+            if self.restore_state.is_none() {
+                self.pending_spawns.push(PendingSpawn {
+                    id: None,
+                    cwd,
+                    split_into: None,
+                    shell: None,
+                    tag: None,
+                    ssh_session: None,
+                });
+            }
             self.invalidate_agent_panel_cache();
             self.start_helper();
             self.flush_spawns();
@@ -319,6 +342,11 @@ impl TincApp {
     /// 使用指定 Shell 新建一个终端标签。
     pub fn new_tab_with_shell(&mut self, cwd: Vec<u8>, shell: Option<(String, Vec<String>)>) {
         self.finish_rename(true);
+        if self.agent_panel.pending_payload.is_some() {
+            self.cancel_agent_pick();
+        } else if self.focus == Focus::AgentPanel {
+            self.set_focus(Focus::Terminal);
+        }
         self.pending_spawns.push(PendingSpawn {
             id: None,
             cwd,
@@ -341,6 +369,11 @@ impl TincApp {
             control_path,
         };
         self.finish_rename(true);
+        if self.agent_panel.pending_payload.is_some() {
+            self.cancel_agent_pick();
+        } else if self.focus == Focus::AgentPanel {
+            self.set_focus(Focus::Terminal);
+        }
         self.pending_spawns.push(PendingSpawn {
             id: None,
             cwd: Vec::new(),
@@ -455,8 +488,13 @@ impl TincApp {
     /// 沿指定方向拆分指定窗格（供窗格右上角浮动工具栏与快捷键共用）。
     pub(super) fn split_pane_axis(&mut self, pane_id: u16, axis: SplitAxis) {
         self.finish_rename(true);
+        if self.agent_panel.pending_payload.is_some() {
+            self.cancel_agent_pick();
+        } else if self.focus == Focus::AgentPanel {
+            self.set_focus(Focus::Terminal);
+        }
         if !self.can_split_pane(pane_id) {
-            self.show_notice(max_panes_notice().to_owned());
+            self.show_notice_level(NoticeLevel::Info, max_panes_notice().to_owned());
             return;
         }
         let Some(cwd) = self.pane_by_id(pane_id).map(|p| p.cwd.clone()) else {
@@ -620,13 +658,16 @@ impl TincApp {
         }
         // `herdr-core` 托管的窗格在关闭窗口时仅断开 `hc attach`，进程会在后台继续运行，
         // 因此关闭窗口时不需要对这类窗格弹出强杀确认。
-        let busy: Vec<&str> = self
-            .tabs
-            .iter()
-            .flat_map(|t| t.panes())
-            .filter(|p| !self.hc_panes.contains_key(&p.id))
-            .filter_map(|p| p.busy())
-            .collect();
+        let busy: Vec<&str> = if self.crashed {
+            Vec::new()
+        } else {
+            self.tabs
+                .iter()
+                .flat_map(|t| t.panes())
+                .filter(|p| !self.hc_panes.contains_key(&p.id))
+                .filter_map(|p| p.busy())
+                .collect()
+        };
         if !busy.is_empty() && self.config.terminal_confirm_close != Some(false) {
             let title = if busy.len() == 1 {
                 t!("terminal-close-window-confirm-one", name = busy[0])
@@ -649,7 +690,14 @@ impl TincApp {
     /// 关闭当前活动终端窗格；若为标签内最后一个窗格则关闭整个标签。
     pub fn close_active_pane(&mut self) {
         let Some(id) = self.tabs.get(self.active).map(|t| t.id) else {
-            self.should_close = true;
+            if self.is_quick_terminal {
+                #[cfg(target_os = "macos")]
+                if let Some(window) = &self.window {
+                    crate::macos::hide_quick_window(window, false);
+                }
+            } else {
+                self.should_close = true;
+            }
             return;
         };
         self.close_pane_with_confirm(id);
@@ -657,7 +705,13 @@ impl TincApp {
 
     /// 关闭指定终端窗格（有前台进程且未关闭二次确认时先弹出确认框）。
     pub(super) fn close_pane_with_confirm(&mut self, id: u16) {
-        if self.config.terminal_confirm_close != Some(false)
+        let is_attached_hc = self
+            .hc_panes
+            .get(&id)
+            .is_some_and(|hp| hp.mode == hc::HcMode::Attached);
+        if !self.crashed
+            && !is_attached_hc
+            && self.config.terminal_confirm_close != Some(false)
             && let Some(name) = self.pane_by_id(id).and_then(|p| p.busy())
         {
             let title = t!("terminal-close-confirm", name = name);
@@ -679,7 +733,19 @@ impl TincApp {
             return;
         };
         let ids: Vec<u16> = tab.panes().map(|p| p.id).collect();
-        let busy: Vec<&str> = tab.panes().filter_map(|p| p.busy()).collect();
+        let busy: Vec<&str> = if self.crashed {
+            Vec::new()
+        } else {
+            tab.panes()
+                .filter(|p| {
+                    !self
+                        .hc_panes
+                        .get(&p.id)
+                        .is_some_and(|hp| hp.mode == hc::HcMode::Attached)
+                })
+                .filter_map(|p| p.busy())
+                .collect()
+        };
         if !busy.is_empty() && self.config.terminal_confirm_close != Some(false) {
             let title = t!("terminal-close-confirm", name = busy.join(", "));
             self.open_confirm(
@@ -704,6 +770,12 @@ impl TincApp {
         else {
             return;
         };
+        if self.tabs.len() == 1
+            && self.tabs[index].pane_count() == 1
+            && self.pending_spawns.is_empty()
+        {
+            self.save_state();
+        }
         self.pane_ssh.remove(&id);
         if let Some(hp) = self.hc_panes.remove(&id)
             && hp.mode == hc::HcMode::Owned
@@ -746,9 +818,17 @@ impl TincApp {
         self.cleanup_pane_metadata(id);
         self.invalidate_agent_panel_cache();
         if self.tabs.is_empty() && self.pending_spawns.is_empty() {
-            self.client = None;
-            self.ready = false;
-            self.should_close = true;
+            if self.is_quick_terminal {
+                #[cfg(target_os = "macos")]
+                if let Some(window) = &self.window {
+                    crate::macos::hide_quick_window(window, false);
+                }
+                self.new_tab(Vec::new());
+            } else {
+                self.client = None;
+                self.ready = false;
+                self.should_close = true;
+            }
         } else {
             self.sync_terminal_sizes();
             self.mark_state_dirty();
@@ -760,6 +840,17 @@ impl TincApp {
     pub fn activate_tab(&mut self, index: usize) {
         if index < self.tabs.len() {
             self.finish_rename(true);
+            if self.agent_panel.pending_payload.is_some() {
+                self.cancel_agent_pick();
+            } else if self.focus == Focus::AgentPanel {
+                self.set_focus(Focus::Terminal);
+            }
+            self.preedit.clear();
+            self.preedit_cursor = None;
+            self.ime.field_preedit.clear();
+            self.clear_main_hover();
+            self.hover_link_key = None;
+            self.dismiss_tooltip();
             self.active = index;
             self.tabs[index].mark_seen();
             if self
@@ -822,11 +913,15 @@ impl TincApp {
             .is_some();
         let (all, _) = take_group(&mut self.tabs, self.active);
         put_group(&mut self.tabs, self.active, all, at);
+        self.preedit.clear();
+        self.preedit_cursor = None;
+        self.ime.field_preedit.clear();
         if self.focus == Focus::Find
-            && self
+            && (self
                 .find
                 .as_ref()
                 .is_some_and(|f| self.tabs.get(self.active).is_some_and(|t| t.id != f.tab))
+                || self.find_bar_rect().is_none())
         {
             self.set_focus(Focus::Terminal);
         }
@@ -846,6 +941,8 @@ impl TincApp {
         field.set_text(tab.label());
         field.select_all();
         self.rename = Some((tab.id, field));
+        self.preedit.clear();
+        self.preedit_cursor = None;
         self.ime.field_preedit.clear();
         self.set_focus(Focus::Rename);
         self.reset_blink();
@@ -1153,6 +1250,9 @@ impl TincApp {
         }
         self.invalidate_agent_panel_cache();
         self.sync_terminal_sizes();
+        if self.focus == Focus::Find && self.find_bar_rect().is_none() {
+            self.set_focus(Focus::Terminal);
+        }
         self.mark_state_dirty();
     }
 
@@ -1171,7 +1271,7 @@ impl TincApp {
             for pane in tab.split_order() {
                 let prio = match effective_status(pane).map(|(s, _)| s.state) {
                     Some(StatusState::Blocked) => 3,
-                    Some(StatusState::Error) => 2,
+                    Some(StatusState::Error) if !pane.status_seen => 2,
                     Some(StatusState::Done) if !pane.status_seen => 1,
                     _ => match pane.unseen {
                         Some(true) => 2,

@@ -416,6 +416,7 @@ pub(crate) struct TermFind {
     pub immutable_end: u64,
     pub stale: bool,
     pub refreshed: Option<Instant>,
+    pub restore_match: Option<(Point, Point)>,
 }
 
 /// 字体度量缓存。
@@ -442,8 +443,18 @@ impl TextMetrics {
     }
 }
 
+/// Toast 通知级别（替代基于文案前缀的字符串猜测，确保图标与多语言显示准确）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum NoticeLevel {
+    #[default]
+    Error,
+    Warning,
+    Success,
+    Info,
+}
+
 type ToastAction = (String, String);
-type LeavingToast = (String, Option<ToastAction>, Instant);
+type LeavingToast = (String, NoticeLevel, Option<ToastAction>, Instant);
 
 /// Tinc 单窗口状态：只保留终端主窗口必需字段。
 pub struct TincApp {
@@ -633,6 +644,12 @@ pub struct TincApp {
     hc_machines_in_flight: bool,
     /// Agent 面板最近一次因 `Frame` 触发缓存失效的时刻（用于高频输出期间节流）。
     last_agent_panel_frame_inval: Option<Instant>,
+    /// Agent 面板因 `Frame` 节流延迟到窗口尾帧补刷的到期时刻。
+    agent_panel_inval_due: Option<Instant>,
+    /// Agent 面板「一键批准」点击后的短冷却截止时刻（防止在进程状态更新前重复连点）。
+    approve_cooldowns: HashMap<u16, Instant>,
+    /// 多文件拖入 SSH 窗格时的短时间批次聚合 `(pane_id, paths, flush_at)`。
+    pending_ssh_drops: Option<(u16, Vec<PathBuf>, Instant)>,
     /// 后台 `hc` 任务事件发送端。
     hc_tx: mpsc::Sender<hc::HcEvent>,
     /// 后台 `hc` 任务事件接收端。
@@ -655,6 +672,8 @@ pub struct TincApp {
     upload_seq: u64,
     /// 启动或运行期错误信息。
     pub error: Option<String>,
+    /// 当前右上角 Toast 的显式级别。
+    pub(crate) error_level: NoticeLevel,
     /// 非致命错误提示浮条的自动消失时刻。
     error_until: Option<Instant>,
     /// 右上角 Toast 出现时刻（用于与 Winc 一致的滑入淡入动画）。
@@ -703,7 +722,8 @@ pub struct TincApp {
     /// macOS 窗口红绿灯管理器（复用 `winc-app/src/macos/window.rs`，含全屏过渡恢复）。
     #[cfg(target_os = "macos")]
     pub(crate) traffic_lights: Option<crate::macos::TrafficLights>,
-    /// 最近一次已公开给 macOS 辅助功能接口的选区键（避免每帧重复发送通知）。
+    /// 本窗口最近已处理的后台链接探测代数（避免多窗口共用全局 Bool 互相吞掉刷新信号）。
+    last_link_probe_gen: u64,
     #[cfg(target_os = "macos")]
     published_selection: Option<PublishedSelection>,
 }
@@ -874,6 +894,9 @@ impl TincApp {
             hc_live_in_flight: false,
             hc_machines_in_flight: false,
             last_agent_panel_frame_inval: None,
+            agent_panel_inval_due: None,
+            approve_cooldowns: HashMap::new(),
+            pending_ssh_drops: None,
             hc_tx,
             hc_rx,
             hc_live_cache: Vec::new(),
@@ -885,6 +908,7 @@ impl TincApp {
             upload_progress: None,
             upload_seq: 0,
             error: None,
+            error_level: NoticeLevel::Error,
             error_until: None,
             error_entered: None,
             error_leaving: None,
@@ -909,6 +933,7 @@ impl TincApp {
             display_link_running: false,
             pty_pending_redraw: false,
             update_check_rx: None,
+            last_link_probe_gen: 0,
             #[cfg(target_os = "macos")]
             traffic_lights: None,
             #[cfg(target_os = "macos")]
@@ -946,6 +971,7 @@ impl TincApp {
                 } else {
                     format!("渲染器初始化失败：{err}")
                 });
+                self.error_level = NoticeLevel::Error;
             }
         }
         self.window = Some(window.clone());
@@ -1094,6 +1120,8 @@ impl TincApp {
     pub(crate) fn set_focus(&mut self, focus: Focus) {
         if self.focus != focus {
             self.focus = focus;
+            self.preedit.clear();
+            self.preedit_cursor = None;
             self.ime.field_preedit.clear();
         }
         self.settle_focus();
@@ -1113,6 +1141,8 @@ impl TincApp {
         };
         if stale {
             self.focus = Focus::Terminal;
+            self.preedit.clear();
+            self.preedit_cursor = None;
             self.ime.field_preedit.clear();
         }
     }
@@ -1295,7 +1325,17 @@ impl TincApp {
 
     /// 采用同步过来的 Tinc 独立偏好并刷新窗口外观。
     pub(crate) fn adopt_prefs(&mut self, prefs: settings::TincPrefs) {
+        let height_changed = self.prefs.quick_terminal_height != prefs.quick_terminal_height;
         self.prefs = prefs;
+        #[cfg(target_os = "macos")]
+        if height_changed
+            && self.is_quick_terminal
+            && let Some(window) = &self.window
+            && crate::macos::is_window_visible(window)
+        {
+            crate::macos::resize_quick_window_in_place(window, self.prefs.quick_terminal_height);
+        }
+        let _ = height_changed;
         self.settings.invalidate_backdrop();
         self.apply_window_appearance();
         self.place_traffic_lights();
@@ -1403,6 +1443,9 @@ impl TincApp {
         }
         self.settings.invalidate_backdrop();
         self.sync_terminal_sizes();
+        if self.focus == Focus::Find && self.find_bar_rect().is_none() {
+            self.set_focus(Focus::Terminal);
+        }
         self.request_redraw();
     }
 
@@ -1449,11 +1492,20 @@ impl TincApp {
         self.settings.invalidate_backdrop();
         if !focused {
             self.option_side = (false, false);
+            self.modifiers = ModifiersState::empty();
+            self.drag = Drag::None;
+            self.auto_scroll_at = None;
             self.deferred_header_hit = None;
             self.deferred_confirm_hit = None;
             self.wheel_zoom_acc = 0.0;
             self.wheel_zooming = false;
             self.pinch_acc = 0.0;
+            self.dismiss_tooltip();
+            self.clear_main_hover();
+            self.dismiss_popover(false);
+            self.agent_panel.hover = None;
+            self.hover_link_key = None;
+            self.update_cursor_icon();
             #[cfg(target_os = "macos")]
             self.withdraw_selection();
         }
@@ -1461,6 +1513,7 @@ impl TincApp {
         if focused {
             if let Some(tab) = self.tabs.get_mut(self.active) {
                 tab.mark_seen();
+                self.invalidate_agent_panel_cache();
             }
             self.mark_state_dirty();
         }

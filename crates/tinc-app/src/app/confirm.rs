@@ -41,6 +41,8 @@ pub(crate) struct ConfirmDialog {
     pub action: ConfirmAction,
     /// 当前悬停按钮。
     pub hover: Option<ConfirmHit>,
+    /// 当前键盘焦点按钮（危险操作默认 `Cancel`，防止误按回车直接强杀）。
+    pub focused: ConfirmHit,
     /// 本帧绘制的确认按钮区域。
     pub confirm_rect: Rect,
     /// 本帧绘制的取消按钮区域。
@@ -71,6 +73,16 @@ impl TincApp {
         action: ConfirmAction,
     ) {
         self.dismiss_tooltip();
+        self.dismiss_popover(false);
+        self.preedit.clear();
+        self.preedit_cursor = None;
+        self.ime.field_preedit.clear();
+        if self.ime_allowed != Some(false) {
+            self.ime_allowed = Some(false);
+            if let Some(window) = &self.window {
+                window.set_ime_allowed(false);
+            }
+        }
         self.confirm = Some(ConfirmDialog {
             title,
             detail,
@@ -78,6 +90,11 @@ impl TincApp {
             destructive,
             action,
             hover: None,
+            focused: if destructive {
+                ConfirmHit::Cancel
+            } else {
+                ConfirmHit::Confirm
+            },
             confirm_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
             cancel_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
         });

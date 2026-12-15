@@ -105,7 +105,7 @@ impl TincApp {
             || self
                 .error_leaving
                 .as_ref()
-                .is_some_and(|(_, _, at)| at.elapsed() < agent_panel::POPUP_OUT + settle)
+                .is_some_and(|(_, _, _, at)| at.elapsed() < agent_panel::POPUP_OUT + settle)
             || self
                 .upload_progress
                 .as_ref()
@@ -293,6 +293,35 @@ impl TincApp {
             self.ipc_waiters = remaining;
         }
 
+        if let Some((_, _, at)) = self.pending_ssh_drops {
+            if now >= at {
+                self.flush_pending_ssh_drops();
+                redraw = true;
+            } else {
+                due = Some(due.map_or(at, |d| d.min(at)));
+            }
+        }
+        if let Some(at) = self.agent_panel_inval_due {
+            if now >= at {
+                self.agent_panel_inval_due = None;
+                self.invalidate_agent_panel_cache();
+                self.last_agent_panel_frame_inval = Some(now);
+                redraw = true;
+            } else {
+                due = Some(due.map_or(at, |d| d.min(at)));
+            }
+        }
+        if !self.approve_cooldowns.is_empty() {
+            let before = self.approve_cooldowns.len();
+            self.approve_cooldowns.retain(|_, &mut until| now < until);
+            if self.approve_cooldowns.len() != before {
+                redraw = true;
+            }
+            if let Some(next_cd) = self.approve_cooldowns.values().copied().min() {
+                due = Some(due.map_or(next_cd, |d| d.min(next_cd)));
+            }
+        }
+
         if self.error.is_some() && !self.tabs.is_empty() {
             let until = *self
                 .error_until
@@ -424,7 +453,7 @@ impl TincApp {
             self.agent_panel.popover_leaving = None;
             redraw = true;
         }
-        if let Some((_, _, at)) = &self.error_leaving
+        if let Some((_, _, _, at)) = &self.error_leaving
             && (!animations || now.duration_since(*at) >= agent_panel::POPUP_OUT)
         {
             self.error_leaving = None;
