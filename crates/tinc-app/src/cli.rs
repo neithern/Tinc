@@ -70,7 +70,7 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
   tinc mcp [--print-config]           启动内置 stdio MCP Server，或打印客户端配置片段
   tinc cat [-n] [-l <lang>] [--color auto|always|never] [file...]
                                       语法高亮查看源码文件（复用 Tinc 主题，管道自动退回纯文本，支持 --list-languages）
-  tinc preview <file...>              使用系统默认看图软件打开本地图片（支持 - 从 stdin 读取）
+  tinc preview [--close] <file...>    调起 macOS Quick Look 速览本地文件/图片/PDF（支持 - 从 stdin 读取，--close 关闭）
   tinc status [--pane <id>] [--json]  查看窗格的 OSC 7501 程序状态
   tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy]
                                       生成或安装多 Agent Hooks/Notify → OSC 7501 桥接脚本
@@ -107,7 +107,7 @@ Usage:
   tinc mcp [--print-config]           Start built-in stdio MCP Server, or print client config snippet
   tinc cat [-n] [-l <lang>] [--color auto|always|never] [file...]
                                       Syntax-highlighted file viewer using Tinc themes (auto-plain on pipes; --list-languages)
-  tinc preview <file...>              Open local images with system default viewer (supports - from stdin)
+  tinc preview [--close] <file...>    Preview local files, images, or PDFs via macOS Quick Look (supports - from stdin, --close)
   tinc status [--pane <id>] [--json]  Inspect OSC 7501 program status of panes
   tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy]
                                       Generate or install Agent Hooks/Notify -> OSC 7501 bridge scripts
@@ -846,8 +846,8 @@ fn cmd_preview(args: &[String]) -> ExitCode {
         eprintln!(
             "{}",
             crate::i18n::tr(
-                "tinc preview: 请指定一个或多个图片路径（或 `-` 从标准输入读取，或 `--close` 关闭预览）",
-                "tinc preview: specify one or more image paths (or `-` to read from stdin, or `--close`)",
+                "tinc preview: 请指定一个或多个文件路径（或 `-` 从标准输入读取，或 `--close` 关闭预览）",
+                "tinc preview: specify one or more file paths (or `-` to read from stdin, or `--close`)",
             )
         );
         return ExitCode::FAILURE;
@@ -917,16 +917,34 @@ fn cmd_preview(args: &[String]) -> ExitCode {
             exit_from_json(&resp)
         }
         Err(err) => {
+            #[cfg(target_os = "macos")]
+            {
+                use std::process::{Command, Stdio};
+                if Command::new("qlmanage")
+                    .arg("-p")
+                    .args(&resolved)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .is_ok()
+                {
+                    println!(r#"{{"ok":true,"count":{},"fallback":"qlmanage"}}"#, resolved.len());
+                    return ExitCode::SUCCESS;
+                }
+            }
             eprintln!("tinc preview: {err}");
             ExitCode::FAILURE
         }
     }
 }
 
-/// 根据文件头魔数推断临时图片扩展名，确保系统默认看图软件可正常识别。
+/// 根据文件头魔数推断临时预览文件扩展名，确保 Quick Look 可正常识别。
 fn sniff_image_ext(buf: &[u8]) -> &'static str {
     if buf.starts_with(b"\x89PNG\r\n\x1a\n") {
         "png"
+    } else if buf.starts_with(b"%PDF-") {
+        "pdf"
     } else if buf.starts_with(&[0xFF, 0xD8, 0xFF]) {
         "jpg"
     } else if buf.starts_with(b"GIF87a") || buf.starts_with(b"GIF89a") {

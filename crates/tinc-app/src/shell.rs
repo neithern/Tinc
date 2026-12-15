@@ -1136,11 +1136,20 @@ impl TincShell {
                 ..
             } => {
                 if close {
+                    #[cfg(target_os = "macos")]
+                    crate::macos::quick_look_close();
                     let _ = reply.send(r#"{"ok":true,"closed":true}"#.to_owned());
                 } else {
                     let resolved: Vec<std::path::PathBuf> =
                         paths.into_iter().map(std::path::PathBuf::from).collect();
                     let count = resolved.len();
+                    #[cfg(target_os = "macos")]
+                    {
+                        if !crate::macos::quick_look_preview(&resolved) {
+                            crate::app::open_paths_with_system(&resolved);
+                        }
+                    }
+                    #[cfg(not(target_os = "macos"))]
                     crate::app::open_paths_with_system(&resolved);
                     let _ = reply.send(format!(r#"{{"ok":true,"count":{count}}}"#));
                 }

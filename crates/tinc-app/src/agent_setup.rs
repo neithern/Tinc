@@ -1032,7 +1032,7 @@ When running inside Tinc (`TERM_PROGRAM=tinc`, `$TINC_SOCKET`, `$TINC_WINDOW`, `
 - `tinc focus [--pane <id> | --tag <t>]` — Focus a pane in Tinc.
 - `tinc close [--pane <id> | --tag <t>]` — Programmatically close a pane without confirmation dialogs.
 - `tinc cat [-n] [-l <lang>] [--color auto|always|never] [file...]` — Print files or stdin with syntax highlighting matching Tinc's active theme (auto-disables color when piped; supports `--list-languages`).
-- `tinc preview <file...>` — Open one or more local images (charts, screenshots, diagrams) with the system default image viewer (supports `-` from stdin).
+- `tinc preview [--close] <file...>` — Preview one or more local files (images, PDFs, media, documents) via macOS Quick Look (`QLPreviewPanel`, supports `-` from stdin and `--close`).
 - `tinc mcp [--print-config]` — Start the built-in stdio MCP server or print client MCP configuration snippets.
 - `tinc hooks [--install-claude | --install-codex | --install-agy | --install-all]` — Install OSC 7501 status bridges for supported agents.
 - `tinc skill [--install-claude | --install-codex | --install-agy | --install-opencode | --install-all]` — Install this Skill into supported agents.

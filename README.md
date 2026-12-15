@@ -29,7 +29,8 @@ GUI 启动时会自动创建仅当前用户可读写的本地 Unix Domain Socket
   - `tinc send` / `tinc wait`：向指定窗格发送文本并事件驱动等待完成（阻塞时自动拒绝发送）
   - `tinc capture [--last-command]`：抓取最近终端输出或上一条 OSC 133 命令块输出
   - `tinc cat [-n] [-l <lang>] [file...]`：内置语法高亮查看源码文件（复用 `winc-syntax` 与 Tinc 当前主题，管道自动退回纯文本）
-  - `tinc focus` / `tinc close` / `tinc tag` / `tinc status` / `tinc preview`
+  - `tinc preview [--close] <file...>`：进程内调起 macOS 原生 Quick Look（`QLPreviewPanel`）速览图片、PDF、音视频与文档（支持 `-` 标准输入与 `--close` 关闭，无 GUI 时自动回退 `qlmanage`）
+  - `tinc focus` / `tinc close` / `tinc tag` / `tinc status`
 
 ### 3. 终端内联图片与剪贴板协同
 - **Kitty 图形协议 & iTerm2 OSC 1337**：支持在终端窗格内直接渲染 PNG、JPEG、GIF、WebP、BMP、HEIC 等内联图片；在 macOS 上通过轻量替代层 `shims/winc-preview` 直接调用系统 **ImageIO / CoreGraphics** 解码与高质量缩放，不引入第三方重型图像库。
