@@ -690,6 +690,8 @@ pub(crate) enum Hit {
     OpenConfig,
     /// 「关于」页点击版本号触发检查更新。
     CheckUpdates,
+    /// 「关于」页点击「软件更新」行右侧操作按钮。
+    UpdateAction,
     /// 「关于」页切换「每日自动检查更新」。
     AutoCheckUpdates,
     /// 卡片主体（吞掉点击避免穿透关闭）。
@@ -735,6 +737,8 @@ pub(crate) enum HitEffect {
     OpenConfig,
     /// 点击了版本号，需要在主窗口触发检查更新。
     CheckUpdates,
+    /// 点击了「关于 → 软件更新」行右侧按钮。
+    UpdateAction,
     /// 需要异步刷新「集成」页的 `herdr-core`、系统集成与 AI Agent 状态。
     RefreshIntegration { force: bool },
 }
@@ -788,6 +792,8 @@ pub(crate) struct SettingsUi {
     pub hits: Vec<(Rect, Hit)>,
     /// 「关于」页图标逐层出现动画的起始时刻。
     pub about_logo_at: Option<Instant>,
+    /// 「关于」页展示的软件更新实时状态（由外壳跨窗口同步）。
+    pub update_state: crate::app::update::UpdateUiState,
     /// 设置浮层打开时缓存的背景画面快照（含半透明遮罩），避免交互与动画期间重复绘制底层终端。
     pub backdrop: Option<cpui_render::Capture>,
     /// Tinc 当前是否为 macOS 系统默认终端。
@@ -861,6 +867,7 @@ impl Default for SettingsUi {
             agent_notice: None,
             mcp_copied: false,
             probe_rx: None,
+            update_state: crate::app::update::UpdateUiState::default(),
             action_tx,
             action_rx,
             installing_agents: std::collections::HashSet::new(),
@@ -1711,6 +1718,7 @@ pub(crate) fn apply_hit(
         }
         Hit::OpenConfig => HitEffect::OpenConfig,
         Hit::CheckUpdates => HitEffect::CheckUpdates,
+        Hit::UpdateAction => HitEffect::UpdateAction,
         Hit::AutoCheckUpdates => {
             prefs.auto_check_updates = !prefs.auto_check_updates;
             HitEffect::PrefsChanged

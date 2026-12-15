@@ -1061,19 +1061,18 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 显示一条带操作按钮的右上角 Toast（点击按钮打开目标链接并关闭）。
+    /// 显示一条带操作按钮的右上角 Toast（点击按钮执行对应动作并关闭）。
     pub(crate) fn show_notice_with_action(
         &mut self,
         level: NoticeLevel,
         msg: String,
-        action_label: String,
-        url: String,
+        action: ToastAction,
         ttl: Duration,
     ) {
         let now = Instant::now();
         self.error = Some(msg);
         self.error_level = level;
-        self.error_action = Some((action_label, url));
+        self.error_action = Some(action);
         self.error_leaving = None;
         self.error_entered = Some(now);
         self.error_until = Some(now + ttl);

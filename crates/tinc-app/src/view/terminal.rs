@@ -1588,11 +1588,11 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
         (
             err,
             app.error_level,
-            app.error_action.as_ref().map(|(l, _)| l.clone()),
+            app.error_action.as_ref().map(|a| a.label.clone()),
             None,
         )
     } else if let Some((err, level, action, at)) = app.error_leaving.clone() {
-        (err, level, action.map(|(l, _)| l), Some(at))
+        (err, level, action.map(|a| a.label), Some(at))
     } else {
         return;
     };

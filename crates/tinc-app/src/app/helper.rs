@@ -139,6 +139,9 @@ impl TincApp {
         if self.poll_update_check() {
             changed = true;
         }
+        if self.poll_update_download() {
+            changed = true;
+        }
         if changed {
             self.schedule_pty_redraw();
         }

@@ -85,7 +85,23 @@ impl TincApp {
             HeaderHit::FindWord => (tr("全字匹配", "Whole Word"), None),
             HeaderHit::FindRegex => (tr("使用正则表达式", "Use Regular Expression"), None),
             HeaderHit::DismissError => (tr("关闭提示", "Dismiss"), None),
-            HeaderHit::ErrorAction => (tr("在浏览器中打开", "Open in Browser"), None),
+            HeaderHit::ErrorAction => (
+                match self.error_action.as_ref().map(|a| &a.kind) {
+                    Some(ToastActionKind::InstallUpdate { .. }) => {
+                        tr("下载并安装更新", "Download & install update")
+                    }
+                    Some(ToastActionKind::RelaunchApp(_)) => {
+                        tr("重启以应用新版本", "Relaunch to apply update")
+                    }
+                    Some(ToastActionKind::OpenIntegrationSettings) => {
+                        tr("打开设置中的集成页", "Open Integration settings")
+                    }
+                    Some(ToastActionKind::OpenUrl(_)) | None => {
+                        tr("在浏览器中打开", "Open in Browser")
+                    }
+                },
+                None,
+            ),
             HeaderHit::CancelUpload => (tr("取消上传", "Cancel Upload"), None),
             HeaderHit::Tab(_) | HeaderHit::Restart | HeaderHit::FindBar | HeaderHit::Toast => return None,
         })
@@ -643,10 +659,22 @@ impl TincApp {
                 self.dismiss_notice();
             }
             HeaderHit::ErrorAction => {
-                let url = self.error_action.as_ref().map(|(_, url)| url.clone());
+                let kind = self.error_action.as_ref().map(|a| a.kind.clone());
                 self.dismiss_notice();
-                if let Some(url) = url {
-                    links::open_url(&url);
+                if let Some(kind) = kind {
+                    match kind {
+                        ToastActionKind::OpenUrl(url) => links::open_url(&url),
+                        ToastActionKind::InstallUpdate {
+                            version,
+                            release_url,
+                        } => self.start_update_download(version, release_url),
+                        ToastActionKind::RelaunchApp(app_path) => {
+                            self.relaunch_updated_app(&app_path);
+                        }
+                        ToastActionKind::OpenIntegrationSettings => {
+                            (self.open_settings_cb)(Some(settings::Page::Integration));
+                        }
+                    }
                 }
             }
             HeaderHit::CancelUpload => {
@@ -834,7 +862,48 @@ impl TincApp {
             }
             settings::HitEffect::OpenConfig => self.open_config_file(),
             settings::HitEffect::CheckUpdates => {
-                (self.check_updates_cb)();
+                if !matches!(
+                    self.settings.update_state,
+                    super::update::UpdateUiState::Checking
+                        | super::update::UpdateUiState::Downloading { .. }
+                ) {
+                    (self.check_updates_cb)();
+                }
+                self.request_redraw();
+            }
+            settings::HitEffect::UpdateAction => {
+                match self.settings.update_state.clone() {
+                    super::update::UpdateUiState::Checking
+                    | super::update::UpdateUiState::Downloading { .. } => {}
+                    super::update::UpdateUiState::Idle
+                    | super::update::UpdateUiState::UpToDate { .. }
+                    | super::update::UpdateUiState::OpenedDmg { .. }
+                    | super::update::UpdateUiState::Failed {
+                        release_url: None,
+                        ..
+                    } => {
+                        (self.check_updates_cb)();
+                    }
+                    super::update::UpdateUiState::Available {
+                        latest,
+                        release_url,
+                    } => {
+                        if cfg!(target_os = "macos") {
+                            (self.install_update_cb)(latest, release_url);
+                        } else {
+                            links::open_url(&release_url);
+                        }
+                    }
+                    super::update::UpdateUiState::ReadyToRelaunch { app_path, .. } => {
+                        self.relaunch_updated_app(&app_path);
+                    }
+                    super::update::UpdateUiState::Failed {
+                        release_url: Some(url),
+                        ..
+                    } => {
+                        links::open_url(&url);
+                    }
+                }
                 self.request_redraw();
             }
             settings::HitEffect::None => self.request_redraw(),

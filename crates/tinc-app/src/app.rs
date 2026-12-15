@@ -453,7 +453,29 @@ pub(crate) enum NoticeLevel {
     Info,
 }
 
-type ToastAction = (String, String);
+/// 右上角 Toast 操作按钮的语义动作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ToastActionKind {
+    /// 在默认浏览器中打开链接。
+    OpenUrl(String),
+    /// 在应用内下载、校验并安装指定版本更新（失败时回退到 Release 页面）。
+    InstallUpdate {
+        version: String,
+        release_url: String,
+    },
+    /// 重启已就地替换的 `.app` 并退出当前进程。
+    RelaunchApp(PathBuf),
+    /// 打开「设置 → 集成」页面（用于升级后提示更新 `/usr/local/bin/tinc`）。
+    OpenIntegrationSettings,
+}
+
+/// 右上角 Toast 附带的可选操作按钮。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ToastAction {
+    pub label: String,
+    pub kind: ToastActionKind,
+}
+
 type LeavingToast = (String, NoticeLevel, Option<ToastAction>, Instant);
 
 /// Tinc 单窗口状态：只保留终端主窗口必需字段。
@@ -700,6 +722,12 @@ pub struct TincApp {
     save_state_cb: Arc<dyn Fn() + Send + Sync>,
     /// 通知外壳在主终端窗口触发检查更新。
     check_updates_cb: Arc<dyn Fn() + Send + Sync>,
+    /// 通知外壳触发指定版本的应用内下载与安装。
+    install_update_cb: Arc<dyn Fn(String, String) + Send + Sync>,
+    /// 通知外壳更新状态变更（广播给设置窗口及其他窗口）。
+    notify_update_state: Arc<dyn Fn(update::UpdateUiState) + Send + Sync>,
+    /// 通知外壳重启已就地更新的应用包并退出当前进程。
+    relaunch_cb: Arc<dyn Fn(PathBuf) + Send + Sync>,
     /// 通知外壳命令行入口授权安装/卸载已完成。
     #[cfg(target_os = "macos")]
     notify_shell_command: Arc<dyn Fn(crate::shell_command::Done) + Send + Sync>,
@@ -719,6 +747,8 @@ pub struct TincApp {
     pty_pending_redraw: bool,
     /// 后台检查更新结果接收端。
     update_check_rx: Option<mpsc::Receiver<update::UpdateCheckResult>>,
+    /// 后台更新下载与安装结果接收端。
+    update_download_rx: Option<mpsc::Receiver<update::UpdateDownloadMessage>>,
     /// macOS 窗口红绿灯管理器（复用 `winc-app/src/macos/window.rs`，含全屏过渡恢复）。
     #[cfg(target_os = "macos")]
     pub(crate) traffic_lights: Option<crate::macos::TrafficLights>,
@@ -758,6 +788,9 @@ impl TincApp {
         notify_search_history: Arc<dyn Fn() + Send + Sync>,
         save_state_cb: Arc<dyn Fn() + Send + Sync>,
         check_updates_cb: Arc<dyn Fn() + Send + Sync>,
+        install_update_cb: Arc<dyn Fn(String, String) + Send + Sync>,
+        notify_update_state: Arc<dyn Fn(update::UpdateUiState) + Send + Sync>,
+        relaunch_cb: Arc<dyn Fn(PathBuf) + Send + Sync>,
         #[cfg(target_os = "macos")] notify_shell_command: Arc<
             dyn Fn(crate::shell_command::Done) + Send + Sync,
         >,
@@ -922,6 +955,9 @@ impl TincApp {
             notify_search_history,
             save_state_cb,
             check_updates_cb,
+            install_update_cb,
+            notify_update_state,
+            relaunch_cb,
             #[cfg(target_os = "macos")]
             notify_shell_command,
             last_draw: None,
@@ -933,11 +969,22 @@ impl TincApp {
             display_link_running: false,
             pty_pending_redraw: false,
             update_check_rx: None,
+            update_download_rx: None,
             last_link_probe_gen: 0,
             #[cfg(target_os = "macos")]
             traffic_lights: None,
             #[cfg(target_os = "macos")]
             published_selection: None,
+        }
+    }
+
+    /// 同步最新应用更新状态到本窗口的设置界面并按需触发重绘。
+    pub(crate) fn adopt_update_state(&mut self, state: update::UpdateUiState) {
+        if self.settings.update_state != state {
+            self.settings.update_state = state;
+            if self.settings.open || self.is_settings_window {
+                self.request_redraw();
+            }
         }
     }
 

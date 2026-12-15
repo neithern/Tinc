@@ -1734,9 +1734,9 @@ fn draw_about_page(
         }
     };
 
-    // 简介与更新开关卡片。
+    // 简介、软件更新与自动检查开关卡片。
     let card_y = ver_area.bottom() + 20.0;
-    let info = Rect::new(x, card_y, w, SETTINGS_ROW * 2.0);
+    let info = Rect::new(x, card_y, w, SETTINGS_ROW * 3.0);
     frame.rect_clipped(info, RADIUS_CARD, p.group_bg, clip);
     let r0 = Rect::new(x, card_y, w, SETTINGS_ROW);
     draw_about_row(
@@ -1751,10 +1751,13 @@ fn draw_about_page(
     );
     let r1 = Rect::new(x, card_y + SETTINGS_ROW, w, SETTINGS_ROW);
     draw_separator(frame, p, x, r1.y, w, clip);
+    draw_update_status_row(app, frame, r1, clip);
+    let r2 = Rect::new(x, card_y + SETTINGS_ROW * 2.0, w, SETTINGS_ROW);
+    draw_separator(frame, p, x, r2.y, w, clip);
     draw_switch_row(
         app,
         frame,
-        r1,
+        r2,
         tr("每日自动检查更新", "Check for Updates Daily"),
         None,
         app.prefs.auto_check_updates,
@@ -1804,6 +1807,137 @@ fn draw_about_page(
     }
 
     feat_group.bottom()
+}
+
+/// 在「关于」页卡片内绘制「软件更新」实时状态与操作按钮。
+fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    use crate::app::update::UpdateUiState;
+    use crate::i18n::{is_en, is_zh_hant};
+
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let end = ui_text(
+        frame,
+        app,
+        row.x + SETTINGS_INSET,
+        row,
+        tr("软件更新", "Software Update"),
+        p.text,
+        clip,
+    );
+    let state = app.settings.update_state.clone();
+    let (hint, hint_color, btn_label, primary, clickable) = match state {
+        UpdateUiState::Idle => (
+            tr("点击右侧检查是否有新版本", "Click to check for updates").to_owned(),
+            p.text_dim,
+            tr("检查更新", "Check"),
+            false,
+            true,
+        ),
+        UpdateUiState::Checking => (
+            tr("正在检查更新…", "Checking for updates…").to_owned(),
+            p.accent,
+            tr("检查中…", "Checking…"),
+            false,
+            false,
+        ),
+        UpdateUiState::UpToDate { current } => (
+            if is_en() {
+                format!("You're up to date (v{current})")
+            } else {
+                format!("已是最新版本 v{current}")
+            },
+            p.accent,
+            tr("重新检查", "Recheck"),
+            false,
+            true,
+        ),
+        UpdateUiState::Available { latest, .. } => (
+            if is_en() {
+                format!("New version v{latest}")
+            } else if is_zh_hant() {
+                format!("發現新版本 v{latest}")
+            } else {
+                format!("发现新版本 v{latest}")
+            },
+            p.accent,
+            if cfg!(target_os = "macos") {
+                tr("下载更新", "Download Update")
+            } else {
+                tr("前往更新", "Update")
+            },
+            true,
+            true,
+        ),
+        UpdateUiState::Downloading { version } => (
+            if is_en() {
+                format!("Downloading Tinc v{version}…")
+            } else if is_zh_hant() {
+                format!("正在下載 Tinc v{version}…")
+            } else {
+                format!("正在下载 Tinc v{version}…")
+            },
+            p.accent,
+            tr("下载中…", "Downloading…"),
+            false,
+            false,
+        ),
+        UpdateUiState::ReadyToRelaunch { version, .. } => (
+            if is_en() {
+                format!("Updated to v{version} — relaunch to finish")
+            } else if is_zh_hant() {
+                format!("已更新至 v{version}，重新啟動即可生效")
+            } else {
+                format!("已更新至 v{version}，重启即可生效")
+            },
+            p.accent,
+            tr("立即重启", "Relaunch"),
+            true,
+            true,
+        ),
+        UpdateUiState::OpenedDmg { version, .. } => (
+            if is_en() {
+                format!("Downloaded v{version}: drag Tinc.app to Applications")
+            } else if is_zh_hant() {
+                format!("已下載 v{version}，請在映像檔視窗拖入應用程式")
+            } else {
+                format!("已下载 v{version}，请在镜像窗口拖入应用程序")
+            },
+            p.accent,
+            tr("重新检查", "Recheck"),
+            false,
+            true,
+        ),
+        UpdateUiState::Failed {
+            reason,
+            release_url,
+        } => (
+            reason,
+            p.error,
+            if release_url.is_some() {
+                tr("前往发布页", "Open Release")
+            } else {
+                tr("重试", "Retry")
+            },
+            false,
+            true,
+        ),
+    };
+    draw_action_row_tail(
+        app,
+        frame,
+        row,
+        end,
+        ActionRowTail {
+            hint: &hint,
+            hint_color,
+            btn_label,
+            hit: Hit::UpdateAction,
+            primary,
+            clickable,
+        },
+        clip,
+    );
 }
 
 /// 按 Tinc 自身图标 `assets/icon.svg`（90° `>` + 光标横条 + 圆点，各前景元素独立 85% 透明度）绘制，

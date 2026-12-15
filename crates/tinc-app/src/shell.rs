@@ -1,5 +1,6 @@
 //! 独立多窗口事件循环（基于 `winit` 的 `ApplicationHandler`）。
 
+use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 
 use cpui_render::FontSystem;
@@ -11,7 +12,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::window::{Window, WindowId};
 
 use crate::app::state::{DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH, SavedWindow, TincState};
-use crate::app::{OpenTarget, TincApp, build_font_set};
+use crate::app::{NoticeLevel, OpenTarget, TincApp, ToastAction, ToastActionKind, build_font_set};
 use crate::ipc::IpcRequest;
 use crate::menu::MenuCommand;
 use crate::theme::Themes;
@@ -53,6 +54,14 @@ pub(crate) enum TincEvent {
     /// 外观切换后在下一轮事件循环重摆红绿灯（AppKit 可能在外观通知返回后重设标题栏高度）。
     #[cfg(target_os = "macos")]
     RepositionTrafficLights(u32),
+    /// 后台升级后同步结果提示（如需要管理员权限更新 `/usr/local/bin/tinc`）。
+    PostUpgradeNotice(String),
+    /// 任意窗口的软件更新状态变更（同步给外壳及其他窗口的设置页）。
+    UpdateStateChanged(crate::app::update::UpdateUiState),
+    /// 触发指定版本的应用内下载与安装。
+    InstallUpdate(String, String),
+    /// 应用内升级替换 `.app` 完成后重启新版本并退出当前进程。
+    RelaunchApp(PathBuf),
 }
 
 struct WindowSlot {
@@ -148,6 +157,10 @@ pub struct TincShell {
     running_marker: Option<std::path::PathBuf>,
     /// 每日自动检查更新的最早触发时刻（含启动延迟与失败退避）。
     auto_update_not_before: std::time::Instant,
+    /// 升级后首次启动等待主窗口出现再展示的提示文案。
+    pending_upgrade_notice: Option<String>,
+    /// 跨窗口共享的软件更新实时状态。
+    update_state: crate::app::update::UpdateUiState,
 }
 
 impl TincShell {
@@ -189,9 +202,16 @@ impl TincShell {
             crate::app::output::prune_in_background(dir, keep);
         }
         let show_welcome_help = state.last_version.is_none();
+        let upgraded = state
+            .last_version
+            .as_deref()
+            .is_some_and(|prev| prev != winc_version::VERSION);
         if state.last_version.as_deref() != Some(winc_version::VERSION) {
             state.last_version = Some(winc_version::VERSION.to_owned());
             state.save();
+        }
+        if upgraded {
+            spawn_post_upgrade_sync(proxy.clone());
         }
         let initial_focused = state.focused;
         let pending_windows = state.windows;
@@ -219,6 +239,27 @@ impl TincShell {
             show_welcome_help,
             running_marker,
             auto_update_not_before: std::time::Instant::now() + std::time::Duration::from_secs(3),
+            pending_upgrade_notice: None,
+            update_state: crate::app::update::UpdateUiState::default(),
+        }
+    }
+
+    fn deliver_pending_upgrade_notice(&mut self) {
+        let Some(msg) = self.pending_upgrade_notice.take() else {
+            return;
+        };
+        if let Some(app) = self.terminal_window_mut() {
+            app.show_notice_with_action(
+                NoticeLevel::Warning,
+                msg,
+                ToastAction {
+                    label: crate::i18n::tr("前往更新", "Settings").to_owned(),
+                    kind: ToastActionKind::OpenIntegrationSettings,
+                },
+                std::time::Duration::from_secs(15),
+            );
+        } else {
+            self.pending_upgrade_notice = Some(msg);
         }
     }
 
@@ -343,6 +384,18 @@ impl TincShell {
         let check_updates_cb = Arc::new(move || {
             let _ = update_proxy.send_event(TincEvent::MenuCommand(MenuCommand::CheckForUpdates));
         });
+        let install_proxy = self.proxy.clone();
+        let install_update_cb = Arc::new(move |version, release_url| {
+            let _ = install_proxy.send_event(TincEvent::InstallUpdate(version, release_url));
+        });
+        let update_state_proxy = self.proxy.clone();
+        let notify_update_state = Arc::new(move |state| {
+            let _ = update_state_proxy.send_event(TincEvent::UpdateStateChanged(state));
+        });
+        let relaunch_proxy = self.proxy.clone();
+        let relaunch_cb = Arc::new(move |app_path| {
+            let _ = relaunch_proxy.send_event(TincEvent::RelaunchApp(app_path));
+        });
         #[cfg(target_os = "macos")]
         let notify_shell_command = {
             let sc_proxy = self.proxy.clone();
@@ -354,7 +407,7 @@ impl TincShell {
             .shells
             .get_or_insert_with(crate::app::terminal::detect_local_shells)
             .clone();
-        let app = TincApp::new(
+        let mut app = TincApp::new(
             key,
             self.config.clone(),
             Arc::clone(&self.themes),
@@ -366,6 +419,9 @@ impl TincShell {
             notify_search_history,
             save_state_cb,
             check_updates_cb,
+            install_update_cb,
+            notify_update_state,
+            relaunch_cb,
             #[cfg(target_os = "macos")]
             notify_shell_command,
             restored,
@@ -376,6 +432,7 @@ impl TincShell {
             self.hc_available,
             is_settings_window,
         );
+        app.adopt_update_state(self.update_state.clone());
         (key, app)
     }
 
@@ -548,7 +605,7 @@ impl TincShell {
     }
 
     fn sync_config_from(&mut self, from_key: u32) {
-        let Some((config, prefs, hc_config)) = self
+        let Some((config, mut prefs, hc_config)) = self
             .windows
             .iter()
             .find(|s| s.key == from_key)
@@ -560,6 +617,11 @@ impl TincShell {
         else {
             return;
         };
+        let merged_check_secs = self
+            .prefs
+            .last_update_check_secs
+            .max(prefs.last_update_check_secs);
+        prefs.last_update_check_secs = merged_check_secs;
         let hotkey_changed = self.prefs.quick_terminal_hotkey != prefs.quick_terminal_hotkey;
         let auto_update_enabled_now = !self.prefs.auto_check_updates && prefs.auto_check_updates;
         let language_changed = self.config.language != config.language;
@@ -591,6 +653,8 @@ impl TincShell {
                 slot.app.adopt_config(config.clone());
                 slot.app.adopt_prefs(prefs.clone());
                 slot.app.adopt_hc_config(hc_config.clone());
+            } else if slot.app.prefs.last_update_check_secs < merged_check_secs {
+                slot.app.prefs.last_update_check_secs = merged_check_secs;
             }
             #[cfg(target_os = "macos")]
             let _ = self.proxy.send_event(TincEvent::RepositionTrafficLights(slot.key));
@@ -689,6 +753,24 @@ impl TincShell {
                     .position(|s| !s.app.is_settings_window && !s.app.should_close)
             })?;
         Some(&mut self.windows[pos].app)
+    }
+
+    /// 判断当前前台窗口是否为独立设置窗口或正展开内嵌设置浮层的窗口。
+    fn is_settings_focused(&self) -> bool {
+        (self.focused_key.is_some() && self.focused_key == self.settings_key)
+            || self
+                .windows
+                .iter()
+                .any(|s| self.focused_key == Some(s.key) && s.app.settings.open)
+    }
+
+    /// 在主终端窗口（若当前无终端窗口则退回到焦点/设置窗口）执行更新后台任务调度。
+    fn with_update_host(&mut self, f: impl FnOnce(&mut TincApp)) {
+        if let Some(app) = self.terminal_window_mut() {
+            f(app);
+        } else if let Some(app) = self.target_window_mut() {
+            f(app);
+        }
     }
 
     fn terminal_window(&self) -> Option<&TincApp> {
@@ -1253,6 +1335,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 }
             }
         }
+        self.deliver_pending_upgrade_notice();
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: TincEvent) {
@@ -1312,6 +1395,21 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     #[cfg(target_os = "macos")]
                     self.toggle_quick_terminal(event_loop);
                 }
+                MenuCommand::CheckForUpdates => {
+                    if self.focused_key.is_some()
+                        && self.focused_key == self.settings_key
+                        && let Some(sk) = self.settings_key
+                        && let Some(slot) = self.windows.iter_mut().find(|s| s.key == sk)
+                        && slot.app.settings.page != crate::app::settings::Page::About
+                    {
+                        slot.app
+                            .open_settings_page(Some(crate::app::settings::Page::About));
+                    }
+                    let suppress_toast = self.is_settings_focused();
+                    self.with_update_host(|app| {
+                        app.start_update_check_with(true, suppress_toast);
+                    });
+                }
                 other => {
                     if self.focused_key.is_some() && self.focused_key == self.settings_key {
                         if matches!(other, MenuCommand::Find)
@@ -1333,7 +1431,6 @@ impl ApplicationHandler<TincEvent> for TincShell {
                                 | MenuCommand::ZoomIn
                                 | MenuCommand::ZoomOut
                                 | MenuCommand::ZoomReset
-                                | MenuCommand::CheckForUpdates
                                 | MenuCommand::UiFontDefault
                                 | MenuCommand::UiFont(_)
                                 | MenuCommand::UiFallbackFont(_)
@@ -1443,6 +1540,42 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     slot.app.place_traffic_lights();
                     slot.app.request_redraw();
                 }
+            }
+            TincEvent::PostUpgradeNotice(msg) => {
+                self.pending_upgrade_notice = Some(msg);
+                self.deliver_pending_upgrade_notice();
+            }
+            TincEvent::UpdateStateChanged(state) => {
+                self.update_state = state.clone();
+                for slot in &mut self.windows {
+                    slot.app.adopt_update_state(state.clone());
+                }
+            }
+            TincEvent::InstallUpdate(version, release_url) => {
+                let suppress_toast = self.is_settings_focused();
+                self.with_update_host(|app| {
+                    app.start_update_download_with(version, release_url, suppress_toast);
+                });
+            }
+            TincEvent::RelaunchApp(app_path) => {
+                for slot in &mut self.windows {
+                    slot.app.flush_pending_config_saves();
+                }
+                self.save_all_windows();
+                crate::paths::flush_async_writes();
+                if let Some(marker) = &self.running_marker {
+                    crate::app::output::mark_clean_exit(marker);
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(path_str) = app_path.to_str() {
+                    let _ = std::process::Command::new("sh")
+                        .args(["-c", "sleep 0.3 && open -n \"$1\"", "_", path_str])
+                        .spawn();
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = app_path;
+                event_loop.exit();
+                return;
             }
         }
         self.drop_closed(event_loop);
@@ -1583,6 +1716,36 @@ impl ApplicationHandler<TincEvent> for TincShell {
             crate::app::output::mark_clean_exit(marker);
         }
     }
+}
+
+/// 版本升级后首次启动时在后台同步已安装的 Agent Hooks/Skill，并检测 `/usr/local/bin/tinc` 是否需要更新。
+fn spawn_post_upgrade_sync(proxy: EventLoopProxy<TincEvent>) {
+    let _ = std::thread::Builder::new()
+        .name("tinc-post-upgrade".to_owned())
+        .spawn(move || {
+            for (kind, status) in crate::agent_setup::detect_installed_agents() {
+                if status.hooks_installed || status.skill_installed {
+                    let _ = crate::agent_setup::install_all_for(kind);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                use crate::shell_command::{InstallStatus, Outcome, current_status, install, placement};
+                if current_status() == InstallStatus::Outdated
+                    && let Some(place) = placement()
+                    && !matches!(install(&place), Outcome::Installed)
+                {
+                    let msg = crate::i18n::tr(
+                        "Tinc 已升级，/usr/local/bin/tinc 需要更新以匹配新版本",
+                        "Tinc was updated; /usr/local/bin/tinc needs updating to match",
+                    )
+                    .to_owned();
+                    let _ = proxy.send_event(TincEvent::PostUpgradeNotice(msg));
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = proxy;
+        });
 }
 
 /// 启动 Tinc 事件循环。
