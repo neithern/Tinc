@@ -87,7 +87,7 @@ impl TincApp {
             HeaderHit::DismissError => (tr("关闭提示", "Dismiss"), None),
             HeaderHit::ErrorAction => (tr("在浏览器中打开", "Open in Browser"), None),
             HeaderHit::CancelUpload => (tr("取消上传", "Cancel Upload"), None),
-            HeaderHit::Tab(_) | HeaderHit::Restart | HeaderHit::FindBar => return None,
+            HeaderHit::Tab(_) | HeaderHit::Restart | HeaderHit::FindBar | HeaderHit::Toast => return None,
         })
     }
 
@@ -273,6 +273,8 @@ impl TincApp {
             }
         } else if self.drag == Drag::Field {
             CursorIcon::Text
+        } else if matches!(self.hover, Some(HeaderHit::Toast)) {
+            CursorIcon::Default
         } else if matches!(self.hover, Some(HeaderHit::FindBar))
             || matches!(self.hover, Some(HeaderHit::Tab(i)) if self.is_renaming_tab(i))
         {
@@ -575,6 +577,7 @@ impl TincApp {
                 | HeaderHit::ConnectMenu
                 | HeaderHit::FindHistory
                 | HeaderHit::FindBar
+                | HeaderHit::Toast
         )
     }
 
@@ -642,7 +645,8 @@ impl TincApp {
             HeaderHit::Tab(_)
             | HeaderHit::ConnectMenu
             | HeaderHit::FindHistory
-            | HeaderHit::FindBar => {}
+            | HeaderHit::FindBar
+            | HeaderHit::Toast => {}
         }
     }
 

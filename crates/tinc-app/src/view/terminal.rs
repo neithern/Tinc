@@ -1541,7 +1541,11 @@ fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<Rect> {
             close,
         );
     });
-    app.header_hits.push((close, HeaderHit::CancelUpload));
+    // 排在命中列表最前，覆盖底层窗格浮动工具栏与终端区域。
+    app.header_hits.splice(
+        0..0,
+        [(close, HeaderHit::CancelUpload), (rect, HeaderHit::Toast)],
+    );
     Some(Rect::new(x, top.round(), width, height))
 }
 
@@ -1689,10 +1693,14 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
         );
     });
     if leaving_at.is_none() {
+        // 排在命中列表最前，覆盖底层窗格浮动工具栏与终端区域。
+        let mut hits = Vec::with_capacity(3);
         if let Some(btn) = action_btn_rect {
-            app.header_hits.push((btn, HeaderHit::ErrorAction));
+            hits.push((btn, HeaderHit::ErrorAction));
         }
-        app.header_hits.push((close, HeaderHit::DismissError));
+        hits.push((close, HeaderHit::DismissError));
+        hits.push((rect, HeaderHit::Toast));
+        app.header_hits.splice(0..0, hits);
     }
 }
 

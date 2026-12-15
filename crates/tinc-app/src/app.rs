@@ -294,6 +294,8 @@ pub(crate) enum HeaderHit {
     FindRegex,
     /// 查找条主体。
     FindBar,
+    /// 右上角 Toast 卡片主体（吞掉悬停与点击，避免穿透到底层窗格工具栏或终端）。
+    Toast,
     /// 关闭底部浮动错误提示条的按钮。
     DismissError,
     /// 点击右上角 Toast 操作按钮（如前往更新）。
