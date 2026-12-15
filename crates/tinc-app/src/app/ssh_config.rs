@@ -165,7 +165,12 @@ pub(super) fn parse_ssh_url_spec(url: &str) -> Option<SshUrlSpec> {
     let (user, host_port) = match authority.rsplit_once('@') {
         Some((userinfo, hp)) => {
             let user = userinfo.split(':').next().unwrap_or("");
-            if user.is_empty() || user.starts_with('-') {
+            if user.is_empty()
+                || user.starts_with('-')
+                || user
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '='))
+            {
                 return None;
             }
             (Some(user), hp)
@@ -188,7 +193,12 @@ pub(super) fn parse_ssh_url_spec(url: &str) -> Option<SshUrlSpec> {
     } else {
         (host_port, None)
     };
-    if host.is_empty() || host.starts_with('-') {
+    if host.is_empty()
+        || host.starts_with('-')
+        || host
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '='))
+    {
         return None;
     }
 

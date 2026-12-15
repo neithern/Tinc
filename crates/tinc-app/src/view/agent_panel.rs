@@ -39,12 +39,6 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         return;
     }
 
-    app.ensure_agent_panel_entries();
-    let entries = std::mem::take(&mut app.agent_panel.cached_entries);
-    if !entries.is_empty() && app.agent_panel.selected >= entries.len() {
-        app.agent_panel.selected = entries.len() - 1;
-    }
-
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let win_h = app.window_size.1.max(0.0);
@@ -54,6 +48,12 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let clip = panel.intersect(Rect::new(0.0, 0.0, visible_w, win_h));
     if clip.w <= 0.0 || clip.h <= 0.0 {
         return;
+    }
+
+    app.ensure_agent_panel_entries();
+    let entries = std::mem::take(&mut app.agent_panel.cached_entries);
+    if !entries.is_empty() && app.agent_panel.selected >= entries.len() {
+        app.agent_panel.selected = entries.len() - 1;
     }
 
     // 优先注册右边缘 6px 拖拽热区，确保调宽手感与 Winc 一致。

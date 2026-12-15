@@ -247,17 +247,21 @@ pub(crate) fn ssh_session_for_target(target: &str, display_host: Option<String>)
 
 /// 从命令行文本（如 OSC 133 正在运行的 `ssh -p 2222 user@host`）解析出 `SshSession`。
 pub(crate) fn parse_ssh_command_args(cmdline: &str) -> Option<SshSession> {
+    parse_ssh_command_args_inner(cmdline, true)
+}
+
+fn parse_ssh_command_args_inner(cmdline: &str, allow_proxy_command: bool) -> Option<SshSession> {
     let words = terminal::command_words(cmdline)?;
     let (prog, rest) = words;
     let base = Path::new(&prog).file_name().and_then(|n| n.to_str())?;
     if base != "ssh" {
         return None;
     }
-    parse_ssh_argv(&rest)
+    parse_ssh_argv(&rest, allow_proxy_command)
 }
 
 /// 解析 `ssh` 的参数列表（不含程序名），保留连接必需的选项并提取目标主机。
-fn parse_ssh_argv(argv: &[String]) -> Option<SshSession> {
+fn parse_ssh_argv(argv: &[String], allow_proxy_command: bool) -> Option<SshSession> {
     const WITH_ARG: &[u8] = b"BbcDEeFIiJLlmOoPpQRSWw";
     const KEEP_WITH_ARG: &[u8] = b"FiJlp";
 
@@ -284,11 +288,15 @@ fn parse_ssh_argv(argv: &[String]) -> Option<SshSession> {
             let val = argv.get(i + 1)?.clone();
             i += 2;
             match flag {
-                b'S' => control_path = Some(val),
+                b'S' => {
+                    if is_valid_control_path(&val) {
+                        control_path = Some(val);
+                    }
+                }
                 b'o' => {
                     if let Some(cp) = extract_control_path_opt(&val) {
                         control_path = Some(cp);
-                    } else if is_safe_ssh_option(&val) {
+                    } else if is_safe_ssh_option(&val, allow_proxy_command) {
                         preserved.push("-o".to_owned());
                         preserved.push(val);
                     }
@@ -307,11 +315,15 @@ fn parse_ssh_argv(argv: &[String]) -> Option<SshSession> {
             let val = arg[2..].to_owned();
             i += 1;
             match flag {
-                b'S' => control_path = Some(val),
+                b'S' => {
+                    if is_valid_control_path(&val) {
+                        control_path = Some(val);
+                    }
+                }
                 b'o' => {
                     if let Some(cp) = extract_control_path_opt(&val) {
                         control_path = Some(cp);
-                    } else if is_safe_ssh_option(&val) {
+                    } else if is_safe_ssh_option(&val, allow_proxy_command) {
                         preserved.push("-o".to_owned());
                         preserved.push(val);
                     }
@@ -361,20 +373,26 @@ fn parse_ssh_argv(argv: &[String]) -> Option<SshSession> {
     })
 }
 
+fn is_valid_control_path(cp: &str) -> bool {
+    !cp.is_empty()
+        && !cp.eq_ignore_ascii_case("none")
+        && !cp.chars().any(char::is_control)
+}
+
 fn extract_control_path_opt(opt: &str) -> Option<String> {
     let (k, v) = opt
         .split_once('=')
         .or_else(|| opt.split_once(char::is_whitespace))?;
     if k.trim().eq_ignore_ascii_case("ControlPath") {
         let v = v.trim().trim_matches('"').trim_matches('\'');
-        if !v.is_empty() && !v.eq_ignore_ascii_case("none") {
+        if is_valid_control_path(v) {
             return Some(v.to_owned());
         }
     }
     None
 }
 
-fn is_safe_ssh_option(opt: &str) -> bool {
+fn is_safe_ssh_option(opt: &str, allow_proxy_command: bool) -> bool {
     let key = opt
         .split(['=', ' ', '\t'])
         .next()
@@ -384,7 +402,6 @@ fn is_safe_ssh_option(opt: &str) -> bool {
     matches!(
         key.as_str(),
         "proxyjump"
-            | "proxycommand"
             | "identityfile"
             | "identitiesonly"
             | "port"
@@ -393,7 +410,7 @@ fn is_safe_ssh_option(opt: &str) -> bool {
             | "stricthostkeychecking"
             | "userknownhostsfile"
             | "certificatefile"
-    )
+    ) || (allow_proxy_command && key == "proxycommand")
 }
 
 /// 当本地 Shell 正在运行 `ssh` 但 OSC 133 未捕获命令行时，通过 `ps` 查找无歧义的本机 `ssh` 进程。
@@ -425,7 +442,7 @@ fn detect_ssh_from_ps() -> Option<SshSession> {
         if args.contains("BatchMode=yes") || args.contains(" -N ") || args.ends_with(" -N") {
             continue;
         }
-        let Some(session) = parse_ssh_command_args(args) else {
+        let Some(session) = parse_ssh_command_args_inner(args, false) else {
             continue;
         };
         match &found {

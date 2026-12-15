@@ -472,7 +472,7 @@ pub fn install_skill(kind: AgentKind) -> Result<String, String> {
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|e| if is_en() { format!("Failed to create directory: {e}") } else if is_zh_hant() { format!("建立目錄失敗：{e}") } else { format!("创建目录失败：{e}") })?;
     }
-    std::fs::write(&target, SKILL_MD).map_err(|e| if is_en() { format!("Failed to write Skill: {e}") } else if is_zh_hant() { format!("寫入 Skill 失敗：{e}") } else { format!("写入 Skill 失败：{e}") })?;
+    crate::paths::write_atomic(&target, SKILL_MD, false).map_err(|e| if is_en() { format!("Failed to write Skill: {e}") } else if is_zh_hant() { format!("寫入 Skill 失敗：{e}") } else { format!("写入 Skill 失败：{e}") })?;
     Ok(if is_en() { format!("Installed {} Skill: {}", kind.display_name(), target.display()) } else if is_zh_hant() { format!("已安裝 {} Skill：{}", kind.display_name(), target.display()) } else { format!("已安装 {} Skill：{}", kind.display_name(), target.display()) })
 }
 
@@ -507,7 +507,7 @@ pub fn install_hooks(kind: AgentKind) -> Result<String, String> {
         AgentKind::Agy => AGY_OSC7501_SH,
         _ => return Err(tr("不支持的 Agent", "Unsupported Agent").to_owned()),
     };
-    std::fs::write(&script_path, script_body).map_err(|e| if is_en() { format!("Failed to write bridge script: {e}") } else if is_zh_hant() { format!("寫入橋接指令碼失敗：{e}") } else { format!("写入桥接脚本失败：{e}") })?;
+    crate::paths::write_atomic(&script_path, script_body, false).map_err(|e| if is_en() { format!("Failed to write bridge script: {e}") } else if is_zh_hant() { format!("寫入橋接指令碼失敗：{e}") } else { format!("写入桥接脚本失败：{e}") })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -576,65 +576,67 @@ fn merge_json_hooks(
                     )
                 });
             }
-            if existing.contains("\"hooks\"") {
-                return Ok(if is_en() {
-                    format!(
-                        "Wrote bridge script: {}. Custom hooks detected in {}; please merge manually to avoid overwriting:\n\n{snippet}",
-                        script_path.display(),
-                        settings_path.display()
-                    )
-                } else if is_zh_hant() {
-                    format!(
-                        "已寫入橋接指令碼：{}。偵測到 {} 已有自訂 hooks 欄位，為避免覆寫請手動合併：\n\n{snippet}",
-                        script_path.display(),
-                        settings_path.display()
-                    )
-                } else {
-                    format!(
-                        "已写入桥接脚本：{}。检测到 {} 已有自定义 hooks 字段，为避免覆盖请手动合并：\n\n{snippet}",
-                        script_path.display(),
-                        settings_path.display()
-                    )
-                });
-            }
-            let trimmed = existing.trim_end();
-            if let Some(prefix) = trimmed.strip_suffix('}') {
-                let prefix_trim = prefix.trim_end();
-                let sep = if prefix_trim.ends_with('{') { "\n" } else { ",\n" };
-                let hooks_inner = snippet
-                    .trim()
-                    .strip_prefix('{')
-                    .and_then(|s| s.strip_suffix('}'))
-                    .unwrap_or("");
-                let merged = format!("{prefix_trim}{sep}{hooks_inner}}}\n");
-                std::fs::write(settings_path, merged).map_err(|e| {
-                    if is_en() {
-                        format!("Failed to write {}: {e}", settings_path.display())
+            if let Some(winc_config::Json::Object(obj)) = winc_config::Json::parse(&existing) {
+                if obj.iter().any(|(k, _)| k == "hooks") {
+                    return Ok(if is_en() {
+                        format!(
+                            "Wrote bridge script: {}. Custom hooks detected in {}; please merge manually to avoid overwriting:\n\n{snippet}",
+                            script_path.display(),
+                            settings_path.display()
+                        )
                     } else if is_zh_hant() {
-                        format!("寫入 {} 失敗：{e}", settings_path.display())
+                        format!(
+                            "已寫入橋接指令碼：{}。偵測到 {} 已有自訂 hooks 欄位，為避免覆寫請手動合併：\n\n{snippet}",
+                            script_path.display(),
+                            settings_path.display()
+                        )
                     } else {
-                        format!("写入 {} 失败：{e}", settings_path.display())
-                    }
-                })?;
-                return Ok(if is_en() {
-                    format!(
-                        "Installed bridge script {} and updated {}",
-                        script_path.display(),
-                        settings_path.display()
-                    )
-                } else if is_zh_hant() {
-                    format!(
-                        "已安裝橋接指令碼 {} 並更新 {}",
-                        script_path.display(),
-                        settings_path.display()
-                    )
-                } else {
-                    format!(
-                        "已安装桥接脚本 {} 并更新 {}",
-                        script_path.display(),
-                        settings_path.display()
-                    )
-                });
+                        format!(
+                            "已写入桥接脚本：{}。检测到 {} 已有自定义 hooks 字段，为避免覆盖请手动合并：\n\n{snippet}",
+                            script_path.display(),
+                            settings_path.display()
+                        )
+                    });
+                }
+                let trimmed = existing.trim_end();
+                if let Some(prefix) = trimmed.strip_suffix('}') {
+                    let prefix_trim = prefix.trim_end();
+                    let sep = if prefix_trim.ends_with('{') { "\n" } else { ",\n" };
+                    let hooks_inner = snippet
+                        .trim()
+                        .strip_prefix('{')
+                        .and_then(|s| s.strip_suffix('}'))
+                        .unwrap_or("");
+                    let merged = format!("{prefix_trim}{sep}{hooks_inner}}}\n");
+                    crate::paths::write_atomic(settings_path, &merged, false).map_err(|e| {
+                        if is_en() {
+                            format!("Failed to write {}: {e}", settings_path.display())
+                        } else if is_zh_hant() {
+                            format!("寫入 {} 失敗：{e}", settings_path.display())
+                        } else {
+                            format!("写入 {} 失败：{e}", settings_path.display())
+                        }
+                    })?;
+                    return Ok(if is_en() {
+                        format!(
+                            "Installed bridge script {} and updated {}",
+                            script_path.display(),
+                            settings_path.display()
+                        )
+                    } else if is_zh_hant() {
+                        format!(
+                            "已安裝橋接指令碼 {} 並更新 {}",
+                            script_path.display(),
+                            settings_path.display()
+                        )
+                    } else {
+                        format!(
+                            "已安装桥接脚本 {} 并更新 {}",
+                            script_path.display(),
+                            settings_path.display()
+                        )
+                    });
+                }
             }
             Ok(if is_en() {
                 format!(
@@ -657,7 +659,7 @@ fn merge_json_hooks(
             })
         }
         Err(_) => {
-            std::fs::write(settings_path, format!("{snippet}\n")).map_err(|e| {
+            crate::paths::write_atomic(settings_path, &format!("{snippet}\n"), false).map_err(|e| {
                 if is_en() {
                     format!("Failed to create {}: {e}", settings_path.display())
                 } else if is_zh_hant() {
@@ -757,7 +759,7 @@ fn merge_codex_toml(
                 };
                 format!("{existing}{sep}{snippet}\n")
             };
-            std::fs::write(config_path, merged).map_err(|e| {
+            crate::paths::write_atomic(config_path, &merged, false).map_err(|e| {
                 if is_en() {
                     format!("Failed to write {}: {e}", config_path.display())
                 } else if is_zh_hant() {
@@ -787,7 +789,7 @@ fn merge_codex_toml(
             })
         }
         Err(_) => {
-            std::fs::write(config_path, format!("{snippet}\n")).map_err(|e| {
+            crate::paths::write_atomic(config_path, &format!("{snippet}\n"), false).map_err(|e| {
                 if is_en() {
                     format!("Failed to create {}: {e}", config_path.display())
                 } else if is_zh_hant() {
@@ -873,7 +875,8 @@ args = [\"mcp\"]",
 }
 
 fn claude_hooks_json(script: &str) -> String {
-    let q = |arg: &str| json_string(&format!("'{script}' {arg}"));
+    let quoted = crate::paths::shell_quote_single(script);
+    let q = |arg: &str| json_string(&format!("{quoted} {arg}"));
     format!(
         r#"{{
   "hooks": {{
@@ -913,7 +916,8 @@ fn claude_hooks_json(script: &str) -> String {
 }
 
 fn agy_hooks_json(script: &str) -> String {
-    let q = |arg: &str| json_string(&format!("'{script}' {arg}"));
+    let quoted = crate::paths::shell_quote_single(script);
+    let q = |arg: &str| json_string(&format!("{quoted} {arg}"));
     format!(
         r#"{{
   "hooks": {{

@@ -99,14 +99,26 @@ pub(crate) fn mark_clean_exit(marker: &Path) {
     let _ = std::fs::remove_file(marker);
 }
 
+fn is_safe_output_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains("..")
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 /// 准备终端输出记录与回放（与 `winc-app/src/app/terminal/output.rs::start_output` 保持一致）：
 /// 恢复会话时沿用上次的文件名 `saved`，读出其中最多 1 MiB 的输出并在末尾附加一行淡色说明；
 /// 新建窗格或无旧文件名时生成新的唯一文件名。
 pub(super) fn start_output(dir: &Path, saved: Option<&str>) -> OutputStart {
-    let name = saved.map_or_else(new_name, str::to_owned);
+    let valid_saved = saved.filter(|s| is_safe_output_name(s));
+    let name = valid_saved.map_or_else(new_name, str::to_owned);
     let path = dir.join(&name);
     let mut bytes = Vec::new();
-    if saved.is_some() {
+    if valid_saved.is_some()
+        && std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
+    {
         let read = std::fs::File::open(&path)
             .and_then(|file| file.take(REPLAY_BYTES).read_to_end(&mut bytes));
         if read.is_ok_and(|n| n > 0) {

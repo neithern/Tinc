@@ -960,7 +960,7 @@ impl TincShell {
                                 }
                             }
                             let all_ok = results.len() == count
-                                && results.iter().all(|r| r.contains(r#""ok":true"#));
+                                && results.iter().all(|r| crate::ipc::json_is_ok(r));
                             let _ = reply.send(format!(
                                 r#"{{"ok":{},"mode":"all","results":[{}]}}"#,
                                 if all_ok { "true" } else { "false" },

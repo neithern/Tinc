@@ -154,18 +154,97 @@ fn cmd_ls(args: &[String]) -> ExitCode {
     }
 }
 
+fn parse_u16_flag(cmd: &str, flag: &str, val: Option<&String>) -> Result<u16, ExitCode> {
+    let Some(raw) = val else {
+        if crate::i18n::is_en() {
+            eprintln!("tinc {cmd}: {flag} requires an integer pane ID");
+        } else {
+            eprintln!("tinc {cmd}: {flag} 需要指定整数窗格编号");
+        }
+        return Err(ExitCode::FAILURE);
+    };
+    raw.parse::<u16>().map_err(|_| {
+        if crate::i18n::is_en() {
+            eprintln!("tinc {cmd}: invalid {flag} value `{raw}`");
+        } else {
+            eprintln!("tinc {cmd}: 无效的 {flag} 参数值 `{raw}`");
+        }
+        ExitCode::FAILURE
+    })
+}
+
+fn parse_u64_flag(cmd: &str, flag: &str, val: Option<&String>) -> Result<u64, ExitCode> {
+    let Some(raw) = val else {
+        if crate::i18n::is_en() {
+            eprintln!("tinc {cmd}: {flag} requires a millisecond integer");
+        } else {
+            eprintln!("tinc {cmd}: {flag} 需要指定毫秒整数");
+        }
+        return Err(ExitCode::FAILURE);
+    };
+    raw.parse::<u64>().map_err(|_| {
+        if crate::i18n::is_en() {
+            eprintln!("tinc {cmd}: invalid {flag} value `{raw}`");
+        } else {
+            eprintln!("tinc {cmd}: 无效的 {flag} 参数值 `{raw}`");
+        }
+        ExitCode::FAILURE
+    })
+}
+
+fn parse_usize_flag(cmd: &str, flag: &str, val: Option<&String>) -> Result<usize, ExitCode> {
+    let Some(raw) = val else {
+        if crate::i18n::is_en() {
+            eprintln!("tinc {cmd}: {flag} requires a positive integer");
+        } else {
+            eprintln!("tinc {cmd}: {flag} 需要指定正整数");
+        }
+        return Err(ExitCode::FAILURE);
+    };
+    raw.parse::<usize>().map_err(|_| {
+        if crate::i18n::is_en() {
+            eprintln!("tinc {cmd}: invalid {flag} value `{raw}`");
+        } else {
+            eprintln!("tinc {cmd}: 无效的 {flag} 参数值 `{raw}`");
+        }
+        ExitCode::FAILURE
+    })
+}
+
+fn parse_str_flag(cmd: &str, flag: &str, val: Option<&String>) -> Result<String, ExitCode> {
+    let Some(raw) = val else {
+        if crate::i18n::is_en() {
+            eprintln!("tinc {cmd}: {flag} requires a value");
+        } else {
+            eprintln!("tinc {cmd}: {flag} 需要指定参数值");
+        }
+        return Err(ExitCode::FAILURE);
+    };
+    Ok(raw.clone())
+}
+
+fn reject_unknown_arg(cmd: &str, arg: &str) -> ExitCode {
+    if crate::i18n::is_en() {
+        eprintln!("tinc {cmd}: unknown argument `{arg}`");
+    } else {
+        eprintln!("tinc {cmd}: 未知参数 `{arg}`");
+    }
+    ExitCode::FAILURE
+}
+
 fn cmd_status(args: &[String]) -> ExitCode {
     let mut pane = default_pane();
     let mut i = 0;
     while i < args.len() {
-        if args[i] == "--pane"
-            && let Some(val) = args.get(i + 1)
-        {
-            pane = val.parse::<u16>().ok();
+        if args[i] == "--pane" {
+            match parse_u16_flag("status", "--pane", args.get(i + 1)) {
+                Ok(id) => pane = Some(id),
+                Err(code) => return code,
+            }
             i += 2;
             continue;
         }
-        i += 1;
+        return reject_unknown_arg("status", &args[i]);
     }
     match send_request(r#"{"op":"ls"}"#) {
         Ok(resp) => {
@@ -191,18 +270,27 @@ fn cmd_new(args: &[String]) -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "--cwd" => {
-                cwd = args.get(i + 1).cloned();
+                match parse_str_flag("new", "--cwd", args.get(i + 1)) {
+                    Ok(v) => cwd = Some(v),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
             "--cmd" => {
-                cmd = args.get(i + 1).cloned();
+                match parse_str_flag("new", "--cmd", args.get(i + 1)) {
+                    Ok(v) => cmd = Some(v),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
             "--tag" => {
-                tag = args.get(i + 1).cloned();
+                match parse_str_flag("new", "--tag", args.get(i + 1)) {
+                    Ok(v) => tag = Some(v),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
-            _ => i += 1,
+            other => return reject_unknown_arg("new", other),
         }
     }
     let mut payload = String::from(r#"{"op":"new""#);
@@ -239,11 +327,17 @@ fn cmd_split(args: &[String]) -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "--pane" => {
-                pane = args.get(i + 1).and_then(|v| v.parse::<u16>().ok());
+                match parse_u16_flag("split", "--pane", args.get(i + 1)) {
+                    Ok(id) => pane = Some(id),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
             "--target-tag" => {
-                target_tag = args.get(i + 1).cloned();
+                match parse_str_flag("split", "--target-tag", args.get(i + 1)) {
+                    Ok(v) => target_tag = Some(v),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
             "--direction" | "-d" => {
@@ -269,18 +363,27 @@ fn cmd_split(args: &[String]) -> ExitCode {
                 i += 2;
             }
             "--cwd" => {
-                cwd = args.get(i + 1).cloned();
+                match parse_str_flag("split", "--cwd", args.get(i + 1)) {
+                    Ok(v) => cwd = Some(v),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
             "--cmd" => {
-                cmd = args.get(i + 1).cloned();
+                match parse_str_flag("split", "--cmd", args.get(i + 1)) {
+                    Ok(v) => cmd = Some(v),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
             "--tag" => {
-                tag = args.get(i + 1).cloned();
+                match parse_str_flag("split", "--tag", args.get(i + 1)) {
+                    Ok(v) => tag = Some(v),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
-            _ => i += 1,
+            other => return reject_unknown_arg("split", other),
         }
     }
     if pane.is_none() && target_tag.is_none() {
@@ -333,11 +436,17 @@ fn cmd_send(args: &[String]) -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "--pane" => {
-                pane = args.get(i + 1).and_then(|v| v.parse::<u16>().ok());
+                match parse_u16_flag("send", "--pane", args.get(i + 1)) {
+                    Ok(id) => pane = Some(id),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
             "--tag" => {
-                tag = args.get(i + 1).cloned();
+                match parse_str_flag("send", "--tag", args.get(i + 1)) {
+                    Ok(v) => tag = Some(v),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
             "--enter" | "-e" => {
@@ -356,13 +465,17 @@ fn cmd_send(args: &[String]) -> ExitCode {
                 }
             }
             "--timeout" => {
-                timeout_ms = args.get(i + 1).and_then(|v| v.parse::<u64>().ok());
+                match parse_u64_flag("send", "--timeout", args.get(i + 1)) {
+                    Ok(ms) => timeout_ms = Some(ms),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
             "--" => {
                 parts.extend(args[i + 1..].iter().cloned());
                 break;
             }
+            other if other.starts_with("--") => return reject_unknown_arg("send", other),
             other => {
                 parts.push(other.to_owned());
                 i += 1;
@@ -423,7 +536,10 @@ fn cmd_wait(args: &[String]) -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "--pane" => {
-                pane = args.get(i + 1).and_then(|v| v.parse::<u16>().ok());
+                match parse_u16_flag("wait", "--pane", args.get(i + 1)) {
+                    Ok(id) => pane = Some(id),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
             "--panes" => {
@@ -453,7 +569,10 @@ fn cmd_wait(args: &[String]) -> ExitCode {
                 i += 2;
             }
             "--tag" => {
-                tag = args.get(i + 1).cloned();
+                match parse_str_flag("wait", "--tag", args.get(i + 1)) {
+                    Ok(v) => tag = Some(v),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
             "--tags" => {
@@ -521,10 +640,13 @@ fn cmd_wait(args: &[String]) -> ExitCode {
                 i += 2;
             }
             "--timeout" => {
-                timeout_ms = args.get(i + 1).and_then(|v| v.parse::<u64>().ok());
+                match parse_u64_flag("wait", "--timeout", args.get(i + 1)) {
+                    Ok(ms) => timeout_ms = Some(ms),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
-            _ => i += 1,
+            other => return reject_unknown_arg("wait", other),
         }
     }
     if pane.is_none() && panes.is_empty() && tag.is_none() && tags.is_empty() {
@@ -581,16 +703,23 @@ fn cmd_capture(args: &[String]) -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "--pane" => {
-                pane = args.get(i + 1).and_then(|v| v.parse::<u16>().ok());
+                match parse_u16_flag("capture", "--pane", args.get(i + 1)) {
+                    Ok(id) => pane = Some(id),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
             "--tag" => {
-                tag = args.get(i + 1).cloned();
+                match parse_str_flag("capture", "--tag", args.get(i + 1)) {
+                    Ok(v) => tag = Some(v),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
             "--lines" | "-n" => {
-                if let Some(n) = args.get(i + 1).and_then(|v| v.parse::<usize>().ok()) {
-                    lines = n;
+                match parse_usize_flag("capture", "--lines", args.get(i + 1)) {
+                    Ok(n) => lines = n,
+                    Err(code) => return code,
                 }
                 i += 2;
             }
@@ -602,7 +731,7 @@ fn cmd_capture(args: &[String]) -> ExitCode {
                 json = true;
                 i += 1;
             }
-            _ => i += 1,
+            other => return reject_unknown_arg("capture", other),
         }
     }
     if pane.is_none() && tag.is_none() {
@@ -642,24 +771,28 @@ fn cmd_focus(args: &[String]) -> ExitCode {
     let mut tag: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
-        if args[i] == "--pane"
-            && let Some(val) = args.get(i + 1)
-        {
-            pane = val.parse::<u16>().ok();
+        if args[i] == "--pane" {
+            match parse_u16_flag("focus", "--pane", args.get(i + 1)) {
+                Ok(id) => pane = Some(id),
+                Err(code) => return code,
+            }
             i += 2;
             continue;
         }
-        if args[i] == "--tag"
-            && let Some(val) = args.get(i + 1)
-        {
-            tag = Some(val.clone());
+        if args[i] == "--tag" {
+            match parse_str_flag("focus", "--tag", args.get(i + 1)) {
+                Ok(v) => tag = Some(v),
+                Err(code) => return code,
+            }
             i += 2;
             continue;
         }
         if let Ok(n) = args[i].parse::<u16>() {
             pane = Some(n);
+            i += 1;
+            continue;
         }
-        i += 1;
+        return reject_unknown_arg("focus", &args[i]);
     }
     if pane.is_none() && tag.is_none() {
         pane = default_pane();
@@ -699,24 +832,28 @@ fn cmd_close(args: &[String]) -> ExitCode {
     let mut tag: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
-        if args[i] == "--pane"
-            && let Some(val) = args.get(i + 1)
-        {
-            pane = val.parse::<u16>().ok();
+        if args[i] == "--pane" {
+            match parse_u16_flag("close", "--pane", args.get(i + 1)) {
+                Ok(id) => pane = Some(id),
+                Err(code) => return code,
+            }
             i += 2;
             continue;
         }
-        if args[i] == "--tag"
-            && let Some(val) = args.get(i + 1)
-        {
-            tag = Some(val.clone());
+        if args[i] == "--tag" {
+            match parse_str_flag("close", "--tag", args.get(i + 1)) {
+                Ok(v) => tag = Some(v),
+                Err(code) => return code,
+            }
             i += 2;
             continue;
         }
         if let Ok(n) = args[i].parse::<u16>() {
             pane = Some(n);
+            i += 1;
+            continue;
         }
-        i += 1;
+        return reject_unknown_arg("close", &args[i]);
     }
     if pane.is_none() && tag.is_none() {
         pane = default_pane();
@@ -749,13 +886,17 @@ fn cmd_tag(args: &[String]) -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "--pane" => {
-                pane = args.get(i + 1).and_then(|v| v.parse::<u16>().ok());
+                match parse_u16_flag("tag", "--pane", args.get(i + 1)) {
+                    Ok(id) => pane = Some(id),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
             "--clear" | "-c" => {
                 clear = true;
                 i += 1;
             }
+            other if other.starts_with("--") => return reject_unknown_arg("tag", other),
             other => {
                 if name.is_none() {
                     name = Some(other.to_owned());
@@ -804,11 +945,17 @@ fn cmd_preview(args: &[String]) -> ExitCode {
     while i < args.len() {
         match args[i].as_str() {
             "--pane" => {
-                pane = args.get(i + 1).and_then(|v| v.parse::<u16>().ok());
+                match parse_u16_flag("preview", "--pane", args.get(i + 1)) {
+                    Ok(id) => pane = Some(id),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
             "--title" | "-t" => {
-                title = args.get(i + 1).cloned();
+                match parse_str_flag("preview", "--title", args.get(i + 1)) {
+                    Ok(v) => title = Some(v),
+                    Err(code) => return code,
+                }
                 i += 2;
             }
             "--close" => {
@@ -819,6 +966,7 @@ fn cmd_preview(args: &[String]) -> ExitCode {
                 raw_paths.extend(args[i + 1..].iter().cloned());
                 break;
             }
+            other if other.starts_with("--") => return reject_unknown_arg("preview", other),
             other => {
                 raw_paths.push(other.to_owned());
                 i += 1;
@@ -1129,7 +1277,7 @@ fn cmd_skill(args: &[String]) -> ExitCode {
 }
 
 fn exit_from_json(resp: &str) -> ExitCode {
-    if resp.contains(r#""ok":true"#) {
+    if crate::ipc::json_is_ok(resp) {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE

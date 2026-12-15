@@ -74,13 +74,15 @@ pub fn on_open_files(open: impl Fn(Vec<crate::app::OpenTarget>) + Send + Sync + 
         _app: *mut AnyObject,
         urls: *mut AnyObject,
     ) {
-        // SAFETY: `urls` 由 AppKit 传入，非空时为元素均为 `NSURL` 的 `NSArray`。
-        let targets = unsafe {
-            urls.as_ref()
-                .map(|urls| url_targets(urls))
-                .unwrap_or_default()
-        };
-        dispatch_open_targets(targets);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: `urls` 由 AppKit 传入，非空时为元素均为 `NSURL` 的 `NSArray`。
+            let targets = unsafe {
+                urls.as_ref()
+                    .map(|urls| url_targets(urls))
+                    .unwrap_or_default()
+            };
+            dispatch_open_targets(targets);
+        }));
     }
 
     extern "C-unwind" fn open_service(
@@ -90,17 +92,19 @@ pub fn on_open_files(open: impl Fn(Vec<crate::app::OpenTarget>) + Send + Sync + 
         _user_data: *mut AnyObject,
         _error: *mut *mut AnyObject,
     ) {
-        // SAFETY: `pasteboard` 由 AppKit 服务系统传入，在本次调用期间有效。
-        let targets = unsafe {
-            pasteboard
-                .as_ref()
-                .map(|pb| service_paths(pb))
-                .unwrap_or_default()
-                .into_iter()
-                .map(crate::app::OpenTarget::Path)
-                .collect()
-        };
-        dispatch_open_targets(targets);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: `pasteboard` 由 AppKit 服务系统传入，在本次调用期间有效。
+            let targets = unsafe {
+                pasteboard
+                    .as_ref()
+                    .map(|pb| service_paths(pb))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(crate::app::OpenTarget::Path)
+                    .collect()
+            };
+            dispatch_open_targets(targets);
+        }));
     }
 
     let Some(delegate_cls) = AnyClass::get(DELEGATE) else {
@@ -331,12 +335,8 @@ fn ensure_quick_look_controller() -> bool {
             QUICK_LOOK_STATE
                 .lock()
                 .ok()
-                .and_then(|s| {
-                    s.urls
-                        .get(index as usize)
-                        .map(|url| Retained::as_ptr(url).cast_mut())
-                })
-                .unwrap_or(std::ptr::null_mut())
+                .and_then(|s| s.urls.get(index as usize).cloned())
+                .map_or(std::ptr::null_mut(), Retained::autorelease_return)
         }
 
         let accepts_types = CString::new(format!("{}@:@", Bool::ENCODING)).unwrap_or_default();
@@ -753,16 +753,18 @@ pub fn install_menus(on_command: impl Fn(MenuCommand) + Send + Sync + 'static) {
     }
 
     extern "C-unwind" fn menu_command(_this: *mut AnyObject, _cmd: Sel, sender: *mut AnyObject) {
-        // SAFETY: `sender` 是 AppKit 传入的 `NSMenuItem`，在回调期间有效。
-        let tag: Option<isize> = unsafe { sender.as_ref().map(|item| msg_send![item, tag]) };
-        if let Some(cmd) = tag.and_then(MenuCommand::from_tag) {
-            if dispatch_system_edit_action(cmd) {
-                return;
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: `sender` 是 AppKit 传入的 `NSMenuItem`，在回调期间有效。
+            let tag: Option<isize> = unsafe { sender.as_ref().map(|item| msg_send![item, tag]) };
+            if let Some(cmd) = tag.and_then(MenuCommand::from_tag) {
+                if dispatch_system_edit_action(cmd) {
+                    return;
+                }
+                if let Some(handler) = COMMAND_HANDLER.get() {
+                    handler(cmd);
+                }
             }
-            if let Some(handler) = COMMAND_HANDLER.get() {
-                handler(cmd);
-            }
-        }
+        }));
     }
 
     extern "C-unwind" fn should_reopen(
@@ -771,11 +773,13 @@ pub fn install_menus(on_command: impl Fn(MenuCommand) + Send + Sync + 'static) {
         _app: *mut AnyObject,
         visible: Bool,
     ) -> Bool {
-        if !visible.as_bool()
-            && let Some(handler) = COMMAND_HANDLER.get()
-        {
-            handler(MenuCommand::NewWindow);
-        }
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if !visible.as_bool()
+                && let Some(handler) = COMMAND_HANDLER.get()
+            {
+                handler(MenuCommand::NewWindow);
+            }
+        }));
         Bool::YES
     }
 
@@ -795,8 +799,8 @@ pub fn install_menus(on_command: impl Fn(MenuCommand) + Send + Sync + 'static) {
         DOCK_MENU
             .lock()
             .ok()
-            .and_then(|g| g.as_ref().map(|m| Retained::as_ptr(&m.0).cast_mut()))
-            .unwrap_or(std::ptr::null_mut())
+            .and_then(|g| g.as_ref().map(|m| m.0.clone()))
+            .map_or(std::ptr::null_mut(), Retained::autorelease_return)
     }
 
     let Some(delegate_cls) = AnyClass::get(DELEGATE) else {

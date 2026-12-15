@@ -257,8 +257,37 @@ fn current_user_tag() -> String {
         .collect()
 }
 
+/// 返回当前用户私有的 IPC 目录（`0700` 权限且校验非符号链接），消除共享临时目录的竞态窗口。
+#[cfg(unix)]
+fn secure_ipc_dir() -> Option<PathBuf> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let user = current_user_tag();
+    let dir = std::env::temp_dir().join(format!("tinc-ipc-{user}"));
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return None;
+            }
+        }
+        Err(_) => {
+            std::fs::create_dir_all(&dir).ok()?;
+        }
+    }
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok()?;
+    let meta = std::fs::symlink_metadata(&dir).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() || (meta.mode() & 0o077) != 0 {
+        return None;
+    }
+    Some(dir)
+}
+
 /// 记录当前活跃实例 Socket 路径的指针文件（供未在 Tinc 内运行的 CLI 查找活跃窗口）。
 fn pointer_path() -> PathBuf {
+    #[cfg(unix)]
+    if let Some(dir) = secure_ipc_dir() {
+        return dir.join("active.sock-path");
+    }
     let dir = std::env::temp_dir();
     let user = current_user_tag();
     dir.join(format!("tinc-{user}.sock-path"))
@@ -288,9 +317,9 @@ pub fn start_server(
 ) -> Option<IpcGuard> {
     use std::os::unix::fs::PermissionsExt;
 
-    let user = current_user_tag();
     let pid = std::process::id();
-    let path = std::env::temp_dir().join(format!("tinc-{user}-{pid}.sock"));
+    let dir = secure_ipc_dir()?;
+    let path = dir.join(format!("tinc-{pid}.sock"));
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path).ok()?;
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
@@ -303,11 +332,21 @@ pub fn start_server(
         .name("tinc-ipc".to_owned())
         .spawn(move || {
             for mut stream in listener.incoming().flatten() {
-                let acquired = active
-                    .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                        (n < MAX_CONCURRENT_IPC).then_some(n + 1)
-                    })
-                    .is_ok();
+                let mut cur = active.load(Ordering::Acquire);
+                let acquired = loop {
+                    if cur >= MAX_CONCURRENT_IPC {
+                        break false;
+                    }
+                    match active.compare_exchange_weak(
+                        cur,
+                        cur + 1,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    ) {
+                        Ok(_) => break true,
+                        Err(next) => cur = next,
+                    }
+                };
                 if !acquired {
                     let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
                     let resp = json_error("too_many_connections");
@@ -406,14 +445,7 @@ pub fn send_request(payload: &str) -> Result<String, String> {
 /// 客户端向运行中的 Tinc GUI 发送一条 JSON 请求并指定读取超时。
 #[cfg(unix)]
 pub fn send_request_with_timeout(payload: &str, read_timeout: Duration) -> Result<String, String> {
-    let sock = resolve_client_socket()?;
-    let mut stream = UnixStream::connect(&sock).map_err(|e| {
-        if crate::i18n::is_en() {
-            format!("Failed to connect to Tinc instance ({}): {e}", sock.display())
-        } else {
-            format!("无法连接到 Tinc 实例（{}）：{e}", sock.display())
-        }
-    })?;
+    let mut stream = connect_client_socket()?;
     let _ = stream.set_read_timeout(Some(read_timeout));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     stream
@@ -428,7 +460,7 @@ pub fn send_request_with_timeout(payload: &str, read_timeout: Duration) -> Resul
             }
         })?;
     let mut line = String::new();
-    let mut reader = BufReader::new(&stream);
+    let mut reader = BufReader::new((&stream).take((MAX_IPC_LINE_BYTES + 1) as u64));
     reader.read_line(&mut line).map_err(|e| {
         if crate::i18n::is_en() {
             format!("Failed to read response: {e}")
@@ -436,6 +468,13 @@ pub fn send_request_with_timeout(payload: &str, read_timeout: Duration) -> Resul
             format!("读取响应失败：{e}")
         }
     })?;
+    if line.len() > MAX_IPC_LINE_BYTES {
+        return Err(crate::i18n::tr(
+            "IPC 响应超出最大长度限制",
+            "IPC response exceeded maximum line length",
+        )
+        .to_owned());
+    }
     Ok(line.trim_end_matches(['\r', '\n']).to_owned())
 }
 
@@ -458,19 +497,33 @@ pub fn send_request_with_timeout(_payload: &str, _read_timeout: Duration) -> Res
 }
 
 #[cfg(unix)]
-fn resolve_client_socket() -> Result<PathBuf, String> {
+fn connect_client_socket() -> Result<UnixStream, String> {
+    let mut last_err: Option<(PathBuf, std::io::Error)> = None;
     if let Some(env) = std::env::var_os("TINC_SOCKET") {
         let p = PathBuf::from(env);
         if p.exists() {
-            return Ok(p);
+            match UnixStream::connect(&p) {
+                Ok(stream) => return Ok(stream),
+                Err(err) => last_err = Some((p, err)),
+            }
         }
     }
     let ptr = pointer_path();
     if let Ok(saved) = std::fs::read_to_string(&ptr) {
         let p = PathBuf::from(saved.trim());
         if p.exists() {
-            return Ok(p);
+            match UnixStream::connect(&p) {
+                Ok(stream) => return Ok(stream),
+                Err(err) => last_err = Some((p, err)),
+            }
         }
+    }
+    if let Some((sock, err)) = last_err {
+        return Err(if crate::i18n::is_en() {
+            format!("Failed to connect to Tinc instance ({}): {err}", sock.display())
+        } else {
+            format!("无法连接到 Tinc 实例（{}）：{err}", sock.display())
+        });
     }
     Err(crate::i18n::tr(
         "未找到正在运行的 Tinc 实例（请先启动 Tinc，或在 Tinc 终端内运行）",
@@ -482,6 +535,15 @@ fn resolve_client_socket() -> Result<PathBuf, String> {
 /// 构造错误 JSON 响应。
 pub fn json_error(message: &str) -> String {
     format!("{{\"ok\":false,\"error\":{}}}", json_string(message))
+}
+
+/// 严格检查 IPC 响应 JSON 顶层 `"ok"` 字段是否为 `true`（避免正文内容误匹配）。
+pub(crate) fn json_is_ok(resp: &str) -> bool {
+    let Some(winc_config::Json::Object(obj)) = winc_config::Json::parse(resp) else {
+        return false;
+    };
+    obj.iter()
+        .any(|(k, v)| k == "ok" && matches!(v, winc_config::Json::Bool(true)))
 }
 
 /// 将字符串按 RFC 8259 转义为带引号的 JSON 字符串。

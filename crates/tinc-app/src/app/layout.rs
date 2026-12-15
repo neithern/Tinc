@@ -270,30 +270,42 @@ impl SplitNode {
         }
     }
 
-    /// 从持久化结构恢复（按 `pane_ids` 将下标映射为新分配的窗格 ID）。
+    /// 从持久化结构恢复（按 `pane_ids` 将下标映射为新分配的窗格 ID；校验去重与完整性）。
     pub(crate) fn from_saved(saved: &SavedLayout, pane_ids: &[u16]) -> Option<Self> {
-        match saved {
-            SavedLayout::Pane(idx) => pane_ids.get(*idx).copied().map(Self::Pane),
-            SavedLayout::Split {
-                axis,
-                ratio,
-                first,
-                second,
-            } => match (
-                Self::from_saved(first, pane_ids),
-                Self::from_saved(second, pane_ids),
-            ) {
-                (Some(a), Some(b)) => Some(Self::Split {
-                    axis: *axis,
-                    ratio: ratio.clamp(0.05, 0.95),
-                    first: Box::new(a),
-                    second: Box::new(b),
-                }),
-                (Some(a), None) => Some(a),
-                (None, Some(b)) => Some(b),
-                (None, None) => None,
-            },
+        fn build(saved: &SavedLayout, pane_ids: &[u16], seen: &mut [bool]) -> Option<SplitNode> {
+            match saved {
+                SavedLayout::Pane(idx) => {
+                    let &id = pane_ids.get(*idx)?;
+                    if seen[*idx] {
+                        return None;
+                    }
+                    seen[*idx] = true;
+                    Some(SplitNode::Pane(id))
+                }
+                SavedLayout::Split {
+                    axis,
+                    ratio,
+                    first,
+                    second,
+                } => match (
+                    build(first, pane_ids, seen),
+                    build(second, pane_ids, seen),
+                ) {
+                    (Some(a), Some(b)) => Some(SplitNode::Split {
+                        axis: *axis,
+                        ratio: ratio.clamp(0.05, 0.95),
+                        first: Box::new(a),
+                        second: Box::new(b),
+                    }),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                },
+            }
         }
+        let mut seen = vec![false; pane_ids.len()];
+        let node = build(saved, pane_ids, &mut seen)?;
+        seen.into_iter().all(|v| v).then_some(node)
     }
 }
 
