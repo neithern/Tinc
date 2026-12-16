@@ -346,10 +346,10 @@ fn draw_terminal_tab(
     let hc_badge = app.tab_hc_badge(tab);
 
     // 无 Agent 图标的普通终端标签：把状态点（含运行中小灰圆点）画在左上角，
-    // 与有 Agent 标签的徽章左上角小圆点保持完全一致的坐标（x + 8.0, cy - 6.5）与半径（2.375）。
+    // 与有 Agent 标签的徽章左上角小圆点保持完全一致的坐标（x + 7.0, cy - 7.5）与半径（2.375）。
     let mut non_agent_leading_dot = false;
     if agent_badges.is_empty() {
-        let dot_center = (rect.x + 8.0, rect.y + TAB_PILL_HEIGHT / 2.0 - 6.5);
+        let dot_center = (rect.x + 7.0, rect.y + TAB_PILL_HEIGHT / 2.0 - 7.5);
         if let Some(vs) = header_meta.and_then(|m| m.visual_state)
             && let Some(dot_color) = crate::app::agent_panel::agent_state_dot_color(p, vs)
         {
@@ -455,7 +455,7 @@ fn draw_terminal_tab(
 
 /// 在卡片（顶部标签或 Agent 面板行）左上角绘制统一的 `5×5` 静态状态小圆点。
 pub(super) fn draw_status_dot(frame: &mut Frame<'_>, rect: Rect, color: Color, clip: Rect) {
-    let at = Rect::new(rect.x + 6.0, rect.y + 6.0, 5.0, 5.0);
+    let at = Rect::new(rect.x + 5.0, rect.y + 5.0, 5.0, 5.0);
     frame.rect_clipped(at, 2.5, color, clip);
 }
 
@@ -639,8 +639,8 @@ pub(super) fn draw_agent_icon_with_status(
     if let Some(dot_color) = corner_color {
         let dot_r = (icon_size * 0.19).clamp(2.2, 3.1);
         let cutout_r = dot_r + (icon_size * 0.08).clamp(1.0, 1.35);
-        let dx = cx - icon_size * 0.44;
-        let dy = cy - icon_size * 0.44 - 1.0;
+        let dx = cx - icon_size * 0.44 - 1.0;
+        let dy = cy - icon_size * 0.44 - 2.0;
         let cutout = Rect::new(
             dx - cutout_r,
             dy - cutout_r,

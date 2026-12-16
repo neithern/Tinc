@@ -13,10 +13,10 @@ use super::*;
 use crate::app::agent_panel::{AgentPanelEntry, AgentPanelHit};
 use crate::app::{App, Drag, Focus, HEADER_HEIGHT, HeaderHit};
 use crate::icons;
-use crate::theme::{BUTTON_SMALL, RADIUS_BAR, RADIUS_ISLAND, SIDEBAR_HEADER};
+use crate::theme::{BUTTON_SMALL, RADIUS_BAR, RADIUS_ISLAND, RADIUS_ROW, SIDEBAR_HEADER};
 
 const PAD_X: f32 = 10.0;
-const ROW_H: f32 = 50.0;
+const ROW_H: f32 = 60.0;
 const ROW_GAP: f32 = 4.0;
 const PANE_GRID_W: f32 = 264.0;
 const PANE_GRID_MIN_H: f32 = 100.0;
@@ -199,6 +199,7 @@ fn draw_entry_row(
             AgentPanelHit::Row(id)
                 | AgentPanelHit::SendTarget(id)
                 | AgentPanelHit::Approve(id)
+                | AgentPanelHit::LockPane(id)
         ) if id == entry.pane_id
     );
     let bg = if picking_target && selected {
@@ -253,7 +254,7 @@ fn draw_entry_row(
         if let Some(color) = crate::app::agent_panel::agent_state_dot_color(p, entry.visual_state) {
             super::terminal::draw_agent_status_indicator(
                 frame,
-                (row.x + 8.5, row.y + 8.5),
+                (row.x + 7.5, row.y + 7.5),
                 color,
                 entry.visual_state,
                 app.agent_status_anim_phase(),
@@ -269,17 +270,36 @@ fn draw_entry_row(
         row.x + 10.0
     };
 
-    // 第一行标题右侧：锁定图标与（有 OSC 7501 进度时的）紧凑百分比。
+    // 第一行标题右侧：与窗格内一致的锁定状态按钮（已锁常驻，未锁悬停显现）与紧凑百分比。
     let mut top_right = row.right() - 8.0;
-    if entry.locked {
-        draw_lock_icon(
-            frame,
-            (top_right - 6.0, top_y + top_h / 2.0),
-            true,
-            p.warning,
-            clip,
+    if entry.locked || (row_hovered && !picking_target) {
+        let lock_hit_kind = AgentPanelHit::LockPane(entry.pane_id);
+        let lock_btn = Rect::new(
+            row.right() - 4.0 - BUTTON_SMALL,
+            top_y,
+            BUTTON_SMALL,
+            BUTTON_SMALL,
         );
-        top_right -= 16.0;
+        let lock_hovered = app.agent_panel.hover == Some(lock_hit_kind);
+        if entry.locked {
+            let fill = p.warning.alpha(if lock_hovered { 0.28 } else { 0.16 });
+            frame.rect_clipped(lock_btn, RADIUS_ROW, fill, clip);
+        } else {
+            draw_button(frame, p, lock_btn, clip, lock_hovered, false);
+        }
+        let color = if entry.locked {
+            p.warning
+        } else if lock_hovered {
+            p.text
+        } else {
+            p.text_muted
+        };
+        draw_lock_icon(frame, center(lock_btn), entry.locked, color, clip);
+        let hit_rect = lock_btn.intersect(clip);
+        if hit_rect.w > 0.0 && hit_rect.h > 0.0 {
+            hits.push((hit_rect, lock_hit_kind));
+        }
+        top_right = lock_btn.x - 4.0;
     }
     if !entry.ended
         && entry.visual_state == crate::app::agent_panel::AgentVisualState::Working
@@ -309,8 +329,8 @@ fn draw_entry_row(
     // 第二行右侧紧凑操作按钮（一键发送 / 一键允许），固定在右下角避免与右上角窗格数冲突。
     let mut sub_right = row.right() - 8.0;
     let action_btn = Rect::new(
-        row.right() - 3.0 - BUTTON_SMALL,
-        row.bottom() - 3.0 - BUTTON_SMALL,
+        row.right() - 4.0 - BUTTON_SMALL,
+        row.bottom() - 4.0 - BUTTON_SMALL,
         BUTTON_SMALL,
         BUTTON_SMALL,
     );
@@ -347,9 +367,9 @@ fn draw_entry_row(
     // 第二行副标题：展示 Hook/OSC 7501 摘要或工作目录（不含状态文字前缀）。
     let sub_row = Rect::new(
         text_x,
-        row.y + 26.0,
+        row.y + 32.0,
         (sub_right - text_x).max(24.0),
-        18.0,
+        BUTTON_SMALL,
     );
     let shown_sub = truncate_end_cached(app, frame, &entry.subtitle, app.fonts.ui_small, sub_row.w);
     ui_text_small(

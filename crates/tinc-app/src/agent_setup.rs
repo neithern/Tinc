@@ -165,31 +165,6 @@ impl AgentKind {
         }
     }
 
-    /// 内嵌的单色 SVG 图标源码（位于 `crates/tinc-app/assets/agents/`）。
-    pub fn svg_source(self) -> &'static str {
-        match self {
-            Self::Claude => include_str!("../assets/agents/claude.svg"),
-            Self::Codex => include_str!("../assets/agents/codex.svg"),
-            Self::Agy => include_str!("../assets/agents/agy.svg"),
-            Self::OpenCode => include_str!("../assets/agents/opencode.svg"),
-            Self::Copilot => include_str!("../assets/agents/copilot.svg"),
-            Self::Cursor => include_str!("../assets/agents/cursor.svg"),
-            Self::Qwen => include_str!("../assets/agents/qwen.svg"),
-            Self::Kimi => include_str!("../assets/agents/kimi.svg"),
-            Self::Aider => include_str!("../assets/agents/aider.svg"),
-            Self::Goose => include_str!("../assets/agents/goose.svg"),
-            Self::Amp => include_str!("../assets/agents/amp.svg"),
-            Self::Crush => include_str!("../assets/agents/crush.svg"),
-            Self::Droid => include_str!("../assets/agents/droid.svg"),
-            Self::Cline => include_str!("../assets/agents/cline.svg"),
-            Self::Kiro => include_str!("../assets/agents/kiro.svg"),
-            Self::OpenHands => include_str!("../assets/agents/openhands.svg"),
-            Self::Dsh => include_str!("../assets/agents/dsh.svg"),
-            Self::Pi => include_str!("../assets/agents/pi.svg"),
-            Self::Pig => include_str!("../assets/agents/pig.svg"),
-        }
-    }
-
     /// 是否支持 Hooks / Notify 状态桥接。
     pub fn supports_hooks(self) -> bool {
         matches!(self, Self::Claude | Self::Codex | Self::Agy)

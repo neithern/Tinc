@@ -30,6 +30,7 @@ unicode-segmentation = "1"
 winit = "0.30"
 libc = "0.2"
 roxmltree = "0.20"
+resvg = { version = "0.51", default-features = false }
 png = "0.18"
 
 [workspace.lints.rust]

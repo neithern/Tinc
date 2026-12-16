@@ -1,40 +1,24 @@
-//! 19 种 AI Agent 的单色 SVG 图标解析、4×4 超采样光栅化与缓存绘制。
+//! 19 种 AI Agent 的官方彩色/多色图标解码、高质量降采样与缓存绘制。
 //!
-//! 仅依赖已在 workspace 中的 `roxmltree`，零额外外部依赖，支持随主题色动态着色。
+//! 图标在构建期（`build.rs`）以 64×64 预光栅化并无损压缩（纯单色图标用 RLE Alpha 掩码，
+//! 官方彩色/渐变/滤镜图标用无头 QOI），运行时零 `resvg` / 矢量引擎依赖。
 
 use std::collections::HashMap;
-use std::f32::consts::PI;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use cpui_render::{Color, Frame, Rect};
 
 use crate::agent_setup::AgentKind;
 
-/// 着色后 RGBA 图标缓存容量上限（防止主题频繁切换导致内存无限增长）。
+include!(concat!(env!("OUT_DIR"), "/agent_icons_data.rs"));
+
+/// 解码缩放后 RGBA 图标缓存容量上限（防止主题/DPI 频繁切换导致内存无限增长）。
 const RGBA_CACHE_CAP: usize = 256;
-/// 单色 SVG Alpha 蒙版缓存容量上限（防止多 DPI/缩放切换导致只增不减）。
-const MASK_CACHE_CAP: usize = 128;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FillRule {
-    NonZero,
-    EvenOdd,
-}
-
-#[derive(Clone, Copy)]
-struct Seg {
-    x0: f32,
-    y0: f32,
-    x1: f32,
-    y1: f32,
-}
-
-struct ParsedPath {
-    rule: FillRule,
-    segs: Vec<Seg>,
-}
-
-/// 在 `rect` 内按 `color` 绘制指定 `AgentKind` 的单色 SVG 图标（带像素尺寸与着色级缓存）。
+/// 在 `rect` 内绘制指定 `AgentKind` 的图标（带像素尺寸与主题色级缓存）。
+///
+/// 对于包含 `currentColor` 的单色/混合图标，使用 `color` 的 RGB 动态着色；
+/// 对于官方固定彩色/多色图标，保留原版色彩并统一应用 `color.a` 透明度。
 pub(in crate::view) fn draw(
     frame: &mut Frame<'_>,
     kind: AgentKind,
@@ -49,7 +33,7 @@ pub(in crate::view) fn draw(
         (color.b * 255.0).round().clamp(0.0, 255.0) as u8,
         (color.a.clamp(0.0, 1.0) * 255.0).round().clamp(0.0, 255.0) as u8,
     ];
-    let rgba = cached_tinted_rgba(kind, px, rgba_color);
+    let rgba = cached_rgba(kind, px, rgba_color);
 
     let x = (rect.x + (rect.w - px as f32 / frame.scale()) / 2.0).round();
     let y = (rect.y + (rect.h - px as f32 / frame.scale()) / 2.0).round();
@@ -57,33 +41,23 @@ pub(in crate::view) fn draw(
 }
 
 type RgbaIconCache = Mutex<HashMap<(AgentKind, u32, [u8; 4]), Arc<[u8]>>>;
-type MaskIconCache = Mutex<HashMap<(AgentKind, u32), Arc<[u8]>>>;
 
-fn cached_tinted_rgba(kind: AgentKind, size: u32, rgba_color: [u8; 4]) -> Arc<[u8]> {
+fn cached_rgba(kind: AgentKind, size: u32, rgba_color: [u8; 4]) -> Arc<[u8]> {
     static RGBA_CACHE: OnceLock<RgbaIconCache> = OnceLock::new();
     let cache = RGBA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key = (kind, size, rgba_color);
+    let asset = icon_asset(kind);
+    let cache_color = match asset {
+        IconAsset::Color(_) => [0, 0, 0, rgba_color[3]],
+        IconAsset::Mono(_) | IconAsset::Hybrid { .. } => rgba_color,
+    };
+    let key = (kind, size, cache_color);
     {
         let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(buf) = guard.get(&key) {
             return Arc::clone(buf);
         }
     }
-    let mask = cached_mask(kind, size);
-    let [r, g, b, base_a_u8] = rgba_color;
-    let base_a = base_a_u8 as f32 / 255.0;
-    let mut rgba = vec![0u8; mask.len() * 4];
-    for (i, &m) in mask.iter().enumerate() {
-        if m == 0 {
-            continue;
-        }
-        let off = i * 4;
-        rgba[off] = r;
-        rgba[off + 1] = g;
-        rgba[off + 2] = b;
-        rgba[off + 3] = (m as f32 * base_a).round().clamp(0.0, 255.0) as u8;
-    }
-    let arc: Arc<[u8]> = Arc::from(rgba);
+    let rgba: Arc<[u8]> = Arc::from(render_icon_rgba(kind, size, rgba_color));
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     if guard.len() >= RGBA_CACHE_CAP {
         let mut drop_n = guard.len() / 2;
@@ -96,590 +70,239 @@ fn cached_tinted_rgba(kind: AgentKind, size: u32, rgba_color: [u8; 4]) -> Arc<[u
             }
         });
     }
-    Arc::clone(guard.entry(key).or_insert_with(|| Arc::clone(&arc)))
+    Arc::clone(guard.entry(key).or_insert_with(|| Arc::clone(&rgba)))
 }
 
-fn cached_mask(kind: AgentKind, size: u32) -> Arc<[u8]> {
-    static CACHE: OnceLock<MaskIconCache> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    {
-        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(mask) = guard.get(&(kind, size)) {
-            return Arc::clone(mask);
-        }
-    }
-    let mask: Arc<[u8]> = Arc::from(rasterize_svg_mask(kind.svg_source(), size));
-    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.len() >= MASK_CACHE_CAP {
-        let mut drop_n = guard.len() / 2;
-        guard.retain(|_, _| {
-            if drop_n > 0 {
-                drop_n -= 1;
-                false
-            } else {
-                true
-            }
-        });
-    }
-    Arc::clone(guard.entry((kind, size)).or_insert_with(|| Arc::clone(&mask)))
-}
-
-/// 解析单色 `<path>` SVG 并通过 4×4 超采样扫描线光栅化为 `size × size` Alpha 蒙版。
-fn rasterize_svg_mask(svg: &str, size: u32) -> Vec<u8> {
-    let n = size as usize;
-    let Ok(doc) = roxmltree::Document::parse(svg) else {
-        return vec![0u8; n * n];
-    };
-    let root = doc.root_element();
-    let (vb_x, vb_y, vb_w, vb_h) = parse_view_box(&root);
-    let root_rule = parse_fill_rule(root.attribute("fill-rule"), FillRule::NonZero);
-
-    let scale = size as f32 / vb_w.max(vb_h).max(1e-3);
-    let ox = (size as f32 - vb_w * scale) * 0.5 - vb_x * scale;
-    let oy = (size as f32 - vb_h * scale) * 0.5 - vb_y * scale;
-
-    let mut paths = Vec::new();
-    for node in doc.descendants() {
-        if !node.is_element() || node.tag_name().name() != "path" {
-            continue;
-        }
-        let Some(d) = node.attribute("d") else {
-            continue;
-        };
-        let rule = parse_fill_rule(node.attribute("fill-rule"), root_rule);
-        let segs = parse_path_segments(d, scale, ox, oy);
-        if !segs.is_empty() {
-            paths.push(ParsedPath { rule, segs });
-        }
-    }
-
-    // 每像素 4×4 = 16 个子像素采样点，用 u16 位图做多 <path> 并集避免重叠区域重复叠加。
-    const SUB: usize = 4;
-    const OFFSETS: [f32; SUB] = [0.125, 0.375, 0.625, 0.875];
-    let mut coverage = vec![0u16; n * n];
-    let mut xs: Vec<(f32, i32)> = Vec::new();
-
-    for path in &paths {
-        for py in 0..n {
-            for (sy, &oy_sub) in OFFSETS.iter().enumerate() {
-                let y = py as f32 + oy_sub;
-                xs.clear();
-                for seg in &path.segs {
-                    let (y0, y1) = (seg.y0, seg.y1);
-                    if (y0 <= y && y1 > y) || (y1 <= y && y0 > y) {
-                        let t = (y - y0) / (y1 - y0);
-                        let x = seg.x0 + t * (seg.x1 - seg.x0);
-                        let dir = if y1 > y0 { 1 } else { -1 };
-                        xs.push((x, dir));
-                    }
-                }
-                if xs.is_empty() {
+/// 将预光栅化资产解码并按预乘面积滤波缩放到 `size × size` 的直通 RGBA 像素缓冲。
+fn render_icon_rgba(kind: AgentKind, size: u32, rgba_color: [u8; 4]) -> Vec<u8> {
+    let src_n = (ICON_RASTER_SIZE * ICON_RASTER_SIZE) as usize;
+    let [r, g, b, base_a_u8] = rgba_color;
+    let src_rgba = match icon_asset(kind) {
+        IconAsset::Mono(mono_rle) => {
+            let alpha = decode_rle_alpha(mono_rle, src_n);
+            let mut buf = vec![0u8; src_n * 4];
+            for (i, &a) in alpha.iter().enumerate() {
+                if a == 0 {
                     continue;
                 }
-                xs.sort_by(|a, b| a.0.total_cmp(&b.0));
-
-                let mut idx = 0usize;
-                let mut winding = 0i32;
-                let mut parity = false;
-                let row_off = py * n;
-                for px in 0..n {
-                    let mut bits = 0u16;
-                    for (sx, &ox_sub) in OFFSETS.iter().enumerate() {
-                        let x = px as f32 + ox_sub;
-                        while idx < xs.len() && xs[idx].0 <= x {
-                            winding += xs[idx].1;
-                            parity = !parity;
-                            idx += 1;
-                        }
-                        let inside = match path.rule {
-                            FillRule::NonZero => winding != 0,
-                            FillRule::EvenOdd => parity,
-                        };
-                        if inside {
-                            bits |= 1u16 << (sy * SUB + sx);
-                        }
-                    }
-                    if bits != 0 {
-                        coverage[row_off + px] |= bits;
+                let off = i * 4;
+                buf[off] = r;
+                buf[off + 1] = g;
+                buf[off + 2] = b;
+                buf[off + 3] = a;
+            }
+            buf
+        }
+        IconAsset::Color(qoi) => decode_qoi_rgba(qoi, src_n),
+        IconAsset::Hybrid { mono, color } => {
+            let alpha = decode_rle_alpha(mono, src_n);
+            let mut buf = decode_qoi_rgba(color, src_n);
+            for (i, &ma) in alpha.iter().enumerate() {
+                if ma == 0 {
+                    continue;
+                }
+                let off = i * 4;
+                if buf[off + 3] == 0 {
+                    buf[off] = r;
+                    buf[off + 1] = g;
+                    buf[off + 2] = b;
+                    buf[off + 3] = ma;
+                } else {
+                    // 极少数重叠边缘像素按源覆盖混合
+                    let fa = f32::from(buf[off + 3]) / 255.0;
+                    let ba = f32::from(ma) / 255.0;
+                    let oa = fa + ba * (1.0 - fa);
+                    if oa > 0.0 {
+                        buf[off] = ((f32::from(buf[off]) * fa + f32::from(r) * ba * (1.0 - fa)) / oa)
+                            .round()
+                            .clamp(0.0, 255.0) as u8;
+                        buf[off + 1] =
+                            ((f32::from(buf[off + 1]) * fa + f32::from(g) * ba * (1.0 - fa)) / oa)
+                                .round()
+                                .clamp(0.0, 255.0) as u8;
+                        buf[off + 2] =
+                            ((f32::from(buf[off + 2]) * fa + f32::from(b) * ba * (1.0 - fa)) / oa)
+                                .round()
+                                .clamp(0.0, 255.0) as u8;
+                        buf[off + 3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
                     }
                 }
             }
+            buf
+        }
+    };
+
+    resample_rgba_area(&src_rgba, ICON_RASTER_SIZE, size, base_a_u8)
+}
+
+fn decode_rle_alpha(data: &[u8], expected_len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(expected_len);
+    for pair in data.as_chunks::<2>().0 {
+        let count = usize::from(pair[0]).min(expected_len.saturating_sub(out.len()));
+        out.resize(out.len() + count, pair[1]);
+        if out.len() >= expected_len {
+            break;
         }
     }
-
-    coverage
-        .into_iter()
-        .map(|bits| ((bits.count_ones() * 255 + 8) / 16) as u8)
-        .collect()
+    out.resize(expected_len, 0);
+    out
 }
 
-fn parse_view_box(root: &roxmltree::Node<'_, '_>) -> (f32, f32, f32, f32) {
-    if let Some(vb) = root.attribute("viewBox") {
-        let nums: Vec<f32> = vb
-            .split(|c: char| c.is_ascii_whitespace() || c == ',')
-            .filter(|s| !s.is_empty())
-            .filter_map(|s| s.parse::<f32>().ok())
-            .collect();
-        if nums.len() == 4 && nums[2] > 0.0 && nums[3] > 0.0 {
-            return (nums[0], nums[1], nums[2], nums[3]);
-        }
-    }
-    let w = root
-        .attribute("width")
-        .and_then(|s| s.trim_end_matches("px").parse::<f32>().ok())
-        .filter(|&v| v > 0.0)
-        .unwrap_or(24.0);
-    let h = root
-        .attribute("height")
-        .and_then(|s| s.trim_end_matches("px").parse::<f32>().ok())
-        .filter(|&v| v > 0.0)
-        .unwrap_or(24.0);
-    (0.0, 0.0, w, h)
+fn qoi_hash(px: [u8; 4]) -> usize {
+    (usize::from(px[0]) * 3
+        + usize::from(px[1]) * 5
+        + usize::from(px[2]) * 7
+        + usize::from(px[3]) * 11)
+        % 64
 }
 
-fn parse_fill_rule(attr: Option<&str>, fallback: FillRule) -> FillRule {
-    match attr.map(str::trim) {
-        Some("evenodd") => FillRule::EvenOdd,
-        Some("nonzero") => FillRule::NonZero,
-        _ => fallback,
-    }
-}
+fn decode_qoi_rgba(data: &[u8], pixel_count: usize) -> Vec<u8> {
+    let mut out = vec![0u8; pixel_count * 4];
+    let mut index = [[0u8; 4]; 64];
+    let mut px = [0u8, 0, 0, 255];
+    let mut pos = 0usize;
+    let mut out_px = 0usize;
 
-struct PathParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> PathParser<'a> {
-    fn new(s: &'a str) -> Self {
-        Self {
-            bytes: s.as_bytes(),
-            pos: 0,
-        }
-    }
-
-    fn skip_sep(&mut self) {
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b.is_ascii_whitespace() || b == b',' {
-                self.pos += 1;
-            } else {
+    while out_px < pixel_count && pos < data.len() {
+        let b1 = data[pos];
+        pos += 1;
+        if b1 == 0xFF {
+            if pos + 4 > data.len() {
                 break;
             }
-        }
-    }
-
-    fn peek(&mut self) -> Option<u8> {
-        self.skip_sep();
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn next_command(&mut self) -> Option<u8> {
-        let b = self.peek()?;
-        if b.is_ascii_alphabetic() {
-            self.pos += 1;
-            Some(b)
-        } else {
-            None
-        }
-    }
-
-    fn has_number(&mut self) -> bool {
-        matches!(
-            self.peek(),
-            Some(b'0'..=b'9' | b'+' | b'-' | b'.')
-        )
-    }
-
-    fn next_flag(&mut self) -> Option<bool> {
-        self.skip_sep();
-        let b = *self.bytes.get(self.pos)?;
-        match b {
-            b'0' => {
-                self.pos += 1;
-                Some(false)
+            px = [data[pos], data[pos + 1], data[pos + 2], data[pos + 3]];
+            pos += 4;
+            index[qoi_hash(px)] = px;
+            out[out_px * 4..out_px * 4 + 4].copy_from_slice(&px);
+            out_px += 1;
+        } else if b1 == 0xFE {
+            if pos + 3 > data.len() {
+                break;
             }
-            b'1' => {
-                self.pos += 1;
-                Some(true)
-            }
-            _ => None,
-        }
-    }
-
-    fn next_number(&mut self) -> Option<f32> {
-        self.skip_sep();
-        let start = self.pos;
-        if self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b'+' | b'-') {
-            self.pos += 1;
-        }
-        let mut saw_digit = false;
-        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
-            self.pos += 1;
-            saw_digit = true;
-        }
-        if self.pos < self.bytes.len() && self.bytes[self.pos] == b'.' {
-            self.pos += 1;
-            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
-                self.pos += 1;
-                saw_digit = true;
-            }
-        }
-        if !saw_digit {
-            self.pos = start;
-            return None;
-        }
-        if self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b'e' | b'E') {
-            let exp_start = self.pos;
-            self.pos += 1;
-            if self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b'+' | b'-') {
-                self.pos += 1;
-            }
-            let digits_start = self.pos;
-            while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
-                self.pos += 1;
-            }
-            if self.pos == digits_start {
-                self.pos = exp_start;
-            }
-        }
-        let slice = std::str::from_utf8(&self.bytes[start..self.pos]).ok()?;
-        slice.parse::<f32>().ok()
-    }
-}
-
-fn parse_path_segments(d: &str, scale: f32, ox: f32, oy: f32) -> Vec<Seg> {
-    let mut p = PathParser::new(d);
-    let mut segs = Vec::new();
-    let mut cur = (0.0_f32, 0.0_f32);
-    let mut sub_start = (0.0_f32, 0.0_f32);
-    let mut in_subpath = false;
-    let mut last_cmd = 0u8;
-    let mut last_ctrl = (0.0_f32, 0.0_f32);
-
-    let push_line = |segs: &mut Vec<Seg>, a: (f32, f32), b: (f32, f32)| {
-        let (x0, y0) = (a.0 * scale + ox, a.1 * scale + oy);
-        let (x1, y1) = (b.0 * scale + ox, b.1 * scale + oy);
-        if (y0 - y1).abs() > 1e-6 {
-            segs.push(Seg { x0, y0, x1, y1 });
-        }
-    };
-
-    let close_subpath = |segs: &mut Vec<Seg>, cur: &mut (f32, f32), start: (f32, f32), open: &mut bool| {
-        if *open {
-            push_line(segs, *cur, start);
-            *cur = start;
-            *open = false;
-        }
-    };
-
-    while let Some(mut cmd) = p.next_command() {
-        loop {
-            match cmd {
-                b'M' | b'm' => {
-                    let (Some(x), Some(y)) = (p.next_number(), p.next_number()) else {
-                        break;
-                    };
-                    close_subpath(&mut segs, &mut cur, sub_start, &mut in_subpath);
-                    cur = if cmd == b'm' { (cur.0 + x, cur.1 + y) } else { (x, y) };
-                    sub_start = cur;
-                    in_subpath = true;
-                    last_cmd = cmd;
-                    last_ctrl = cur;
-                    // SVG 规范：M/m 后续隐式坐标对视为 L/l。
-                    cmd = if cmd == b'm' { b'l' } else { b'L' };
-                }
-                b'L' | b'l' => {
-                    let (Some(x), Some(y)) = (p.next_number(), p.next_number()) else {
-                        break;
-                    };
-                    let next = if cmd == b'l' { (cur.0 + x, cur.1 + y) } else { (x, y) };
-                    push_line(&mut segs, cur, next);
-                    cur = next;
-                    in_subpath = true;
-                    last_cmd = cmd;
-                    last_ctrl = cur;
-                }
-                b'H' | b'h' => {
-                    let Some(x) = p.next_number() else { break };
-                    let next = if cmd == b'h' { (cur.0 + x, cur.1) } else { (x, cur.1) };
-                    push_line(&mut segs, cur, next);
-                    cur = next;
-                    in_subpath = true;
-                    last_cmd = cmd;
-                    last_ctrl = cur;
-                }
-                b'V' | b'v' => {
-                    let Some(y) = p.next_number() else { break };
-                    let next = if cmd == b'v' { (cur.0, cur.1 + y) } else { (cur.0, y) };
-                    push_line(&mut segs, cur, next);
-                    cur = next;
-                    in_subpath = true;
-                    last_cmd = cmd;
-                    last_ctrl = cur;
-                }
-                b'C' | b'c' => {
-                    let (Some(x1), Some(y1), Some(x2), Some(y2), Some(x), Some(y)) = (
-                        p.next_number(),
-                        p.next_number(),
-                        p.next_number(),
-                        p.next_number(),
-                        p.next_number(),
-                        p.next_number(),
-                    ) else {
-                        break;
-                    };
-                    let (c1, c2, end) = if cmd == b'c' {
-                        (
-                            (cur.0 + x1, cur.1 + y1),
-                            (cur.0 + x2, cur.1 + y2),
-                            (cur.0 + x, cur.1 + y),
-                        )
-                    } else {
-                        ((x1, y1), (x2, y2), (x, y))
-                    };
-                    flatten_cubic(&mut segs, cur, c1, c2, end, &push_line);
-                    cur = end;
-                    in_subpath = true;
-                    last_cmd = cmd;
-                    last_ctrl = c2;
-                }
-                b'S' | b's' => {
-                    let (Some(x2), Some(y2), Some(x), Some(y)) = (
-                        p.next_number(),
-                        p.next_number(),
-                        p.next_number(),
-                        p.next_number(),
-                    ) else {
-                        break;
-                    };
-                    let c1 = if matches!(last_cmd, b'C' | b'c' | b'S' | b's') {
-                        (2.0 * cur.0 - last_ctrl.0, 2.0 * cur.1 - last_ctrl.1)
-                    } else {
-                        cur
-                    };
-                    let (c2, end) = if cmd == b's' {
-                        ((cur.0 + x2, cur.1 + y2), (cur.0 + x, cur.1 + y))
-                    } else {
-                        ((x2, y2), (x, y))
-                    };
-                    flatten_cubic(&mut segs, cur, c1, c2, end, &push_line);
-                    cur = end;
-                    in_subpath = true;
-                    last_cmd = cmd;
-                    last_ctrl = c2;
-                }
-                b'Q' | b'q' => {
-                    let (Some(x1), Some(y1), Some(x), Some(y)) = (
-                        p.next_number(),
-                        p.next_number(),
-                        p.next_number(),
-                        p.next_number(),
-                    ) else {
-                        break;
-                    };
-                    let (c1, end) = if cmd == b'q' {
-                        ((cur.0 + x1, cur.1 + y1), (cur.0 + x, cur.1 + y))
-                    } else {
-                        ((x1, y1), (x, y))
-                    };
-                    flatten_quad(&mut segs, cur, c1, end, &push_line);
-                    cur = end;
-                    in_subpath = true;
-                    last_cmd = cmd;
-                    last_ctrl = c1;
-                }
-                b'T' | b't' => {
-                    let (Some(x), Some(y)) = (p.next_number(), p.next_number()) else {
-                        break;
-                    };
-                    let c1 = if matches!(last_cmd, b'Q' | b'q' | b'T' | b't') {
-                        (2.0 * cur.0 - last_ctrl.0, 2.0 * cur.1 - last_ctrl.1)
-                    } else {
-                        cur
-                    };
-                    let end = if cmd == b't' { (cur.0 + x, cur.1 + y) } else { (x, y) };
-                    flatten_quad(&mut segs, cur, c1, end, &push_line);
-                    cur = end;
-                    in_subpath = true;
-                    last_cmd = cmd;
-                    last_ctrl = c1;
-                }
-                b'A' | b'a' => {
-                    let (
-                        Some(rx),
-                        Some(ry),
-                        Some(rot),
-                        Some(large_arc),
-                        Some(sweep),
-                        Some(x),
-                        Some(y),
-                    ) = (
-                        p.next_number(),
-                        p.next_number(),
-                        p.next_number(),
-                        p.next_flag(),
-                        p.next_flag(),
-                        p.next_number(),
-                        p.next_number(),
-                    )
-                    else {
-                        break;
-                    };
-                    let end = if cmd == b'a' { (cur.0 + x, cur.1 + y) } else { (x, y) };
-                    flatten_arc(&mut segs, cur, rx, ry, rot, large_arc, sweep, end, &push_line);
-                    cur = end;
-                    in_subpath = true;
-                    last_cmd = cmd;
-                    last_ctrl = cur;
-                }
-                b'Z' | b'z' => {
-                    close_subpath(&mut segs, &mut cur, sub_start, &mut in_subpath);
-                    last_cmd = cmd;
-                    last_ctrl = cur;
+            px[0] = data[pos];
+            px[1] = data[pos + 1];
+            px[2] = data[pos + 2];
+            pos += 3;
+            index[qoi_hash(px)] = px;
+            out[out_px * 4..out_px * 4 + 4].copy_from_slice(&px);
+            out_px += 1;
+        } else if b1 >= 0xC0 {
+            let run = usize::from((b1 & 0x3F) + 1);
+            for _ in 0..run {
+                if out_px >= pixel_count {
                     break;
                 }
-                _ => break,
+                out[out_px * 4..out_px * 4 + 4].copy_from_slice(&px);
+                out_px += 1;
             }
-            if !p.has_number() {
+        } else if b1 < 0x40 {
+            px = index[usize::from(b1)];
+            out[out_px * 4..out_px * 4 + 4].copy_from_slice(&px);
+            out_px += 1;
+        } else if b1 < 0x80 {
+            let dr = ((b1 >> 4) & 0x03).wrapping_sub(2);
+            let dg = ((b1 >> 2) & 0x03).wrapping_sub(2);
+            let db = (b1 & 0x03).wrapping_sub(2);
+            px[0] = px[0].wrapping_add(dr);
+            px[1] = px[1].wrapping_add(dg);
+            px[2] = px[2].wrapping_add(db);
+            index[qoi_hash(px)] = px;
+            out[out_px * 4..out_px * 4 + 4].copy_from_slice(&px);
+            out_px += 1;
+        } else {
+            if pos >= data.len() {
                 break;
             }
+            let b2 = data[pos];
+            pos += 1;
+            let vg = (b1 & 0x3F).wrapping_sub(32);
+            let dr = vg.wrapping_add(((b2 >> 4) & 0x0F).wrapping_sub(8));
+            let db = vg.wrapping_add((b2 & 0x0F).wrapping_sub(8));
+            px[0] = px[0].wrapping_add(dr);
+            px[1] = px[1].wrapping_add(vg);
+            px[2] = px[2].wrapping_add(db);
+            index[qoi_hash(px)] = px;
+            out[out_px * 4..out_px * 4 + 4].copy_from_slice(&px);
+            out_px += 1;
         }
     }
-
-    close_subpath(&mut segs, &mut cur, sub_start, &mut in_subpath);
-    segs
+    out
 }
 
-fn flatten_cubic(
-    segs: &mut Vec<Seg>,
-    p0: (f32, f32),
-    p1: (f32, f32),
-    p2: (f32, f32),
-    p3: (f32, f32),
-    push_line: &impl Fn(&mut Vec<Seg>, (f32, f32), (f32, f32)),
-) {
-    const STEPS: usize = 16;
-    let mut prev = p0;
-    for i in 1..=STEPS {
-        let t = i as f32 / STEPS as f32;
-        let mt = 1.0 - t;
-        let mt2 = mt * mt;
-        let t2 = t * t;
-        let x = mt2 * mt * p0.0 + 3.0 * mt2 * t * p1.0 + 3.0 * mt * t2 * p2.0 + t2 * t * p3.0;
-        let y = mt2 * mt * p0.1 + 3.0 * mt2 * t * p1.1 + 3.0 * mt * t2 * p2.1 + t2 * t * p3.1;
-        let pt = (x, y);
-        push_line(segs, prev, pt);
-        prev = pt;
-    }
-}
+/// 预乘 Alpha 面积滤波缩放（降采样无暗边锯齿，输出直通 RGBA 供 `Frame::pixels` 使用）。
+fn resample_rgba_area(src: &[u8], src_size: u32, dst_size: u32, base_a_u8: u8) -> Vec<u8> {
+    let dst_n = dst_size as usize;
+    let src_n = src_size as usize;
+    let base_a = f32::from(base_a_u8) / 255.0;
 
-fn flatten_quad(
-    segs: &mut Vec<Seg>,
-    p0: (f32, f32),
-    p1: (f32, f32),
-    p2: (f32, f32),
-    push_line: &impl Fn(&mut Vec<Seg>, (f32, f32), (f32, f32)),
-) {
-    const STEPS: usize = 12;
-    let mut prev = p0;
-    for i in 1..=STEPS {
-        let t = i as f32 / STEPS as f32;
-        let mt = 1.0 - t;
-        let x = mt * mt * p0.0 + 2.0 * mt * t * p1.0 + t * t * p2.0;
-        let y = mt * mt * p0.1 + 2.0 * mt * t * p1.1 + t * t * p2.1;
-        let pt = (x, y);
-        push_line(segs, prev, pt);
-        prev = pt;
-    }
-}
-
-/// 按 W3C SVG 1.1 F.6.5–F.6.6 端点转圆心参数化公式将椭圆弧离散化为折线段。
-#[allow(clippy::too_many_arguments)]
-fn flatten_arc(
-    segs: &mut Vec<Seg>,
-    p0: (f32, f32),
-    rx_in: f32,
-    ry_in: f32,
-    x_rot_deg: f32,
-    large_arc: bool,
-    sweep: bool,
-    p1: (f32, f32),
-    push_line: &impl Fn(&mut Vec<Seg>, (f32, f32), (f32, f32)),
-) {
-    if (p0.0 - p1.0).abs() < 1e-6 && (p0.1 - p1.1).abs() < 1e-6 {
-        return;
-    }
-    let mut rx = rx_in.abs();
-    let mut ry = ry_in.abs();
-    if rx < 1e-6 || ry < 1e-6 {
-        push_line(segs, p0, p1);
-        return;
-    }
-
-    let phi = x_rot_deg * (PI / 180.0);
-    let (sin_p, cos_p) = phi.sin_cos();
-
-    let dx2 = (p0.0 - p1.0) * 0.5;
-    let dy2 = (p0.1 - p1.1) * 0.5;
-    let x1p = cos_p * dx2 + sin_p * dy2;
-    let y1p = -sin_p * dx2 + cos_p * dy2;
-
-    let lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
-    if lambda > 1.0 {
-        let s = lambda.sqrt();
-        rx *= s;
-        ry *= s;
-    }
-
-    let rx2 = rx * rx;
-    let ry2 = ry * ry;
-    let x1p2 = x1p * x1p;
-    let y1p2 = y1p * y1p;
-    let num = (rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2).max(0.0);
-    let den = (rx2 * y1p2 + ry2 * x1p2).max(1e-12);
-    let sign = if large_arc == sweep { -1.0 } else { 1.0 };
-    let coef = sign * (num / den).sqrt();
-    let cxp = coef * (rx * y1p / ry);
-    let cyp = coef * (-ry * x1p / rx);
-
-    let cx = cos_p * cxp - sin_p * cyp + (p0.0 + p1.0) * 0.5;
-    let cy = sin_p * cxp + cos_p * cyp + (p0.1 + p1.1) * 0.5;
-
-    let angle = |ux: f32, uy: f32, vx: f32, vy: f32| -> f32 {
-        let dot = ux * vx + uy * vy;
-        let len = (ux * ux + uy * uy).sqrt() * (vx * vx + vy * vy).sqrt();
-        let mut a = (dot / len.max(1e-12)).clamp(-1.0, 1.0).acos();
-        if ux * vy - uy * vx < 0.0 {
-            a = -a;
+    if dst_size == src_size {
+        if base_a_u8 == 255 {
+            return src.to_vec();
         }
-        a
-    };
-
-    let ux = (x1p - cxp) / rx;
-    let uy = (y1p - cyp) / ry;
-    let vx = (-x1p - cxp) / rx;
-    let vy = (-y1p - cyp) / ry;
-
-    let theta1 = angle(1.0, 0.0, ux, uy);
-    let mut dtheta = angle(ux, uy, vx, vy);
-    if !sweep && dtheta > 0.0 {
-        dtheta -= 2.0 * PI;
-    } else if sweep && dtheta < 0.0 {
-        dtheta += 2.0 * PI;
+        let mut out = src.to_vec();
+        for px in out.as_chunks_mut::<4>().0 {
+            px[3] = (f32::from(px[3]) * base_a).round().clamp(0.0, 255.0) as u8;
+        }
+        return out;
     }
 
-    let steps = ((dtheta.abs() / (PI / 12.0)).ceil() as usize).clamp(4, 48);
-    let mut prev = p0;
-    for i in 1..=steps {
-        let th = theta1 + dtheta * (i as f32 / steps as f32);
-        let (st, ct) = th.sin_cos();
-        let x = cx + cos_p * rx * ct - sin_p * ry * st;
-        let y = cy + sin_p * rx * ct + cos_p * ry * st;
-        let pt = if i == steps { p1 } else { (x, y) };
-        push_line(segs, prev, pt);
-        prev = pt;
+    let mut out = vec![0u8; dst_n * dst_n * 4];
+    let scale = src_size as f32 / dst_size as f32;
+
+    for dy in 0..dst_n {
+        let sy0 = dy as f32 * scale;
+        let sy1 = ((dy + 1) as f32 * scale).min(src_size as f32);
+        let y_start = sy0.floor() as usize;
+        let y_end = (sy1.ceil() as usize).min(src_n);
+
+        for dx in 0..dst_n {
+            let sx0 = dx as f32 * scale;
+            let sx1 = ((dx + 1) as f32 * scale).min(src_size as f32);
+            let x_start = sx0.floor() as usize;
+            let x_end = (sx1.ceil() as usize).min(src_n);
+
+            let mut sum_r = 0.0f32;
+            let mut sum_g = 0.0f32;
+            let mut sum_b = 0.0f32;
+            let mut sum_a = 0.0f32;
+            let mut sum_w = 0.0f32;
+
+            for sy in y_start..y_end {
+                let wy = ((sy + 1) as f32).min(sy1) - (sy as f32).max(sy0);
+                if wy <= 0.0 {
+                    continue;
+                }
+                let row_off = sy * src_n;
+                for sx in x_start..x_end {
+                    let wx = ((sx + 1) as f32).min(sx1) - (sx as f32).max(sx0);
+                    let w = wx * wy;
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    sum_w += w;
+                    let off = (row_off + sx) * 4;
+                    let a = f32::from(src[off + 3]) / 255.0;
+                    if a > 0.0 {
+                        let wa = w * a;
+                        sum_r += f32::from(src[off]) * wa;
+                        sum_g += f32::from(src[off + 1]) * wa;
+                        sum_b += f32::from(src[off + 2]) * wa;
+                        sum_a += wa;
+                    }
+                }
+            }
+
+            if sum_a > 1e-6 && sum_w > 0.0 {
+                let off = (dy * dst_n + dx) * 4;
+                out[off] = (sum_r / sum_a).round().clamp(0.0, 255.0) as u8;
+                out[off + 1] = (sum_g / sum_a).round().clamp(0.0, 255.0) as u8;
+                out[off + 2] = (sum_b / sum_a).round().clamp(0.0, 255.0) as u8;
+                out[off + 3] =
+                    ((sum_a / sum_w) * 255.0 * base_a).round().clamp(0.0, 255.0) as u8;
+            }
+        }
     }
+    out
 }
 
 #[cfg(test)]
@@ -690,14 +313,51 @@ mod tests {
     fn all_agent_svgs_rasterize_cleanly() {
         let size = 28u32;
         let total = (size * size) as usize;
+        let theme_fg = [0x33, 0x41, 0x55, 0xFF];
         for kind in AgentKind::ALL {
-            let mask = rasterize_svg_mask(kind.svg_source(), size);
-            assert_eq!(mask.len(), total, "{kind:?} mask size mismatch");
-            let lit = mask.iter().filter(|&&a| a > 0).count();
+            let rgba = render_icon_rgba(kind, size, theme_fg);
+            assert_eq!(rgba.len(), total * 4, "{kind:?} rgba size mismatch");
+            let lit = rgba.as_chunks::<4>().0.iter().filter(|px| px[3] > 0).count();
             assert!(
-                lit >= total / 20 && lit <= total * 19 / 20,
+                lit >= total / 20 && lit <= total,
                 "{kind:?} unexpected coverage: {lit}/{total}"
             );
+            // 确保圆角底图标（如 Kiro / Aider）不是纯单色实心块
+            if lit > total * 9 / 10 {
+                let first = &rgba[0..4];
+                let has_contrast = rgba.as_chunks::<4>().0.iter().any(|px| {
+                    px[3] > 128 && (px[0] != first[0] || px[1] != first[1] || px[2] != first[2])
+                });
+                assert!(has_contrast, "{kind:?} expected interior detail");
+            }
+        }
+    }
+
+    #[test]
+    fn multicolor_svgs_preserve_official_colors() {
+        let size = 32u32;
+        let theme_fg = [0x11, 0x11, 0x11, 0xFF];
+        for kind in [
+            AgentKind::Claude,
+            AgentKind::Agy,
+            AgentKind::Qwen,
+            AgentKind::Kimi,
+            AgentKind::Amp,
+            AgentKind::Kiro,
+            AgentKind::OpenHands,
+            AgentKind::Dsh,
+            AgentKind::Droid,
+            AgentKind::Crush,
+            AgentKind::Aider,
+            AgentKind::Pig,
+        ] {
+            let rgba = render_icon_rgba(kind, size, theme_fg);
+            let has_chroma = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|px| px[3] > 64 && (px[0] != px[1] || px[1] != px[2]));
+            assert!(has_chroma, "{kind:?} expected chromatic official pixels");
         }
     }
 }

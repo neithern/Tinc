@@ -131,6 +131,8 @@ pub(crate) enum AgentPanelHit {
     SendTarget(u16),
     /// 快捷发送 `y` 回车以批准 `blocked` 窗格。
     Approve(u16),
+    /// 切换指定窗格的锁定保护状态（与窗格内锁定按钮一致）。
+    LockPane(u16),
     /// 浮动窗格小网格中的单个窗格格子（点击直接定位到该窗格）。
     PaneCell(u16),
     /// 浮动窗格小网格内格子右下角的一键批准按钮（直接发送 `y`/回车）。
@@ -1069,8 +1071,8 @@ impl TincApp {
     }
 
     fn scroll_agent_panel_selected_into_view(&mut self) {
-        const ROW_STEP: f32 = 54.0;
-        const ROW_H: f32 = 50.0;
+        const ROW_STEP: f32 = 64.0;
+        const ROW_H: f32 = 60.0;
         let top = self.agent_panel.selected as f32 * ROW_STEP;
         let bottom = top + ROW_H;
         let vh = self.agent_panel.list_height;

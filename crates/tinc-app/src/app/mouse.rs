@@ -185,6 +185,14 @@ impl TincApp {
             H::Approve(_) | H::PaneCellApprove(_) => {
                 (tr("一键允许（发送 y）", "Approve (send y)"), None)
             }
+            H::LockPane(id) => (
+                if self.is_pane_locked(id) {
+                    tr("已锁定，点击解锁", "Locked — click to unlock")
+                } else {
+                    tr("锁定窗格（防止外部写入）", "Lock pane (prevent external writes)")
+                },
+                Some(if cfg!(target_os = "macos") { "⇧⌘L" } else { "Ctrl+Shift+L" }),
+            ),
             H::SendTarget(_) => (tr("粘贴到此 Agent（不自动回车）", "Paste to this Agent (no Enter)"), None),
             H::Close => (tr("取消发送", "Cancel"), Some("Esc")),
             H::Resize
@@ -1135,6 +1143,9 @@ impl TincApp {
                     .find(|e| e.pane_id == pane_id)
                     .is_some_and(|e| e.approve_enter_only);
                 self.send_quick_reply(pane_id, if enter_only { "" } else { "y" });
+            }
+            Some(agent_panel::AgentPanelHit::LockPane(pane_id)) => {
+                self.toggle_lock_pane(pane_id);
             }
             Some(agent_panel::AgentPanelHit::PaneCellApprove(pane_id)) => {
                 let enter_only = self
