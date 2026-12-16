@@ -608,13 +608,17 @@ impl TincApp {
             return;
         };
         self.close_global_find();
-        if hit.tab_idx >= self.tabs.len() {
+        let Some(tab_idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.panes().any(|p| p.id == hit.pane_id))
+        else {
             return;
-        }
-        self.activate_tab(hit.tab_idx);
+        };
+        self.activate_tab(tab_idx);
         if let Some(at) = self
             .tabs
-            .get(hit.tab_idx)
+            .get(tab_idx)
             .and_then(|t| t.split_order().iter().position(|p| p.id == hit.pane_id))
         {
             self.focus_pane(at);

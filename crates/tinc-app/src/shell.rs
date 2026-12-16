@@ -1006,6 +1006,13 @@ impl TincShell {
                 timeout_ms,
             } => {
                 if !tags.is_empty() {
+                    if wait.is_some() {
+                        let _ = reply.send(crate::ipc::json_error(crate::i18n::tr(
+                            "批量 --tags 发送暂不支持与 --wait 同时使用，请先执行 tinc send --tags 再配合 tinc wait --tags",
+                            "Batch send with --tags cannot be combined with --wait; run `tinc send --tags` followed by `tinc wait --tags`",
+                        )));
+                        return;
+                    }
                     let mut target_ids: Vec<u16> = Vec::new();
                     let mut errors: Vec<String> = Vec::new();
                     for t in &tags {
@@ -1232,7 +1239,7 @@ impl TincShell {
                     return;
                 };
                 let resp = if last_command {
-                    match app.ipc_capture_last_command(resolved, lines) {
+                    match app.ipc_capture_last_command(resolved, lines, ansi) {
                         Ok(json) => json,
                         Err(err) => crate::ipc::json_error(&err),
                     }

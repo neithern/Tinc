@@ -377,10 +377,7 @@ impl TincApp {
 
     /// 是否存在需要驱动小图标动画的 Agent 状态（仅 `Working` 与 `Blocked` 动效，其余零空转）。
     pub(crate) fn has_animated_agent_status(&self) -> bool {
-        matches!(
-            self.agent_panel.cached_attention,
-            Some(AgentVisualState::Working | AgentVisualState::Blocked)
-        )
+        has_animated_snapshot(self.agent_panel.cached_snapshots.values())
     }
 
     /// 返回当前 Agent 状态图标动画的连续相位（秒）。
@@ -1296,6 +1293,19 @@ pub(crate) fn aggregate_attention_level<'a>(
         .max_by_key(|s| s.priority())
 }
 
+/// 判断一组窗格快照中是否存在需要驱动动画的窗格（`Working` 或 `Blocked`）。
+/// 即使同时存在优先级更高的静态 `Error` 窗格，只要仍有运行/等待中的窗格，动画仍需继续调度。
+pub(crate) fn has_animated_snapshot<'a>(
+    snapshots: impl IntoIterator<Item = &'a PaneAgentSnapshot>,
+) -> bool {
+    snapshots.into_iter().any(|s| {
+        matches!(
+            s.visual_state,
+            AgentVisualState::Working | AgentVisualState::Blocked
+        )
+    })
+}
+
 /// 从单个标签下各窗格的统一快照聚合 `TabHeaderMeta`（代表图标、视觉状态与进度条）。
 fn aggregate_tab_header_meta(
     tab: &TermTab,
@@ -1698,6 +1708,27 @@ mod tests {
         // 关闭标签后应返回 true 并清理旧键。
         assert!(refresh_tab_header_map(&mut cache, std::iter::empty()));
         assert!(cache.is_empty());
+    }
+
+    #[test]
+    fn animated_status_stays_active_when_error_and_working_coexist() {
+        let mut map = HashMap::new();
+        map.insert(
+            1,
+            snapshot(1, Some(AgentKind::Claude), AgentVisualState::Error, None),
+        );
+        map.insert(
+            2,
+            snapshot(2, Some(AgentKind::Codex), AgentVisualState::Working, None),
+        );
+        assert_eq!(
+            aggregate_attention_level(map.values()),
+            Some(AgentVisualState::Error)
+        );
+        assert!(super::has_animated_snapshot(map.values()));
+
+        map.get_mut(&2).unwrap().visual_state = AgentVisualState::DoneUnread;
+        assert!(!super::has_animated_snapshot(map.values()));
     }
 }
 

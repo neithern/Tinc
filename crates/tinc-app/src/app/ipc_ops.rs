@@ -347,11 +347,12 @@ impl TincApp {
         Ok((target.id, lines.join("\n")))
     }
 
-    /// 按 OSC 133 命令块结构化抓取指定窗格最近一条命令的文本、退出码、耗时与纯文本输出。
+    /// 按 OSC 133 命令块结构化抓取指定窗格最近一条命令的文本、退出码、耗时与输出（可选保留 ANSI SGR 样式）。
     pub(crate) fn ipc_capture_last_command(
         &self,
         pane: Option<u16>,
         max_lines: usize,
+        ansi: bool,
     ) -> Result<String, String> {
         use crate::ipc::json_string;
         let target = self.resolve_target_pane(pane)?;
@@ -362,7 +363,7 @@ impl TincApp {
             .find(|b| b.exit.is_some())
             .or_else(|| target.blocks.iter().rev().find(|b| b.output.is_some()));
         let Some(block) = block else {
-            let (id, fallback) = self.ipc_capture(Some(target.id), max_lines, false)?;
+            let (id, fallback) = self.ipc_capture(Some(target.id), max_lines, ansi)?;
             return Ok(format!(
                 r#"{{"ok":true,"pane":{id},"has_block":false,"text":{}}}"#,
                 json_string(&fallback)
@@ -379,7 +380,11 @@ impl TincApp {
         let mut lines: Vec<String> = Vec::new();
         for l in start..out_end {
             if let Some(line) = target.line(l) {
-                lines.push(winc_pty::strip_ansi(line.trimmed()).into_owned());
+                lines.push(if ansi {
+                    line_to_ansi(line)
+                } else {
+                    winc_pty::strip_ansi(line.trimmed()).into_owned()
+                });
             }
         }
         while lines.last().is_some_and(|s| s.is_empty()) {

@@ -369,8 +369,12 @@ impl TincApp {
             return;
         };
         let pinned_count = self.pinned_tab_count();
+        let before = self.tabs.len();
         self.new_tab(cwd);
-        let created = self.tabs.len().saturating_sub(1);
+        if self.tabs.len() <= before {
+            return;
+        }
+        let created = self.tabs.len() - 1;
         let dest = (index + 1).max(pinned_count).min(created);
         if created > dest {
             let tab = self.tabs.remove(created);
@@ -1379,7 +1383,11 @@ impl TincApp {
             } else {
                 resolve_local_cwd(&req.cwd, &fallback_cwd)
             };
-            let use_hc = req.shell.is_none() && self.use_hc_backend();
+            let use_hc = should_use_hc_for_spawn(
+                self.use_hc_backend(),
+                req.shell.is_some(),
+                !req.env.is_empty(),
+            );
             let explicit_label = req.shell.as_ref().map(|(p, _)| p.clone());
             let (output_name, remote_target) = if use_hc {
                 if let Some((target @ None, _)) = &mut self.welcome_replay {
@@ -1604,6 +1612,11 @@ mod cwd_tests {
     }
 }
 
+/// 判断本次新建终端是否可交由 `herdr-core` 托管（指定自定义命令或附加环境变量时回退本地 PTY，避免参数被静默忽略）。
+pub(crate) fn should_use_hc_for_spawn(use_hc_backend: bool, has_shell: bool, has_env: bool) -> bool {
+    use_hc_backend && !has_shell && !has_env
+}
+
 /// 按窗格是否由 `herdr-core` 托管拆分忙碌窗格：返回（本地前台进程名列表, `hc` 忙碌窗格数）。
 ///
 /// 仅本地窗格会在关窗时被终止；`hc` 窗格会在后台继续保活。
@@ -1644,5 +1657,13 @@ mod close_window_tests {
         let (local, hc) = split_busy_panes([(true, Some("a")), (true, Some("b"))]);
         assert!(local.is_empty());
         assert_eq!(hc, 2);
+    }
+
+    #[test]
+    fn spawn_with_custom_env_or_shell_bypasses_hc() {
+        assert!(super::should_use_hc_for_spawn(true, false, false));
+        assert!(!super::should_use_hc_for_spawn(false, false, false));
+        assert!(!super::should_use_hc_for_spawn(true, true, false));
+        assert!(!super::should_use_hc_for_spawn(true, false, true));
     }
 }
