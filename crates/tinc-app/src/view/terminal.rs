@@ -15,7 +15,7 @@ mod grid;
 
 use cpui_render::{Color, Font, Frame, Rect, Stroke};
 use winc_pty::protocol::{
-    Attrs, Block, Color as TermColor, Line, Modes, ProgramStatus, StatusState, Style, Underline,
+    Attrs, Block, Color as TermColor, Line, Modes, StatusState, Style, Underline,
 };
 use winc_pty::width::cells;
 
@@ -181,6 +181,7 @@ fn draw_header_tabs(
         return area.x;
     }
 
+    app.ensure_tab_header_cache();
     let inner_room = (area.w - 2.0 * TRACK_PAD).max(0.0);
     let font = Font::ui(app.fonts.ui);
     // 每个标签按名字宽度 + 左右留白/关闭按钮（46px）算期望宽度；命中单个或双叠放 Agent 图标时额外预留空间。
@@ -188,7 +189,10 @@ fn draw_header_tabs(
         .tabs
         .iter()
         .map(|tab| {
-            let icon_extra = match crate::app::ipc_ops::tab_agent_icons(tab) {
+            let icon_extra = match app
+                .tab_header_meta(tab.id)
+                .map_or((None, None), |m| m.agent_icons)
+            {
                 (Some(_), Some(_)) => 25.0,
                 (Some(_), None) => 18.0,
                 _ => 0.0,
@@ -328,14 +332,14 @@ fn draw_terminal_tab(
         (true, _) => p.text,
         _ => p.text_muted,
     };
-    let agent_icons = crate::app::ipc_ops::tab_agent_icons(tab);
+    let header_meta = app.tab_header_meta(tab.id);
+    let agent_icons = header_meta.map_or((None, None), |m| m.agent_icons);
     draw_tab_label(app, frame, rect, clip, tab.label(), color, agent_icons);
 
     // 左上角 5×5 状态点（统一聚合 OSC 7501 / 启发式 Agent 状态，其次命令块标记与 herdr-core 托管状态）。
-    let eff_status = group_effective_status(tab);
+    let eff_status = header_meta.and_then(|m| m.effective_status.as_ref());
     let hc_badge = app.tab_hc_badge(tab);
     let top_dot = eff_status
-        .as_ref()
         .map(|s| match s.state {
             StatusState::Blocked => p.warning,
             StatusState::Error => p.error,
@@ -1743,23 +1747,6 @@ fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
     hits.push((card, HeaderHit::GlobalFindCard));
     hits.push((full, HeaderHit::GlobalFindBackdrop));
     app.header_hits.splice(0..0, hits);
-}
-
-/// 返回标签组内最紧要的有效程序状态（统一聚合原生 OSC 7501 与启发式 Agent 状态：Blocked > Error > Working/带进度 > Done）。
-fn group_effective_status(tab: &TermTab) -> Option<ProgramStatus> {
-    tab.panes()
-        .filter_map(|p| crate::app::ipc_ops::effective_status(p).map(|(s, _)| s))
-        .filter(|s| s.state != StatusState::Idle || s.progress.is_some())
-        .max_by_key(|s| {
-            let rank = match s.state {
-                StatusState::Blocked => 4u8,
-                StatusState::Error => 3,
-                StatusState::Working => 2,
-                StatusState::Done => 1,
-                StatusState::Idle => 0,
-            };
-            (rank, s.progress.is_some())
-        })
 }
 
 const NOTICE_MARGIN: f32 = 8.0;

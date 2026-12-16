@@ -59,6 +59,16 @@ pub(crate) struct AgentPanelEntry {
     pub priority: u8,
 }
 
+/// 顶栏单个标签的缓存元数据（代表 Agent 图标与聚合有效状态），避免每帧重复扫描屏幕指纹。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct TabHeaderMeta {
+    pub agent_icons: (
+        Option<crate::agent_setup::AgentKind>,
+        Option<crate::agent_setup::AgentKind>,
+    ),
+    pub effective_status: Option<ProgramStatus>,
+}
+
 /// Agent 状态总览左侧边栏状态。
 pub(crate) struct AgentPanelUi {
     /// 边栏是否展开。
@@ -100,6 +110,10 @@ pub(crate) struct AgentPanelUi {
     attention_dirty: bool,
     /// 缓存的顶栏边栏按钮状态指示点。
     cached_attention: Option<StatusState>,
+    /// `cached_tab_headers` 是否需要重建。
+    tab_header_dirty: bool,
+    /// 缓存的顶栏各标签 Agent 图标与聚合有效状态（按 `tab.id` 索引）。
+    cached_tab_headers: HashMap<u16, TabHeaderMeta>,
 }
 
 impl Default for AgentPanelUi {
@@ -124,6 +138,8 @@ impl Default for AgentPanelUi {
             cached_key: (usize::MAX, None, false, winc_i18n::Locale::ZhCn),
             attention_dirty: true,
             cached_attention: None,
+            tab_header_dirty: true,
+            cached_tab_headers: HashMap::new(),
         }
     }
 }
@@ -152,10 +168,31 @@ impl AgentPanelUi {
 }
 
 impl TincApp {
-    /// 使 Agent 面板条目与顶栏状态指示点缓存失效（窗格内容/状态/标签/锁/顺序变化时调用）。
+    /// 使 Agent 面板条目、顶栏状态指示点与标签头元数据缓存失效（窗格内容/状态/标签/锁/顺序变化时调用）。
     pub(crate) fn invalidate_agent_panel_cache(&mut self) {
         self.agent_panel.cache_dirty = true;
         self.agent_panel.attention_dirty = true;
+        self.agent_panel.tab_header_dirty = true;
+    }
+
+    /// 仅在脏时重算所有标签的 `(agent_icons, effective_status)` 缓存，移除已关闭标签，
+    /// 并返回缓存内容是否发生实质变化（用于过滤后台标签无效重绘）。
+    pub(crate) fn ensure_tab_header_cache(&mut self) -> bool {
+        if !self.agent_panel.tab_header_dirty {
+            return false;
+        }
+        let next: Vec<(u16, TabHeaderMeta)> = self
+            .tabs
+            .iter()
+            .map(|tab| (tab.id, compute_tab_header_meta(tab)))
+            .collect();
+        self.agent_panel.tab_header_dirty = false;
+        refresh_tab_header_map(&mut self.agent_panel.cached_tab_headers, next)
+    }
+
+    /// `O(1)` 读取指定标签的缓存元数据（调用前应先执行 [`Self::ensure_tab_header_cache`]）。
+    pub(crate) fn tab_header_meta(&self, tab_id: u16) -> Option<&TabHeaderMeta> {
+        self.agent_panel.cached_tab_headers.get(&tab_id)
     }
 
     /// 返回已缓存的 Agent 面板窗格列表，仅在数据失效或视图键变化时重新扫描与排序。
@@ -783,5 +820,98 @@ fn last_nonempty_line(tab: &TermTab) -> String {
         .find(|s| !s.is_empty())
         .map(|s| winc_pty::strip_ansi(s).into_owned())
         .unwrap_or_default()
+}
+
+/// 计算标签组内最紧要的有效程序状态（统一聚合原生 OSC 7501 与启发式 Agent 状态：Blocked > Error > Working/带进度 > Done）。
+fn group_effective_status(tab: &TermTab) -> Option<ProgramStatus> {
+    tab.panes()
+        .filter_map(|p| crate::app::ipc_ops::effective_status(p).map(|(s, _)| s))
+        .filter(|s| s.state != StatusState::Idle || s.progress.is_some())
+        .max_by_key(|s| {
+            let rank = match s.state {
+                StatusState::Blocked => 4u8,
+                StatusState::Error => 3,
+                StatusState::Working => 2,
+                StatusState::Done => 1,
+                StatusState::Idle => 0,
+            };
+            (rank, s.progress.is_some())
+        })
+}
+
+/// 计算单个标签的顶栏缓存元数据。
+fn compute_tab_header_meta(tab: &TermTab) -> TabHeaderMeta {
+    TabHeaderMeta {
+        agent_icons: crate::app::ipc_ops::tab_agent_icons(tab),
+        effective_status: group_effective_status(tab),
+    }
+}
+
+/// 将新快照同步到 `cache`（移除已关闭标签），并返回是否有任何标签的图标或有效状态发生实质变化。
+fn refresh_tab_header_map(
+    cache: &mut HashMap<u16, TabHeaderMeta>,
+    entries: impl IntoIterator<Item = (u16, TabHeaderMeta)>,
+) -> bool {
+    let mut next = HashMap::new();
+    for (id, meta) in entries {
+        next.insert(id, meta);
+    }
+    let changed = *cache != next;
+    *cache = next;
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TabHeaderMeta, refresh_tab_header_map};
+    use crate::agent_setup::AgentKind;
+    use std::collections::HashMap;
+    use winc_pty::protocol::{ProgramStatus, StatusKind, StatusState};
+
+    fn status(state: StatusState, progress: Option<u8>) -> ProgramStatus {
+        ProgramStatus {
+            state,
+            kind: (state == StatusState::Blocked).then_some(StatusKind::Permission),
+            app: Some("claude".to_owned()),
+            title: None,
+            msg: None,
+            progress,
+        }
+    }
+
+    #[test]
+    fn tab_header_cache_returns_false_when_unchanged_and_true_on_icon_or_status_change() {
+        let mut cache = HashMap::new();
+        let initial = TabHeaderMeta {
+            agent_icons: (Some(AgentKind::Claude), None),
+            effective_status: Some(status(StatusState::Working, Some(40))),
+        };
+        assert!(refresh_tab_header_map(&mut cache, [(1, initial.clone())]));
+        assert_eq!(cache.get(&1), Some(&initial));
+
+        // 相同内容再次刷新不应触发变更。
+        assert!(!refresh_tab_header_map(&mut cache, [(1, initial.clone())]));
+
+        // Agent 图标变化应返回 true 并更新缓存。
+        let icon_changed = TabHeaderMeta {
+            agent_icons: (Some(AgentKind::Claude), Some(AgentKind::Codex)),
+            effective_status: initial.effective_status.clone(),
+        };
+        assert!(refresh_tab_header_map(&mut cache, [(1, icon_changed.clone())]));
+        assert_eq!(cache.get(&1), Some(&icon_changed));
+        assert!(!refresh_tab_header_map(&mut cache, [(1, icon_changed.clone())]));
+
+        // ProgramStatus 状态变化应返回 true 并更新缓存。
+        let status_changed = TabHeaderMeta {
+            agent_icons: icon_changed.agent_icons,
+            effective_status: Some(status(StatusState::Blocked, None)),
+        };
+        assert!(refresh_tab_header_map(&mut cache, [(1, status_changed.clone())]));
+        assert_eq!(cache.get(&1), Some(&status_changed));
+
+        // 关闭标签后应返回 true 并清理旧键。
+        assert!(refresh_tab_header_map(&mut cache, std::iter::empty()));
+        assert!(cache.is_empty());
+    }
 }
 

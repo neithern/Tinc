@@ -310,7 +310,10 @@ impl TincApp {
                 self.agent_panel_inval_due = None;
                 self.invalidate_agent_panel_cache();
                 self.last_agent_panel_frame_inval = Some(now);
-                redraw = true;
+                let header_changed = self.ensure_tab_header_cache();
+                if self.agent_panel.open || header_changed {
+                    redraw = true;
+                }
             } else {
                 due = Some(due.map_or(at, |d| d.min(at)));
             }

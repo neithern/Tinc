@@ -110,6 +110,12 @@ impl TincApp {
                 self.invalidate_agent_panel_cache();
                 self.last_agent_panel_frame_inval = Some(now);
                 self.agent_panel_inval_due = None;
+                if !changed {
+                    let header_changed = self.ensure_tab_header_cache();
+                    if self.agent_panel.open || header_changed {
+                        changed = true;
+                    }
+                }
             } else if self.agent_panel_inval_due.is_none()
                 && let Some(last) = self.last_agent_panel_frame_inval
             {
@@ -117,6 +123,7 @@ impl TincApp {
             }
         }
         if self.poll_hc_events() {
+            self.invalidate_agent_panel_cache();
             changed = true;
         }
         if self.poll_paste_events() {
