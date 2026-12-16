@@ -151,6 +151,8 @@ pub struct TincShell {
     themes: Arc<Themes>,
     font_system: Option<FontSystem>,
     pending_windows: Vec<SavedWindow>,
+    /// 上次保存的下拉终端独立会话（首次创建下拉终端窗口时一次性恢复）。
+    quick_saved: Option<SavedWindow>,
     search_history: Vec<String>,
     initial_focused: usize,
     show_welcome_help: bool,
@@ -215,6 +217,7 @@ impl TincShell {
         }
         let initial_focused = state.focused;
         let pending_windows = state.windows;
+        let quick_saved = state.quick_terminal;
         let search_history = state.search_history;
         let hc_config = crate::app::hc::HcConfig::load();
         let hc_available = crate::app::hc::is_available(&hc_config);
@@ -234,6 +237,7 @@ impl TincShell {
             themes,
             font_system: None,
             pending_windows,
+            quick_saved,
             search_history,
             initial_focused,
             show_welcome_help,
@@ -295,9 +299,19 @@ impl TincShell {
             !s.app.is_quick_terminal && !s.app.is_settings_window && !s.app.should_close
         });
         let mut saved = Vec::new();
+        let mut quick = None;
         let mut focused = 0usize;
         for slot in &mut self.windows {
-            if slot.app.is_quick_terminal || slot.app.is_settings_window {
+            if slot.app.is_settings_window {
+                continue;
+            }
+            if slot.app.is_quick_terminal {
+                if !slot.app.should_close
+                    && let Some(snapshot) = slot.app.snapshot_state()
+                    && !snapshot.tabs.is_empty()
+                {
+                    quick = Some(snapshot);
+                }
                 continue;
             }
             if has_open_normal && slot.app.should_close {
@@ -310,6 +324,12 @@ impl TincShell {
                 saved.push(snapshot);
             }
         }
+        if quick.is_none() {
+            // 下拉终端窗口尚未创建（或已无标签）时沿用上次保存的快照，避免被覆盖丢失。
+            quick = self.quick_saved.clone();
+        } else {
+            self.quick_saved = quick.clone();
+        }
         if saved.is_empty() {
             return;
         }
@@ -318,6 +338,7 @@ impl TincShell {
             focused: focused.min(saved.len().saturating_sub(1)),
             windows: saved,
             search_history: self.search_history.clone(),
+            quick_terminal: quick,
         };
         state.save();
     }
@@ -467,7 +488,15 @@ impl TincShell {
             }
             return None;
         };
-        let restored = if quick { None } else { restored };
+        let restored = if quick {
+            if self.config.terminal_restore_session != Some(false) {
+                self.quick_saved.clone()
+            } else {
+                None
+            }
+        } else {
+            restored
+        };
         let frame = if quick || self.config.restore_window == Some(false) {
             None
         } else {
@@ -686,15 +715,7 @@ impl TincShell {
             && let Some(window) = &slot.app.window
             && crate::macos::is_window_visible_and_active(window)
         {
-            let other_visible = self.windows.iter().any(|s| {
-                s.key != qkey
-                    && !s.app.should_close
-                    && s.app
-                        .window
-                        .as_ref()
-                        .is_some_and(|w| crate::macos::is_window_visible(w))
-            });
-            crate::macos::hide_quick_window(window, !other_visible);
+            crate::macos::hide_quick_window(window);
             if self.focused_key == Some(qkey) {
                 self.focused_key = None;
             }
@@ -710,7 +731,13 @@ impl TincShell {
         if let Some(slot) = self.windows.iter().find(|s| s.key == qkey)
             && let Some(window) = &slot.app.window
         {
-            crate::macos::show_quick_window(window, self.prefs.quick_terminal_height);
+            crate::macos::show_quick_window(
+                window,
+                self.prefs.quick_terminal_position,
+                self.prefs.quick_terminal_width,
+                self.prefs.quick_terminal_height,
+                self.prefs.quick_terminal_animate,
+            );
             self.focused_key = Some(qkey);
         }
     }
@@ -1724,7 +1751,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     && let Some(window) = &app.window
                     && crate::macos::is_window_visible(window)
                 {
-                    crate::macos::hide_quick_window(window, false);
+                    crate::macos::hide_quick_window(window);
                     if self.focused_key == Some(key) {
                         self.focused_key = None;
                     }

@@ -1413,7 +1413,9 @@ impl TincApp {
 
     /// 采用同步过来的 Tinc 独立偏好并刷新窗口外观。
     pub(crate) fn adopt_prefs(&mut self, prefs: settings::TincPrefs) {
-        let height_changed = self.prefs.quick_terminal_height != prefs.quick_terminal_height;
+        let height_changed = self.prefs.quick_terminal_height != prefs.quick_terminal_height
+            || self.prefs.quick_terminal_position != prefs.quick_terminal_position
+            || self.prefs.quick_terminal_width != prefs.quick_terminal_width;
         let line_height_changed = self.prefs.terminal_line_height != prefs.terminal_line_height;
         let padding_changed = self.prefs.terminal_padding != prefs.terminal_padding;
         self.prefs = prefs;
@@ -1431,7 +1433,12 @@ impl TincApp {
             && let Some(window) = &self.window
             && crate::macos::is_window_visible(window)
         {
-            crate::macos::resize_quick_window_in_place(window, self.prefs.quick_terminal_height);
+            crate::macos::resize_quick_window_in_place(
+                window,
+                self.prefs.quick_terminal_position,
+                self.prefs.quick_terminal_width,
+                self.prefs.quick_terminal_height,
+            );
         }
         let _ = height_changed;
         self.settings.invalidate_backdrop();

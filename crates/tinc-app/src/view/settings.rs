@@ -415,6 +415,7 @@ fn draw_setting_row(
         | SettingKey::CursorStyle
         | SettingKey::OptionAsMeta
         | SettingKey::QuickTerminalHotkey
+        | SettingKey::QuickTerminalPosition
         | SettingKey::AgentNotify
         | SettingKey::Osc52Write
         | SettingKey::BellMode => {
@@ -762,6 +763,22 @@ fn draw_setting_row(
             Hit::CloseOnCleanExit,
             clip,
         ),
+        SettingKey::QuickTerminalWidth => {
+            let cur = app.prefs.quick_terminal_width;
+            draw_stepper_row(
+                app,
+                frame,
+                row,
+                label,
+                Some(key),
+                &format!("{cur}%"),
+                cur <= 30,
+                cur >= 100,
+                Hit::QuickTerminalWidth(false),
+                Hit::QuickTerminalWidth(true),
+                clip,
+            );
+        }
         SettingKey::QuickTerminalHeight => {
             let cur = app.prefs.quick_terminal_height;
             draw_stepper_row(
@@ -778,6 +795,16 @@ fn draw_setting_row(
                 clip,
             );
         }
+        SettingKey::QuickTerminalAnimate => draw_switch_row(
+            app,
+            frame,
+            row,
+            label,
+            Some(key),
+            app.prefs.quick_terminal_animate,
+            Hit::QuickTerminalAnimate,
+            clip,
+        ),
         SettingKey::QuickTerminalHideOnBlur => draw_switch_row(
             app,
             frame,

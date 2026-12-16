@@ -2173,13 +2173,62 @@ pub fn configure_quick_window(window: &Window) {
     }
 }
 
-/// 将下拉终端定位到当前鼠标所在屏幕的顶部区域并激活置前。
-pub fn show_quick_window(window: &Window, height_pct: u8) {
+/// 按屏幕可见区域、停靠位置与宽高百分比计算下拉终端的目标 `NSRect`。
+fn quick_window_rect(
+    vf: CGRect,
+    position: crate::app::settings::QuickTerminalPosition,
+    width_pct: u8,
+    height_pct: u8,
+) -> CGRect {
+    use crate::app::settings::QuickTerminalPosition;
+    let wp = f64::from(width_pct.clamp(30, 100)) / 100.0;
+    let hp = f64::from(height_pct.clamp(30, 80)) / 100.0;
+    let w = (vf.size.width * wp)
+        .max(crate::app::state::MIN_WIDTH)
+        .min(vf.size.width);
+    let h = (vf.size.height * hp)
+        .max(crate::app::state::MIN_HEIGHT)
+        .min(vf.size.height);
+    match position {
+        QuickTerminalPosition::Top => CGRect::new(
+            CGPoint::new(vf.origin.x + (vf.size.width - w) * 0.5, vf.origin.y + vf.size.height - h),
+            CGSize::new(w, h),
+        ),
+        QuickTerminalPosition::Bottom => CGRect::new(
+            CGPoint::new(vf.origin.x + (vf.size.width - w) * 0.5, vf.origin.y),
+            CGSize::new(w, h),
+        ),
+        QuickTerminalPosition::Left => CGRect::new(
+            CGPoint::new(vf.origin.x, vf.origin.y),
+            CGSize::new(w, vf.size.height),
+        ),
+        QuickTerminalPosition::Right => CGRect::new(
+            CGPoint::new(vf.origin.x + vf.size.width - w, vf.origin.y),
+            CGSize::new(w, vf.size.height),
+        ),
+        QuickTerminalPosition::Center => CGRect::new(
+            CGPoint::new(
+                vf.origin.x + (vf.size.width - w) * 0.5,
+                vf.origin.y + (vf.size.height - h) * 0.5,
+            ),
+            CGSize::new(w, h),
+        ),
+    }
+}
+
+/// 将下拉终端定位到当前鼠标所在屏幕的指定停靠位置并激活置前（可选播放滑入/淡入动画）。
+pub(crate) fn show_quick_window(
+    window: &Window,
+    position: crate::app::settings::QuickTerminalPosition,
+    width_pct: u8,
+    height_pct: u8,
+    animate: bool,
+) {
+    use crate::app::settings::QuickTerminalPosition;
     let Some(ns_win) = ns_window(window) else {
         return;
     };
-    let pct = f64::from(height_pct.clamp(30, 80)) / 100.0;
-    // SAFETY: 主线程查询当前屏幕可见区域并更新 NSWindow frame 与焦点。
+    // SAFETY: 主线程查询当前屏幕可见区域并更新 NSWindow frame、透明度与焦点。
     unsafe {
         let mouse: CGPoint = msg_send![class!(NSEvent), mouseLocation];
         let screens: Option<Retained<AnyObject>> = msg_send![class!(NSScreen), screens];
@@ -2204,66 +2253,118 @@ pub fn show_quick_window(window: &Window, height_pct: u8) {
         if target_screen.is_none() {
             target_screen = msg_send![class!(NSScreen), mainScreen];
         }
-        if let Some(scr) = target_screen {
+        let target_rect = target_screen.map(|scr| {
             let vf: CGRect = msg_send![&*scr, visibleFrame];
-            let h = (vf.size.height * pct)
-                .max(crate::app::state::MIN_HEIGHT)
-                .min(vf.size.height);
-            let rect = CGRect::new(
-                CGPoint::new(vf.origin.x, vf.origin.y + vf.size.height - h),
-                CGSize::new(vf.size.width, h),
-            );
+            (vf, quick_window_rect(vf, position, width_pct, height_pct))
+        });
+
+        let app: Option<Retained<AnyObject>> = msg_send![class!(NSApplication), sharedApplication];
+        let nil: *const AnyObject = std::ptr::null();
+
+        if let Some((vf, rect)) = target_rect {
+            if animate {
+                if position == QuickTerminalPosition::Center {
+                    let _: () = msg_send![ns_win, setFrame: rect, display: Bool::YES, animate: Bool::NO];
+                    let _: () = msg_send![ns_win, setAlphaValue: 0.0f64];
+                    if let Some(app) = &app {
+                        let _: () = msg_send![&**app, activateIgnoringOtherApps: Bool::YES];
+                    }
+                    let _: () = msg_send![ns_win, makeKeyAndOrderFront: nil];
+                    let _: () = msg_send![class!(NSAnimationContext), beginGrouping];
+                    let ctx: Option<Retained<AnyObject>> =
+                        msg_send![class!(NSAnimationContext), currentContext];
+                    if let Some(ctx) = ctx {
+                        let _: () = msg_send![&*ctx, setDuration: 0.16f64];
+                        let _: () = msg_send![&*ctx, setAllowsImplicitAnimation: Bool::YES];
+                    }
+                    let animator: Option<Retained<AnyObject>> = msg_send![ns_win, animator];
+                    if let Some(animator) = animator {
+                        let _: () = msg_send![&*animator, setAlphaValue: 1.0f64];
+                    }
+                    let _: () = msg_send![class!(NSAnimationContext), endGrouping];
+                } else {
+                    let start = match position {
+                        QuickTerminalPosition::Top => CGRect::new(
+                            CGPoint::new(rect.origin.x, vf.origin.y + vf.size.height),
+                            rect.size,
+                        ),
+                        QuickTerminalPosition::Bottom => CGRect::new(
+                            CGPoint::new(rect.origin.x, vf.origin.y - rect.size.height),
+                            rect.size,
+                        ),
+                        QuickTerminalPosition::Left => CGRect::new(
+                            CGPoint::new(vf.origin.x - rect.size.width, rect.origin.y),
+                            rect.size,
+                        ),
+                        QuickTerminalPosition::Right => CGRect::new(
+                            CGPoint::new(vf.origin.x + vf.size.width, rect.origin.y),
+                            rect.size,
+                        ),
+                        QuickTerminalPosition::Center => rect,
+                    };
+                    let _: () = msg_send![ns_win, setAlphaValue: 1.0f64];
+                    let _: () = msg_send![ns_win, setFrame: start, display: Bool::NO, animate: Bool::NO];
+                    if let Some(app) = &app {
+                        let _: () = msg_send![&**app, activateIgnoringOtherApps: Bool::YES];
+                    }
+                    let _: () = msg_send![ns_win, makeKeyAndOrderFront: nil];
+                    let _: () = msg_send![class!(NSAnimationContext), beginGrouping];
+                    let ctx: Option<Retained<AnyObject>> =
+                        msg_send![class!(NSAnimationContext), currentContext];
+                    if let Some(ctx) = ctx {
+                        let _: () = msg_send![&*ctx, setDuration: 0.16f64];
+                        let _: () = msg_send![&*ctx, setAllowsImplicitAnimation: Bool::YES];
+                    }
+                    let animator: Option<Retained<AnyObject>> = msg_send![ns_win, animator];
+                    if let Some(animator) = animator {
+                        let _: () = msg_send![&*animator, setFrame: rect, display: Bool::YES];
+                    }
+                    let _: () = msg_send![class!(NSAnimationContext), endGrouping];
+                }
+                return;
+            }
+            let _: () = msg_send![ns_win, setAlphaValue: 1.0f64];
             let _: () = msg_send![ns_win, setFrame: rect, display: Bool::YES, animate: Bool::NO];
         }
-        let app: Option<Retained<AnyObject>> = msg_send![class!(NSApplication), sharedApplication];
         if let Some(app) = app {
             let _: () = msg_send![&*app, activateIgnoringOtherApps: Bool::YES];
         }
-        let nil: *const AnyObject = std::ptr::null();
         let _: () = msg_send![ns_win, makeKeyAndOrderFront: nil];
     }
 }
 
-/// 在下拉终端保持打开且不抢占焦点的前提下，按新高度比例原地调整窗口高度。
-pub fn resize_quick_window_in_place(window: &Window, height_pct: u8) {
+/// 在下拉终端保持打开且不抢占焦点的前提下，按新停靠位置与宽高比例原地调整窗口尺寸。
+pub(crate) fn resize_quick_window_in_place(
+    window: &Window,
+    position: crate::app::settings::QuickTerminalPosition,
+    width_pct: u8,
+    height_pct: u8,
+) {
     let Some(ns_win) = ns_window(window) else {
         return;
     };
-    let pct = f64::from(height_pct.clamp(30, 80)) / 100.0;
-    // SAFETY: 主线程查询当前窗口所在屏幕的可见区域并更新 NSWindow 高度。
+    // SAFETY: 主线程查询当前窗口所在屏幕的可见区域并更新 NSWindow frame。
     unsafe {
         let scr: Option<Retained<AnyObject>> = msg_send![ns_win, screen];
         let scr = scr.or_else(|| msg_send![class!(NSScreen), mainScreen]);
         if let Some(scr) = scr {
             let vf: CGRect = msg_send![&*scr, visibleFrame];
-            let h = (vf.size.height * pct)
-                .max(crate::app::state::MIN_HEIGHT)
-                .min(vf.size.height);
-            let rect = CGRect::new(
-                CGPoint::new(vf.origin.x, vf.origin.y + vf.size.height - h),
-                CGSize::new(vf.size.width, h),
-            );
+            let rect = quick_window_rect(vf, position, width_pct, height_pct);
+            let _: () = msg_send![ns_win, setAlphaValue: 1.0f64];
             let _: () = msg_send![ns_win, setFrame: rect, display: Bool::YES, animate: Bool::NO];
         }
     }
 }
 
-/// 隐藏下拉终端窗口；若没有其他可见普通窗口且 `hide_app` 为真，则顺带隐藏应用把焦点交回前一个应用。
-pub fn hide_quick_window(window: &Window, hide_app: bool) {
+/// 仅隐藏下拉终端窗口自身（不调用 `NSApp hide:`，避免连带隐藏其他正常终端窗口）。
+pub fn hide_quick_window(window: &Window) {
     let Some(ns_win) = ns_window(window) else {
         return;
     };
-    // SAFETY: 主线程调用 orderOut / hide。
+    // SAFETY: 主线程调用 orderOut: 温和隐藏下拉终端窗口。
     unsafe {
         let nil: *const AnyObject = std::ptr::null();
         let _: () = msg_send![ns_win, orderOut: nil];
-        if hide_app {
-            let app: Option<Retained<AnyObject>> =
-                msg_send![class!(NSApplication), sharedApplication];
-            if let Some(app) = app {
-                let _: () = msg_send![&*app, hide: nil];
-            }
-        }
     }
 }
 

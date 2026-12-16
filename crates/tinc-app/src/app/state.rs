@@ -85,6 +85,8 @@ pub(crate) struct TincState {
     pub focused: usize,
     /// 所有打开的普通终端窗口快照（不含下拉终端）。
     pub windows: Vec<SavedWindow>,
+    /// 下拉终端（Quick Terminal）独立会话快照（为空时不输出，保持向后兼容）。
+    pub quick_terminal: Option<SavedWindow>,
 }
 
 /// 返回 Tinc 独立会话状态文件 `state.json` 的存放路径。
@@ -131,6 +133,11 @@ impl TincState {
             .take(MAX_SEARCH_HISTORY)
             .map(str::to_owned)
             .collect();
+        let quick_terminal = obj
+            .get("quickTerminal")
+            .and_then(Json::as_object)
+            .map(parse_saved_window)
+            .filter(|w| !w.tabs.is_empty());
         if let Some(win_arr) = obj.get("windows").and_then(Json::as_array) {
             let mut windows = Vec::new();
             for item in win_arr {
@@ -151,6 +158,7 @@ impl TincState {
                 search_history,
                 focused,
                 windows,
+                quick_terminal,
             };
         }
         // 兼容旧版单窗口顶层格式。
@@ -165,6 +173,7 @@ impl TincState {
             search_history,
             focused: 0,
             windows,
+            quick_terminal,
         }
     }
 
@@ -199,83 +208,17 @@ impl TincState {
         out.push_str(&format!("  \"focused\": {focused},\n"));
         out.push_str("  \"windows\": [\n");
         for (wi, win) in self.windows.iter().enumerate() {
-            out.push_str("    {\n");
-            if let Some(frame) = win.window {
-                out.push_str("      \"window\": {\n");
-                if let Some((x, y)) = frame.position {
-                    out.push_str(&format!("        \"x\": {:.0},\n", x));
-                    out.push_str(&format!("        \"y\": {:.0},\n", y));
-                }
-                out.push_str(&format!(
-                    "        \"width\": {:.0},\n",
-                    frame.width.max(MIN_WIDTH)
-                ));
-                out.push_str(&format!(
-                    "        \"height\": {:.0},\n",
-                    frame.height.max(MIN_HEIGHT)
-                ));
-                out.push_str(&format!("        \"scale\": {:.3},\n", frame.scale.max(0.25)));
-                out.push_str(&format!("        \"maximized\": {}\n", frame.maximized));
-                out.push_str("      },\n");
-            }
-            out.push_str(&format!("      \"active\": {},\n", win.active));
-            if win.agent_sidebar_open {
-                out.push_str("      \"agentSidebarOpen\": true,\n");
-            }
-            if let Some(w) = win.agent_sidebar_width {
-                out.push_str(&format!("      \"agentSidebarWidth\": {:.0},\n", w));
-            }
-            out.push_str("      \"tabs\": [\n");
-            for (ti, tab) in win.tabs.iter().enumerate() {
-                out.push_str("        {\n");
-                out.push_str(&format!("          \"name\": {},\n", json_string(&tab.name)));
-                if tab.pinned {
-                    out.push_str("          \"pinned\": true,\n");
-                }
-                if tab.broadcast {
-                    out.push_str("          \"broadcast\": true,\n");
-                }
-                if let Some(zoomed) = tab.zoomed {
-                    out.push_str(&format!("          \"zoomed\": {zoomed},\n"));
-                }
-                out.push_str(&format!("          \"paneAt\": {},\n", tab.pane_at));
-                if let Some(layout) = &tab.layout {
-                    out.push_str(&format!("          \"layout\": {},\n", layout.to_json()));
-                }
-                out.push_str("          \"panes\": [\n");
-                for (pi, pane) in tab.panes.iter().enumerate() {
-                    let comma = if pi + 1 < tab.panes.len() { "," } else { "" };
-                    let mut extra = String::new();
-                    if let Some(addr) = &pane.hc {
-                        extra.push_str(&format!(", \"hc\": {}", json_string(addr)));
-                        if pane.hc_attached {
-                            extra.push_str(", \"hcAttached\": true");
-                        }
-                    }
-                    if let Some(output) = pane.output.as_deref().filter(|s| !s.is_empty()) {
-                        extra.push_str(&format!(", \"output\": {}", json_string(output)));
-                    }
-                    if pane.locked {
-                        extra.push_str(", \"locked\": true");
-                    }
-                    if let Some(tag) = pane.tag.as_deref().filter(|s| !s.is_empty()) {
-                        extra.push_str(&format!(", \"tag\": {}", json_string(tag)));
-                    }
-                    out.push_str(&format!(
-                        "            {{ \"cwd\": {}, \"share\": {:.3}{extra} }}{comma}\n",
-                        json_string(&pane.cwd),
-                        pane.share
-                    ));
-                }
-                out.push_str("          ]\n");
-                let comma = if ti + 1 < win.tabs.len() { "," } else { "" };
-                out.push_str(&format!("        }}{comma}\n"));
-            }
-            out.push_str("      ]\n");
             let comma = if wi + 1 < self.windows.len() { "," } else { "" };
-            out.push_str(&format!("    }}{comma}\n"));
+            write_saved_window_json(&mut out, win, "    ", comma);
         }
-        out.push_str("  ]\n}\n");
+        if let Some(quick) = &self.quick_terminal {
+            out.push_str("  ],\n");
+            out.push_str("  \"quickTerminal\": ");
+            write_saved_window_json(&mut out, quick, "  ", "");
+            out.push_str("}\n");
+        } else {
+            out.push_str("  ]\n}\n");
+        }
         out
     }
 
@@ -283,6 +226,7 @@ impl TincState {
     pub(crate) fn output_names(&self) -> HashSet<String> {
         self.windows
             .iter()
+            .chain(self.quick_terminal.iter())
             .flat_map(|w| &w.tabs)
             .flat_map(|t| &t.panes)
             .filter_map(|p| p.output.as_deref())
@@ -293,7 +237,7 @@ impl TincState {
 
     /// 清除全部窗格记录的输出文件名（上次正常退出时调用，避免回放上次命令输出）。
     pub(crate) fn clear_outputs(&mut self) {
-        for win in &mut self.windows {
+        for win in self.windows.iter_mut().chain(self.quick_terminal.iter_mut()) {
             for tab in &mut win.tabs {
                 for pane in &mut tab.panes {
                     pane.output = None;
@@ -493,6 +437,88 @@ fn parse_window_frame(obj: &BTreeMap<String, Json>) -> Option<WindowFrame> {
     })
 }
 
+/// 将单个 `SavedWindow` 序列化为缩进 JSON 对象并追加到 `out`。
+fn write_saved_window_json(out: &mut String, win: &SavedWindow, indent: &str, trailing: &str) {
+    let i1 = format!("{indent}  ");
+    let i2 = format!("{indent}    ");
+    let i3 = format!("{indent}      ");
+    let i4 = format!("{indent}        ");
+    out.push_str(&format!("{indent}{{\n"));
+    if let Some(frame) = win.window {
+        out.push_str(&format!("{i1}\"window\": {{\n"));
+        if let Some((x, y)) = frame.position {
+            out.push_str(&format!("{i2}\"x\": {:.0},\n", x));
+            out.push_str(&format!("{i2}\"y\": {:.0},\n", y));
+        }
+        out.push_str(&format!(
+            "{i2}\"width\": {:.0},\n",
+            frame.width.max(MIN_WIDTH)
+        ));
+        out.push_str(&format!(
+            "{i2}\"height\": {:.0},\n",
+            frame.height.max(MIN_HEIGHT)
+        ));
+        out.push_str(&format!("{i2}\"scale\": {:.3},\n", frame.scale.max(0.25)));
+        out.push_str(&format!("{i2}\"maximized\": {}\n", frame.maximized));
+        out.push_str(&format!("{i1}}},\n"));
+    }
+    out.push_str(&format!("{i1}\"active\": {},\n", win.active));
+    if win.agent_sidebar_open {
+        out.push_str(&format!("{i1}\"agentSidebarOpen\": true,\n"));
+    }
+    if let Some(w) = win.agent_sidebar_width {
+        out.push_str(&format!("{i1}\"agentSidebarWidth\": {:.0},\n", w));
+    }
+    out.push_str(&format!("{i1}\"tabs\": [\n"));
+    for (ti, tab) in win.tabs.iter().enumerate() {
+        out.push_str(&format!("{i2}{{\n"));
+        out.push_str(&format!("{i3}\"name\": {},\n", json_string(&tab.name)));
+        if tab.pinned {
+            out.push_str(&format!("{i3}\"pinned\": true,\n"));
+        }
+        if tab.broadcast {
+            out.push_str(&format!("{i3}\"broadcast\": true,\n"));
+        }
+        if let Some(zoomed) = tab.zoomed {
+            out.push_str(&format!("{i3}\"zoomed\": {zoomed},\n"));
+        }
+        out.push_str(&format!("{i3}\"paneAt\": {},\n", tab.pane_at));
+        if let Some(layout) = &tab.layout {
+            out.push_str(&format!("{i3}\"layout\": {},\n", layout.to_json()));
+        }
+        out.push_str(&format!("{i3}\"panes\": [\n"));
+        for (pi, pane) in tab.panes.iter().enumerate() {
+            let comma = if pi + 1 < tab.panes.len() { "," } else { "" };
+            let mut extra = String::new();
+            if let Some(addr) = &pane.hc {
+                extra.push_str(&format!(", \"hc\": {}", json_string(addr)));
+                if pane.hc_attached {
+                    extra.push_str(", \"hcAttached\": true");
+                }
+            }
+            if let Some(output) = pane.output.as_deref().filter(|s| !s.is_empty()) {
+                extra.push_str(&format!(", \"output\": {}", json_string(output)));
+            }
+            if pane.locked {
+                extra.push_str(", \"locked\": true");
+            }
+            if let Some(tag) = pane.tag.as_deref().filter(|s| !s.is_empty()) {
+                extra.push_str(&format!(", \"tag\": {}", json_string(tag)));
+            }
+            out.push_str(&format!(
+                "{i4}{{ \"cwd\": {}, \"share\": {:.3}{extra} }}{comma}\n",
+                json_string(&pane.cwd),
+                pane.share
+            ));
+        }
+        out.push_str(&format!("{i3}]\n"));
+        let comma = if ti + 1 < win.tabs.len() { "," } else { "" };
+        out.push_str(&format!("{i2}}}{comma}\n"));
+    }
+    out.push_str(&format!("{i1}]\n"));
+    out.push_str(&format!("{indent}}}{trailing}\n"));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -503,6 +529,7 @@ mod tests {
             last_version: Some("0.1.0".to_owned()),
             search_history: vec!["error".to_owned(), "panic".to_owned()],
             focused: 1,
+            quick_terminal: None,
             windows: vec![
                 SavedWindow {
                     window: Some(WindowFrame {
@@ -623,5 +650,95 @@ mod tests {
         }
         assert_eq!(h.len(), MAX_SEARCH_HISTORY);
         assert_eq!(h[0], "q39");
+    }
+
+    #[test]
+    fn quick_terminal_roundtrip_and_omission() {
+        let without = TincState::default();
+        assert!(!without.to_json_string().contains("\"quickTerminal\""));
+
+        let state = TincState {
+            last_version: Some("0.1.0".to_owned()),
+            search_history: Vec::new(),
+            focused: 0,
+            windows: vec![SavedWindow {
+                window: None,
+                active: 0,
+                agent_sidebar_open: false,
+                agent_sidebar_width: None,
+                tabs: vec![SavedTab {
+                    name: "main".to_owned(),
+                    pinned: false,
+                    broadcast: false,
+                    zoomed: None,
+                    pane_at: 0,
+                    layout: None,
+                    panes: vec![SavedPane {
+                        cwd: "/tmp".to_owned(),
+                        share: 1.0,
+                        hc: None,
+                        hc_attached: false,
+                        output: None,
+                        locked: false,
+                        tag: None,
+                    }],
+                }],
+            }],
+            quick_terminal: Some(SavedWindow {
+                window: None,
+                active: 1,
+                agent_sidebar_open: false,
+                agent_sidebar_width: None,
+                tabs: vec![
+                    SavedTab {
+                        name: "qt-1".to_owned(),
+                        pinned: false,
+                        broadcast: false,
+                        zoomed: None,
+                        pane_at: 0,
+                        layout: None,
+                        panes: vec![SavedPane {
+                            cwd: "/Users".to_owned(),
+                            share: 1.0,
+                            hc: None,
+                            hc_attached: false,
+                            output: Some("qt-out".to_owned()),
+                            locked: false,
+                            tag: None,
+                        }],
+                    },
+                    SavedTab {
+                        name: "qt-2".to_owned(),
+                        pinned: false,
+                        broadcast: false,
+                        zoomed: None,
+                        pane_at: 0,
+                        layout: None,
+                        panes: vec![SavedPane {
+                            cwd: "/var".to_owned(),
+                            share: 1.0,
+                            hc: None,
+                            hc_attached: false,
+                            output: None,
+                            locked: false,
+                            tag: None,
+                        }],
+                    },
+                ],
+            }),
+        };
+        let json = state.to_json_string();
+        assert!(json.contains("\"quickTerminal\""));
+        let parsed = TincState::parse_str(&json);
+        let qt = parsed
+            .quick_terminal
+            .as_ref()
+            .expect("quick_terminal should roundtrip");
+        assert_eq!(qt.active, 1);
+        assert_eq!(qt.tabs.len(), 2);
+        assert_eq!(qt.tabs[0].name, "qt-1");
+        assert_eq!(qt.tabs[0].panes[0].cwd, "/Users");
+        assert_eq!(qt.tabs[1].name, "qt-2");
+        assert!(parsed.output_names().contains("qt-out"));
     }
 }

@@ -191,7 +191,10 @@ impl Page {
                     title: SectionTitle::Tr("下拉终端", "Quick Terminal"),
                     items: &[
                         K::QuickTerminalHotkey,
+                        K::QuickTerminalPosition,
+                        K::QuickTerminalWidth,
                         K::QuickTerminalHeight,
+                        K::QuickTerminalAnimate,
                         K::QuickTerminalHideOnBlur,
                     ],
                 },
@@ -360,8 +363,14 @@ pub(crate) enum SettingKey {
     WindowVibrancy,
     /// 全局下拉终端热键。
     QuickTerminalHotkey,
+    /// 下拉终端停靠位置（顶部 / 底部 / 左侧 / 右侧 / 居中）。
+    QuickTerminalPosition,
+    /// 下拉终端占屏幕宽度比例（30%–100%）。
+    QuickTerminalWidth,
     /// 下拉终端占屏幕高度比例（30%–80%）。
     QuickTerminalHeight,
+    /// 下拉终端展开/收起过渡动画。
+    QuickTerminalAnimate,
     /// 下拉终端失焦时自动隐藏。
     QuickTerminalHideOnBlur,
     /// Agent 任务完成或需要关注时的通知方式。
@@ -369,7 +378,7 @@ pub(crate) enum SettingKey {
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 40] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 43] = [
     SettingKey::Language,
     SettingKey::ThemeMode,
     SettingKey::Zoom,
@@ -407,7 +416,10 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 40] = [
     SettingKey::Osc52Write,
     SettingKey::BellMode,
     SettingKey::QuickTerminalHotkey,
+    SettingKey::QuickTerminalPosition,
+    SettingKey::QuickTerminalWidth,
     SettingKey::QuickTerminalHeight,
+    SettingKey::QuickTerminalAnimate,
     SettingKey::QuickTerminalHideOnBlur,
     SettingKey::AgentNotify,
 ];
@@ -657,11 +669,29 @@ impl SettingKey {
                 Some(tr("全局呼出或隐藏下拉终端", "Toggle Quick Terminal globally")),
                 "quick terminal quake dropdown hotkey 下拉 终端 全局 热键 快捷键",
             ),
+            SettingKey::QuickTerminalPosition => (
+                Page::Terminal,
+                tr("下拉终端位置", "Quick Terminal Position"),
+                Some(tr("选择停靠屏幕边缘或居中弹出", "Dock edge or center placement on screen")),
+                "quick terminal position dock edge top bottom left right center 下拉 终端 位置 顶部 底部 左侧 右侧 居中",
+            ),
+            SettingKey::QuickTerminalWidth => (
+                Page::Terminal,
+                tr("下拉终端宽度", "Quick Terminal Width"),
+                Some(tr("展开时占屏幕宽度的比例", "Expanded width as screen percentage")),
+                "quick terminal width size 下拉 终端 宽度 比例",
+            ),
             SettingKey::QuickTerminalHeight => (
                 Page::Terminal,
                 tr("下拉终端高度", "Quick Terminal Height"),
                 Some(tr("展开时占屏幕高度的比例", "Expanded height as screen percentage")),
                 "quick terminal height size 下拉 终端 高度 比例",
+            ),
+            SettingKey::QuickTerminalAnimate => (
+                Page::Terminal,
+                tr("下拉终端动画", "Quick Terminal Animation"),
+                Some(tr("呼出时播放滑入或淡入过渡动画", "Play slide or fade transition when showing")),
+                "quick terminal animate animation slide fade 下拉 终端 动画 滑入 淡入",
             ),
             SettingKey::QuickTerminalHideOnBlur => (
                 Page::Terminal,
@@ -758,8 +788,12 @@ pub(crate) enum Hit {
     WindowOpacity(bool),
     /// 切换 macOS 毛玻璃背景。
     WindowVibrancy,
+    /// 调节下拉终端宽度 `-` / `+`。
+    QuickTerminalWidth(bool),
     /// 调节下拉终端高度 `-` / `+`。
     QuickTerminalHeight(bool),
+    /// 切换下拉终端展开过渡动画。
+    QuickTerminalAnimate,
     /// 切换下拉终端失焦自动隐藏。
     QuickTerminalHideOnBlur,
     /// 将某项设置恢复默认。
@@ -1302,6 +1336,56 @@ impl QuickTerminalHotkey {
     }
 }
 
+/// 下拉终端在屏幕上的停靠/弹出位置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuickTerminalPosition {
+    /// 贴顶居中（默认）。
+    Top,
+    /// 贴底居中。
+    Bottom,
+    /// 贴左全高。
+    Left,
+    /// 贴右全高。
+    Right,
+    /// 屏幕居中。
+    Center,
+}
+
+impl QuickTerminalPosition {
+    /// 序列化键值。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Center => "center",
+        }
+    }
+
+    /// 从字符串反序列化。
+    pub(crate) fn parse(s: &str) -> Self {
+        match s {
+            "bottom" => Self::Bottom,
+            "left" => Self::Left,
+            "right" => Self::Right,
+            "center" => Self::Center,
+            _ => Self::Top,
+        }
+    }
+
+    /// 多语种展示文案。
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Top => tr("顶部", "Top"),
+            Self::Bottom => tr("底部", "Bottom"),
+            Self::Left => tr("左侧", "Left"),
+            Self::Right => tr("右侧", "Right"),
+            Self::Center => tr("居中", "Center"),
+        }
+    }
+}
+
 /// Agent 任务完成或需要关注时的通知方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentNotifyMode {
@@ -1410,8 +1494,14 @@ pub(crate) struct TincPrefs {
     pub window_vibrancy: bool,
     /// 全局下拉终端热键（macOS 默认 `⌃ + 反引号`）。
     pub quick_terminal_hotkey: QuickTerminalHotkey,
+    /// 下拉终端停靠位置（默认顶部）。
+    pub quick_terminal_position: QuickTerminalPosition,
+    /// 下拉终端占屏幕宽度百分比（`30..=100`，步进 5，默认 `100`）。
+    pub quick_terminal_width: u8,
     /// 下拉终端占屏幕高度百分比（`30..=80`，默认 `45`）。
     pub quick_terminal_height: u8,
+    /// 下拉终端展开时是否播放动画（默认开启）。
+    pub quick_terminal_animate: bool,
     /// 下拉终端失焦时自动隐藏（默认开启）。
     pub quick_terminal_hide_on_blur: bool,
     /// Agent 任务完成或需要关注时的通知方式（默认仅提示音）。
@@ -1432,7 +1522,7 @@ pub(crate) struct TincPrefs {
     pub auto_check_updates: bool,
     /// 最近一次成功检查更新的 Unix 时间戳（秒，0 表示尚未检查）。
     pub last_update_check_secs: u64,
-    /// 是否已向用户展示或忽略 `herdr-core` 保活切换引导。
+    /// 是否已忽略一次性 `herdr-core` 保活切换引导提示（默认 `false`）。
     pub hc_guide_dismissed: bool,
 }
 
@@ -1443,7 +1533,10 @@ impl Default for TincPrefs {
             window_opacity: 75,
             window_vibrancy: true,
             quick_terminal_hotkey: QuickTerminalHotkey::platform_default(),
+            quick_terminal_position: QuickTerminalPosition::Top,
+            quick_terminal_width: 100,
             quick_terminal_height: 45,
+            quick_terminal_animate: true,
             quick_terminal_hide_on_blur: true,
             agent_notify: AgentNotifyMode::Sound,
             osc52_write: Osc52Policy::Ask,
@@ -1471,7 +1564,7 @@ impl TincPrefs {
         Self::from_json_str(&text)
     }
 
-    /// 从 JSON 字符串解析偏好；格式损坏或缺少字段时回退默认值。
+    /// 从 JSON 文本解析偏好；格式无效时返回默认值。
     pub(crate) fn from_json_str(text: &str) -> Self {
         let Some(json) = winc_config::Json::parse(text) else {
             return Self::default();
@@ -1496,10 +1589,23 @@ impl TincPrefs {
             .and_then(winc_config::Json::as_str)
             .map(QuickTerminalHotkey::parse)
             .unwrap_or_else(QuickTerminalHotkey::platform_default);
+        let quick_terminal_position = obj
+            .get("quickTerminalPosition")
+            .and_then(winc_config::Json::as_str)
+            .map(QuickTerminalPosition::parse)
+            .unwrap_or(QuickTerminalPosition::Top);
+        let quick_terminal_width = obj
+            .get("quickTerminalWidth")
+            .and_then(winc_config::Json::as_number)
+            .map_or(100, |v| (v.round() as i64).clamp(30, 100) as u8);
         let quick_terminal_height = obj
             .get("quickTerminalHeight")
             .and_then(winc_config::Json::as_number)
             .map_or(45, |v| (v.round() as i64).clamp(30, 80) as u8);
+        let quick_terminal_animate = obj
+            .get("quickTerminalAnimate")
+            .and_then(winc_config::Json::as_bool)
+            .unwrap_or(true);
         let quick_terminal_hide_on_blur = obj
             .get("quickTerminalHideOnBlur")
             .and_then(winc_config::Json::as_bool)
@@ -1552,7 +1658,10 @@ impl TincPrefs {
             window_opacity,
             window_vibrancy,
             quick_terminal_hotkey,
+            quick_terminal_position,
+            quick_terminal_width,
             quick_terminal_height,
+            quick_terminal_animate,
             quick_terminal_hide_on_blur,
             agent_notify,
             osc52_write,
@@ -1570,12 +1679,15 @@ impl TincPrefs {
     /// 序列化为 `prefs.json` 文本。
     pub(crate) fn to_json_string(&self) -> String {
         format!(
-            "{{\n  \"clickToMoveCursor\": {},\n  \"windowOpacity\": {},\n  \"windowVibrancy\": {},\n  \"quickTerminalHotkey\": \"{}\",\n  \"quickTerminalHeight\": {},\n  \"quickTerminalHideOnBlur\": {},\n  \"agentNotify\": \"{}\",\n  \"osc52Write\": \"{}\",\n  \"bellMode\": \"{}\",\n  \"closeOnCleanExit\": {},\n  \"shiftEnterNewline\": {},\n  \"terminalLineHeight\": {},\n  \"terminalPadding\": {},\n  \"autoCheckUpdates\": {},\n  \"lastUpdateCheck\": {},\n  \"hcGuideDismissed\": {}\n}}\n",
+            "{{\n  \"clickToMoveCursor\": {},\n  \"windowOpacity\": {},\n  \"windowVibrancy\": {},\n  \"quickTerminalHotkey\": \"{}\",\n  \"quickTerminalPosition\": \"{}\",\n  \"quickTerminalWidth\": {},\n  \"quickTerminalHeight\": {},\n  \"quickTerminalAnimate\": {},\n  \"quickTerminalHideOnBlur\": {},\n  \"agentNotify\": \"{}\",\n  \"osc52Write\": \"{}\",\n  \"bellMode\": \"{}\",\n  \"closeOnCleanExit\": {},\n  \"shiftEnterNewline\": {},\n  \"terminalLineHeight\": {},\n  \"terminalPadding\": {},\n  \"autoCheckUpdates\": {},\n  \"lastUpdateCheck\": {},\n  \"hcGuideDismissed\": {}\n}}\n",
             self.click_to_move_cursor,
             self.window_opacity,
             self.window_vibrancy,
             self.quick_terminal_hotkey.as_str(),
+            self.quick_terminal_position.as_str(),
+            self.quick_terminal_width,
             self.quick_terminal_height,
+            self.quick_terminal_animate,
             self.quick_terminal_hide_on_blur,
             self.agent_notify.as_str(),
             self.osc52_write.as_str(),
@@ -1668,7 +1780,12 @@ pub(crate) fn is_changed(
         SettingKey::QuickTerminalHotkey => {
             prefs.quick_terminal_hotkey != QuickTerminalHotkey::platform_default()
         }
+        SettingKey::QuickTerminalPosition => {
+            prefs.quick_terminal_position != QuickTerminalPosition::Top
+        }
+        SettingKey::QuickTerminalWidth => prefs.quick_terminal_width != 100,
         SettingKey::QuickTerminalHeight => prefs.quick_terminal_height != 45,
+        SettingKey::QuickTerminalAnimate => !prefs.quick_terminal_animate,
         SettingKey::QuickTerminalHideOnBlur => !prefs.quick_terminal_hide_on_blur,
         SettingKey::AgentNotify => prefs.agent_notify != AgentNotifyMode::Sound,
     }
@@ -1895,6 +2012,15 @@ pub(crate) fn apply_hit(
             prefs.window_vibrancy = !prefs.window_vibrancy;
             HitEffect::PrefsChanged
         }
+        Hit::QuickTerminalWidth(inc) => {
+            let cur = prefs.quick_terminal_width;
+            prefs.quick_terminal_width = if inc {
+                cur.saturating_add(5).min(100)
+            } else {
+                cur.saturating_sub(5).max(30)
+            };
+            HitEffect::PrefsChanged
+        }
         Hit::QuickTerminalHeight(inc) => {
             let cur = prefs.quick_terminal_height;
             prefs.quick_terminal_height = if inc {
@@ -1902,6 +2028,10 @@ pub(crate) fn apply_hit(
             } else {
                 cur.saturating_sub(5).max(30)
             };
+            HitEffect::PrefsChanged
+        }
+        Hit::QuickTerminalAnimate => {
+            prefs.quick_terminal_animate = !prefs.quick_terminal_animate;
             HitEffect::PrefsChanged
         }
         Hit::QuickTerminalHideOnBlur => {
@@ -1983,8 +2113,20 @@ pub(crate) fn apply_hit(
                     prefs.quick_terminal_hotkey = QuickTerminalHotkey::platform_default();
                     return HitEffect::PrefsChanged;
                 }
+                SettingKey::QuickTerminalPosition => {
+                    prefs.quick_terminal_position = QuickTerminalPosition::Top;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::QuickTerminalWidth => {
+                    prefs.quick_terminal_width = 100;
+                    return HitEffect::PrefsChanged;
+                }
                 SettingKey::QuickTerminalHeight => {
                     prefs.quick_terminal_height = 45;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::QuickTerminalAnimate => {
+                    prefs.quick_terminal_animate = true;
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::QuickTerminalHideOnBlur => {
@@ -2234,6 +2376,16 @@ fn setting_choices(key: SettingKey, config: &Config, prefs: &TincPrefs) -> Vec<(
                 ("⌃Space", cur == QuickTerminalHotkey::CtrlSpace),
             ]
         }
+        SettingKey::QuickTerminalPosition => {
+            let cur = prefs.quick_terminal_position;
+            vec![
+                (QuickTerminalPosition::Top.label(), cur == QuickTerminalPosition::Top),
+                (QuickTerminalPosition::Bottom.label(), cur == QuickTerminalPosition::Bottom),
+                (QuickTerminalPosition::Left.label(), cur == QuickTerminalPosition::Left),
+                (QuickTerminalPosition::Right.label(), cur == QuickTerminalPosition::Right),
+                (QuickTerminalPosition::Center.label(), cur == QuickTerminalPosition::Center),
+            ]
+        }
         SettingKey::AgentNotify => {
             let cur = prefs.agent_notify;
             vec![
@@ -2349,6 +2501,18 @@ pub(crate) fn apply_setting_choice(
             prefs.quick_terminal_hotkey = choice;
             HitEffect::PrefsChanged
         }
+        SettingKey::QuickTerminalPosition => {
+            let choice = match index {
+                0 => QuickTerminalPosition::Top,
+                1 => QuickTerminalPosition::Bottom,
+                2 => QuickTerminalPosition::Left,
+                3 => QuickTerminalPosition::Right,
+                4 => QuickTerminalPosition::Center,
+                _ => return HitEffect::None,
+            };
+            prefs.quick_terminal_position = choice;
+            HitEffect::PrefsChanged
+        }
         SettingKey::AgentNotify => {
             let mode = match index {
                 0 => AgentNotifyMode::Off,
@@ -2428,7 +2592,7 @@ pub(crate) fn toggle_fallback_font(current: Option<&str>, name: &str) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::{BellMode, Osc52Policy, TincPrefs};
+    use super::{BellMode, Osc52Policy, QuickTerminalPosition, TincPrefs};
 
     #[test]
     fn osc52_policy_roundtrips_and_defaults_to_ask() {
@@ -2452,13 +2616,42 @@ mod tests {
     }
 
     #[test]
-    fn prefs_roundtrips_hc_guide_dismissed() {
+    fn quick_terminal_position_roundtrips_and_defaults_to_top() {
+        for pos in [
+            QuickTerminalPosition::Top,
+            QuickTerminalPosition::Bottom,
+            QuickTerminalPosition::Left,
+            QuickTerminalPosition::Right,
+            QuickTerminalPosition::Center,
+        ] {
+            assert_eq!(QuickTerminalPosition::parse(pos.as_str()), pos);
+        }
+        assert_eq!(
+            QuickTerminalPosition::parse("unexpected"),
+            QuickTerminalPosition::Top
+        );
+    }
+
+    #[test]
+    fn prefs_roundtrips_hc_guide_and_quick_terminal_fields() {
         let mut prefs = TincPrefs::default();
         assert!(!prefs.hc_guide_dismissed);
+        assert_eq!(prefs.quick_terminal_position, QuickTerminalPosition::Top);
+        assert_eq!(prefs.quick_terminal_width, 100);
+        assert!(prefs.quick_terminal_animate);
+
         prefs.hc_guide_dismissed = true;
+        prefs.quick_terminal_position = QuickTerminalPosition::Right;
+        prefs.quick_terminal_width = 55;
+        prefs.quick_terminal_animate = false;
+
         let json = prefs.to_json_string();
         assert!(json.contains("\"hcGuideDismissed\": true"));
+        assert!(json.contains("\"quickTerminalPosition\": \"right\""));
+        assert!(json.contains("\"quickTerminalWidth\": 55"));
+        assert!(json.contains("\"quickTerminalAnimate\": false"));
+
         let parsed = TincPrefs::from_json_str(&json);
-        assert!(parsed.hc_guide_dismissed);
+        assert_eq!(parsed, prefs);
     }
 }

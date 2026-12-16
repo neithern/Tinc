@@ -5,7 +5,7 @@ use super::*;
 impl TincApp {
     /// 标记会话状态已变更，延迟防抖后自动写回 `state.json`（防强杀/断电丢失工作区）。
     pub(crate) fn mark_state_dirty(&mut self) {
-        if self.is_quick_terminal || self.is_settings_window || self.tabs.is_empty() {
+        if self.is_settings_window || self.tabs.is_empty() {
             return;
         }
         self.state_save_due = Some(Instant::now() + STATE_SAVE_DELAY);
@@ -14,10 +14,15 @@ impl TincApp {
     /// 采集当前窗口的会话快照（供多窗口外壳汇总写入 `state.json`）。
     pub(crate) fn snapshot_state(&mut self) -> Option<state::SavedWindow> {
         self.state_save_due = None;
-        if self.is_quick_terminal || self.is_settings_window {
+        if self.is_settings_window {
             return None;
         }
-        let window = self.window_frame_now();
+        // 下拉终端位置由屏幕与停靠设置决定，不记录窗口框架。
+        let window = if self.is_quick_terminal {
+            None
+        } else {
+            self.window_frame_now()
+        };
         let mut saved_tabs = Vec::new();
         for (ti, tab) in self.tabs.iter().enumerate() {
             let ordered = tab.split_order();
@@ -73,7 +78,7 @@ impl TincApp {
     /// 通知外壳汇总所有窗口状态并写回 `state.json`。
     pub fn save_state(&mut self) {
         self.state_save_due = None;
-        if self.is_quick_terminal || self.is_settings_window {
+        if self.is_settings_window {
             return;
         }
         (self.save_state_cb)();
@@ -805,7 +810,7 @@ impl TincApp {
         if self.is_quick_terminal {
             #[cfg(target_os = "macos")]
             if let Some(window) = &self.window {
-                crate::macos::hide_quick_window(window, false);
+                crate::macos::hide_quick_window(window);
             }
             return;
         }
@@ -861,7 +866,7 @@ impl TincApp {
             if self.is_quick_terminal {
                 #[cfg(target_os = "macos")]
                 if let Some(window) = &self.window {
-                    crate::macos::hide_quick_window(window, false);
+                    crate::macos::hide_quick_window(window);
                 }
             } else {
                 self.should_close = true;
@@ -993,7 +998,7 @@ impl TincApp {
             if self.is_quick_terminal {
                 #[cfg(target_os = "macos")]
                 if let Some(window) = &self.window {
-                    crate::macos::hide_quick_window(window, false);
+                    crate::macos::hide_quick_window(window);
                 }
                 self.new_tab(Vec::new());
             } else {
