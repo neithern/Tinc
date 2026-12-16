@@ -414,7 +414,7 @@ fn draw_terminal_tab(
 
 /// 在卡片（顶部标签或 Agent 面板行）左上角绘制统一的 `5×5` 状态小圆点。
 pub(super) fn draw_status_dot(frame: &mut Frame<'_>, rect: Rect, color: Color, clip: Rect) {
-    let at = Rect::new(rect.x + 3.0, rect.y + 3.0, 5.0, 5.0);
+    let at = Rect::new(rect.x + 6.0, rect.y + 6.0, 5.0, 5.0);
     frame.rect_clipped(at, 2.5, color, clip);
 }
 
