@@ -1753,8 +1753,8 @@ impl ApplicationHandler<TincEvent> for TincShell {
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 app.on_resized();
             }
-            WindowEvent::Occluded(_) => {
-                app.refresh_minimized();
+            WindowEvent::Occluded(occluded) => {
+                app.on_occluded(occluded);
             }
             WindowEvent::ThemeChanged(theme) => {
                 app.apply_system_theme(theme);

@@ -17,8 +17,19 @@ pub(crate) const POPUP_OUT: Duration = Duration::from_millis(110);
 pub(crate) const HEURISTIC_HYSTERESIS: Duration = Duration::from_millis(1500);
 /// 人工回车提交后对启发式 `Blocked` 误判的短暂抑制窗口。
 pub(crate) const MANUAL_SUBMIT_BLOCKED_SUPPRESS: Duration = Duration::from_millis(1200);
-/// Agent 状态图标动画（`Working` 旋转环 / `Blocked` 呼吸波纹）节流帧间隔（~20fps，兼顾流畅与低 CPU）。
+/// Agent 状态图标动画（`Working` 旋转环 / `Blocked` 呼吸波纹）聚焦节流帧间隔（~20fps，兼顾流畅与低 CPU）。
 pub(crate) const AGENT_STATUS_ANIM_INTERVAL: Duration = Duration::from_millis(50);
+/// Agent 状态图标动画失焦节流帧间隔（~10fps，后台可见窗口省电降温）。
+pub(crate) const AGENT_STATUS_ANIM_INTERVAL_UNFOCUSED: Duration = Duration::from_millis(100);
+
+/// 根据窗口聚焦状态返回 Agent 状态动画节流帧间隔（聚焦 50ms / 20 FPS，失焦 100ms / 10 FPS）。
+pub(crate) const fn agent_status_anim_interval(focused: bool) -> Duration {
+    if focused {
+        AGENT_STATUS_ANIM_INTERVAL
+    } else {
+        AGENT_STATUS_ANIM_INTERVAL_UNFOCUSED
+    }
+}
 
 /// 统一的 Agent 视觉状态（面板条目、顶部标签、多窗格浮窗、顶栏开关角标四处完全同源）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +77,21 @@ pub(crate) fn agent_state_dot_color(
         AgentVisualState::Working => Some(p.accent),
         AgentVisualState::DoneUnread => Some(p.git_added),
         AgentVisualState::Idle | AgentVisualState::Ended => None,
+    }
+}
+
+/// 统一的 Agent 状态副标题配色（供 Agent 面板行与多窗格浮窗格子共用）。
+pub(crate) fn agent_state_text_color(
+    p: &crate::theme::Palette,
+    state: AgentVisualState,
+) -> cpui_render::Color {
+    match state {
+        AgentVisualState::Blocked => p.warning,
+        AgentVisualState::Error => p.error,
+        AgentVisualState::Working => p.accent,
+        AgentVisualState::DoneUnread => p.git_added,
+        AgentVisualState::Idle => p.text_muted,
+        AgentVisualState::Ended => p.text_dim,
     }
 }
 
@@ -225,7 +251,13 @@ pub(crate) struct AgentPanelUi {
     cached_key: (usize, Option<u16>, bool, winc_i18n::Locale),
     /// 统一的单窗格快照缓存（按 `pane_id` 索引），供四处 UI 共享读取。
     snapshots_dirty: bool,
+    /// 当前 `cached_snapshots` 是否已采集完整 `summary`（仅面板或浮窗展开时按需构建）。
+    summaries_populated: bool,
     cached_snapshots: HashMap<u16, PaneAgentSnapshot>,
+    /// `sync_agent_snapshots` 复用的存活窗格 ID 临时缓冲，避免每 150ms 重建 `HashSet`。
+    scratch_live_ids: Vec<u16>,
+    /// `sync_agent_snapshots` 复用的存活标签 ID 临时缓冲，避免每 150ms 重建 `HashMap`。
+    scratch_tab_ids: Vec<u16>,
     /// 按 `pane_id` 索引的启发式滞回与人工提交抑制状态。
     heuristic_states: HashMap<u16, HeuristicPaneState>,
     /// 缓存的顶栏边栏按钮状态指示点（由快照聚合）。
@@ -257,7 +289,10 @@ impl Default for AgentPanelUi {
             cache_dirty: true,
             cached_key: (usize::MAX, None, false, winc_i18n::Locale::ZhCn),
             snapshots_dirty: true,
+            summaries_populated: false,
             cached_snapshots: HashMap::new(),
+            scratch_live_ids: Vec::new(),
+            scratch_tab_ids: Vec::new(),
             heuristic_states: HashMap::new(),
             cached_attention: None,
             cached_tab_headers: HashMap::new(),
@@ -399,23 +434,34 @@ impl TincApp {
         earliest
     }
 
-    /// 一次遍历刷新全部窗格的 `PaneAgentSnapshot`，并派生更新：
+    /// 当前是否有需要展示窗格摘要的界面（侧边栏或顶部多窗格浮窗）。
+    fn needs_agent_summary(&self) -> bool {
+        self.agent_panel.open
+            || self.agent_panel.popover_anchor.is_some()
+            || self.agent_panel.popover_leaving.is_some()
+    }
+
+    /// 一次遍历原地刷新全部窗格的 `PaneAgentSnapshot`，并派生更新：
     /// 1) 顶栏各标签 `TabHeaderMeta`；
     /// 2) 顶栏边栏按钮角标 `cached_attention`；
     /// 3) 清理已关闭窗格的 `HeuristicPaneState`；
     /// 4) 对首次启发式 `Working -> DoneUnread` 的后台窗格去重触发一次提示音/系统通知。
     pub(crate) fn sync_agent_snapshots(&mut self) -> SnapshotSyncOutcome {
-        if !self.agent_panel.snapshots_dirty {
+        let need_summary = self.needs_agent_summary();
+        if !self.agent_panel.snapshots_dirty
+            && (!need_summary || self.agent_panel.summaries_populated)
+        {
             return SnapshotSyncOutcome::default();
         }
         let now = Instant::now();
-        let mut live_ids = std::collections::HashSet::new();
-        let mut next_snapshots: HashMap<u16, PaneAgentSnapshot> = HashMap::new();
+        let mut live_ids = std::mem::take(&mut self.agent_panel.scratch_live_ids);
+        live_ids.clear();
+        let mut panel_changed = false;
         let mut newly_done_notifies: Vec<(Option<String>, String)> = Vec::new();
 
         for tab in &self.tabs {
             for pane in tab.split_order() {
-                live_ids.insert(pane.id);
+                live_ids.push(pane.id);
                 let is_viewed = self.is_pane_viewed(pane.id);
                 let eff = effective_status(pane);
                 let raw_tuple = eff.as_ref().map(|(s, inferred)| (s.state, *inferred));
@@ -457,63 +503,54 @@ impl TincApp {
                 let approve_enter_only = transition.visual_state == AgentVisualState::Blocked
                     && matches!(status_kind, None | Some(StatusKind::Permission))
                     && ipc_ops::heuristic_press_enter_only(pane);
-                // 方案 B：仅采用原生 OSC 7501 显式上报的 `title`/`msg` 作为摘要，
-                // 不再盲抓终端可见屏幕底行（避免各家 CLI TUI 底部状态栏/边框造成杂讯），无摘要时由 UI 回退到工作目录。
-                let summary = status_ref
-                    .and_then(|s| {
-                        let parts: Vec<&str> = [s.title.as_deref(), s.msg.as_deref()]
-                            .into_iter()
-                            .flatten()
-                            .map(str::trim)
-                            .filter(|v| !v.is_empty())
-                            .collect();
-                        (!parts.is_empty()).then(|| parts.join(" · "))
-                    })
-                    .unwrap_or_default();
+                // 懒计算 `summary`：仅在面板或浮窗可见时拼接原生 OSC 7501 `title`/`msg`，平时零分配。
+                let summary = extract_pane_summary(status_ref, need_summary);
 
-                next_snapshots.insert(
-                    pane.id,
-                    PaneAgentSnapshot {
-                        pane_id: pane.id,
-                        agent_kind,
-                        agent_name,
-                        visual_state: transition.visual_state,
-                        raw_state: transition.raw_state,
-                        status_kind,
-                        progress,
-                        inferred,
-                        approve_enter_only,
-                        summary,
-                    },
-                );
+                let snap = PaneAgentSnapshot {
+                    pane_id: pane.id,
+                    agent_kind,
+                    agent_name,
+                    visual_state: transition.visual_state,
+                    raw_state: transition.raw_state,
+                    status_kind,
+                    progress,
+                    inferred,
+                    approve_enter_only,
+                    summary,
+                };
+                if upsert_snapshot_in_place(&mut self.agent_panel.cached_snapshots, snap) {
+                    panel_changed = true;
+                }
             }
         }
 
+        if retain_live_snapshots(&mut self.agent_panel.cached_snapshots, &live_ids) {
+            panel_changed = true;
+        }
         self.agent_panel
             .heuristic_states
             .retain(|id, _| live_ids.contains(id));
+        self.agent_panel.scratch_live_ids = live_ids;
 
-        let panel_changed = self.agent_panel.cached_snapshots != next_snapshots;
-        self.agent_panel.cached_snapshots = next_snapshots;
-
-        let next_headers: Vec<(u16, TabHeaderMeta)> = self
-            .tabs
-            .iter()
-            .map(|tab| {
+        let mut tab_ids = std::mem::take(&mut self.agent_panel.scratch_tab_ids);
+        let header_changed = refresh_tab_header_map_in_place(
+            &mut self.agent_panel.cached_tab_headers,
+            &mut tab_ids,
+            self.tabs.iter().map(|tab| {
                 (
                     tab.id,
                     aggregate_tab_header_meta(tab, &self.agent_panel.cached_snapshots),
                 )
-            })
-            .collect();
-        let header_changed =
-            refresh_tab_header_map(&mut self.agent_panel.cached_tab_headers, next_headers);
+            }),
+        );
+        self.agent_panel.scratch_tab_ids = tab_ids;
 
         let next_attention = aggregate_attention_level(self.agent_panel.cached_snapshots.values());
         let attention_changed = self.agent_panel.cached_attention != next_attention;
         self.agent_panel.cached_attention = next_attention;
 
         self.agent_panel.snapshots_dirty = false;
+        self.agent_panel.summaries_populated = need_summary;
         if panel_changed {
             self.agent_panel.cache_dirty = true;
         }
@@ -701,6 +738,9 @@ impl TincApp {
         let from = self.agent_sidebar_shown();
         self.agent_panel.open = true;
         self.agent_panel.hover = None;
+        if !self.agent_panel.summaries_populated {
+            self.invalidate_agent_panel_cache();
+        }
         if !was_open {
             self.agent_panel.selected = 0;
             self.agent_panel.scroll = 0.0;
@@ -1370,18 +1410,91 @@ pub(crate) fn aggregate_tab_header_from_panes(
     }
 }
 
+/// 懒构造窗格摘要：仅在面板或浮窗可见（`need_summary == true`）时拼接原生 OSC 7501 `title`/`msg`，
+/// 平时置空且零堆分配。
+fn extract_pane_summary(
+    status: Option<&winc_pty::protocol::ProgramStatus>,
+    need_summary: bool,
+) -> String {
+    if !need_summary {
+        return String::new();
+    }
+    let Some(s) = status else {
+        return String::new();
+    };
+    let title = s.title.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    let msg = s.msg.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    match (title, msg) {
+        (Some(t), Some(m)) => format!("{t} · {m}"),
+        (Some(t), None) => t.to_owned(),
+        (None, Some(m)) => m.to_owned(),
+        (None, None) => String::new(),
+    }
+}
+
+/// 原地插入或更新单个窗格快照，返回该条目是否发生实质变更。
+fn upsert_snapshot_in_place(
+    cache: &mut HashMap<u16, PaneAgentSnapshot>,
+    snap: PaneAgentSnapshot,
+) -> bool {
+    match cache.get_mut(&snap.pane_id) {
+        Some(existing) if *existing == snap => false,
+        Some(existing) => {
+            *existing = snap;
+            true
+        }
+        None => {
+            cache.insert(snap.pane_id, snap);
+            true
+        }
+    }
+}
+
+/// 清理已关闭窗格的快照缓存，返回是否移除了旧条目。
+fn retain_live_snapshots(cache: &mut HashMap<u16, PaneAgentSnapshot>, live_ids: &[u16]) -> bool {
+    let before = cache.len();
+    cache.retain(|id, _| live_ids.contains(id));
+    cache.len() != before
+}
+
+/// 原地同步标签头元数据缓存（复用 `live_ids` 缓冲并清理已关闭标签），返回是否有实质变化。
+fn refresh_tab_header_map_in_place(
+    cache: &mut HashMap<u16, TabHeaderMeta>,
+    live_ids: &mut Vec<u16>,
+    entries: impl IntoIterator<Item = (u16, TabHeaderMeta)>,
+) -> bool {
+    live_ids.clear();
+    let mut changed = false;
+    for (id, meta) in entries {
+        live_ids.push(id);
+        match cache.get_mut(&id) {
+            Some(existing) if *existing == meta => {}
+            Some(existing) => {
+                *existing = meta;
+                changed = true;
+            }
+            None => {
+                cache.insert(id, meta);
+                changed = true;
+            }
+        }
+    }
+    let before = cache.len();
+    cache.retain(|id, _| live_ids.contains(id));
+    if cache.len() != before {
+        changed = true;
+    }
+    changed
+}
+
 /// 将新快照同步到 `cache`（移除已关闭标签），并返回是否有任何标签的图标或聚合视觉状态发生实质变化。
+#[cfg(test)]
 fn refresh_tab_header_map(
     cache: &mut HashMap<u16, TabHeaderMeta>,
     entries: impl IntoIterator<Item = (u16, TabHeaderMeta)>,
 ) -> bool {
-    let mut next = HashMap::new();
-    for (id, meta) in entries {
-        next.insert(id, meta);
-    }
-    let changed = *cache != next;
-    *cache = next;
-    changed
+    let mut live_ids = Vec::new();
+    refresh_tab_header_map_in_place(cache, &mut live_ids, entries)
 }
 
 #[cfg(test)]
@@ -1729,6 +1842,48 @@ mod tests {
 
         map.get_mut(&2).unwrap().visual_state = AgentVisualState::DoneUnread;
         assert!(!super::has_animated_snapshot(map.values()));
+    }
+
+    #[test]
+    fn agent_status_anim_interval_relaxes_when_unfocused() {
+        assert_eq!(
+            super::agent_status_anim_interval(true),
+            Duration::from_millis(50)
+        );
+        assert_eq!(
+            super::agent_status_anim_interval(false),
+            Duration::from_millis(100)
+        );
+    }
+
+    #[test]
+    fn lazy_summary_and_in_place_snapshot_sync_avoid_redundant_updates() {
+        let status = winc_pty::protocol::ProgramStatus {
+            state: StatusState::Working,
+            kind: None,
+            progress: Some(50),
+            app: Some("Claude".to_owned()),
+            title: Some("  Build  ".to_owned()),
+            msg: Some("cargo test".to_owned()),
+        };
+        assert!(super::extract_pane_summary(Some(&status), false).is_empty());
+        assert_eq!(
+            super::extract_pane_summary(Some(&status), true),
+            "Build · cargo test"
+        );
+
+        let mut cache = HashMap::new();
+        let s1 = snapshot(1, Some(AgentKind::Claude), AgentVisualState::Working, Some(50));
+        let s2 = snapshot(2, Some(AgentKind::Codex), AgentVisualState::Idle, None);
+        assert!(super::upsert_snapshot_in_place(&mut cache, s1.clone()));
+        assert!(super::upsert_snapshot_in_place(&mut cache, s2.clone()));
+        // 相同内容原地同步不应标记变更。
+        assert!(!super::upsert_snapshot_in_place(&mut cache, s1.clone()));
+        // 仅保留存活窗格 1，应清理已关闭窗格 2 并报告变更。
+        assert!(super::retain_live_snapshots(&mut cache, &[1]));
+        assert_eq!(cache.len(), 1);
+        assert!(cache.contains_key(&1));
+        assert!(!super::retain_live_snapshots(&mut cache, &[1]));
     }
 }
 

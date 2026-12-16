@@ -25,7 +25,9 @@ impl TincApp {
             return;
         }
         self.dirty = true;
-        window.request_redraw();
+        if !self.is_hidden() {
+            window.request_redraw();
+        }
     }
 
     /// 按当前显示器刷新率刷新缓存帧间隔（30–120Hz，未检测到时默认 60Hz）。
@@ -87,6 +89,31 @@ impl TincApp {
     /// 返回已缓存的窗口最小化状态。
     pub(super) fn is_minimized(&self) -> bool {
         self.cached_minimized
+    }
+
+    /// 窗口是否完全不可见（最小化或被其他窗口完全遮挡）。
+    pub(super) fn is_hidden(&self) -> bool {
+        self.is_minimized() || self.cached_occluded
+    }
+
+    /// 响应系统窗口遮挡状态变化：完全遮挡时立即停止 `DisplayLink`（0 FPS），重新可见时按需重绘。
+    pub(crate) fn on_occluded(&mut self, occluded: bool) {
+        let was_occluded = self.cached_occluded;
+        self.cached_occluded = occluded;
+        self.refresh_minimized();
+        if occluded {
+            self.set_display_link_running(false);
+        } else if should_redraw_on_unoccluded(
+            was_occluded,
+            self.is_minimized(),
+            self.dirty || self.pty_pending_redraw,
+            self.has_active_animation()
+                || (self.animations_enabled() && self.has_animated_agent_status()),
+        ) {
+            self.dirty = false;
+            self.pty_pending_redraw = false;
+            self.request_redraw();
+        }
     }
 
     pub(super) fn set_display_link_running(&mut self, running: bool) {
@@ -214,11 +241,15 @@ impl TincApp {
     /// 绘制当前帧（委托 `crate::view::draw`）。
     pub fn redraw(&mut self) {
         self.refresh_minimized();
-        if self.is_minimized() {
+        if self.is_hidden() {
             self.set_display_link_running(false);
-            self.dirty = false;
             self.pty_redraw_at = None;
-            self.pty_pending_redraw = false;
+            if self.pty_pending_redraw {
+                self.dirty = true;
+                self.pty_pending_redraw = false;
+            } else if self.is_minimized() {
+                self.dirty = false;
+            }
             return;
         }
         #[cfg(target_os = "macos")]
@@ -528,12 +559,14 @@ impl TincApp {
             }
         }
 
+        let hidden = self.is_hidden();
+
         if self.settings.open && self.settings.about_logo_at.is_some() {
             if !animations || self.settings.about_logo_build().is_none() {
                 self.settings.about_logo_at = None;
                 redraw = true;
             } else if self.focused
-                && !self.is_minimized()
+                && !hidden
                 && let Some(delay) = self.settings.about_logo_next_delay()
             {
                 let next = self.last_draw.map_or(now, |last| last + delay);
@@ -547,8 +580,13 @@ impl TincApp {
             }
         }
 
-        if animations && !self.is_minimized() && self.has_animated_agent_status() {
-            let delay = agent_panel::AGENT_STATUS_ANIM_INTERVAL;
+        if should_schedule_agent_anim_wake(
+            animations,
+            self.is_minimized(),
+            self.cached_occluded,
+            self.has_animated_agent_status(),
+        ) {
+            let delay = agent_panel::agent_status_anim_interval(self.focused);
             let next = self.last_draw.map_or(now, |last| last + delay);
             if now >= next {
                 redraw = true;
@@ -606,8 +644,7 @@ impl TincApp {
             }
         }
 
-        let minimized = self.is_minimized();
-        if minimized {
+        if hidden {
             run_display_link = false;
         }
         if use_display_link {
@@ -658,7 +695,7 @@ impl TincApp {
         }
 
         let needs_blink = self.focused
-            && !minimized
+            && !hidden
             && match self.focus {
                 Focus::Terminal => {
                     !self.settings.open
@@ -740,9 +777,32 @@ pub(crate) fn should_defer_pty_vsync(elapsed: Duration, pty_interval: Duration) 
     elapsed < pty_interval.saturating_sub(Duration::from_millis(2))
 }
 
+/// 判断窗口当前是否需要安排 Agent 状态动画定时唤醒（最小化或完全遮挡时 0 FPS 停帧）。
+pub(crate) const fn should_schedule_agent_anim_wake(
+    animations: bool,
+    minimized: bool,
+    occluded: bool,
+    has_animated: bool,
+) -> bool {
+    animations && !minimized && !occluded && has_animated
+}
+
+/// 判断窗口从完全遮挡恢复可见时是否需要按需补绘。
+pub(crate) const fn should_redraw_on_unoccluded(
+    was_occluded: bool,
+    minimized: bool,
+    has_pending_changes: bool,
+    has_animation: bool,
+) -> bool {
+    was_occluded && !minimized && (has_pending_changes || has_animation)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{PTY_MIN_FRAME_INTERVAL, pty_frame_interval_for, should_defer_pty_vsync};
+    use super::{
+        PTY_MIN_FRAME_INTERVAL, pty_frame_interval_for, should_defer_pty_vsync,
+        should_redraw_on_unoccluded, should_schedule_agent_anim_wake,
+    };
     use std::time::Duration;
 
     #[test]
@@ -762,5 +822,20 @@ mod tests {
         assert!(should_defer_pty_vsync(Duration::from_micros(8_333), pty_interval));
         assert!(!should_defer_pty_vsync(Duration::from_millis(16), pty_interval));
         assert!(!should_defer_pty_vsync(Duration::from_micros(16_667), pty_interval));
+    }
+
+    #[test]
+    fn occluded_window_skips_agent_anim_wake_and_restores_on_unocclude() {
+        assert!(should_schedule_agent_anim_wake(true, false, false, true));
+        assert!(!should_schedule_agent_anim_wake(true, false, true, true));
+        assert!(!should_schedule_agent_anim_wake(true, true, false, true));
+        assert!(!should_schedule_agent_anim_wake(false, false, false, true));
+        assert!(!should_schedule_agent_anim_wake(true, false, false, false));
+
+        assert!(should_redraw_on_unoccluded(true, false, true, false));
+        assert!(should_redraw_on_unoccluded(true, false, false, true));
+        assert!(!should_redraw_on_unoccluded(true, false, false, false));
+        assert!(!should_redraw_on_unoccluded(true, true, true, true));
+        assert!(!should_redraw_on_unoccluded(false, false, true, true));
     }
 }

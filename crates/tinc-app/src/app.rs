@@ -815,6 +815,8 @@ pub struct TincApp {
     cached_frame_interval: Duration,
     /// 缓存的窗口最小化状态，避免 `about_to_wait` 每轮遍历窗口触发 `AppKit` FFI 查询。
     cached_minimized: bool,
+    /// 缓存的窗口完全遮挡状态（`WindowEvent::Occluded`），遮挡时停帧以实现 0 FPS 零后台开销。
+    cached_occluded: bool,
     /// 顶栏与侧边栏文本测量/截断的帧间缓存（字号/缩放变化时清空）。
     pub(crate) text_cache: std::cell::RefCell<crate::view::TextLayoutCache>,
     /// 绘制 `draw_panes` 时复用的窗格 ID 临时缓冲。
@@ -1060,6 +1062,7 @@ impl TincApp {
             notify_shell_command,
             cached_frame_interval: Duration::from_micros(16_667),
             cached_minimized: false,
+            cached_occluded: false,
             text_cache: std::cell::RefCell::new(crate::view::TextLayoutCache::default()),
             scratch_pane_ids: Vec::new(),
             scratch_tab_names: Vec::new(),
