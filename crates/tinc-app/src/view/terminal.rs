@@ -367,13 +367,7 @@ fn draw_terminal_tab(
         } else if let Some(dot) = tab
             .group_mark()
             .map(|mark| mark_color(p, mark))
-            .or_else(|| {
-                hc_badge.map(|badge| match badge {
-                    crate::app::hc::HcBadge::Lost => p.warning,
-                    crate::app::hc::HcBadge::Starting => p.text_dim,
-                    crate::app::hc::HcBadge::Kept | crate::app::hc::HcBadge::Attached => p.accent,
-                })
-            })
+            .or_else(|| hc_badge.map(|badge| hc_badge_color(p, badge)))
         {
             let dot_r = 2.375;
             let at = Rect::new(dot_center.0 - dot_r, dot_center.1 - dot_r, dot_r * 2.0, dot_r * 2.0);
@@ -411,17 +405,17 @@ fn draw_terminal_tab(
         }
     } else if let Some(badge) = hc_badge {
         let full_w = (rect.w - 16.0).max(0.0);
-        let indicator = match badge {
-            crate::app::hc::HcBadge::Lost => Some((full_w, p.warning)),
-            crate::app::hc::HcBadge::Starting => Some((full_w * 0.5, p.text_dim)),
-            crate::app::hc::HcBadge::Attached => Some((full_w.min(18.0), p.accent)),
+        let bar_w = match badge {
+            crate::app::hc::HcBadge::Lost => Some(full_w),
+            crate::app::hc::HcBadge::Starting => Some(full_w * 0.5),
+            crate::app::hc::HcBadge::Attached => Some(full_w.min(18.0)),
             crate::app::hc::HcBadge::Kept => None,
         };
-        if let Some((bar_w, bar_color)) = indicator
+        if let Some(bar_w) = bar_w
             && bar_w > 0.5
         {
             let bar = Rect::new(rect.x + 8.0, rect.bottom() - 3.0, bar_w, 2.0);
-            frame.rect_clipped(bar, 1.0, bar_color, clip);
+            frame.rect_clipped(bar, 1.0, hc_badge_color(p, badge), clip);
         }
     }
 
@@ -536,6 +530,15 @@ pub(super) fn mark_color(p: &Palette, mark: TabMark) -> Color {
         TabMark::Failed => p.error,
         TabMark::Finished => p.accent,
         TabMark::Busy => p.text_dim,
+    }
+}
+
+/// 顶栏标签 `herdr-core` 状态点与底边进度条共用的配色映射。
+fn hc_badge_color(p: &Palette, badge: crate::app::hc::HcBadge) -> Color {
+    match badge {
+        crate::app::hc::HcBadge::Lost => p.warning,
+        crate::app::hc::HcBadge::Starting => p.text_dim,
+        crate::app::hc::HcBadge::Kept | crate::app::hc::HcBadge::Attached => p.accent,
     }
 }
 

@@ -378,7 +378,7 @@ fn draw_entry_row(
         sub_row.x,
         sub_row,
         &shown_sub,
-        p.text_muted,
+        crate::app::agent_panel::agent_state_text_color(p, entry.visual_state),
         sub_row.intersect(clip),
     );
 
@@ -654,7 +654,10 @@ fn popover_cell_subtitle(
             Some(t) => format!("#{t} · {}", st.summary),
             None => st.summary.clone(),
         };
-        return (text, p.text_dim);
+        return (
+            text,
+            crate::app::agent_panel::agent_state_text_color(p, st.visual_state),
+        );
     }
 
     let mut parts: Vec<String> = Vec::new();
@@ -797,48 +800,64 @@ fn draw_popover_cell(
 
     let agent_kind = snap.and_then(|s| s.agent_kind);
     let mut tx = cell.x + 7.0;
-    if let Some(dc) = crate::app::agent_panel::agent_state_dot_color(p, visual_state)
-        && cell.w >= 26.0
+    let drew_agent_icon = if let Some(kind) = agent_kind
+        && cell.w >= 20.0
+        && cell.h >= 16.0
     {
-        super::terminal::draw_agent_status_indicator(
+        // 与顶栏标签、Agent 面板完全一致：直接复用官方原色图标 + 底部微流光/实测进度/琥珀呼吸条 + 镂空角标。
+        let icon_size = 11.5;
+        let cx = if cell.w < 46.0 {
+            cell.x + cell.w / 2.0
+        } else {
+            tx + icon_size / 2.0
+        };
+        let cy = top_row.y + top_row.h / 2.0;
+        super::terminal::draw_agent_icon_with_status(
             frame,
-            (tx + 2.5, top_row.y + top_row.h / 2.0),
-            dc,
+            p,
+            kind,
+            (cx, cy),
+            icon_size,
+            1.6,
             visual_state,
+            if pane.ended.is_none() { progress } else { None },
+            fg,
+            fill_color,
             app.agent_status_anim_phase(),
             app.animations_enabled(),
-            1.0,
             cell_clip,
         );
-        tx += 9.0;
-    } else if let Some(dc) = dot_color
-        && cell.w >= 26.0
-    {
-        let dot = Rect::new(tx, top_row.y + (top_row.h - 5.0) / 2.0, 5.0, 5.0);
-        frame.rect_clipped(dot, 2.5, dc, cell_clip);
-        tx += 9.0;
-    }
-    if let Some(kind) = agent_kind {
-        let icon_size = 11.0;
-        if cell.w >= 20.0 && cell.h >= 16.0 {
-            let ix = if cell.w < 46.0 {
-                cell.x + (cell.w - icon_size) / 2.0
-            } else {
-                tx
-            };
-            let icon_rect = Rect::new(
-                ix,
-                top_row.y + (top_row.h - icon_size) / 2.0,
-                icon_size,
-                icon_size,
-            );
-            agent_icons::draw(frame, kind, icon_rect, fg, cell_clip);
-            tx += icon_size + 4.0;
+        if cell.w >= 46.0 {
+            tx += icon_size + 5.0;
         }
-    }
+        true
+    } else {
+        if let Some(dc) = crate::app::agent_panel::agent_state_dot_color(p, visual_state)
+            && cell.w >= 26.0
+        {
+            super::terminal::draw_agent_status_indicator(
+                frame,
+                (tx + 2.5, top_row.y + top_row.h / 2.0),
+                dc,
+                visual_state,
+                app.agent_status_anim_phase(),
+                app.animations_enabled(),
+                1.0,
+                cell_clip,
+            );
+            tx += 9.0;
+        } else if let Some(dc) = dot_color
+            && cell.w >= 26.0
+        {
+            let dot = Rect::new(tx, top_row.y + (top_row.h - 5.0) / 2.0, 5.0, 5.0);
+            frame.rect_clipped(dot, 2.5, dc, cell_clip);
+            tx += 9.0;
+        }
+        false
+    };
 
     let avail_w = (right_limit - tx).max(0.0);
-    if avail_w >= 18.0 && top_row.h >= 14.0 {
+    if cell.w >= 46.0 && avail_w >= 18.0 && top_row.h >= 14.0 {
         let label = truncate_end(frame, pane.label(), app.fonts.ui_small, avail_w);
         ui_text_small(frame, app, tx, top_row, &label, fg, cell_clip);
     }
@@ -853,8 +872,10 @@ fn draw_popover_cell(
             snap,
         );
         if !sub_text.is_empty() {
-            let sub_y = cell.y + 20.0;
-            let sub_h = (cell.bottom() - sub_y - if has_progress { 5.0 } else { 3.0 }).max(12.0);
+            let sub_y = cell.y + 21.0;
+            let show_bottom_bar = has_progress && !drew_agent_icon;
+            let sub_h =
+                (cell.bottom() - sub_y - if show_bottom_bar { 5.0 } else { 3.0 }).max(12.0);
             let sub_right = approve_btn.map_or(cell.right() - 7.0, |b| b.x - 4.0);
             let sub_row = Rect::new(cell.x + 7.0, sub_y, (sub_right - (cell.x + 7.0)).max(0.0), sub_h);
             if sub_row.w >= 18.0 {
@@ -864,7 +885,8 @@ fn draw_popover_cell(
         }
     }
 
-    if let Some(pct) = progress
+    if !drew_agent_icon
+        && let Some(pct) = progress
         && has_progress
     {
         let bar_w = (cell.w - 10.0).max(0.0);
