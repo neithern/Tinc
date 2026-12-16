@@ -610,6 +610,8 @@ pub struct TincApp {
     pub(crate) tabs: Vec<TermTab>,
     /// 与 `tabs` 平行维护的嵌套分屏布局树与单窗格最大化状态。
     pub(crate) split_layouts: Vec<TabLayout>,
+    /// 最近关闭的标签工作目录栈（最多保留 10 条，供 `⇧⌘T` 恢复）。
+    pub(super) closed_tabs: Vec<Vec<u8>>,
     /// 当前活动标签下标。
     pub active: usize,
     /// 待新建的终端队列。
@@ -903,6 +905,7 @@ impl TincApp {
             crashed: false,
             tabs: Vec::new(),
             split_layouts: Vec::new(),
+            closed_tabs: Vec::new(),
             active: 0,
             pending_spawns,
             restore_state,

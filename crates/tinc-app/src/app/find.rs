@@ -95,25 +95,49 @@ impl TincApp {
         (self.notify_search_history)();
     }
 
-    /// 从搜索历史下拉菜单选择第 `index` 条历史词并立即执行查找。
-    pub(super) fn pick_search_history(&mut self, index: usize) {
-        let Some(query) = self.search_history.get(index).cloned() else {
-            return;
-        };
+    /// 以指定关键字打开或更新查找条并立即刷新匹配结果。
+    fn apply_find_query(&mut self, query: &str, select_all: bool) {
         if self.find.is_none() {
             self.open_find();
         }
         if let Some(find) = &mut self.find {
-            find.field.set_text(&query);
-            find.field.set_caret(query.len(), false);
+            find.field.set_text(query);
+            if select_all {
+                find.field.select_all();
+            } else {
+                find.field.set_caret(query.len(), false);
+            }
             find.field.remember();
         }
-        self.record_search_history(&query);
+        self.record_search_history(query);
         self.ime.field_preedit.clear();
         self.set_focus(Focus::Find);
         self.reset_blink();
         self.recompute_find();
         self.request_redraw();
+    }
+
+    /// 以当前选区内容作为关键字打开查找条并搜索（`⌘E`）。
+    pub(super) fn open_find_with_selection(&mut self) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let Ok(Some(selected)) = self.selected_text_for(tab, false) else {
+            return;
+        };
+        let query = selected.trim_matches(['\r', '\n']);
+        if query.is_empty() {
+            return;
+        }
+        self.apply_find_query(query, true);
+    }
+
+    /// 从搜索历史下拉菜单选择第 `index` 条历史词并立即执行查找。
+    pub(super) fn pick_search_history(&mut self, index: usize) {
+        let Some(query) = self.search_history.get(index).cloned() else {
+            return;
+        };
+        self.apply_find_query(&query, false);
     }
 
     /// 清空全部终端搜索历史并同步到所有窗口与 `state.json`。

@@ -1,7 +1,7 @@
 //! 面向 AI Agent 与自动化脚本的 `tinc` CLI 子命令。
 //!
 //! 当命令行首参命中子命令（`ls`、`new`、`split`、`send`、`wait`、`capture`、`focus`、`close`、
-//! `tag`、`status`、`hooks`、`skill`、`--help`、`--version`）时直接以无界面 CLI 模式执行并退出；否则由 `tinc_app::run()` 启动桌面窗口。
+//! `clear`、`zoom`、`tag`、`status`、`hooks`、`skill`、`--help`、`--version`）时直接以无界面 CLI 模式执行并退出；否则由 `tinc_app::run()` 启动桌面窗口。
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -23,7 +23,9 @@ pub fn try_run(args: &[String]) -> Option<ExitCode> {
         "wait" => Some(cmd_wait(&args[1..])),
         "capture" => Some(cmd_capture(&args[1..])),
         "focus" => Some(cmd_focus(&args[1..])),
-        "close" => Some(cmd_close(&args[1..])),
+        "close" => Some(cmd_pane_op("close", &args[1..])),
+        "clear" => Some(cmd_pane_op("clear", &args[1..])),
+        "zoom" => Some(cmd_pane_op("zoom", &args[1..])),
         "tag" => Some(cmd_tag(&args[1..])),
         "mcp" => Some(cmd_mcp(&args[1..])),
         "cat" => Some(crate::cat::run(&args[1..])),
@@ -65,6 +67,9 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
                                       切换到并聚焦指定窗格
   tinc close [--pane <id> | --tag <t>]
                                       关闭指定或当前窗格（程序化关闭，无需弹窗确认）
+  tinc clear [--pane <id> | --tag <t>]
+                                      清空指定或当前窗格屏幕与回滚历史
+  tinc zoom [--pane <id> | --tag <t>] 切换指定或当前窗格的分屏最大化状态
   tinc tag [--pane <id>] (<name> | --clear)
                                       为指定或当前窗格设置/清除语义标签
   tinc mcp [--print-config]           启动内置 stdio MCP Server，或打印客户端配置片段
@@ -102,6 +107,9 @@ Usage:
                                       Switch to and focus the specified pane
   tinc close [--pane <id> | --tag <t>]
                                       Close the target or active pane programmatically without confirmation
+  tinc clear [--pane <id> | --tag <t>]
+                                      Clear the target or active pane screen and scrollback
+  tinc zoom [--pane <id> | --tag <t>] Toggle split pane zoom for the target or active pane
   tinc tag [--pane <id>] (<name> | --clear)
                                       Set or clear the semantic tag on a pane
   tinc mcp [--print-config]           Start built-in stdio MCP Server, or print client config snippet
@@ -859,13 +867,13 @@ fn cmd_focus(args: &[String]) -> ExitCode {
     }
 }
 
-fn cmd_close(args: &[String]) -> ExitCode {
+fn cmd_pane_op(op: &str, args: &[String]) -> ExitCode {
     let mut pane: Option<u16> = None;
     let mut tag: Option<String> = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--pane" {
-            match parse_u16_flag("close", "--pane", args.get(i + 1)) {
+            match parse_u16_flag(op, "--pane", args.get(i + 1)) {
                 Ok(id) => pane = Some(id),
                 Err(code) => return code,
             }
@@ -873,7 +881,7 @@ fn cmd_close(args: &[String]) -> ExitCode {
             continue;
         }
         if args[i] == "--tag" {
-            match parse_str_flag("close", "--tag", args.get(i + 1)) {
+            match parse_str_flag(op, "--tag", args.get(i + 1)) {
                 Ok(v) => tag = Some(v),
                 Err(code) => return code,
             }
@@ -885,12 +893,12 @@ fn cmd_close(args: &[String]) -> ExitCode {
             i += 1;
             continue;
         }
-        return reject_unknown_arg("close", &args[i]);
+        return reject_unknown_arg(op, &args[i]);
     }
     if pane.is_none() && tag.is_none() {
         pane = default_pane();
     }
-    let mut payload = String::from(r#"{"op":"close""#);
+    let mut payload = format!(r#"{{"op":{}"#, json_string(op));
     if let Some(pane) = pane {
         payload.push_str(&format!(",\"pane\":{pane}"));
     }
@@ -904,7 +912,7 @@ fn cmd_close(args: &[String]) -> ExitCode {
             exit_from_json(&resp)
         }
         Err(err) => {
-            eprintln!("tinc close: {err}");
+            eprintln!("tinc {op}: {err}");
             ExitCode::FAILURE
         }
     }

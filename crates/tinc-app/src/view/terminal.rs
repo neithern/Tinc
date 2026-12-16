@@ -181,15 +181,15 @@ fn draw_header_tabs(
 
     let inner_room = (area.w - 2.0 * TRACK_PAD).max(0.0);
     let font = Font::ui(app.fonts.ui);
-    // 每个标签按名字宽度 + 左右留白/关闭按钮（46px）算期望宽度；命中 Agent 图标时额外预留 18px。
+    // 每个标签按名字宽度 + 左右留白/关闭按钮（46px）算期望宽度；命中单个或双叠放 Agent 图标时额外预留空间。
     let names: Vec<f32> = app
         .tabs
         .iter()
         .map(|tab| {
-            let icon_extra = if crate::app::ipc_ops::tab_agent_kind(tab).is_some() {
-                18.0
-            } else {
-                0.0
+            let icon_extra = match crate::app::ipc_ops::tab_agent_icons(tab) {
+                (Some(_), Some(_)) => 25.0,
+                (Some(_), None) => 18.0,
+                _ => 0.0,
             };
             let label = match &app.rename {
                 Some((id, field)) if *id == tab.id => field.text(),
@@ -324,24 +324,33 @@ fn draw_terminal_tab(
         (true, _) => p.text,
         _ => p.text_muted,
     };
-    let agent_kind = crate::app::ipc_ops::tab_agent_kind(tab);
-    draw_tab_label(app, frame, rect, clip, tab.label(), color, agent_kind);
+    let agent_icons = crate::app::ipc_ops::tab_agent_icons(tab);
+    draw_tab_label(app, frame, rect, clip, tab.label(), color, agent_icons);
 
-    // 左上角 5×5 状态点（优先显示 OSC/命令状态，其次显示 herdr-core 托管状态）。
+    // 左上角 5×5 状态点（统一聚合 OSC 7501 / 启发式 Agent 状态，其次命令块标记与 herdr-core 托管状态）。
+    let eff_status = group_effective_status(tab);
     let hc_badge = app.tab_hc_badge(tab);
-    let top_dot = tab.group_mark().map(|mark| mark_color(p, mark)).or_else(|| {
-        hc_badge.map(|badge| match badge {
-            crate::app::hc::HcBadge::Lost => p.warning,
-            crate::app::hc::HcBadge::Starting => p.text_dim,
-            crate::app::hc::HcBadge::Kept | crate::app::hc::HcBadge::Attached => p.accent,
+    let top_dot = eff_status
+        .as_ref()
+        .map(|s| match s.state {
+            StatusState::Blocked => p.warning,
+            StatusState::Error => p.error,
+            StatusState::Working | StatusState::Done | StatusState::Idle => p.accent,
         })
-    });
+        .or_else(|| tab.group_mark().map(|mark| mark_color(p, mark)))
+        .or_else(|| {
+            hc_badge.map(|badge| match badge {
+                crate::app::hc::HcBadge::Lost => p.warning,
+                crate::app::hc::HcBadge::Starting => p.text_dim,
+                crate::app::hc::HcBadge::Kept | crate::app::hc::HcBadge::Attached => p.accent,
+            })
+        });
     if let Some(dot) = top_dot {
         draw_status_dot(frame, rect, dot, clip);
     }
 
     // 底部 2px 进度条（缩进在底边平直段内，优先显示 OSC 7501 进度，其次显示 herdr-core 状态）。
-    if let Some(status) = group_status(tab)
+    if let Some(status) = eff_status
         && let Some(pct) = status.progress
     {
         let frac = f32::from(pct.min(100)) / 100.0;
@@ -415,7 +424,7 @@ pub(super) fn mark_color(p: &Palette, mark: TabMark) -> Color {
     }
 }
 
-/// 标签名称（可选左侧 Agent 图标）：路径中间省略，命令和进程名末尾截断（与 Winc 一致）。
+/// 标签名称（可选左侧单图标或双 Agent 错位叠放图标）：路径中间省略，命令和进程名末尾截断（与 Winc 一致）。
 fn draw_tab_label(
     app: &App,
     frame: &mut Frame<'_>,
@@ -423,21 +432,38 @@ fn draw_tab_label(
     clip: Rect,
     label: &str,
     color: Color,
-    agent_kind: Option<crate::agent_setup::AgentKind>,
+    agents: (
+        Option<crate::agent_setup::AgentKind>,
+        Option<crate::agent_setup::AgentKind>,
+    ),
 ) {
-    let text_left = if let Some(kind) = agent_kind {
+    let (primary_agent, secondary_agent) = agents;
+    let text_left = if let Some(kind) = primary_agent {
         const ICON_SIZE: f32 = 13.0;
+        let icon_clip = rect.intersect(clip);
+        if let Some(sec) = secondary_agent
+            && icon_clip.w > 0.0
+            && icon_clip.h > 0.0
+        {
+            const SEC_SIZE: f32 = 12.0;
+            let sec_rect = Rect::new(
+                rect.x + 19.0,
+                rect.y + ((TAB_PILL_HEIGHT - SEC_SIZE) / 2.0).floor() + 0.5,
+                SEC_SIZE,
+                SEC_SIZE,
+            );
+            super::agent_icons::draw(frame, sec, sec_rect, color.alpha(0.55), icon_clip);
+        }
         let icon_rect = Rect::new(
             rect.x + 12.0,
             rect.y + ((TAB_PILL_HEIGHT - ICON_SIZE) / 2.0).floor(),
             ICON_SIZE,
             ICON_SIZE,
         );
-        let icon_clip = rect.intersect(clip);
         if icon_clip.w > 0.0 && icon_clip.h > 0.0 {
             super::agent_icons::draw(frame, kind, icon_rect, color, icon_clip);
         }
-        30.0
+        if secondary_agent.is_some() { 37.0 } else { 30.0 }
     } else {
         12.0
     };
@@ -1446,17 +1472,20 @@ fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
     app.header_hits.splice(0..0, hits);
 }
 
-/// 返回标签组内最紧要的 OSC 7501 程序状态（优先级：Blocked > Error > Working/带进度 > Done）。
-pub(crate) fn group_status(tab: &TermTab) -> Option<&ProgramStatus> {
+/// 返回标签组内最紧要的有效程序状态（统一聚合原生 OSC 7501 与启发式 Agent 状态：Blocked > Error > Working/带进度 > Done）。
+fn group_effective_status(tab: &TermTab) -> Option<ProgramStatus> {
     tab.panes()
-        .filter_map(|p| p.status.as_ref())
+        .filter_map(|p| crate::app::ipc_ops::effective_status(p).map(|(s, _)| s))
         .filter(|s| s.state != StatusState::Idle || s.progress.is_some())
-        .max_by_key(|s| match s.state {
-            StatusState::Blocked => 4u8,
-            StatusState::Error => 3,
-            StatusState::Working => 2,
-            StatusState::Done => 1,
-            StatusState::Idle => 0,
+        .max_by_key(|s| {
+            let rank = match s.state {
+                StatusState::Blocked => 4u8,
+                StatusState::Error => 3,
+                StatusState::Working => 2,
+                StatusState::Done => 1,
+                StatusState::Idle => 0,
+            };
+            (rank, s.progress.is_some())
         })
 }
 

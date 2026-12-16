@@ -82,6 +82,32 @@ impl TincApp {
         Ok(target_id)
     }
 
+    /// 通过 IPC 清空指定窗格（或活动窗格）屏幕与回滚历史。
+    pub(crate) fn ipc_clear_pane(&mut self, pane: Option<u16>) -> Result<u16, String> {
+        let target_id = self.resolve_target_pane_id(pane)?;
+        let Some(client) = &self.client else {
+            return Err(tr("终端辅助进程未连接", "Terminal helper not connected").to_owned());
+        };
+        client.send(&ToHelper::Clear { tab: target_id });
+        self.request_redraw();
+        Ok(target_id)
+    }
+
+    /// 通过 IPC 切换指定窗格（或活动窗格）的分屏最大化状态，返回 `(pane_id, zoomed)`。
+    pub(crate) fn ipc_zoom_pane(&mut self, pane: Option<u16>) -> Result<(u16, bool), String> {
+        let target_id = self.resolve_target_pane_id(pane)?;
+        if let Some(tab_idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.panes().any(|p| p.id == target_id))
+            && tab_idx != self.active
+        {
+            self.activate_tab(tab_idx);
+        }
+        self.toggle_zoom_pane_by_id(target_id);
+        Ok((target_id, self.active_tab_zoomed()))
+    }
+
     /// 序列化本窗口内所有标签与窗格的 JSON 对象列表（含 OSC 7501 状态、语义标签与启发式 Agent 识别）。
     pub(crate) fn ipc_panes_json(&self, window_key: u32, window_focused: bool) -> Vec<String> {
         use crate::ipc::json_string;
@@ -625,18 +651,55 @@ pub(crate) fn pane_agent_kind(pane: &TermTab) -> Option<crate::agent_setup::Agen
     pane_agent_info(pane).and_then(|(kind, _)| kind)
 }
 
-/// 解析标签组对应的内置 `AgentKind`（优先当前聚焦窗格，其次同标签内其他分屏窗格）。
+/// 返回标签组主/副代表 Agent 图标：单窗格直接返回 `(kind, None)`；
+/// 多窗格按 `Blocked > Error > Working > Done > 焦点窗格` 排序选取，并优先选出不同种类的副图标做错位叠放提示。
+pub(crate) fn tab_agent_icons(
+    tab: &TermTab,
+) -> (
+    Option<crate::agent_setup::AgentKind>,
+    Option<crate::agent_setup::AgentKind>,
+) {
+    if tab.pane_count() <= 1 {
+        return (pane_agent_kind(tab), None);
+    }
+    let mut ranked: Vec<((u8, bool, usize), crate::agent_setup::AgentKind)> = tab
+        .split_order()
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, p)| {
+            let kind = pane_agent_kind(p)?;
+            let rank = match effective_status(p).map(|(s, _)| s.state) {
+                Some(StatusState::Blocked) => 4u8,
+                Some(StatusState::Error) => 3,
+                Some(StatusState::Working) => 2,
+                Some(StatusState::Done) => 1,
+                Some(StatusState::Idle) | None => 0,
+            };
+            Some(((rank, p.id == tab.id, usize::MAX - idx), kind))
+        })
+        .collect();
+    if ranked.is_empty() {
+        return (None, None);
+    }
+    ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let primary = ranked[0].1;
+    let secondary = ranked
+        .iter()
+        .skip(1)
+        .find(|&&(_, k)| k != primary)
+        .or_else(|| ranked.get(1))
+        .map(|&(_, k)| k);
+    (Some(primary), secondary)
+}
+
+/// 解析标签组对应的内置代表 `AgentKind`（按紧急度优先选取）。
 pub(crate) fn tab_agent_kind(tab: &TermTab) -> Option<crate::agent_setup::AgentKind> {
-    pane_agent_kind(tab).or_else(|| {
-        tab.panes()
-            .filter(|p| p.id != tab.id)
-            .find_map(pane_agent_kind)
-    })
+    tab_agent_icons(tab).0
 }
 
 /// 返回窗格当前有效状态 `(status, inferred)`：优先原生 OSC 7501，缺失时对已识别 Agent 做轻量屏幕启发式回退。
 /// 若窗格已回到空闲 Shell 提示符，则过滤残留的 `Working`/`Blocked` 状态。
-pub(super) fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {
+pub(crate) fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {
     if let Some(status) = &tab.status {
         if is_idle_shell_prompt(tab)
             && matches!(status.state, StatusState::Working | StatusState::Blocked)

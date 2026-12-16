@@ -93,7 +93,7 @@ impl TincApp {
         let settle = Duration::from_millis(20);
         self.agent_panel
             .popover_entered
-            .is_some_and(|(_, at)| at.elapsed() < agent_panel::POPUP_IN + settle)
+            .is_some_and(|(_, _, at)| at.elapsed() < agent_panel::POPUP_IN + settle)
             || self
                 .agent_panel
                 .popover_leaving

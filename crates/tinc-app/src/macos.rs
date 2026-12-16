@@ -995,6 +995,8 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         MenuCommand::SplitRight => ("d", MOD_COMMAND),
         MenuCommand::SplitDown => ("d", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::ToggleZoomPane => ("\r", MOD_COMMAND | MOD_SHIFT),
+        MenuCommand::EqualizeSplits => ("=", MOD_COMMAND | MOD_OPTION),
+        MenuCommand::SwapPaneNext => ("o", MOD_COMMAND | MOD_OPTION),
         MenuCommand::ToggleBroadcastInput => ("i", MOD_COMMAND | MOD_OPTION),
         MenuCommand::ToggleQuickTerminal => ("", 0),
         MenuCommand::ToggleAgentPanel => ("a", MOD_COMMAND | MOD_SHIFT),
@@ -1276,6 +1278,22 @@ unsafe fn build_main_menu() {
                 MenuCommand::ToggleZoomPane,
                 "\r",
                 MOD_COMMAND | MOD_SHIFT,
+                delegate,
+            );
+            add_cmd_item(
+                &menu,
+                tr("均分所有分屏", "Equalize Splits"),
+                MenuCommand::EqualizeSplits,
+                "=",
+                MOD_COMMAND | MOD_OPTION,
+                delegate,
+            );
+            add_cmd_item(
+                &menu,
+                tr("与下一窗格互换位置", "Swap with Next Pane"),
+                MenuCommand::SwapPaneNext,
+                "o",
+                MOD_COMMAND | MOD_OPTION,
                 delegate,
             );
             let switch_pane_title = tr("切换窗格", "Switch Pane");

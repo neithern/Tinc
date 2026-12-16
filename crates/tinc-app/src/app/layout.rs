@@ -244,6 +244,42 @@ impl SplitNode {
         }
     }
 
+    /// 递归将整棵拆分树的所有分屏比例恢复为均分（`0.5`）。
+    pub(crate) fn equalize(&mut self) {
+        if let Self::Split {
+            ratio,
+            first,
+            second,
+            ..
+        } = self
+        {
+            *ratio = 0.5;
+            first.equalize();
+            second.equalize();
+        }
+    }
+
+    /// 交换树中两个窗格 ID 的位置（仅当两者同时存在于树中时生效）。
+    pub(crate) fn swap_panes(&mut self, a: u16, b: u16) -> bool {
+        if a == b || !self.contains(a) || !self.contains(b) {
+            return false;
+        }
+        self.swap_leaf_ids(a, b);
+        true
+    }
+
+    fn swap_leaf_ids(&mut self, a: u16, b: u16) {
+        match self {
+            Self::Pane(id) if *id == a => *id = b,
+            Self::Pane(id) if *id == b => *id = a,
+            Self::Pane(_) => {}
+            Self::Split { first, second, .. } => {
+                first.swap_leaf_ids(a, b);
+                second.swap_leaf_ids(a, b);
+            }
+        }
+    }
+
     /// 转换为持久化结构（使用 `pane_order` 中的下标）。
     pub(crate) fn to_saved(&self, pane_order: &[u16]) -> Option<SavedLayout> {
         match self {
@@ -450,6 +486,22 @@ impl TabLayout {
     pub(crate) fn reset_divider(&mut self, index: usize) -> bool {
         let mut cursor = 0;
         self.root.set_ratio_at(index, 0.5, &mut cursor)
+    }
+
+    /// 均分所有嵌套分屏比例，并退出单窗格放大状态。
+    pub(crate) fn equalize(&mut self) {
+        self.zoomed = None;
+        self.root.equalize();
+    }
+
+    /// 交换两个窗格在分屏树中的位置，并退出单窗格放大状态。
+    pub(crate) fn swap_panes(&mut self, a: u16, b: u16) -> bool {
+        if self.root.swap_panes(a, b) {
+            self.zoomed = None;
+            true
+        } else {
+            false
+        }
     }
 
     /// 查找 `current_id` 在指定方向 `dir` 上最邻近的窗格下标（对应 `pane_order`）。
@@ -673,5 +725,27 @@ mod tests {
             second: Box::new(SavedLayout::Pane(1)),
         };
         assert!(SplitNode::from_saved(&valid, &[10, 20]).is_some());
+    }
+
+    #[test]
+    fn equalize_and_swap_panes_work() {
+        let mut layout = TabLayout::single(1);
+        layout.split_pane(1, 2, SplitAxis::Horizontal);
+        layout.split_pane(2, 3, SplitAxis::Vertical);
+        let body = Rect::new(0.0, 0.0, 900.0, 600.0);
+        layout.drag_divider(0, 200.0, 100.0, body);
+        layout.drag_divider(1, 400.0, 150.0, body);
+        layout.zoomed = Some(2);
+
+        layout.equalize();
+        assert_eq!(layout.zoomed, None);
+        let (rects, _) = layout.compute(body, &[1, 2, 3]);
+        assert!((rects[0].unwrap().w - 449.0).abs() <= 2.0);
+        assert!((rects[1].unwrap().h - rects[2].unwrap().h).abs() <= 2.0);
+
+        assert!(layout.swap_panes(1, 3));
+        assert!(!layout.swap_panes(1, 999));
+        let (swapped, _) = layout.compute(body, &[1, 2, 3]);
+        assert!(swapped[2].unwrap().x < swapped[0].unwrap().x);
     }
 }

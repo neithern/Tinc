@@ -1026,11 +1026,13 @@ When running inside Tinc (`TERM_PROGRAM=tinc`, `$TINC_SOCKET`, `$TINC_WINDOW`, `
 - `tinc split [--direction h|v] [--target-tag <t>] [--tag <name>] --cwd <dir> --cmd "<command>"` — Open a horizontal (`h`, default) or vertical (`v`) split pane and optionally assign a semantic tag.
 - `tinc new [--tag <name>] --cwd <dir> --cmd "<command>"` — Open a new tab with an optional semantic tag.
 - `tinc tag [--pane <id>] <name>` / `tinc tag [--pane <id>] --clear` — Set or clear a pane's semantic tag for stable addressing.
-- `tinc send [--pane <id> | --tag <t>] --enter "<command>"` — Send input to a pane. Add `--wait [done|blocked|error|idle|any]` to atomically submit and wait (refuses to send if the target pane is already `blocked`).
+- `tinc send [--pane <id> | --tag <t>] [--paste] --enter "<command>"` — Send input to a pane (`--paste` uses bracketed paste and normalizes newlines). Add `--wait [done|blocked|error|idle|any]` to atomically submit and wait (refuses to send if the target pane is already `blocked`).
 - `tinc wait [--pane <id> | --panes 1,2 | --tag <t> | --tags a,b] [--mode any|all] --until done --timeout 120000` — Event-driven wait for one or multiple panes (no polling needed).
 - `tinc capture [--pane <id> | --tag <t>] [--last-command] [--lines 200] [--json]` — Read recent output, or use `--last-command --json` to capture structured OSC 133 command metadata (`command`, `cwd`, `exit_code`, `duration_ms`, `running`, `text`).
 - `tinc focus [--pane <id> | --tag <t>]` — Focus a pane in Tinc.
 - `tinc close [--pane <id> | --tag <t>]` — Programmatically close a pane without confirmation dialogs.
+- `tinc clear [--pane <id> | --tag <t>]` — Clear a pane's screen and scrollback buffer.
+- `tinc zoom [--pane <id> | --tag <t>]` — Toggle split zoom for a pane.
 - `tinc cat [-n] [-l <lang>] [--color auto|always|never] [file...]` — Print files or stdin with syntax highlighting matching Tinc's active theme (auto-disables color when piped; supports `--list-languages`).
 - `tinc preview [--close] <file...>` — Preview one or more local files (images, PDFs, media, documents) via macOS Quick Look (`QLPreviewPanel`, supports `-` from stdin and `--close`).
 - `tinc mcp [--print-config]` — Start the built-in stdio MCP server or print client MCP configuration snippets.

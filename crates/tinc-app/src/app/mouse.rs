@@ -40,6 +40,63 @@ fn format_status_tip(status: &ProgramStatus) -> String {
 }
 
 impl TincApp {
+    /// 构造单窗格标签悬停提示文案（仅在无多窗格浮窗时由 `active_tooltip` 调用）。
+    fn single_pane_tab_tooltip(&self, tab: &TermTab) -> Option<String> {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(tag) = self.pane_tags.get(&tab.id) {
+            parts.push(format!("#{tag}"));
+        }
+        let eff = crate::app::ipc_ops::effective_status(tab);
+        let ended_text = tab.ended.map(|end| match end {
+            TabEnd::Exited(0) => tr("已退出", "Exited").to_owned(),
+            TabEnd::Exited(code) => {
+                if crate::i18n::is_en() {
+                    format!("Exited ({code})")
+                } else if crate::i18n::is_zh_hant() {
+                    format!("已結束（{code}）")
+                } else {
+                    format!("已退出（{code}）")
+                }
+            }
+            TabEnd::Disconnected => tr("已断开", "Disconnected").to_owned(),
+        });
+        let cwd = if tab.cwd.is_empty() {
+            String::new()
+        } else {
+            crate::paths::shorten_home(&String::from_utf8_lossy(&tab.cwd))
+        };
+        let label = tab.label();
+        let label_redundant = label.is_empty()
+            || (!cwd.is_empty() && (cwd == label || cwd.ends_with(&format!("/{label}"))))
+            || eff
+                .as_ref()
+                .and_then(|(s, _)| s.app.as_deref())
+                .is_some_and(|app_name| app_name == label);
+        if !label_redundant {
+            parts.push(label.to_owned());
+        }
+        if let Some(end) = ended_text {
+            parts.push(end);
+        } else if let Some((st, _)) = eff {
+            parts.push(format_status_tip(&st));
+        } else if let Some(proc_name) = tab.busy()
+            && proc_name != label
+        {
+            parts.push(proc_name.to_owned());
+        }
+        if self.locked_panes.contains(&tab.id) {
+            parts.push(tr("已锁定", "Locked").to_owned());
+        }
+        if !cwd.is_empty() {
+            parts.push(cwd);
+        } else if parts.is_empty() && !label.is_empty() {
+            parts.push(label.to_owned());
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    }
+}
+
+impl TincApp {
     /// 返回顶栏或查找条按钮对应的工具提示文案与快捷键（与 Winc 保持一致）。
     fn tooltip_spec(&self, hit: HeaderHit) -> Option<(&'static str, Option<&'static str>)> {
         let mac = cfg!(target_os = "macos");
@@ -128,7 +185,9 @@ impl TincApp {
     ) -> Option<(&'static str, Option<&'static str>)> {
         use agent_panel::AgentPanelHit as H;
         Some(match hit {
-            H::Approve(_) => (tr("一键允许（发送 y）", "Approve (send y)"), None),
+            H::Approve(_) | H::PaneCellApprove(_) => {
+                (tr("一键允许（发送 y）", "Approve (send y)"), None)
+            }
             H::SendTarget(_) => (tr("粘贴到此 Agent（不自动回车）", "Paste to this Agent (no Enter)"), None),
             H::FilterAgents => {
                 if self.agent_panel.agents_only {
@@ -174,10 +233,16 @@ impl TincApp {
         if let HeaderHit::Tab(i) = hit
             && !self.is_renaming_tab(i)
             && let Some(tab) = self.tabs.get(i)
-            && let Some(status) = crate::view::terminal::group_status(tab)
+            && tab.pane_count() == 1
             && let Some(&rect) = self.tab_rects.get(i)
         {
-            return Some((rect, Cow::Owned(format_status_tip(status)), None));
+            let vis = rect.intersect(self.tab_area);
+            if vis.w > 4.0
+                && vis.h > 4.0
+                && let Some(tip) = self.single_pane_tab_tooltip(tab)
+            {
+                return Some((vis, Cow::Owned(tip), None));
+            }
         }
         None
     }
@@ -558,7 +623,7 @@ impl TincApp {
     }
 
     /// 指定标签是否正处于内联重命名状态。
-    fn is_renaming_tab(&self, i: usize) -> bool {
+    pub(crate) fn is_renaming_tab(&self, i: usize) -> bool {
         self.rename
             .as_ref()
             .is_some_and(|(id, _)| self.tabs.get(i).is_some_and(|t| t.id == *id))
@@ -1017,6 +1082,12 @@ impl TincApp {
                     .is_some_and(|e| e.approve_enter_only);
                 self.send_quick_reply(pane_id, if enter_only { "" } else { "y" });
             }
+            Some(agent_panel::AgentPanelHit::PaneCellApprove(pane_id)) => {
+                let enter_only = self
+                    .pane_by_id(pane_id)
+                    .is_some_and(ipc_ops::heuristic_press_enter_only);
+                self.send_quick_reply(pane_id, if enter_only { "" } else { "y" });
+            }
             Some(agent_panel::AgentPanelHit::PaneBadge(tab_idx)) => {
                 let target_id = self
                     .ensure_agent_panel_entries()
@@ -1159,12 +1230,14 @@ impl TincApp {
                 self.update_cursor_icon();
                 return;
             }
+            let mut switched_pane = false;
             if let Some(tab) = self.tabs.get(self.active) {
                 let rects = self.pane_rects_opt(self.active, tab);
                 if let Some(at) = rects.iter().position(|r| r.is_some_and(|r| r.contains(x, y)))
                     && at != tab.pane_at()
                 {
                     self.focus_pane(at);
+                    switched_pane = true;
                 }
             }
             // 点击吸顶命令行：跳回该命令开头。
@@ -1220,10 +1293,11 @@ impl TincApp {
                 }
                 return;
             }
-            let wants_mouse = self
-                .tabs
-                .get(self.active)
-                .is_some_and(|t| input::wants_mouse(t.modes))
+            let wants_mouse = !switched_pane
+                && self
+                    .tabs
+                    .get(self.active)
+                    .is_some_and(|t| input::wants_mouse(t.modes))
                 && !self.modifiers.shift_key()
                 && !self.modifiers.alt_key();
             if wants_mouse && let Some(cell) = self.screen_cell_at(x, y) {
@@ -1255,7 +1329,9 @@ impl TincApp {
                         unit: Unit::Char,
                     });
                     self.rect_select = Some(tab_id);
-                    self.pending_click_move = Some(point);
+                    if !switched_pane {
+                        self.pending_click_move = Some(point);
+                    }
                 } else {
                     self.rect_select = None;
                     let unit = match count {
@@ -1268,7 +1344,8 @@ impl TincApp {
                         head: point,
                         unit,
                     });
-                    if self.prefs.click_to_move_cursor
+                    if !switched_pane
+                        && self.prefs.click_to_move_cursor
                         && count == 1
                         && !self.modifiers.shift_key()
                         && !self.modifiers.alt_key()

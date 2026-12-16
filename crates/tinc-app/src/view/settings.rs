@@ -1581,10 +1581,13 @@ fn draw_shortcuts_page(
             tr("标签与窗格", "Tabs & Panes"),
             vec![
                 (tr("新建终端标签", "New Terminal Tab"), vec![m, "T"]),
+                (tr("恢复标签", "Reopen Closed Tab"), vec![m, "⇧", "T"]),
                 (tr("关闭当前窗格 / 标签", "Close Current Pane / Tab"), vec![m, "W"]),
                 (tr("向右拆分终端", "Split Right"), vec![m, "D"]),
                 (tr("向下拆分终端", "Split Down"), vec![m, "⇧", "D"]),
                 (tr("放大 / 还原当前窗格", "Zoom / Restore Current Pane"), vec![m, "⇧", "↩"]),
+                (tr("均分所有分屏", "Equalize Splits"), vec![m, "⌥", "="]),
+                (tr("与下一窗格互换位置", "Swap with Next Pane"), vec![m, "⌥", "O"]),
                 (tr("广播输入到所有窗格", "Broadcast Input to All Panes"), vec![m, "⌥", "I"]),
                 (tr("显示 / 隐藏下拉终端（全局）", "Toggle Quick Terminal (Global)"), quick_hotkey),
                 (tr("新建独立窗口", "New Window"), vec![m, "N"]),
@@ -1601,6 +1604,9 @@ fn draw_shortcuts_page(
             tr("查找与导航", "Find & Navigation"),
             vec![
                 (tr("在回滚缓冲中查找", "Find in Scrollback"), vec![m, "F"]),
+                (tr("用选中文本查找", "Use Selection for Find"), vec![m, "E"]),
+                (tr("滚回历史顶部 / 底部", "Scroll to Top / Bottom"), vec![m, "Home", " / ", "End"]),
+                (tr("按半页滚回历史", "Scroll Half Page Up / Down"), vec!["⌥", "PgUp", " / ", "PgDn"]),
                 (tr("清空屏幕与回滚", "Clear Screen & Scrollback"), vec![m, "K"]),
                 (tr("矩形 / 列选择", "Rectangular / Column Selection"), vec!["⌥", drag_key]),
                 (tr("跳转到上一条命令", "Jump to Previous Command"), vec![m, "↑"]),
@@ -1785,7 +1791,7 @@ fn draw_about_page(
         (tr("状态与通知", "Status & Alerts"), tr("OSC 7501 状态条、通知与 ⇧⌘. 跳转", "OSC 7501 status, alerts & ⇧⌘. jump")),
         (tr("多 Agent 集成", "Multi-Agent Setup"), tr("19 种 Agent Skill 安装与 Hooks 支持", "Skills for 19 Agents; Claude/Codex/AG Hooks")),
         (tr("内置 MCP", "Built-in MCP"), tr("tinc mcp（stdio），暴露 9 个终端工具", "tinc mcp (stdio) with 9 terminal tools")),
-        (tr("CLI 控制", "CLI Control"), "tinc ls / new / split / send / focus / close"),
+        (tr("CLI 控制", "CLI Control"), "tinc ls / new / split / send / focus / close / clear / zoom"),
         (tr("结构化捕获", "Structured Capture"), tr("tinc capture --last-command（OSC 133）", "tinc capture --last-command (OSC 133)")),
         (tr("事件等待", "Event Wait"), tr("tinc wait（any|all）与 send --wait", "tinc wait (any|all) & send --wait")),
     ];

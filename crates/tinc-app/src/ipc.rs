@@ -207,6 +207,20 @@ pub enum IpcRequest {
         /// 按语义标签定位目标窗格。
         tag: Option<String>,
     },
+    /// 清空指定窗格（或活动窗格）的屏幕与回滚历史。
+    Clear {
+        /// 目标窗格编号（缺省时按 `tag` 或活动窗格定位）。
+        pane: Option<u16>,
+        /// 按语义标签定位目标窗格。
+        tag: Option<String>,
+    },
+    /// 切换指定窗格（或活动窗格）的分屏最大化状态。
+    Zoom {
+        /// 目标窗格编号（缺省时按 `tag` 或活动窗格定位）。
+        pane: Option<u16>,
+        /// 按语义标签定位目标窗格。
+        tag: Option<String>,
+    },
     /// 给指定窗格设置或清除语义标签。
     Tag {
         /// 目标窗格编号（缺省时取活动窗格）。
@@ -704,6 +718,14 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
             pane: parse_pane("pane"),
             tag: parse_str("tag"),
         }),
+        "clear" => Ok(IpcRequest::Clear {
+            pane: parse_pane("pane"),
+            tag: parse_str("tag"),
+        }),
+        "zoom" => Ok(IpcRequest::Zoom {
+            pane: parse_pane("pane"),
+            tag: parse_str("tag"),
+        }),
         "tag" => {
             let tag = map
                 .get("tag")
@@ -786,5 +808,13 @@ mod tests {
         let send_paste =
             parse_request(r#"{"op":"send","text":"a\nb","paste":true,"enter":true}"#).unwrap();
         assert!(matches!(send_paste, IpcRequest::Send { paste: true, enter: true, .. }));
+        assert!(matches!(
+            parse_request(r#"{"op":"clear","tag":"build"}"#).unwrap(),
+            IpcRequest::Clear { pane: None, tag: Some(_) }
+        ));
+        assert!(matches!(
+            parse_request(r#"{"op":"zoom","pane":3}"#).unwrap(),
+            IpcRequest::Zoom { pane: Some(3), tag: None }
+        ));
     }
 }

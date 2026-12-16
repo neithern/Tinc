@@ -341,6 +341,13 @@ impl TincApp {
         self.new_tab_with_shell(cwd, None);
     }
 
+    /// 重新打开最近关闭的标签页（`⇧⌘T`，沿用原工作目录）。
+    pub(crate) fn reopen_closed_tab(&mut self) {
+        if let Some(cwd) = self.closed_tabs.pop() {
+            self.new_tab(cwd);
+        }
+    }
+
     /// 使用指定 Shell 新建一个终端标签。
     pub fn new_tab_with_shell(&mut self, cwd: Vec<u8>, shell: Option<(String, Vec<String>)>) {
         self.finish_rename(true);
@@ -549,6 +556,47 @@ impl TincApp {
         }
         self.sync_terminal_sizes();
         self.request_redraw();
+    }
+
+    /// 均分当前标签内的所有分屏比例（`⌥⌘=`）。
+    pub fn equalize_splits(&mut self) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if tab.pane_count() < 2 {
+            return;
+        }
+        let Some(layout) = self.split_layouts.get_mut(self.active) else {
+            return;
+        };
+        layout.equalize();
+        self.sync_terminal_sizes();
+        self.mark_state_dirty();
+        self.request_redraw();
+    }
+
+    /// 将当前聚焦窗格与分屏序列中的下一个窗格互换位置（`⌥⌘O`）。
+    pub fn swap_pane_next(&mut self) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let order: Vec<u16> = tab.split_order().into_iter().map(|p| p.id).collect();
+        if order.len() < 2 {
+            return;
+        }
+        let active_id = tab.id;
+        let Some(pos) = order.iter().position(|&id| id == active_id) else {
+            return;
+        };
+        let next_id = order[(pos + 1) % order.len()];
+        let Some(layout) = self.split_layouts.get_mut(self.active) else {
+            return;
+        };
+        if layout.swap_panes(active_id, next_id) {
+            self.sync_terminal_sizes();
+            self.mark_state_dirty();
+            self.request_redraw();
+        }
     }
 
     /// 按屏幕几何方向（`⌥⌘←/→/↑/↓`）在当前标签的拆分窗格间移动焦点。
@@ -807,8 +855,12 @@ impl TincApp {
         }
         let (mut all, at) = take_group(&mut self.tabs, index);
         if let Some(pos) = all.iter().position(|t| t.id == id) {
-            all.remove(pos);
+            let removed = all.remove(pos);
             if all.is_empty() {
+                if self.closed_tabs.len() >= 10 {
+                    self.closed_tabs.remove(0);
+                }
+                self.closed_tabs.push(removed.cwd);
                 if index < self.split_layouts.len() {
                     self.split_layouts.remove(index);
                 }

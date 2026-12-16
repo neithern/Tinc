@@ -509,6 +509,10 @@ impl TincApp {
                                 (self.open_window)();
                                 return;
                             }
+                            't' if m.shift_key() => {
+                                self.reopen_closed_tab();
+                                return;
+                            }
                             't' => {
                                 self.new_tab(self.active_cwd());
                                 return;
@@ -575,6 +579,14 @@ impl TincApp {
                                 {
                                     client.send(&ToHelper::Clear { tab: tab.id });
                                 }
+                                return;
+                            }
+                            'o' if m.alt_key() => {
+                                self.swap_pane_next();
+                                return;
+                            }
+                            '=' if m.alt_key() => {
+                                self.equalize_splits();
                                 return;
                             }
                             '=' | '+' => {

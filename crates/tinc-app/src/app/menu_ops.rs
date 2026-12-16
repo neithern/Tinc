@@ -44,6 +44,8 @@ impl TincApp {
             MenuCommand::SplitRight => self.split_active_tab(),
             MenuCommand::SplitDown => self.split_active_tab_down(),
             MenuCommand::ToggleZoomPane => self.toggle_zoom_pane(),
+            MenuCommand::EqualizeSplits => self.equalize_splits(),
+            MenuCommand::SwapPaneNext => self.swap_pane_next(),
             MenuCommand::ToggleBroadcastInput => self.toggle_broadcast_input(),
             MenuCommand::ToggleQuickTerminal => {}
             MenuCommand::ToggleAgentPanel => self.toggle_agent_panel(),
@@ -703,6 +705,16 @@ impl TincApp {
             entries.push(PopupEntry::item(
                 if zoomed { tr("还原窗格", "Restore Pane") } else { tr("放大窗格", "Zoom Pane") },
                 MenuCommand::ToggleZoomPane,
+                true,
+            ));
+            entries.push(PopupEntry::item(
+                tr("均分所有分屏", "Equalize Splits"),
+                MenuCommand::EqualizeSplits,
+                true,
+            ));
+            entries.push(PopupEntry::item(
+                tr("与下一窗格互换位置", "Swap with Next Pane"),
+                MenuCommand::SwapPaneNext,
                 true,
             ));
         }

@@ -1190,8 +1190,16 @@ impl TincShell {
                 };
                 let _ = reply.send(resp);
             }
-            IpcRequest::Close { pane, tag } => {
-                let resolved = match self.resolve_ipc_pane(pane, tag.as_deref()) {
+            req @ (IpcRequest::Close { .. }
+            | IpcRequest::Clear { .. }
+            | IpcRequest::Zoom { .. }) => {
+                let (pane, tag) = match &req {
+                    IpcRequest::Close { pane, tag }
+                    | IpcRequest::Clear { pane, tag }
+                    | IpcRequest::Zoom { pane, tag } => (*pane, tag.as_deref()),
+                    _ => unreachable!(),
+                };
+                let resolved = match self.resolve_ipc_pane(pane, tag) {
                     Ok(v) => v,
                     Err(err) => {
                         let _ = reply.send(crate::ipc::json_error(&err));
@@ -1207,12 +1215,28 @@ impl TincShell {
                     self.terminal_window_mut()
                 };
                 let Some(app) = target else {
-                    let _ = reply.send(crate::ipc::json_error(crate::i18n::tr("未找到目标窗格", "Target pane not found")));
+                    let _ = reply.send(crate::ipc::json_error(crate::i18n::tr(
+                        "未找到目标窗格",
+                        "Target pane not found",
+                    )));
                     return;
                 };
-                let resp = match app.ipc_close_pane(resolved) {
-                    Ok(id) => format!(r#"{{"ok":true,"pane":{id},"closed":true}}"#),
-                    Err(err) => crate::ipc::json_error(&err),
+                let resp = match req {
+                    IpcRequest::Close { .. } => match app.ipc_close_pane(resolved) {
+                        Ok(id) => format!(r#"{{"ok":true,"pane":{id},"closed":true}}"#),
+                        Err(err) => crate::ipc::json_error(&err),
+                    },
+                    IpcRequest::Clear { .. } => match app.ipc_clear_pane(resolved) {
+                        Ok(id) => format!(r#"{{"ok":true,"pane":{id},"cleared":true}}"#),
+                        Err(err) => crate::ipc::json_error(&err),
+                    },
+                    IpcRequest::Zoom { .. } => match app.ipc_zoom_pane(resolved) {
+                        Ok((id, zoomed)) => {
+                            format!(r#"{{"ok":true,"pane":{id},"zoomed":{zoomed}}}"#)
+                        }
+                        Err(err) => crate::ipc::json_error(&err),
+                    },
+                    _ => unreachable!(),
                 };
                 let _ = reply.send(resp);
             }

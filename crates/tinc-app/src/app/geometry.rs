@@ -238,6 +238,7 @@ impl TincApp {
                 self.agent_panel.hit_at(x, y),
                 Some(
                     agent_panel::AgentPanelHit::PaneCell(_)
+                        | agent_panel::AgentPanelHit::PaneCellApprove(_)
                         | agent_panel::AgentPanelHit::Popover(_)
                 )
             )

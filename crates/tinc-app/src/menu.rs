@@ -23,6 +23,10 @@ pub enum MenuCommand {
     SplitDown,
     /// 临时放大或还原当前分屏窗格（`⇧⌘↩`）。
     ToggleZoomPane,
+    /// 均分当前标签的所有分屏比例（`⌥⌘=`）。
+    EqualizeSplits,
+    /// 交换当前窗格与下一个窗格的位置（`⌥⌘O`）。
+    SwapPaneNext,
     /// 开关当前标签的广播输入（`⌥⌘I`）。
     ToggleBroadcastInput,
     /// 显示或隐藏全局下拉终端。
@@ -172,6 +176,8 @@ impl MenuCommand {
             Self::SplitRight => 6,
             Self::SplitDown => 33,
             Self::ToggleZoomPane => 34,
+            Self::EqualizeSplits => 48,
+            Self::SwapPaneNext => 49,
             Self::ToggleBroadcastInput => 39,
             Self::ToggleQuickTerminal => 40,
             Self::ToggleAgentPanel => 41,
@@ -348,6 +354,8 @@ impl MenuCommand {
             45 => Self::CheckForUpdates,
             46 => Self::OpenGitHub,
             47 => Self::Cut,
+            48 => Self::EqualizeSplits,
+            49 => Self::SwapPaneNext,
             _ => return None,
         })
     }
