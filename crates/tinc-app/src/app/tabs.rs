@@ -34,20 +34,29 @@ impl TincApp {
                         hc: hc_addr,
                         hc_attached,
                         output: p.output.clone(),
+                        locked: self.locked_panes.contains(&p.id),
+                        tag: self.pane_tags.get(&p.id).cloned(),
                     }
                 })
                 .collect();
-            let (layout, pinned) = self
+            let (layout, pinned, broadcast, zoomed) = self
                 .split_layouts
                 .get(ti)
-                .map(|l| (l.root.to_saved(&pane_ids), l.pinned))
-                .unwrap_or((None, false));
+                .map(|l| {
+                    let zoomed = l
+                        .zoomed
+                        .and_then(|zid| pane_ids.iter().position(|&id| id == zid));
+                    (l.root.to_saved(&pane_ids), l.pinned, l.broadcast, zoomed)
+                })
+                .unwrap_or((None, false, false, None));
             saved_tabs.push(state::SavedTab {
                 name: tab.name.clone(),
                 panes,
                 pane_at: tab.pane_at(),
                 layout,
                 pinned,
+                broadcast,
+                zoomed,
             });
         }
         let agent_sidebar_width = ((self.agent_panel.width - agent_panel::DEFAULT_SIDEBAR_WIDTH).abs() > 0.5)
@@ -240,6 +249,7 @@ impl TincApp {
                     split_into: None,
                     shell: None,
                     tag: None,
+                    env: Vec::new(),
                     ssh_session: None,
                 });
             }
@@ -348,6 +358,67 @@ impl TincApp {
         }
     }
 
+    /// 复制第 `index` 个标签页的工作目录并在其右侧新建标签页。
+    pub(crate) fn duplicate_tab(&mut self, index: usize) {
+        let Some(cwd) = self.tabs.get(index).map(|t| t.cwd.clone()) else {
+            return;
+        };
+        let pinned_count = self.pinned_tab_count();
+        self.new_tab(cwd);
+        let created = self.tabs.len().saturating_sub(1);
+        let dest = (index + 1).max(pinned_count).min(created);
+        if created > dest {
+            let tab = self.tabs.remove(created);
+            let layout = self.split_layouts.remove(created);
+            self.tabs.insert(dest, tab);
+            self.split_layouts.insert(dest, layout);
+            self.active = dest;
+            self.invalidate_agent_panel_cache();
+            self.mark_state_dirty();
+            self.request_redraw();
+        }
+    }
+
+    /// 将第 `tab_idx` 个标签内的指定分屏窗格拆出为独立标签页（`⌃⇧⌘D`）。
+    pub(crate) fn detach_pane_to_tab(&mut self, tab_idx: usize, pane_id: u16) {
+        let Some(tab) = self.tabs.get(tab_idx) else {
+            return;
+        };
+        if tab.pane_count() <= 1 || !tab.panes().any(|p| p.id == pane_id) {
+            return;
+        }
+        let (mut all, at) = take_group(&mut self.tabs, tab_idx);
+        let Some(pos) = all.iter().position(|p| p.id == pane_id) else {
+            put_group(&mut self.tabs, tab_idx, all, at);
+            return;
+        };
+        let mut detached = all.remove(pos);
+        detached.share = 1.0;
+        let new_at = if at == pos {
+            pos.min(all.len().saturating_sub(1))
+        } else if pos < at {
+            at - 1
+        } else {
+            at
+        };
+        put_group(&mut self.tabs, tab_idx, all, new_at);
+        if let Some(layout) = self.split_layouts.get_mut(tab_idx) {
+            layout.remove_pane(pane_id);
+        }
+        let insert_idx = (tab_idx + 1).max(self.pinned_tab_count()).min(self.tabs.len());
+        self.tabs.insert(insert_idx, detached);
+        self.split_layouts
+            .insert(insert_idx, TabLayout::single(pane_id));
+        self.active = insert_idx;
+        if self.focus == Focus::Find && self.find_bar_rect().is_none() {
+            self.set_focus(Focus::Terminal);
+        }
+        self.invalidate_agent_panel_cache();
+        self.sync_terminal_sizes();
+        self.mark_state_dirty();
+        self.request_redraw();
+    }
+
     /// 使用指定 Shell 新建一个终端标签。
     pub fn new_tab_with_shell(&mut self, cwd: Vec<u8>, shell: Option<(String, Vec<String>)>) {
         self.finish_rename(true);
@@ -362,6 +433,7 @@ impl TincApp {
             split_into: None,
             shell,
             tag: None,
+            env: Vec::new(),
             ssh_session: None,
         });
         self.start_helper();
@@ -389,6 +461,7 @@ impl TincApp {
             split_into: None,
             shell: Some(("ssh".to_owned(), launch_args)),
             tag: None,
+            env: Vec::new(),
             ssh_session: Some(session),
         });
         self.start_helper();
@@ -515,6 +588,7 @@ impl TincApp {
             split_into: Some((pane_id, axis)),
             shell: None,
             tag: None,
+            env: Vec::new(),
             ssh_session: None,
         });
         self.start_helper();
@@ -593,6 +667,25 @@ impl TincApp {
             return;
         };
         if layout.swap_panes(active_id, next_id) {
+            self.sync_terminal_sizes();
+            self.mark_state_dirty();
+            self.request_redraw();
+        }
+    }
+
+    /// 键盘微调当前聚焦窗格沿指定轴的分屏比例（`⌃⌥⌘←/→/↑/↓`）。
+    pub(crate) fn resize_active_pane(&mut self, axis: layout::SplitAxis, delta: f32) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if tab.pane_count() < 2 {
+            return;
+        }
+        let active_id = tab.id;
+        let Some(layout) = self.split_layouts.get_mut(self.active) else {
+            return;
+        };
+        if layout.resize_pane(active_id, axis, delta) {
             self.sync_terminal_sizes();
             self.mark_state_dirty();
             self.request_redraw();
@@ -1096,6 +1189,17 @@ impl TincApp {
             let active_pane_idx = saved_tab.pane_at.min(saved_tab.panes.len().saturating_sub(1));
             for (pane_idx, saved_pane) in saved_tab.panes.into_iter().enumerate() {
                 let id = self.alloc_pane_id();
+                if saved_pane.locked {
+                    self.locked_panes.insert(id);
+                }
+                if let Some(tag) = saved_pane
+                    .tag
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.pane_tags.insert(id, tag.to_owned());
+                }
                 let is_active_pane = tab_idx == active_tab_idx && pane_idx == active_pane_idx;
                 let cwd = resolve_local_cwd(saved_pane.cwd.as_bytes(), &fallback_cwd);
                 let cwd_str = String::from_utf8_lossy(&cwd).into_owned();
@@ -1179,6 +1283,11 @@ impl TincApp {
                     })
                     .unwrap_or_else(|| TabLayout::from_horizontal_panes(&shares));
                 layout.pinned = saved_tab.pinned;
+                layout.broadcast = saved_tab.broadcast && pane_ids.len() > 1;
+                layout.zoomed = saved_tab
+                    .zoomed
+                    .and_then(|idx| pane_ids.get(idx).copied())
+                    .filter(|_| pane_ids.len() > 1);
                 let index = self.tabs.len();
                 put_group(&mut self.tabs, index, panes, saved_tab.pane_at);
                 self.split_layouts.push(layout);
@@ -1257,7 +1366,12 @@ impl TincApp {
                     None => (None, Vec::new(), None),
                 };
                 replay.extend_from_slice(&self.take_welcome_replay_for(id));
-                let env = local_env(&self.config, self.window_key, id);
+                let mut env = local_env(&self.config, self.window_key, id);
+                for (k, v) in req.env {
+                    let k_bytes = k.into_bytes();
+                    env.retain(|(ek, _)| *ek != k_bytes);
+                    env.push((k_bytes, v.into_bytes()));
+                }
                 let (program, args) = self.spawn_shell(req.shell);
                 if let Some(client) = &self.client {
                     client.send(&ToHelper::Spawn {

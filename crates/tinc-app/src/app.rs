@@ -180,13 +180,18 @@ pub(crate) struct PendingSpawn {
     pub split_into: Option<(u16, SplitAxis)>,
     pub shell: Option<(String, Vec<String>)>,
     pub tag: Option<String>,
+    pub env: Vec<(String, String)>,
     pub ssh_session: Option<paste::SshSession>,
 }
 
-/// 终端网格左右与底部留白（逻辑像素）。
-const PAD: f32 = 8.0;
 /// 网格左侧留给命令块色带的留白（逻辑像素）。
 const GUTTER: f32 = 14.0;
+
+/// 按百分比缩放终端字体行高（`90..=160`）。
+fn apply_terminal_line_height(fonts: &mut ViewFonts, percent: u8) {
+    let pct = f32::from(percent.clamp(90, 160));
+    fonts.terminal_line_height = (fonts.terminal_line_height * pct / 100.0).round().max(8.0);
+}
 /// 分隔线两侧可拖动热区（逻辑像素）。
 const SPLIT_GRIP: f32 = 4.0;
 /// 默认回滚缓冲行数。
@@ -399,6 +404,24 @@ pub(crate) struct HoveredLink {
     pub spans: Vec<(u64, usize, usize)>,
     pub label: String,
     pub target: LinkTarget,
+}
+
+/// 键盘 Hint 模式下识别到的单个可见链接/路径候选。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LinkHint {
+    pub label: String,
+    pub line_no: u64,
+    pub start_col: usize,
+    pub target: LinkTarget,
+    pub raw: String,
+}
+
+/// 键盘 URL/路径 Hint 模式状态。
+#[derive(Debug, Clone)]
+pub(crate) struct LinkHintState {
+    pub pane_id: u16,
+    pub hints: Vec<LinkHint>,
+    pub input: String,
 }
 
 /// 终端回滚查找状态。
@@ -624,6 +647,8 @@ pub struct TincApp {
     pub(crate) rename: Option<(u16, TextField)>,
     /// 查找条状态。
     pub(crate) find: Option<TermFind>,
+    /// 键盘 URL/路径 Hint 模式状态（`⇧⌘U`）。
+    pub(crate) link_hints: Option<LinkHintState>,
     /// 跨窗口共享的最近搜索词列表（最新的在前）。
     pub(crate) search_history: Vec<String>,
     /// 下一个终端编号。
@@ -810,7 +835,8 @@ impl TincApp {
         hc_available: bool,
         is_settings_window: bool,
     ) -> Self {
-        let fonts = ViewFonts::of(&config);
+        let mut fonts = ViewFonts::of(&config);
+        apply_terminal_line_height(&mut fonts, prefs.terminal_line_height);
         let metrics = TextMetrics::of(&font_system, &fonts, 1.0);
         #[cfg(target_os = "macos")]
         let system_dark = crate::macos::system_is_dark();
@@ -835,6 +861,7 @@ impl TincApp {
                 split_into: None,
                 shell: None,
                 tag: None,
+                env: Vec::new(),
                 ssh_session: None,
             }]
         };
@@ -912,6 +939,7 @@ impl TincApp {
             welcome_replay: None,
             rename: None,
             find: None,
+            link_hints: None,
             search_history,
             next_id: 0,
             next_request: 0,
@@ -1341,6 +1369,7 @@ impl TincApp {
             let _ = self.apply_fonts();
         }
         self.fonts = ViewFonts::of(&self.config);
+        apply_terminal_line_height(&mut self.fonts, self.prefs.terminal_line_height);
         let zoom = self.ui_zoom_factor();
         if let Some(renderer) = &mut self.renderer {
             renderer.set_zoom(zoom);
@@ -1383,7 +1412,17 @@ impl TincApp {
     /// 采用同步过来的 Tinc 独立偏好并刷新窗口外观。
     pub(crate) fn adopt_prefs(&mut self, prefs: settings::TincPrefs) {
         let height_changed = self.prefs.quick_terminal_height != prefs.quick_terminal_height;
+        let line_height_changed = self.prefs.terminal_line_height != prefs.terminal_line_height;
+        let padding_changed = self.prefs.terminal_padding != prefs.terminal_padding;
         self.prefs = prefs;
+        if line_height_changed {
+            self.fonts = ViewFonts::of(&self.config);
+            apply_terminal_line_height(&mut self.fonts, self.prefs.terminal_line_height);
+            self.measure_fonts();
+        }
+        if line_height_changed || padding_changed {
+            self.sync_terminal_sizes();
+        }
         #[cfg(target_os = "macos")]
         if height_changed
             && self.is_quick_terminal
@@ -1397,6 +1436,14 @@ impl TincApp {
         self.apply_window_appearance();
         self.place_traffic_lights();
         self.request_redraw();
+    }
+
+    /// 根据当前偏好中的行高与内边距缩放刷新字体行高和终端网格尺寸。
+    pub(crate) fn refresh_terminal_layout_metrics(&mut self) {
+        self.fonts = ViewFonts::of(&self.config);
+        apply_terminal_line_height(&mut self.fonts, self.prefs.terminal_line_height);
+        self.measure_fonts();
+        self.sync_terminal_sizes();
     }
 
     /// 采用同步过来的 `herdr-core` 后端配置。

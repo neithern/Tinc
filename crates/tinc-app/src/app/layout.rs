@@ -259,6 +259,33 @@ impl SplitNode {
         }
     }
 
+    /// 沿指定轴调整包含 `target_id` 的最内层分屏比例。
+    pub(crate) fn resize_pane(&mut self, target_id: u16, axis: SplitAxis, delta: f32) -> bool {
+        match self {
+            Self::Pane(_) => false,
+            Self::Split {
+                axis: node_axis,
+                ratio,
+                first,
+                second,
+            } => {
+                if first.resize_pane(target_id, axis, delta)
+                    || second.resize_pane(target_id, axis, delta)
+                {
+                    return true;
+                }
+                if *node_axis == axis && (first.contains(target_id) || second.contains(target_id)) {
+                    let next = (*ratio + delta).clamp(0.15, 0.85);
+                    if (next - *ratio).abs() > f32::EPSILON {
+                        *ratio = next;
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+    }
+
     /// 交换树中两个窗格 ID 的位置（仅当两者同时存在于树中时生效）。
     pub(crate) fn swap_panes(&mut self, a: u16, b: u16) -> bool {
         if a == b || !self.contains(a) || !self.contains(b) {
@@ -492,6 +519,14 @@ impl TabLayout {
     pub(crate) fn equalize(&mut self) {
         self.zoomed = None;
         self.root.equalize();
+    }
+
+    /// 沿 `axis` 微调包含 `target_id` 的最内层分屏比例（放大状态下不生效）。
+    pub(crate) fn resize_pane(&mut self, target_id: u16, axis: SplitAxis, delta: f32) -> bool {
+        if self.zoomed.is_some() {
+            return false;
+        }
+        self.root.resize_pane(target_id, axis, delta)
     }
 
     /// 交换两个窗格在分屏树中的位置，并退出单窗格放大状态。
@@ -747,5 +782,23 @@ mod tests {
         assert!(!layout.swap_panes(1, 999));
         let (swapped, _) = layout.compute(body, &[1, 2, 3]);
         assert!(swapped[2].unwrap().x < swapped[0].unwrap().x);
+    }
+
+    #[test]
+    fn resize_pane_adjusts_innermost_matching_axis() {
+        let mut layout = TabLayout::single(1);
+        layout.split_pane(1, 2, SplitAxis::Horizontal);
+        layout.split_pane(2, 3, SplitAxis::Horizontal);
+        let body = Rect::new(0.0, 0.0, 1000.0, 600.0);
+
+        assert!(layout.resize_pane(3, SplitAxis::Horizontal, -0.1));
+        let (rects, _) = layout.compute(body, &[1, 2, 3]);
+        // 最外层 (1 | 2,3) 仍保持均分，内层 (2 | 3) 比例收窄。
+        assert!((rects[0].unwrap().w - 499.0).abs() <= 2.0);
+        assert!(rects[1].unwrap().w < rects[2].unwrap().w);
+        assert!(!layout.resize_pane(3, SplitAxis::Vertical, 0.05));
+
+        layout.zoomed = Some(3);
+        assert!(!layout.resize_pane(3, SplitAxis::Horizontal, 0.05));
     }
 }

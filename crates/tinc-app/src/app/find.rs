@@ -460,7 +460,7 @@ impl TincApp {
         let Some(card) = self.pane_rect_by_id(tab_id) else {
             return;
         };
-        let grid = Self::grid_rect_for(card);
+        let grid = self.grid_rect_for(card);
         let lh = self.fonts.terminal_line_height;
         let cell = self.metrics.terminal_cell;
         let delta = {

@@ -25,12 +25,12 @@ GUI 启动时会自动创建仅当前用户可读写的本地 Unix Domain Socket
 - **多 Agent Hooks 与 Skill 安装**：内置 `tinc hooks`（一键安装本地 Claude / Codex / Antigravity → OSC 7501 桥接，并支持 `tmux` DCS 透传与 `tinc hooks --print-remote | ssh <host> sh` 远端零依赖部署）与 `tinc skill`（支持 19 种常见 Agent 的 Skill 安装）。
 - **完整的 CLI 控制命令**：
   - `tinc ls [--json]`：列出所有窗口、标签与窗格状态
-  - `tinc new` / `tinc split`：新建标签或水平/垂直拆分窗格，支持绑定语义 `--tag`
-  - `tinc send [--paste]` / `tinc wait`：向指定窗格发送文本（可选括号粘贴编码）并事件驱动等待完成（阻塞时自动拒绝发送）
-  - `tinc capture [--last-command]`：抓取最近终端输出或上一条 OSC 133 命令块输出
+  - `tinc new [--env KEY=VAL]` / `tinc split`：新建标签（支持注入环境变量）或水平/垂直拆分窗格，支持绑定语义 `--tag`
+  - `tinc send [--paste] [--tags <t,t>]` / `tinc wait`：向指定窗格或批量标签窗格发送文本（可选括号粘贴编码）并事件驱动等待完成（阻塞时自动拒绝发送）
+  - `tinc capture [--last-command] [--ansi]`：抓取最近终端输出（可选保留 ANSI SGR 样式/颜色）或上一条 OSC 133 命令块输出
   - `tinc cat [-n] [-l <lang>] [file...]`：内置语法高亮查看源码文件（复用 `winc-syntax` 与 Tinc 当前主题，管道自动退回纯文本）
   - `tinc preview [--close] <file...>`：进程内调起 macOS 原生 Quick Look（`QLPreviewPanel`）速览图片、PDF、音视频与文档（支持 `-` 标准输入与 `--close` 关闭，无 GUI 时自动回退 `qlmanage`）
-  - `tinc focus` / `tinc close` / `tinc clear` / `tinc zoom` / `tinc tag` / `tinc status`
+  - `tinc focus` / `tinc close` / `tinc clear` / `tinc zoom` / `tinc rename` / `tinc tag` / `tinc status`
 
 ### 3. 终端内联图片与剪贴板协同
 - **Kitty 图形协议 & iTerm2 OSC 1337**：支持在终端窗格内直接渲染 PNG、JPEG、GIF、WebP、BMP、HEIC 等内联图片；在 macOS 上通过轻量替代层 `shims/winc-preview` 直接调用系统 **ImageIO / CoreGraphics** 解码与高质量缩放，不引入第三方重型图像库。
@@ -45,7 +45,7 @@ GUI 启动时会自动创建仅当前用户可读写的本地 Unix Domain Socket
   - **状态色带与执行耗时**：窗格左侧色带直观区分运行中、成功与失败命令，行尾实时标注退出码与执行耗时。
 - **高效浏览与自研渲染**：
   - **终端查找条**：支持区分大小写（`Aa`）、全字匹配（`ab`）、正则表达式（`.*`），并在滚动条轨道上实时绘制匹配位置刻度；
-  - **链接与路径直达**：支持 OSC 8 超链接、纯文本 URL 与本地文件路径（含 `path:line:col`）`⌘+悬停` 多行下划线预览与点击直达；
+  - **链接与路径直达**：支持 OSC 8 超链接、纯文本 URL 与本地文件路径（含 `path:line:col`）`⌘+悬停` 多行下划线预览与点击直达，并支持 `⇧⌘U` 键盘 Hint 模式（`Shift+字母` 复制链接）；
   - **内置语法高亮查看（`tinc cat`）**：直接复用 `winc-syntax` 与 Tinc 当前主题配色，自动识别主流编程语言与 Shebang，输出到终端时启用 24-bit TrueColor 高亮（支持 `-n` 行号、`-l` 指定语言、`--list-languages`），走管道或重定向时自动退回纯文本；
   - **CPUI 渲染引擎**：原生支持宽字符与 Emoji 组合序列、Powerline 矢量符号精准衔接、最低对比度保护以及高帧率流畅滚动。
 - **岛屿式分屏与标签栏**：终端分屏窗格采用岛屿卡片布局（单标签上限 9 窗格），窗格右上角悬停浮动工具栏支持拆分与锁定，并在多窗格时自动显示关闭与放大/还原按钮；顶部标签栏采用按名称自适应宽度的分段胶囊样式，支持标签内 Agent 图标、状态圆点与 Toast 风格多窗格弹出预览。

@@ -315,7 +315,7 @@ impl TincApp {
     /// 吸顶命令行条的位置（紧贴窗格顶部，与 Winc `terminal_sticky_band` 一致）。
     pub(crate) fn sticky_band_for(&self, card: Rect) -> Rect {
         let lh = self.fonts.terminal_line_height;
-        Rect::new(card.x, card.y, card.w, PAD + lh)
+        Rect::new(card.x, card.y, card.w, f32::from(self.prefs.terminal_padding) + lh)
     }
 
     /// 当前活动标签中指定窗格的可见卡片矩形（未显示或被放大隐藏时返回 `None`）。
@@ -347,7 +347,7 @@ impl TincApp {
         if max_scroll == 0 {
             return None;
         }
-        let view = Self::grid_rect_for(card);
+        let view = self.grid_rect_for(card);
         let total = (max_scroll + tab.grid_rows()) as f32;
         let thumb_h = ((tab.grid_rows() as f32 / total) * view.h).clamp(24.0, view.h);
         let frac = 1.0 - (tab.scroll as f32 / max_scroll as f32).clamp(0.0, 1.0);
@@ -432,18 +432,20 @@ impl TincApp {
             .unwrap_or(body)
     }
 
-    pub(crate) fn grid_rect_for(pane_rect: Rect) -> Rect {
+    pub(crate) fn grid_rect_for(&self, pane_rect: Rect) -> Rect {
+        let pad = f32::from(self.prefs.terminal_padding);
+        let left = GUTTER.max(pad);
         Rect::new(
-            pane_rect.x + GUTTER,
-            pane_rect.y + PAD,
-            (pane_rect.w - GUTTER - PAD).max(0.0),
-            (pane_rect.h - PAD * 2.0).max(0.0),
+            pane_rect.x + left,
+            pane_rect.y + pad,
+            (pane_rect.w - left - pad).max(0.0),
+            (pane_rect.h - pad * 2.0).max(0.0),
         )
     }
 
     pub(super) fn grid_size_for(&self, rect: Rect) -> Size {
         let scale = self.renderer.as_ref().map_or(1.0, |r| r.scale());
-        let grid = Self::grid_rect_for(rect);
+        let grid = self.grid_rect_for(rect);
         let cols = (grid.w / self.metrics.terminal_cell).floor().max(2.0);
         let rows = (grid.h / self.fonts.terminal_line_height).floor().max(1.0);
         let width = (cols * self.metrics.terminal_cell * scale)
@@ -502,7 +504,7 @@ impl TincApp {
     /// 把窗口坐标 `(x, y)` 换算成当前前台窗格内的绝对行列 `Point`（按宽字符边界对齐）。
     pub(super) fn point_at(&self, x: f32, y: f32) -> Option<Point> {
         let tab = self.tabs.get(self.active)?;
-        let grid = Self::grid_rect_for(self.active_pane_rect());
+        let grid = self.grid_rect_for(self.active_pane_rect());
         let lh = self.fonts.terminal_line_height;
         let (first, cut) = tab.viewport();
         let origin = grid.y - cut * lh;
@@ -520,7 +522,7 @@ impl TincApp {
     /// 把窗口坐标换算成鼠标所在分屏窗格的屏幕相对格 `(col, row)`（用于终端鼠标上报）。
     pub(super) fn screen_cell_at(&self, x: f32, y: f32) -> Option<(u16, u16)> {
         let (tab, pane_rect) = self.pane_and_rect_at(x, y)?;
-        let grid = Self::grid_rect_for(pane_rect);
+        let grid = self.grid_rect_for(pane_rect);
         if !grid.contains(x, y) {
             return None;
         }
@@ -540,7 +542,7 @@ impl TincApp {
         if !pane_rect.contains(x, y) {
             return None;
         }
-        let grid = Self::grid_rect_for(pane_rect);
+        let grid = self.grid_rect_for(pane_rect);
         let lh = self.fonts.terminal_line_height;
         let (first, cut) = tab.viewport();
         let origin = grid.y - cut * lh;

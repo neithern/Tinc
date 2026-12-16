@@ -490,7 +490,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color) {
         && let Some(err) = app.error.clone()
     {
         frame.surface_clipped(body, 0.0, p.editor_bg, body);
-        let grid = App::grid_rect_for(body);
+        let grid = app.grid_rect_for(body);
         let row = Rect::new(grid.x, grid.y, grid.w, app.fonts.terminal_line_height);
         ui_text(frame, app, grid.x, row, &err, p.error, grid);
         frame.round_surface_corners(body, app.island_corners(body), frame_bg);
@@ -768,7 +768,7 @@ fn draw_pane(
 
     let (cell, lh) = (app.metrics.terminal_cell, app.fonts.terminal_line_height);
     let (ascent, descent) = (app.metrics.terminal.ascent, app.metrics.terminal.descent);
-    let view = App::grid_rect_for(card);
+    let view = app.grid_rect_for(card);
     let colors = Colors {
         p,
         reverse: tab.modes.has(Modes::REVERSE),
@@ -899,6 +899,13 @@ fn draw_pane(
         {
             draw_outcome(app, frame, block, line, row, view);
         }
+        if let Some(hint_state) = app.link_hints.as_ref().filter(|s| s.pane_id == tab.id) {
+            for hint in &hint_state.hints {
+                if hint.line_no == number && hint.label.starts_with(&hint_state.input) {
+                    draw_link_hint_pill(app, frame, hint, view, y, cell, lh);
+                }
+            }
+        }
     }
 
     if !tab.images.is_empty() {
@@ -1016,6 +1023,31 @@ fn band_color(p: &Palette, block: &Block) -> Option<Color> {
         Some(_) => p.error,
         None => p.text_dim,
     })
+}
+
+/// 键盘 Hint 模式（`⇧⌘U`）在可见链接/文件路径起始格绘制的高对比度标签胶囊。
+fn draw_link_hint_pill(
+    app: &App,
+    frame: &mut Frame<'_>,
+    hint: &crate::app::LinkHint,
+    view: Rect,
+    row_y: f32,
+    cell: f32,
+    lh: f32,
+) {
+    let p = &*app.palette;
+    let tw = frame.measure(Font::ui(app.fonts.ui_small), &hint.label);
+    let pw = (tw + 8.0).max(cell * hint.label.len() as f32 + 4.0);
+    let ph = (lh - 2.0).max(14.0);
+    let px = (view.x + hint.start_col as f32 * cell)
+        .min(view.right() - pw)
+        .max(view.x)
+        .round();
+    let py = (row_y + (lh - ph) * 0.5).round();
+    let pill = Rect::new(px, py, pw, ph);
+    frame.rect_clipped(pill, 4.0, p.accent, view);
+    let tx = (pill.x + (pill.w - tw) * 0.5).round();
+    ui_text_small(frame, app, tx, pill, &hint.label, p.editor_bg, view);
 }
 
 /// 命令块左侧色带。
@@ -1159,7 +1191,7 @@ fn draw_sticky(
     is_active_pane: bool,
 ) {
     let p = &*app.palette;
-    let view = App::grid_rect_for(card);
+    let view = app.grid_rect_for(card);
     let lh = app.fonts.terminal_line_height;
     let block = &tab.blocks[index];
     let band = app.sticky_band_for(card);

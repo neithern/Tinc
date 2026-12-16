@@ -29,6 +29,8 @@ pub enum MenuCommand {
     EqualizeSplits,
     /// 交换当前窗格与下一个窗格的位置（`⌥⌘O`）。
     SwapPaneNext,
+    /// 将当前分屏窗格拆出为独立标签页（`⌃⇧⌘D`）。
+    DetachPane,
     /// 开关当前标签的广播输入（`⌥⌘I`）。
     ToggleBroadcastInput,
     /// 显示或隐藏全局下拉终端。
@@ -89,6 +91,8 @@ pub enum MenuCommand {
     NextAttention,
     /// 重命名指定下标的标签。
     RenameTab(usize),
+    /// 复制指定下标的标签（沿用工作目录在右侧新建）。
+    DuplicateTab(usize),
     /// 固定或取消固定指定下标的标签。
     TogglePinTab(usize),
     /// 关闭指定下标的标签。
@@ -165,6 +169,7 @@ const PIN_TAB_BASE: isize = 1_300_000;
 const CLOSE_OTHER_TABS_BASE: isize = 1_400_000;
 const SEARCH_HISTORY_BASE: isize = 1_500_000;
 const SETTING_CHOICE_BASE: isize = 1_600_000;
+const DUPLICATE_TAB_BASE: isize = 1_700_000;
 
 impl MenuCommand {
     /// 编码为 `NSMenuItem.tag` 使用的整数编号。
@@ -181,6 +186,7 @@ impl MenuCommand {
             Self::EqualizeSplits => 48,
             Self::SwapPaneNext => 49,
             Self::ReopenClosedTab => 50,
+            Self::DetachPane => 51,
             Self::ToggleBroadcastInput => 39,
             Self::ToggleQuickTerminal => 40,
             Self::ToggleAgentPanel => 41,
@@ -240,11 +246,15 @@ impl MenuCommand {
             Self::CloseOtherTabs(i) => CLOSE_OTHER_TABS_BASE + i as isize,
             Self::PickSearchHistory(i) => SEARCH_HISTORY_BASE + i as isize,
             Self::SettingChoice(i) => SETTING_CHOICE_BASE + i as isize,
+            Self::DuplicateTab(i) => DUPLICATE_TAB_BASE + i as isize,
         }
     }
 
     /// 从 `NSMenuItem.tag` 解码命令。
     pub fn from_tag(tag: isize) -> Option<Self> {
+        if tag >= DUPLICATE_TAB_BASE {
+            return Some(Self::DuplicateTab((tag - DUPLICATE_TAB_BASE) as usize));
+        }
         if tag >= SETTING_CHOICE_BASE {
             return Some(Self::SettingChoice((tag - SETTING_CHOICE_BASE) as usize));
         }
@@ -360,6 +370,7 @@ impl MenuCommand {
             48 => Self::EqualizeSplits,
             49 => Self::SwapPaneNext,
             50 => Self::ReopenClosedTab,
+            51 => Self::DetachPane,
             _ => return None,
         })
     }

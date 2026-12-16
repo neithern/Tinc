@@ -175,7 +175,7 @@ impl TincApp {
 
     pub(super) fn scroll_from_thumb(&mut self, y: f32) {
         let pane_rect = self.active_pane_rect();
-        let view = Self::grid_rect_for(pane_rect);
+        let view = self.grid_rect_for(pane_rect);
         if let Some(tab) = self.tabs.get_mut(self.active) {
             let max_scroll = tab.max_scroll();
             if max_scroll == 0 || view.h <= 1.0 {
@@ -408,6 +408,9 @@ impl TincApp {
             self.on_key_find(event, cmd);
             return;
         }
+        if self.link_hints.is_some() && self.on_key_link_hints(event, cmd) {
+            return;
+        }
 
         // 终端已退出或崩溃时，仅无修饰键的 Enter 重新启动（避免 `⇧⌘↩` 放大/还原分屏误重启）。
         if event.logical_key == Key::Named(NamedKey::Enter)
@@ -474,6 +477,22 @@ impl TincApp {
 
         if cmd {
             match &event.logical_key {
+                Key::Named(NamedKey::ArrowLeft) if m.alt_key() && m.control_key() => {
+                    self.resize_active_pane(layout::SplitAxis::Horizontal, -0.05);
+                    return;
+                }
+                Key::Named(NamedKey::ArrowRight) if m.alt_key() && m.control_key() => {
+                    self.resize_active_pane(layout::SplitAxis::Horizontal, 0.05);
+                    return;
+                }
+                Key::Named(NamedKey::ArrowUp) if m.alt_key() && m.control_key() => {
+                    self.resize_active_pane(layout::SplitAxis::Vertical, -0.05);
+                    return;
+                }
+                Key::Named(NamedKey::ArrowDown) if m.alt_key() && m.control_key() => {
+                    self.resize_active_pane(layout::SplitAxis::Vertical, 0.05);
+                    return;
+                }
                 Key::Named(NamedKey::ArrowLeft) if m.alt_key() => {
                     self.focus_pane_dir(PaneDir::Left);
                     return;
@@ -525,6 +544,13 @@ impl TincApp {
                                 self.close_active_pane();
                                 return;
                             }
+                            'd' if m.shift_key() && m.control_key() => {
+                                if let Some(tab) = self.tabs.get(self.active) {
+                                    let pane_id = tab.id;
+                                    self.detach_pane_to_tab(self.active, pane_id);
+                                }
+                                return;
+                            }
                             'd' if m.shift_key() => {
                                 self.split_active_tab_down();
                                 return;
@@ -539,6 +565,10 @@ impl TincApp {
                             }
                             'f' => {
                                 self.open_find();
+                                return;
+                            }
+                            'u' if m.shift_key() => {
+                                self.enter_link_hint_mode();
                                 return;
                             }
                             'a' if m.shift_key() => {
@@ -664,6 +694,7 @@ impl TincApp {
             return;
         }
         let option_meta = self.option_is_meta();
+        let shift_enter_newline = self.prefs.shift_enter_newline;
         if self.active_tab_broadcast().is_some() {
             // 广播输入：按各目标窗格自身的 modes（DECCKM 等）与 keyboard 协议独立编码按键。
             let targets: Vec<(u16, Modes, u8)> = tab
@@ -673,7 +704,7 @@ impl TincApp {
                 .collect();
             let mut sent = false;
             for (pane_id, modes, keyboard) in targets {
-                if let Some(bytes) = encode_key(event, m, option_meta, modes, keyboard) {
+                if let Some(bytes) = encode_key(event, m, option_meta, shift_enter_newline, modes, keyboard) {
                     if !sent {
                         self.reset_blink();
                         self.rect_select = None;
@@ -690,7 +721,7 @@ impl TincApp {
             }
         } else {
             let (modes, keyboard) = (tab.modes, tab.keyboard);
-            if let Some(bytes) = encode_key(event, m, option_meta, modes, keyboard) {
+            if let Some(bytes) = encode_key(event, m, option_meta, shift_enter_newline, modes, keyboard) {
                 self.rect_select = None;
                 if let Some(tab) = self.tabs.get_mut(self.active) {
                     tab.selection = None;
@@ -847,6 +878,90 @@ impl TincApp {
         self.request_redraw();
     }
 
+
+    fn on_key_link_hints(&mut self, event: &KeyEvent, cmd: bool) -> bool {
+        let Some(active_id) = self.tabs.get(self.active).map(|t| t.id) else {
+            self.link_hints = None;
+            return false;
+        };
+        if self
+            .link_hints
+            .as_ref()
+            .is_some_and(|s| s.pane_id != active_id)
+        {
+            self.link_hints = None;
+            return false;
+        }
+        match &event.logical_key {
+            Key::Named(NamedKey::Escape) => {
+                self.link_hints = None;
+                self.request_redraw();
+                return true;
+            }
+            Key::Named(NamedKey::Backspace) => {
+                if let Some(state) = &mut self.link_hints {
+                    state.input.pop();
+                    self.request_redraw();
+                }
+                return true;
+            }
+            _ => {}
+        }
+        if !cmd
+            && !self.modifiers.control_key()
+            && !self.modifiers.alt_key()
+            && let Some(ch) = key_base_char(event, self.modifiers)
+            && ch.is_ascii_alphabetic()
+        {
+            let lower = ch.to_ascii_lowercase();
+            enum HintOutcome {
+                Match(LinkTarget, String),
+                Prefix,
+                Miss,
+            }
+            let outcome = if let Some(state) = &mut self.link_hints {
+                state.input.push(lower);
+                if let Some(hit) = state.hints.iter().find(|h| h.label == state.input) {
+                    HintOutcome::Match(hit.target.clone(), hit.raw.clone())
+                } else if state.hints.iter().any(|h| h.label.starts_with(&state.input)) {
+                    HintOutcome::Prefix
+                } else {
+                    HintOutcome::Miss
+                }
+            } else {
+                HintOutcome::Miss
+            };
+            match outcome {
+                HintOutcome::Match(target, raw) => {
+                    self.link_hints = None;
+                    if self.modifiers.shift_key() {
+                        if let Some(cb) = &mut self.clipboard {
+                            let _ = cb.set_text(raw);
+                        }
+                        self.show_notice_level(
+                            NoticeLevel::Info,
+                            crate::i18n::tr("已复制链接到剪贴板", "Copied link to clipboard")
+                                .to_owned(),
+                        );
+                    } else {
+                        self.open_link_target(target);
+                    }
+                    self.request_redraw();
+                }
+                HintOutcome::Prefix => {
+                    self.request_redraw();
+                }
+                HintOutcome::Miss => {
+                    self.link_hints = None;
+                    self.request_redraw();
+                }
+            }
+            return true;
+        }
+        self.link_hints = None;
+        self.request_redraw();
+        true
+    }
 
     pub(super) fn on_key_rename(&mut self, event: &KeyEvent, cmd: bool) {
         if !self.ime.field_preedit.is_empty()
@@ -1153,6 +1268,7 @@ fn encode_key(
     event: &KeyEvent,
     m: ModifiersState,
     option_meta: bool,
+    shift_enter_newline: bool,
     modes: Modes,
     keyboard: u8,
 ) -> Option<Vec<u8>> {
@@ -1162,6 +1278,16 @@ fn encode_key(
         alt: alt_meta,
         ctrl: m.control_key(),
     };
+    if shift_enter_newline
+        && keyboard == 0
+        && mods.shift
+        && !mods.ctrl
+        && !alt_meta
+        && !m.super_key()
+        && matches!(&event.logical_key, Key::Named(NamedKey::Enter))
+    {
+        return Some(b"\x1b[13;2u".to_vec());
+    }
     let editing = !modes.has(Modes::ALT_SCREEN) && keyboard == 0;
     if cfg!(target_os = "macos") && m.super_key() {
         return match &event.logical_key {

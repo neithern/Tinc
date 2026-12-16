@@ -132,6 +132,8 @@ pub enum IpcRequest {
         cmd: Option<String>,
         /// 可选给新窗格绑定的语义标签。
         tag: Option<String>,
+        /// 可选附加环境变量（`KEY=VAL` 列表）。
+        env: Vec<(String, String)>,
     },
     /// 拆分指定或活动窗格。
     Split {
@@ -152,8 +154,10 @@ pub enum IpcRequest {
     Send {
         /// 目标窗格编号（缺省时按 `tag` 或活动窗格定位）。
         pane: Option<u16>,
-        /// 按语义标签定位目标窗格。
+        /// 按语义标签定位单个目标窗格。
         tag: Option<String>,
+        /// 按语义标签批量定位多个目标窗格。
+        tags: Vec<String>,
         /// 要写入 PTY 的原始文本。
         text: String,
         /// 是否按括号粘贴模式编码（规范化换行并过滤提前结束标记）。
@@ -192,6 +196,17 @@ pub enum IpcRequest {
         lines: usize,
         /// 若为 true 则按 OSC 133 命令块结构化抓取最后一条命令及退出码。
         last_command: bool,
+        /// 是否保留并重建 ANSI SGR 样式/颜色转义序列。
+        ansi: bool,
+    },
+    /// 重命名指定窗格所在标签页（空字符串清除自定义名称）。
+    Rename {
+        /// 目标窗格编号。
+        pane: Option<u16>,
+        /// 按语义标签定位目标窗格。
+        tag: Option<String>,
+        /// 新标签名（空字符串清除自定义名）。
+        name: String,
     },
     /// 切换到并聚焦指定窗格。
     Focus {
@@ -602,11 +617,27 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
     };
     match cmd {
         "ls" => Ok(IpcRequest::List),
-        "new" => Ok(IpcRequest::New {
-            cwd: parse_str("cwd"),
-            cmd: parse_str("cmd"),
-            tag: parse_str("tag"),
-        }),
+        "new" => {
+            let env = map
+                .get("env")
+                .and_then(winc_config::Json::as_object)
+                .map(|obj| {
+                    obj.iter()
+                        .filter_map(|(k, v)| {
+                            v.as_str()
+                                .filter(|_| !k.is_empty())
+                                .map(|val| (k.clone(), val.to_owned()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(IpcRequest::New {
+                cwd: parse_str("cwd"),
+                cmd: parse_str("cmd"),
+                tag: parse_str("tag"),
+                env,
+            })
+        }
         "split" => {
             let direction = match map.get("direction").and_then(winc_config::Json::as_str) {
                 Some(s) => SplitDirection::parse(s)
@@ -644,9 +675,14 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
                 None => None,
             };
             let timeout_ms = map.get("timeout_ms").and_then(json_u64);
+            let tags = map
+                .get("tags")
+                .and_then(json_str_array)
+                .unwrap_or_default();
             Ok(IpcRequest::Send {
                 pane: parse_pane("pane"),
                 tag: parse_str("tag"),
+                tags,
                 text,
                 paste,
                 enter,
@@ -699,11 +735,28 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
                 .get("last_command")
                 .and_then(winc_config::Json::as_bool)
                 .unwrap_or(false);
+            let ansi = map
+                .get("ansi")
+                .and_then(winc_config::Json::as_bool)
+                .unwrap_or(false);
             Ok(IpcRequest::Capture {
                 pane: parse_pane("pane"),
                 tag: parse_str("tag"),
                 lines,
                 last_command,
+                ansi,
+            })
+        }
+        "rename" => {
+            let name = map
+                .get("name")
+                .and_then(winc_config::Json::as_str)
+                .ok_or_else(|| "missing field 'name'".to_owned())?
+                .to_owned();
+            Ok(IpcRequest::Rename {
+                pane: parse_pane("pane"),
+                tag: parse_str("tag"),
+                name,
             })
         }
         "focus" => {
@@ -816,5 +869,14 @@ mod tests {
             parse_request(r#"{"op":"zoom","pane":3}"#).unwrap(),
             IpcRequest::Zoom { pane: Some(3), tag: None }
         ));
+        let new_req = parse_request(r#"{"op":"new","env":{"FOO":"bar","BAZ":"1"}}"#).unwrap();
+        assert!(matches!(new_req, IpcRequest::New { env, .. } if env.len() == 2));
+        let ren_req = parse_request(r#"{"op":"rename","tag":"dev","name":"backend"}"#).unwrap();
+        assert!(matches!(ren_req, IpcRequest::Rename { name, .. } if name == "backend"));
+        assert!(parse_request(r#"{"op":"rename","pane":1}"#).is_err());
+        let cap_ansi = parse_request(r#"{"op":"capture","ansi":true}"#).unwrap();
+        assert!(matches!(cap_ansi, IpcRequest::Capture { ansi: true, .. }));
+        let send_tags = parse_request(r#"{"op":"send","tags":["a","b"],"text":"pwd"}"#).unwrap();
+        assert!(matches!(send_tags, IpcRequest::Send { tags, .. } if tags == ["a", "b"]));
     }
 }

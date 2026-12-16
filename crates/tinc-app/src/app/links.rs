@@ -109,7 +109,7 @@ impl TincApp {
             return None;
         }
         let (tab, pane_rect) = self.pane_and_rect_at(x, y)?;
-        let grid = Self::grid_rect_for(pane_rect);
+        let grid = self.grid_rect_for(pane_rect);
         if !grid.contains(x, y) {
             self.hover_link_key = None;
             return None;
@@ -171,7 +171,7 @@ impl TincApp {
             return None;
         }
         let (tab, pane_rect) = self.pane_and_rect_at(x, y)?;
-        let grid = Self::grid_rect_for(pane_rect);
+        let grid = self.grid_rect_for(pane_rect);
         if !grid.contains(x, y) {
             return None;
         }
@@ -309,10 +309,14 @@ impl TincApp {
         None
     }
 
-    /// 打开 `⌘+点击` 命中的链接：URL 直接打开；本地路径按默认关联编辑器协议跳转行列号，
+    /// 打开 `⌘+点击` 或 Hint 模式命中的链接：URL 直接打开；本地路径按默认关联编辑器协议跳转行列号，
     /// 对会被直接执行的可执行文件先弹出内置确认框，其余回退系统默认应用。
     pub(super) fn open_hovered_link(&mut self, link: HoveredLink) {
-        match link.target {
+        self.open_link_target(link.target);
+    }
+
+    pub(super) fn open_link_target(&mut self, target: LinkTarget) {
+        match target {
             LinkTarget::Url(uri) => open_url(&uri),
             LinkTarget::LocalPath { path, line, col } => {
                 #[cfg(target_os = "macos")]
@@ -361,6 +365,227 @@ impl TincApp {
             }
         }
     }
+
+    /// 扫描当前可见屏幕上的 OSC 8 链接、纯文本 URL 与本地文件路径并生成键盘 Hint 候选列表。
+    pub(crate) fn collect_visible_link_hints(&self, tab: &TermTab) -> Vec<LinkHint> {
+        const MAX_LINK_HINTS: usize = 50;
+
+        let (first, _) = tab.viewport();
+        let count = tab.grid_rows().saturating_add(1) as u64;
+        let mut raw_hints: Vec<(u64, usize, LinkTarget, String)> = Vec::new();
+        let mut seen_pos: HashSet<(u64, usize)> = HashSet::new();
+
+        for view_row in tab.rows_from(first, count) {
+            if raw_hints.len() >= MAX_LINK_HINTS {
+                break;
+            }
+            let ViewRow::Line(line_no) = view_row else {
+                continue;
+            };
+            let Some(line) = tab.line(line_no) else {
+                continue;
+            };
+            let row_width = line_cell_width(line);
+
+            // 1. OSC 8 超链接起始格。
+            let mut active_osc8: u16 = 0;
+            for run in &line.runs {
+                if raw_hints.len() >= MAX_LINK_HINTS {
+                    break;
+                }
+                if run.style.link != 0
+                    && run.style.link != active_osc8
+                    && let Some(uri) = tab.link(run.style.link)
+                {
+                    let col = usize::from(run.start);
+                    if seen_pos.insert((line_no, col)) {
+                        raw_hints.push((
+                            line_no,
+                            col,
+                            LinkTarget::Url(uri.clone()),
+                            uri.clone(),
+                        ));
+                    }
+                }
+                active_osc8 = run.style.link;
+            }
+
+            // 2. 纯文本 URL（避免在软换行续行首重复标注已在本屏上一行标出的同一 URL）。
+            let (first_line, last_line) = tab.logical_rows(line_no);
+            let mut group_lines = Vec::new();
+            let mut group_nos = Vec::new();
+            let mut hit_idx = None;
+            for l in first_line..=last_line {
+                if let Some(r) = tab.line(l) {
+                    if l == line_no {
+                        hit_idx = Some(group_lines.len());
+                    }
+                    group_lines.push(r);
+                    group_nos.push(l);
+                }
+            }
+            if let Some(hit_idx) = hit_idx {
+                let mut col = 0usize;
+                while col < row_width && raw_hints.len() < MAX_LINK_HINTS {
+                    if let Some((s, e, uri)) =
+                        terminal::locate::url_across(&group_lines, hit_idx, col)
+                    {
+                        let continued_from_visible_prev = s == 0
+                            && hit_idx > 0
+                            && group_nos[hit_idx - 1] >= first
+                            && {
+                                let prev_w = line_cell_width(group_lines[hit_idx - 1]);
+                                prev_w > 0
+                                    && terminal::locate::url_across(
+                                        &group_lines,
+                                        hit_idx - 1,
+                                        prev_w - 1,
+                                    )
+                                    .is_some_and(|(_, pe, pu)| pe == prev_w && pu == uri)
+                            };
+                        if !continued_from_visible_prev && seen_pos.insert((line_no, s)) {
+                            raw_hints.push((line_no, s, LinkTarget::Url(uri.clone()), uri));
+                        }
+                        col = e.max(col + 1);
+                    } else {
+                        col += 1;
+                    }
+                }
+            }
+
+            // 3. 本地文件/目录路径。
+            for loc in terminal::locate::locations(line, true) {
+                if raw_hints.len() >= MAX_LINK_HINTS {
+                    break;
+                }
+                if loc.path.contains("://")
+                    || loc.path.is_empty()
+                    || matches!(loc.path.as_str(), "." | "..")
+                {
+                    continue;
+                }
+                if let Some((resolved, is_file)) =
+                    resolve_local_cached_or_sync(&loc.path, &tab.cwd)
+                    && seen_pos.insert((line_no, loc.start))
+                {
+                    let target_line = loc.line.and_then(|v| u32::try_from(v).ok());
+                    let target_col = loc.col.and_then(|v| u32::try_from(v).ok());
+                    let (tl, tc) = if target_line.is_some() && !is_file {
+                        (None, None)
+                    } else {
+                        (target_line, target_col)
+                    };
+                    let raw = format_local_label(&resolved, tl, tc);
+                    raw_hints.push((
+                        line_no,
+                        loc.start,
+                        LinkTarget::LocalPath {
+                            path: resolved,
+                            line: tl,
+                            col: tc,
+                        },
+                        raw,
+                    ));
+                }
+            }
+        }
+
+        let labels = assign_hint_labels(raw_hints.len());
+        raw_hints
+            .into_iter()
+            .zip(labels)
+            .map(|((line_no, start_col, target, raw), label)| LinkHint {
+                label,
+                line_no,
+                start_col,
+                target,
+                raw,
+            })
+            .collect()
+    }
+
+    /// 进入键盘 URL/路径 Hint 模式（`⇧⌘U`）。
+    pub(crate) fn enter_link_hint_mode(&mut self) {
+        self.finish_rename(true);
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let pane_id = tab.id;
+        let hints = self.collect_visible_link_hints(tab);
+        if hints.is_empty() {
+            self.link_hints = None;
+            self.show_notice_level(
+                NoticeLevel::Info,
+                crate::i18n::tr(
+                    "当前屏幕未检测到链接或文件路径",
+                    "No URLs or file paths found on screen",
+                )
+                .to_owned(),
+            );
+            return;
+        }
+        self.link_hints = Some(LinkHintState {
+            pane_id,
+            hints,
+            input: String::new(),
+        });
+        self.request_redraw();
+    }
+}
+
+/// 为 `count` 个候选分配无前缀歧义的最短主页键标签（≤26 用单字符，>26 保留末两位作双字符前缀）。
+fn assign_hint_labels(count: usize) -> Vec<String> {
+    const ALPHA: &[u8] = b"asdfghjklqwertyuiopzxcvbnm";
+    let mut out = Vec::with_capacity(count);
+    if count <= ALPHA.len() {
+        for &b in &ALPHA[..count] {
+            out.push(char::from(b).to_string());
+        }
+        return out;
+    }
+    let prefix_slots = (count - ALPHA.len()).div_ceil(ALPHA.len() - 1).min(ALPHA.len());
+    let single_count = ALPHA.len() - prefix_slots;
+    for &b in &ALPHA[..single_count] {
+        out.push(char::from(b).to_string());
+    }
+    for &p in &ALPHA[single_count..] {
+        for &s in ALPHA {
+            if out.len() >= count {
+                return out;
+            }
+            out.push(format!("{}{}", char::from(p), char::from(s)));
+        }
+    }
+    out
+}
+
+/// 优先读取本地路径短 TTL 缓存；未命中时解析并写入缓存（供显式触发 `⇧⌘U` Hint 模式使用）。
+fn resolve_local_cached_or_sync(raw: &str, cwd: &[u8]) -> Option<(PathBuf, bool)> {
+    let key = (raw.to_owned(), cwd.to_vec());
+    {
+        let guard = link_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, val)) = guard.get(&key)
+            && at.elapsed() < LOCAL_LINK_CACHE_TTL
+        {
+            return val.clone();
+        }
+    }
+    let resolved = resolve_local_candidate(raw, cwd).map(|p| {
+        let is_file = p.is_file();
+        (p, is_file)
+    });
+    {
+        let mut cache = link_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= LOCAL_LINK_CACHE_CAP {
+            let now = Instant::now();
+            cache.retain(|_, (at, _)| now.duration_since(*at) < LOCAL_LINK_CACHE_TTL);
+            if cache.len() >= LOCAL_LINK_CACHE_CAP {
+                cache.clear();
+            }
+        }
+        cache.insert(key, (Instant::now(), resolved.clone()));
+    }
+    resolved
 }
 
 pub(crate) fn open_url(uri: &str) {
@@ -636,5 +861,22 @@ mod tests {
     fn percent_encode_url_path_encodes_spaces_and_unicode() {
         let encoded = percent_encode_url_path(Path::new("/tmp/my file/测试.rs"));
         assert_eq!(encoded, "/tmp/my%20file/%E6%B5%8B%E8%AF%95.rs");
+    }
+
+    #[test]
+    fn hint_labels_are_unique_and_prefix_free() {
+        for count in [1, 10, 26, 27, 50] {
+            let labels = assign_hint_labels(count);
+            assert_eq!(labels.len(), count);
+            let uniq: HashSet<&str> = labels.iter().map(String::as_str).collect();
+            assert_eq!(uniq.len(), count);
+            for (i, a) in labels.iter().enumerate() {
+                for (j, b) in labels.iter().enumerate() {
+                    if i != j {
+                        assert!(!b.starts_with(a), "hint label `{a}` is a prefix of `{b}`");
+                    }
+                }
+            }
+        }
     }
 }

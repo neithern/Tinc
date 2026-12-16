@@ -492,7 +492,7 @@ impl TincApp {
                 return;
             }
             Drag::Select => {
-                let grid = Self::grid_rect_for(self.active_pane_rect());
+                let grid = self.grid_rect_for(self.active_pane_rect());
                 if y < grid.y || y > grid.bottom() {
                     if self.auto_scroll_at.is_none() {
                         self.auto_scroll_at = Some(Instant::now() + Duration::from_millis(40));
@@ -890,6 +890,7 @@ impl TincApp {
             }
             settings::HitEffect::PrefsChanged => {
                 self.schedule_prefs_save();
+                self.refresh_terminal_layout_metrics();
                 self.apply_window_appearance();
                 self.place_traffic_lights();
                 (self.notify_config)();

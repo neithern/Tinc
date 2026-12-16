@@ -1307,11 +1307,12 @@ When running inside Tinc (`TERM_PROGRAM=tinc`, `$TINC_SOCKET`, `$TINC_WINDOW`, `
 ## Commands
 - `tinc ls --json` — List all windows, tabs, and panes, including their `pane` id, semantic `tag`, `cwd`, `process`, detected `agent`, and OSC 7501 `status` (`idle`, `working`, `blocked`, `done`, `error`) and `progress`.
 - `tinc split [--direction h|v] [--target-tag <t>] [--tag <name>] --cwd <dir> --cmd "<command>"` — Open a horizontal (`h`, default) or vertical (`v`) split pane and optionally assign a semantic tag.
-- `tinc new [--tag <name>] --cwd <dir> --cmd "<command>"` — Open a new tab with an optional semantic tag.
+- `tinc new [--tag <name>] [--env KEY=VAL] --cwd <dir> --cmd "<command>"` — Open a new tab with an optional semantic tag and environment variables.
+- `tinc rename [--pane <id> | --tag <t>] (<name> | --clear)` — Rename a tab programmatically (`--clear` resets to auto title).
 - `tinc tag [--pane <id>] <name>` / `tinc tag [--pane <id>] --clear` — Set or clear a pane's semantic tag for stable addressing.
-- `tinc send [--pane <id> | --tag <t>] [--paste] --enter "<command>"` — Send input to a pane (`--paste` uses bracketed paste and normalizes newlines). Add `--wait [done|blocked|error|idle|any]` to atomically submit and wait (refuses to send if the target pane is already `blocked`).
+- `tinc send [--pane <id> | --tag <t> | --tags a,b] [--paste] --enter "<command>"` — Send input to a pane or batch of tagged panes (`--paste` uses bracketed paste and normalizes newlines). Add `--wait [done|blocked|error|idle|any]` for single-pane atomic wait.
 - `tinc wait [--pane <id> | --panes 1,2 | --tag <t> | --tags a,b] [--mode any|all] --until done --timeout 120000` — Event-driven wait for one or multiple panes (no polling needed).
-- `tinc capture [--pane <id> | --tag <t>] [--last-command] [--lines 200] [--json]` — Read recent output, or use `--last-command --json` to capture structured OSC 133 command metadata (`command`, `cwd`, `exit_code`, `duration_ms`, `running`, `text`).
+- `tinc capture [--pane <id> | --tag <t>] [--last-command] [--ansi] [--lines 200] [--json]` — Read recent output (use `--ansi` to preserve SGR styles/colors), or use `--last-command --json` to capture structured OSC 133 command metadata (`command`, `cwd`, `exit_code`, `duration_ms`, `running`, `text`).
 - `tinc focus [--pane <id> | --tag <t>]` — Focus a pane in Tinc.
 - `tinc close [--pane <id> | --tag <t>]` — Programmatically close a pane without confirmation dialogs.
 - `tinc clear [--pane <id> | --tag <t>]` — Clear a pane's screen and scrollback buffer.

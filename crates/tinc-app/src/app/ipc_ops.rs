@@ -75,6 +75,28 @@ impl TincApp {
         Ok(target_id)
     }
 
+    /// 通过 IPC 重命名指定窗格所在标签页（空字符串清除自定义名称，恢复自动标题）。
+    pub(crate) fn ipc_rename_tab(&mut self, pane: Option<u16>, name: &str) -> Result<u16, String> {
+        let target_id = self.resolve_target_pane_id(pane)?;
+        let Some(tab_idx) = self
+            .tabs
+            .iter()
+            .position(|t| t.panes().any(|p| p.id == target_id))
+        else {
+            return Err(pane_not_found_err(target_id));
+        };
+        let cleaned = name.trim().to_owned();
+        let (mut all, at) = take_group(&mut self.tabs, tab_idx);
+        for p in &mut all {
+            p.name = cleaned.clone();
+        }
+        put_group(&mut self.tabs, tab_idx, all, at);
+        self.invalidate_agent_panel_cache();
+        self.mark_state_dirty();
+        self.request_redraw();
+        Ok(target_id)
+    }
+
     /// 通过 IPC 关闭指定窗格（或活动窗格），不弹出交互确认框。
     pub(crate) fn ipc_close_pane(&mut self, pane: Option<u16>) -> Result<u16, String> {
         let target_id = self.resolve_target_pane_id(pane)?;
@@ -158,6 +180,7 @@ impl TincApp {
         cwd: Option<&str>,
         cmd: Option<&str>,
         tag: Option<&str>,
+        env: Vec<(String, String)>,
     ) -> u16 {
         let cwd_bytes = cwd
             .filter(|s| !s.is_empty())
@@ -173,6 +196,7 @@ impl TincApp {
             split_into: None,
             shell,
             tag: cleaned_tag,
+            env,
             ssh_session: None,
         });
         self.start_helper();
@@ -198,7 +222,7 @@ impl TincApp {
         } else if let Some(tab) = self.tabs.get(self.active) {
             (tab.id, tab.cwd.clone())
         } else {
-            return Ok(self.ipc_new_tab(cwd, cmd, tag));
+            return Ok(self.ipc_new_tab(cwd, cmd, tag, Vec::new()));
         };
         if !self.can_split_pane(target_id) {
             return Err(max_panes_notice().to_owned());
@@ -221,6 +245,7 @@ impl TincApp {
             split_into: Some((target_id, axis)),
             shell,
             tag: cleaned_tag,
+            env: Vec::new(),
             ssh_session: None,
         });
         self.start_helper();
@@ -295,20 +320,25 @@ impl TincApp {
         Ok(target_id)
     }
 
-    /// 通过 IPC 抓取指定窗格（或当前活动窗格）最近的已缓存回滚与屏幕文本。
+    /// 通过 IPC 抓取指定窗格（或当前活动窗格）最近的已缓存回滚与屏幕文本（可选保留 SGR ANSI 转义）。
     pub(crate) fn ipc_capture(
         &self,
         pane: Option<u16>,
         max_lines: usize,
+        ansi: bool,
     ) -> Result<(u16, String), String> {
         let target = self.resolve_target_pane(pane)?;
         let limit = max_lines.clamp(1, 5000) as u64;
         let end = target.history.1 + target.rows.len() as u64;
         let start = end.saturating_sub(limit).max(target.history.0);
-        let mut lines: Vec<&str> = Vec::new();
+        let mut lines: Vec<String> = Vec::new();
         for l in start..end {
             if let Some(line) = target.line(l) {
-                lines.push(line.trimmed());
+                lines.push(if ansi {
+                    line_to_ansi(line)
+                } else {
+                    line.trimmed().to_owned()
+                });
             }
         }
         while lines.last().is_some_and(|s| s.is_empty()) {
@@ -332,7 +362,7 @@ impl TincApp {
             .find(|b| b.exit.is_some())
             .or_else(|| target.blocks.iter().rev().find(|b| b.output.is_some()));
         let Some(block) = block else {
-            let (id, fallback) = self.ipc_capture(Some(target.id), max_lines)?;
+            let (id, fallback) = self.ipc_capture(Some(target.id), max_lines, false)?;
             return Ok(format!(
                 r#"{{"ok":true,"pane":{id},"has_block":false,"text":{}}}"#,
                 json_string(&fallback)
@@ -537,6 +567,109 @@ impl TincApp {
         }
         self.ipc_waiters = remaining;
     }
+}
+
+/// 将终端行的 `runs` 样式段重建为携带 ANSI SGR 转义序列的文本。
+pub(super) fn line_to_ansi(line: &winc_pty::protocol::Line) -> String {
+    use std::fmt::Write;
+    use winc_pty::protocol::{Attrs, Color, Style, Underline};
+
+    let text = line.trimmed();
+    if text.is_empty()
+        || line.runs.is_empty()
+        || line.runs.iter().all(|r| r.style == Style::default())
+    {
+        return text.to_owned();
+    }
+
+    let push_color = |params: &mut Vec<String>, c: Color, is_fg: bool| match c {
+        Color::Default => {}
+        Color::Indexed(n) if n < 8 => {
+            params.push(((if is_fg { 30 } else { 40 }) + n).to_string());
+        }
+        Color::Indexed(n) if n < 16 => {
+            params.push(((if is_fg { 90 } else { 100 }) + (n - 8)).to_string());
+        }
+        Color::Indexed(n) => {
+            params.push(if is_fg {
+                format!("38;5;{n}")
+            } else {
+                format!("48;5;{n}")
+            });
+        }
+        Color::Rgb(r, g, b) => {
+            params.push(if is_fg {
+                format!("38;2;{r};{g};{b}")
+            } else {
+                format!("48;2;{r};{g};{b}")
+            });
+        }
+    };
+
+    let push_sgr = |out: &mut String, style: Style| {
+        if style == Style::default() {
+            out.push_str("\x1b[0m");
+            return;
+        }
+        let mut params: Vec<String> = vec!["0".to_owned()];
+        if style.attrs.has(Attrs::BOLD) {
+            params.push("1".to_owned());
+        }
+        if style.attrs.has(Attrs::DIM) {
+            params.push("2".to_owned());
+        }
+        if style.attrs.has(Attrs::ITALIC) {
+            params.push("3".to_owned());
+        }
+        match style.attrs.underline() {
+            Underline::None => {}
+            Underline::Single => params.push("4".to_owned()),
+            Underline::Double => params.push("4:2".to_owned()),
+            Underline::Curly => params.push("4:3".to_owned()),
+            Underline::Dotted => params.push("4:4".to_owned()),
+            Underline::Dashed => params.push("4:5".to_owned()),
+        }
+        if style.attrs.has(Attrs::BLINK) {
+            params.push("5".to_owned());
+        }
+        if style.attrs.has(Attrs::INVERSE) {
+            params.push("7".to_owned());
+        }
+        if style.attrs.has(Attrs::HIDDEN) {
+            params.push("8".to_owned());
+        }
+        if style.attrs.has(Attrs::STRIKE) {
+            params.push("9".to_owned());
+        }
+        push_color(&mut params, style.fg, true);
+        push_color(&mut params, style.bg, false);
+        let _ = write!(out, "\x1b[{}m", params.join(";"));
+    };
+
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut col = 0usize;
+    let mut run_idx = 0usize;
+    let mut active = Style::default();
+    for (ch, w) in winc_pty::width::cells(text) {
+        while run_idx + 1 < line.runs.len() && usize::from(line.runs[run_idx + 1].start) <= col {
+            run_idx += 1;
+        }
+        let desired = if usize::from(line.runs[run_idx].start) <= col {
+            line.runs[run_idx].style
+        } else {
+            Style::default()
+        };
+        if desired != active {
+            push_sgr(&mut out, desired);
+            active = desired;
+        }
+        out.push(ch);
+        col += w;
+    }
+    if active != Style::default() {
+        out.push_str("\x1b[0m");
+    }
+    out
 }
 
 fn ipc_cmd_shell(cmd: &str) -> (String, Vec<String>) {
@@ -1153,7 +1286,39 @@ fn wait_response_json(tab: &TermTab, event: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{detect_agent_from_screen_lines, is_remote_or_container_process};
+    use super::{detect_agent_from_screen_lines, is_remote_or_container_process, line_to_ansi};
+
+    #[test]
+    fn line_to_ansi_reconstructs_styles_and_wide_cells() {
+        use winc_pty::protocol::{Attrs, Color, Line, Marks, Run, Style};
+
+        let mut bold_red = Style {
+            fg: Color::Indexed(1),
+            bg: Color::Default,
+            underline_color: Color::Default,
+            attrs: Attrs::default(),
+            link: 0,
+        };
+        bold_red.attrs.set(Attrs::BOLD, true);
+        let rgb_bg = Style {
+            fg: Color::Default,
+            bg: Color::Rgb(10, 20, 30),
+            underline_color: Color::Default,
+            attrs: Attrs::default(),
+            link: 0,
+        };
+        let line = Line {
+            text: "中hi".to_owned(),
+            runs: vec![
+                Run { start: 0, style: bold_red },
+                Run { start: 2, style: rgb_bg },
+            ],
+            wrapped: false,
+            marks: Marks::default(),
+        };
+        let ansi = line_to_ansi(&line);
+        assert_eq!(ansi, "\x1b[0;1;31m中\x1b[0;48;2;10;20;30mhi\x1b[0m");
+    }
 
     #[test]
     fn detects_remote_or_container_processes() {

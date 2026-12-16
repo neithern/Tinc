@@ -26,6 +26,7 @@ pub fn try_run(args: &[String]) -> Option<ExitCode> {
         "close" => Some(cmd_pane_op("close", &args[1..])),
         "clear" => Some(cmd_pane_op("clear", &args[1..])),
         "zoom" => Some(cmd_pane_op("zoom", &args[1..])),
+        "rename" => Some(cmd_rename(&args[1..])),
         "tag" => Some(cmd_tag(&args[1..])),
         "mcp" => Some(cmd_mcp(&args[1..])),
         "cat" => Some(crate::cat::run(&args[1..])),
@@ -53,16 +54,16 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
   tinc --version | -v                 显示 Tinc 版本号
   tinc --help | -h                    显示此帮助信息
   tinc ls [--json]                    列出所有窗口、标签与窗格（含 tag、OSC 7501 状态与 Agent 识别）
-  tinc new [--cwd <dir>] [--cmd <c>] [--tag <name>]
-                                      新建终端标签（可选绑定语义标签）
+  tinc new [--cwd <dir>] [--cmd <c>] [--tag <name>] [--env KEY=VAL]
+                                      新建终端标签（可选绑定语义标签与环境变量）
   tinc split [--pane <id> | --target-tag <t>] [--direction h|v] [--cwd <dir>] [--cmd <c>] [--tag <name>]
                                       拆分指定或当前窗格（默认左右拆分 h，可选上下拆分 v 与绑定标签）
-  tinc send [--pane <id> | --tag <t>] [--paste] [--enter] [--wait [done|blocked|error|idle|any]] [--timeout <ms>] <text>
-                                      向指定或当前窗格发送输入（可选括号粘贴与原子化等待完成）
+  tinc send [--pane <id> | --tag <t> | --tags <t,t>] [--paste] [--enter] [--wait [done|blocked|error|idle|any]] [--timeout <ms>] <text>
+                                      向指定、当前或批量标签窗格发送输入（可选括号粘贴与原子化等待完成）
   tinc wait [--pane <id> | --panes <id,id> | --tag <t> | --tags <t,t>] [--mode any|all] [--until done|blocked|error|idle|any] [--timeout <ms>]
                                       事件驱动等待单个或多个窗格达到指定状态或命令结束
-  tinc capture [--pane <id> | --tag <t>] [--lines <n>] [--last-command] [--json]
-                                      抓取窗格最近文本，或按 OSC 133 结构化抓取上一条命令输出
+  tinc capture [--pane <id> | --tag <t>] [--lines <n>] [--last-command] [--ansi] [--json]
+                                      抓取窗格最近文本（可选保留 ANSI 颜色），或按 OSC 133 抓取上一条命令
   tinc focus [--pane <id> | --tag <t>]
                                       切换到并聚焦指定窗格
   tinc close [--pane <id> | --tag <t>]
@@ -70,6 +71,8 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
   tinc clear [--pane <id> | --tag <t>]
                                       清空指定或当前窗格屏幕与回滚历史
   tinc zoom [--pane <id> | --tag <t>] 切换指定或当前窗格的分屏最大化状态
+  tinc rename [--pane <id> | --tag <t>] (<name> | --clear)
+                                      重命名指定或当前窗格所在标签页（--clear 恢复自动标题）
   tinc tag [--pane <id>] (<name> | --clear)
                                       为指定或当前窗格设置/清除语义标签
   tinc mcp [--print-config]           启动内置 stdio MCP Server，或打印客户端配置片段
@@ -93,16 +96,16 @@ Usage:
   tinc --version | -v                 Show Tinc version
   tinc --help | -h                    Show this help message
   tinc ls [--json]                    List all windows, tabs, and panes (with tag, OSC 7501 status, and detected agent)
-  tinc new [--cwd <dir>] [--cmd <c>] [--tag <name>]
-                                      Open a new terminal tab (with optional semantic tag)
+  tinc new [--cwd <dir>] [--cmd <c>] [--tag <name>] [--env KEY=VAL]
+                                      Open a new terminal tab (with optional semantic tag & env)
   tinc split [--pane <id> | --target-tag <t>] [--direction h|v] [--cwd <dir>] [--cmd <c>] [--tag <name>]
                                       Split the target or active pane (default h side-by-side, optional v top-bottom & tag)
-  tinc send [--pane <id> | --tag <t>] [--paste] [--enter] [--wait [done|blocked|error|idle|any]] [--timeout <ms>] <text>
-                                      Send input to a pane (optional bracketed paste & atomic wait)
+  tinc send [--pane <id> | --tag <t> | --tags <t,t>] [--paste] [--enter] [--wait [done|blocked|error|idle|any]] [--timeout <ms>] <text>
+                                      Send input to one pane or batch tags (optional bracketed paste & atomic wait)
   tinc wait [--pane <id> | --panes <id,id> | --tag <t> | --tags <t,t>] [--mode any|all] [--until done|blocked|error|idle|any] [--timeout <ms>]
                                       Event-driven wait for one or more panes to reach a status or finish a command
-  tinc capture [--pane <id> | --tag <t>] [--lines <n>] [--last-command] [--json]
-                                      Capture recent pane output, or structured OSC 133 last command output
+  tinc capture [--pane <id> | --tag <t>] [--lines <n>] [--last-command] [--ansi] [--json]
+                                      Capture recent pane output (with optional ANSI styles) or OSC 133 last command output
   tinc focus [--pane <id> | --tag <t>]
                                       Switch to and focus the specified pane
   tinc close [--pane <id> | --tag <t>]
@@ -110,6 +113,8 @@ Usage:
   tinc clear [--pane <id> | --tag <t>]
                                       Clear the target or active pane screen and scrollback
   tinc zoom [--pane <id> | --tag <t>] Toggle split pane zoom for the target or active pane
+  tinc rename [--pane <id> | --tag <t>] (<name> | --clear)
+                                      Rename the target or active tab (--clear resets custom title)
   tinc tag [--pane <id>] (<name> | --clear)
                                       Set or clear the semantic tag on a pane
   tinc mcp [--print-config]           Start built-in stdio MCP Server, or print client config snippet
@@ -290,6 +295,7 @@ fn cmd_new(args: &[String]) -> ExitCode {
     let mut cwd: Option<String> = None;
     let mut cmd: Option<String> = None;
     let mut tag: Option<String> = None;
+    let mut envs: Vec<(String, String)> = Vec::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -314,6 +320,28 @@ fn cmd_new(args: &[String]) -> ExitCode {
                 }
                 i += 2;
             }
+            "--env" | "-e" => {
+                match parse_str_flag("new", "--env", args.get(i + 1)) {
+                    Ok(v) => {
+                        if let Some((k, val)) = v.split_once('=')
+                            && !k.is_empty()
+                        {
+                            envs.push((k.to_owned(), val.to_owned()));
+                        } else {
+                            eprintln!(
+                                "{}",
+                                crate::i18n::tr(
+                                    "tinc new: --env 需要 KEY=VALUE 格式",
+                                    "tinc new: --env requires KEY=VALUE format",
+                                )
+                            );
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                    Err(code) => return code,
+                }
+                i += 2;
+            }
             other => return reject_unknown_arg("new", other),
         }
     }
@@ -326,6 +354,13 @@ fn cmd_new(args: &[String]) -> ExitCode {
     }
     if let Some(tag) = tag {
         payload.push_str(&format!(",\"tag\":{}", json_string(&tag)));
+    }
+    if !envs.is_empty() {
+        let pairs: Vec<String> = envs
+            .iter()
+            .map(|(k, v)| format!("{}:{}", json_string(k), json_string(v)))
+            .collect();
+        payload.push_str(&format!(",\"env\":{{{}}}", pairs.join(",")));
     }
     payload.push('}');
     match send_request(&payload) {
@@ -454,6 +489,7 @@ fn cmd_split(args: &[String]) -> ExitCode {
 fn cmd_send(args: &[String]) -> ExitCode {
     let mut pane: Option<u16> = None;
     let mut tag: Option<String> = None;
+    let mut tags: Vec<String> = Vec::new();
     let mut paste = false;
     let mut enter = false;
     let mut wait: Option<WaitCondition> = None;
@@ -472,6 +508,17 @@ fn cmd_send(args: &[String]) -> ExitCode {
             "--tag" => {
                 match parse_str_flag("send", "--tag", args.get(i + 1)) {
                     Ok(v) => tag = Some(v),
+                    Err(code) => return code,
+                }
+                i += 2;
+            }
+            "--tags" => {
+                match parse_str_flag("send", "--tags", args.get(i + 1)) {
+                    Ok(val) => {
+                        for part in val.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            tags.push(part.to_owned());
+                        }
+                    }
                     Err(code) => return code,
                 }
                 i += 2;
@@ -513,7 +560,7 @@ fn cmd_send(args: &[String]) -> ExitCode {
             }
         }
     }
-    if pane.is_none() && tag.is_none() {
+    if pane.is_none() && tag.is_none() && tags.is_empty() {
         pane = default_pane();
     }
     let text = parts.join(" ");
@@ -528,6 +575,10 @@ fn cmd_send(args: &[String]) -> ExitCode {
     }
     if let Some(tag) = tag {
         payload.push_str(&format!(",\"tag\":{}", json_string(&tag)));
+    }
+    if !tags.is_empty() {
+        let list: Vec<String> = tags.iter().map(|t| json_string(t)).collect();
+        payload.push_str(&format!(",\"tags\":[{}]", list.join(",")));
     }
     if let Some(cond) = wait {
         payload.push_str(&format!(",\"wait\":\"{}\"", cond.as_str()));
@@ -738,6 +789,7 @@ fn cmd_capture(args: &[String]) -> ExitCode {
     let mut tag: Option<String> = None;
     let mut lines: usize = 200;
     let mut last_command = false;
+    let mut ansi = false;
     let mut json = false;
     let mut i = 0;
     while i < args.len() {
@@ -767,6 +819,10 @@ fn cmd_capture(args: &[String]) -> ExitCode {
                 last_command = true;
                 i += 1;
             }
+            "--ansi" => {
+                ansi = true;
+                i += 1;
+            }
             "--json" => {
                 json = true;
                 i += 1;
@@ -786,6 +842,9 @@ fn cmd_capture(args: &[String]) -> ExitCode {
     }
     if last_command {
         payload.push_str(",\"last_command\":true");
+    }
+    if ansi {
+        payload.push_str(",\"ansi\":true");
     }
     payload.push('}');
     match send_request(&payload) {
@@ -913,6 +972,75 @@ fn cmd_pane_op(op: &str, args: &[String]) -> ExitCode {
         }
         Err(err) => {
             eprintln!("tinc {op}: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_rename(args: &[String]) -> ExitCode {
+    let mut pane: Option<u16> = None;
+    let mut tag: Option<String> = None;
+    let mut clear = false;
+    let mut name: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--pane" => {
+                match parse_u16_flag("rename", "--pane", args.get(i + 1)) {
+                    Ok(id) => pane = Some(id),
+                    Err(code) => return code,
+                }
+                i += 2;
+            }
+            "--tag" => {
+                match parse_str_flag("rename", "--tag", args.get(i + 1)) {
+                    Ok(v) => tag = Some(v),
+                    Err(code) => return code,
+                }
+                i += 2;
+            }
+            "--clear" | "-c" => {
+                clear = true;
+                i += 1;
+            }
+            other if other.starts_with("--") => return reject_unknown_arg("rename", other),
+            other => {
+                if name.is_none() {
+                    name = Some(other.to_owned());
+                }
+                i += 1;
+            }
+        }
+    }
+    if pane.is_none() && tag.is_none() {
+        pane = default_pane();
+    }
+    if !clear && name.is_none() {
+        eprintln!(
+            "{}",
+            crate::i18n::tr(
+                "tinc rename: 请指定新名称或使用 --clear 恢复默认名称",
+                "tinc rename: specify a tab name or use --clear to reset it",
+            )
+        );
+        return ExitCode::FAILURE;
+    }
+    let val = if clear { "" } else { name.as_deref().unwrap_or("") };
+    let mut payload = format!(r#"{{"op":"rename","name":{}"#, json_string(val));
+    if let Some(pane) = pane {
+        payload.push_str(&format!(",\"pane\":{pane}"));
+    }
+    if let Some(tag) = tag {
+        payload.push_str(&format!(",\"tag\":{}", json_string(&tag)));
+    }
+    payload.push('}');
+    match send_request(&payload) {
+        Ok(resp) => {
+            println!("{resp}");
+            exit_from_json(&resp)
+        }
+        Err(err) => {
+            eprintln!("tinc rename: {err}");
             ExitCode::FAILURE
         }
     }

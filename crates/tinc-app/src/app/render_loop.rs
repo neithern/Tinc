@@ -401,7 +401,7 @@ impl TincApp {
             && let Some(at) = self.auto_scroll_at
         {
             if now >= at {
-                let grid = Self::grid_rect_for(self.active_pane_rect());
+                let grid = self.grid_rect_for(self.active_pane_rect());
                 let (mx, my) = self.mouse;
                 let delta = if my < grid.y {
                     ((grid.y - my) / self.fonts.terminal_line_height.max(1.0))

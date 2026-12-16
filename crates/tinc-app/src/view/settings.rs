@@ -564,6 +564,38 @@ fn draw_setting_row(
             Hit::CursorBlinking,
             clip,
         ),
+        SettingKey::TermLineHeight => {
+            let cur = app.prefs.terminal_line_height;
+            draw_stepper_row(
+                app,
+                frame,
+                row,
+                label,
+                Some(key),
+                &format!("{cur}%"),
+                cur <= 90,
+                cur >= 160,
+                Hit::TermLineHeight(false),
+                Hit::TermLineHeight(true),
+                clip,
+            );
+        }
+        SettingKey::TermPadding => {
+            let cur = app.prefs.terminal_padding;
+            draw_stepper_row(
+                app,
+                frame,
+                row,
+                label,
+                Some(key),
+                &format!("{cur} px"),
+                cur == 0,
+                cur >= 32,
+                Hit::TermPadding(false),
+                Hit::TermPadding(true),
+                clip,
+            );
+        }
         SettingKey::Scrollback => {
             let lines = app.config.terminal_scrollback.unwrap_or(10_000);
             draw_stepper_row(
@@ -648,6 +680,16 @@ fn draw_setting_row(
             Some(key),
             app.prefs.click_to_move_cursor,
             Hit::ClickToMoveCursor,
+            clip,
+        ),
+        SettingKey::ShiftEnterNewline => draw_switch_row(
+            app,
+            frame,
+            row,
+            label,
+            Some(key),
+            app.prefs.shift_enter_newline,
+            Hit::ShiftEnterNewline,
             clip,
         ),
         SettingKey::WheelZoom => draw_switch_row(
@@ -1640,7 +1682,9 @@ fn draw_shortcuts_page(
                 (tr("向下拆分终端", "Split Down"), vec![m, "⇧", "D"]),
                 (tr("放大 / 还原当前窗格", "Zoom / Restore Current Pane"), vec![m, "⇧", "↩"]),
                 (tr("均分所有分屏", "Equalize Splits"), vec![m, "⌥", "="]),
+                (tr("调整分屏比例", "Resize Split Pane"), vec![m, "⌃", "⌥", "←", " / ", "→", " / ", "↑", " / ", "↓"]),
                 (tr("与下一窗格互换位置", "Swap with Next Pane"), vec![m, "⌥", "O"]),
+                (tr("拆出为独立标签", "Detach Pane to New Tab"), vec![m, "⌃", "⇧", "D"]),
                 (tr("广播输入到所有窗格", "Broadcast Input to All Panes"), vec![m, "⌥", "I"]),
                 (tr("显示 / 隐藏下拉终端（全局）", "Toggle Quick Terminal (Global)"), quick_hotkey),
                 (tr("新建独立窗口", "New Window"), vec![m, "N"]),
@@ -1658,6 +1702,7 @@ fn draw_shortcuts_page(
             vec![
                 (tr("在回滚缓冲中查找", "Find in Scrollback"), vec![m, "F"]),
                 (tr("用选中文本查找", "Use Selection for Find"), vec![m, "E"]),
+                (tr("键盘选择链接 / 路径", "Link / Path Hint Mode"), vec![m, "⇧", "U"]),
                 (tr("滚回历史顶部 / 底部", "Scroll to Top / Bottom"), vec![m, "Home", " / ", "End"]),
                 (tr("按半页滚回历史", "Scroll Half Page Up / Down"), vec!["⌥", "PgUp", " / ", "PgDn"]),
                 (tr("清空屏幕与回滚", "Clear Screen & Scrollback"), vec![m, "K"]),

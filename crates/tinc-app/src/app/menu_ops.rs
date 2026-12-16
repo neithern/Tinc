@@ -47,6 +47,13 @@ impl TincApp {
             MenuCommand::ToggleZoomPane => self.toggle_zoom_pane(),
             MenuCommand::EqualizeSplits => self.equalize_splits(),
             MenuCommand::SwapPaneNext => self.swap_pane_next(),
+            MenuCommand::DetachPane => {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    let pane_id = tab.id;
+                    self.detach_pane_to_tab(self.active, pane_id);
+                }
+            }
+            MenuCommand::DuplicateTab(idx) => self.duplicate_tab(idx),
             MenuCommand::ToggleBroadcastInput => self.toggle_broadcast_input(),
             MenuCommand::ToggleQuickTerminal => {}
             MenuCommand::ToggleAgentPanel => self.toggle_agent_panel(),
@@ -286,6 +293,7 @@ impl TincApp {
                         settings::HitEffect::ConfigChanged => self.save_config(),
                         settings::HitEffect::PrefsChanged => {
                             self.schedule_prefs_save();
+                            self.refresh_terminal_layout_metrics();
                             self.apply_window_appearance();
                             self.place_traffic_lights();
                             (self.notify_config)();
@@ -651,6 +659,7 @@ impl TincApp {
             let mut entries = vec![
                 // 标签管理
                 PopupEntry::item(tr("重命名标签", "Rename Tab"), MenuCommand::RenameTab(i), true),
+                PopupEntry::item(tr("复制标签", "Duplicate Tab"), MenuCommand::DuplicateTab(i), true),
                 PopupEntry::item(
                     if pinned { tr("取消固定", "Unpin Tab") } else { tr("固定标签", "Pin Tab") },
                     MenuCommand::TogglePinTab(i),
@@ -785,6 +794,11 @@ impl TincApp {
             entries.push(PopupEntry::item(
                 tr("与下一窗格互换位置", "Swap with Next Pane"),
                 MenuCommand::SwapPaneNext,
+                true,
+            ));
+            entries.push(PopupEntry::item(
+                tr("拆出为独立标签", "Detach Pane to New Tab"),
+                MenuCommand::DetachPane,
                 true,
             ));
         }

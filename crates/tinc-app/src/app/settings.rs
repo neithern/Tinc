@@ -140,6 +140,7 @@ impl Page {
         const BEHAVIOR_ITEMS: &[SettingKey] = if cfg!(target_os = "macos") {
             &[
                 K::OptionAsMeta,
+                K::ShiftEnterNewline,
                 K::RightClick,
                 K::CopyOnSelect,
                 K::ClickToMoveCursor,
@@ -153,6 +154,7 @@ impl Page {
             ]
         } else {
             &[
+                K::ShiftEnterNewline,
                 K::RightClick,
                 K::CopyOnSelect,
                 K::ClickToMoveCursor,
@@ -173,7 +175,13 @@ impl Page {
                 },
                 SettingSection {
                     title: SectionTitle::Tr("显示与缓冲", "Display & Buffer"),
-                    items: &[K::Scrollback, K::Contrast, K::BoldBright],
+                    items: &[
+                        K::TermLineHeight,
+                        K::TermPadding,
+                        K::Scrollback,
+                        K::Contrast,
+                        K::BoldBright,
+                    ],
                 },
                 SettingSection {
                     title: SectionTitle::Behavior,
@@ -196,7 +204,13 @@ impl Page {
                 },
                 SettingSection {
                     title: SectionTitle::Tr("显示与缓冲", "Display & Buffer"),
-                    items: &[K::Scrollback, K::Contrast, K::BoldBright],
+                    items: &[
+                        K::TermLineHeight,
+                        K::TermPadding,
+                        K::Scrollback,
+                        K::Contrast,
+                        K::BoldBright,
+                    ],
                 },
                 SettingSection {
                     title: SectionTitle::Behavior,
@@ -294,6 +308,10 @@ pub(crate) enum SettingKey {
     CursorStyle,
     /// 终端光标闪烁。
     CursorBlinking,
+    /// 终端行高比例（90%–160%）。
+    TermLineHeight,
+    /// 终端窗格内边距（0–32 px）。
+    TermPadding,
     /// 回滚缓冲行数。
     Scrollback,
     /// 最低对比度保护。
@@ -304,6 +322,8 @@ pub(crate) enum SettingKey {
     StartFolder,
     /// Option 键作为 Meta 键。
     OptionAsMeta,
+    /// 在普通模式下将 `Shift+Enter` 编码为 `CSI 13;2u`。
+    ShiftEnterNewline,
     /// 终端右键单击行为。
     RightClick,
     /// 选中即复制。
@@ -349,7 +369,7 @@ pub(crate) enum SettingKey {
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 37] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 40] = [
     SettingKey::Language,
     SettingKey::ThemeMode,
     SettingKey::Zoom,
@@ -369,10 +389,13 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 37] = [
     SettingKey::TermFontWeight,
     SettingKey::CursorStyle,
     SettingKey::CursorBlinking,
+    SettingKey::TermLineHeight,
+    SettingKey::TermPadding,
     SettingKey::Scrollback,
     SettingKey::Contrast,
     SettingKey::BoldBright,
     SettingKey::OptionAsMeta,
+    SettingKey::ShiftEnterNewline,
     SettingKey::RightClick,
     SettingKey::CopyOnSelect,
     SettingKey::ClickToMoveCursor,
@@ -459,6 +482,18 @@ impl SettingKey {
                 Some(t!("settings-terminal-cursor-blinking-desc")),
                 "cursor blinking 闪烁",
             ),
+            SettingKey::TermLineHeight => (
+                Page::Terminal,
+                tr("终端行高", "Terminal Line Height"),
+                Some(tr("按默认行高的百分比调节行距", "Scale line height as a percentage of font default")),
+                "line height spacing terminal 行高 行距 间距",
+            ),
+            SettingKey::TermPadding => (
+                Page::Terminal,
+                tr("窗格内边距", "Pane Padding"),
+                Some(tr("终端内容区域四周的留白像素", "Padding around the terminal grid in pixels")),
+                "padding margin inset pane 内边距 边距 留白",
+            ),
             SettingKey::Scrollback => (
                 Page::Terminal,
                 tr("回滚行数", "Scrollback Lines"),
@@ -494,6 +529,15 @@ impl SettingKey {
                 t!("settings-terminal-option-as-meta"),
                 Some(t!("settings-terminal-option-as-meta-desc")),
                 "option alt meta key esc 键 左侧 右侧",
+            ),
+            SettingKey::ShiftEnterNewline => (
+                Page::Terminal,
+                tr("Shift+Enter 换行序列", "Shift+Enter Newline Sequence"),
+                Some(tr(
+                    "在普通模式下发送 CSI 13;2u，便于 Claude Code / Codex 等多行输入",
+                    "Send CSI 13;2u outside Kitty mode for multi-line input in Claude Code / Codex",
+                )),
+                "shift enter newline kitty csi 13 2u claude codex 换行 多行",
             ),
             SettingKey::RightClick => (
                 Page::Terminal,
@@ -672,6 +716,10 @@ pub(crate) enum Hit {
     TermFontWeight(bool),
     /// 终端光标闪烁开关。
     CursorBlinking,
+    /// 终端行高 `-` / `+`。
+    TermLineHeight(bool),
+    /// 终端内边距 `-` / `+`。
+    TermPadding(bool),
     /// 回滚行数 `-` / `+`。
     Scrollback(bool),
     /// 最低对比度 `-` / `+`。
@@ -732,6 +780,8 @@ pub(crate) enum Hit {
     CopyMcpConfig,
     /// 复制远程 SSH/tmux Hooks 一键安装脚本到剪贴板。
     CopyRemoteHooks,
+    /// 切换在普通模式下 `Shift+Enter` 发送 `CSI 13;2u`。
+    ShiftEnterNewline,
     /// 打开全局配置文件（`config.json`）。
     OpenConfig,
     /// 「关于」页点击版本号触发检查更新。
@@ -1372,6 +1422,12 @@ pub(crate) struct TincPrefs {
     pub bell_mode: BellMode,
     /// 进程以退出码 0 正常退出后是否自动关闭窗格（默认开启）。
     pub close_on_clean_exit: bool,
+    /// 在普通模式下按 `Shift+Enter` 时发送 `CSI 13;2u`（默认关闭）。
+    pub shift_enter_newline: bool,
+    /// 终端行高百分比（`90..=160`，步进 5，默认 `100`）。
+    pub terminal_line_height: u8,
+    /// 终端窗格内边距（`0..=32`，步进 2，默认 `8`）。
+    pub terminal_padding: u8,
     /// 是否每日自动检查一次新版本（默认开启）。
     pub auto_check_updates: bool,
     /// 最近一次成功检查更新的 Unix 时间戳（秒，0 表示尚未检查）。
@@ -1391,6 +1447,9 @@ impl Default for TincPrefs {
             osc52_write: Osc52Policy::Ask,
             bell_mode: BellMode::Visual,
             close_on_clean_exit: true,
+            shift_enter_newline: false,
+            terminal_line_height: 100,
+            terminal_padding: 8,
             auto_check_updates: true,
             last_update_check_secs: 0,
         }
@@ -1456,6 +1515,18 @@ impl TincPrefs {
             .get("closeOnCleanExit")
             .and_then(winc_config::Json::as_bool)
             .unwrap_or(true);
+        let shift_enter_newline = obj
+            .get("shiftEnterNewline")
+            .and_then(winc_config::Json::as_bool)
+            .unwrap_or(false);
+        let terminal_line_height = obj
+            .get("terminalLineHeight")
+            .and_then(winc_config::Json::as_number)
+            .map_or(100, |v| (v.round() as i64).clamp(90, 160) as u8);
+        let terminal_padding = obj
+            .get("terminalPadding")
+            .and_then(winc_config::Json::as_number)
+            .map_or(8, |v| (v.round() as i64).clamp(0, 32) as u8);
         let auto_check_updates = obj
             .get("autoCheckUpdates")
             .and_then(winc_config::Json::as_bool)
@@ -1475,6 +1546,9 @@ impl TincPrefs {
             osc52_write,
             bell_mode,
             close_on_clean_exit,
+            shift_enter_newline,
+            terminal_line_height,
+            terminal_padding,
             auto_check_updates,
             last_update_check_secs,
         }
@@ -1486,7 +1560,7 @@ impl TincPrefs {
             return;
         };
         let out = format!(
-            "{{\n  \"clickToMoveCursor\": {},\n  \"windowOpacity\": {},\n  \"windowVibrancy\": {},\n  \"quickTerminalHotkey\": \"{}\",\n  \"quickTerminalHeight\": {},\n  \"quickTerminalHideOnBlur\": {},\n  \"agentNotify\": \"{}\",\n  \"osc52Write\": \"{}\",\n  \"bellMode\": \"{}\",\n  \"closeOnCleanExit\": {},\n  \"autoCheckUpdates\": {},\n  \"lastUpdateCheck\": {}\n}}\n",
+            "{{\n  \"clickToMoveCursor\": {},\n  \"windowOpacity\": {},\n  \"windowVibrancy\": {},\n  \"quickTerminalHotkey\": \"{}\",\n  \"quickTerminalHeight\": {},\n  \"quickTerminalHideOnBlur\": {},\n  \"agentNotify\": \"{}\",\n  \"osc52Write\": \"{}\",\n  \"bellMode\": \"{}\",\n  \"closeOnCleanExit\": {},\n  \"shiftEnterNewline\": {},\n  \"terminalLineHeight\": {},\n  \"terminalPadding\": {},\n  \"autoCheckUpdates\": {},\n  \"lastUpdateCheck\": {}\n}}\n",
             self.click_to_move_cursor,
             self.window_opacity,
             self.window_vibrancy,
@@ -1497,6 +1571,9 @@ impl TincPrefs {
             self.osc52_write.as_str(),
             self.bell_mode.as_str(),
             self.close_on_clean_exit,
+            self.shift_enter_newline,
+            self.terminal_line_height,
+            self.terminal_padding,
             self.auto_check_updates,
             self.last_update_check_secs,
         );
@@ -1533,6 +1610,8 @@ pub(crate) fn is_changed(
             .terminal_cursor_style
             .is_some_and(|v| v != CursorStyle::Block),
         SettingKey::CursorBlinking => config.terminal_cursor_blinking == Some(false),
+        SettingKey::TermLineHeight => prefs.terminal_line_height != 100,
+        SettingKey::TermPadding => prefs.terminal_padding != 8,
         SettingKey::Scrollback => config.terminal_scrollback.is_some_and(|v| v != 10_000),
         SettingKey::Contrast => config
             .terminal_minimum_contrast
@@ -1548,6 +1627,7 @@ pub(crate) fn is_changed(
         SettingKey::OptionAsMeta => config
             .option_as_meta
             .is_some_and(|v| v != OptionAsMeta::Left),
+        SettingKey::ShiftEnterNewline => prefs.shift_enter_newline,
         SettingKey::RightClick => config
             .terminal_right_click
             .is_some_and(|v| v != TerminalRightClick::Menu),
@@ -1686,6 +1766,24 @@ pub(crate) fn apply_hit(
             config.terminal_cursor_blinking = Some(!on);
             HitEffect::ConfigChanged
         }
+        Hit::TermLineHeight(inc) => {
+            let cur = prefs.terminal_line_height;
+            prefs.terminal_line_height = if inc {
+                cur.saturating_add(5).min(160)
+            } else {
+                cur.saturating_sub(5).max(90)
+            };
+            HitEffect::PrefsChanged
+        }
+        Hit::TermPadding(inc) => {
+            let cur = prefs.terminal_padding;
+            prefs.terminal_padding = if inc {
+                cur.saturating_add(2).min(32)
+            } else {
+                cur.saturating_sub(2)
+            };
+            HitEffect::PrefsChanged
+        }
         Hit::Scrollback(inc) => {
             let cur = config.terminal_scrollback.unwrap_or(10_000);
             let next = if inc {
@@ -1805,11 +1903,23 @@ pub(crate) fn apply_hit(
                 SettingKey::TermFontWeight => config.terminal_font_weight = None,
                 SettingKey::CursorStyle => config.terminal_cursor_style = None,
                 SettingKey::CursorBlinking => config.terminal_cursor_blinking = None,
+                SettingKey::TermLineHeight => {
+                    prefs.terminal_line_height = 100;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::TermPadding => {
+                    prefs.terminal_padding = 8;
+                    return HitEffect::PrefsChanged;
+                }
                 SettingKey::Scrollback => config.terminal_scrollback = None,
                 SettingKey::Contrast => config.terminal_minimum_contrast = None,
                 SettingKey::DefaultShell => config.terminal_shell = None,
                 SettingKey::StartFolder => config.terminal_start_folder = None,
                 SettingKey::OptionAsMeta => config.option_as_meta = None,
+                SettingKey::ShiftEnterNewline => {
+                    prefs.shift_enter_newline = false;
+                    return HitEffect::PrefsChanged;
+                }
                 SettingKey::RightClick => config.terminal_right_click = None,
                 SettingKey::CopyOnSelect => config.terminal_copy_on_select = None,
                 SettingKey::ClickToMoveCursor => {
@@ -1887,6 +1997,10 @@ pub(crate) fn apply_hit(
         Hit::CopyRemoteHooks => {
             ui.remote_hooks_copied = true;
             HitEffect::CopyRemoteHooks
+        }
+        Hit::ShiftEnterNewline => {
+            prefs.shift_enter_newline = !prefs.shift_enter_newline;
+            HitEffect::PrefsChanged
         }
         Hit::OpenConfig => HitEffect::OpenConfig,
         Hit::CheckUpdates => HitEffect::CheckUpdates,

@@ -997,6 +997,7 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         MenuCommand::ToggleZoomPane => ("\r", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::EqualizeSplits => ("=", MOD_COMMAND | MOD_OPTION),
         MenuCommand::SwapPaneNext => ("o", MOD_COMMAND | MOD_OPTION),
+        MenuCommand::DetachPane => ("d", MOD_COMMAND | MOD_CONTROL | MOD_SHIFT),
         MenuCommand::ToggleBroadcastInput => ("i", MOD_COMMAND | MOD_OPTION),
         MenuCommand::ToggleQuickTerminal => ("", 0),
         MenuCommand::ToggleAgentPanel => ("a", MOD_COMMAND | MOD_SHIFT),
@@ -1056,6 +1057,7 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         | MenuCommand::PickSearchHistory(_)
         | MenuCommand::ClearSearchHistory
         | MenuCommand::TogglePinTab(_)
+        | MenuCommand::DuplicateTab(_)
         | MenuCommand::CloseOtherTabs(_)
         | MenuCommand::SettingChoice(_) => ("", 0),
     }
@@ -1295,6 +1297,14 @@ unsafe fn build_main_menu() {
                 MenuCommand::SwapPaneNext,
                 "o",
                 MOD_COMMAND | MOD_OPTION,
+                delegate,
+            );
+            add_cmd_item(
+                &menu,
+                tr("拆出为独立标签", "Detach Pane to New Tab"),
+                MenuCommand::DetachPane,
+                "d",
+                MOD_COMMAND | MOD_CONTROL | MOD_SHIFT,
                 delegate,
             );
             let switch_pane_title = tr("切换窗格", "Switch Pane");

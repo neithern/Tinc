@@ -34,6 +34,10 @@ pub(crate) struct SavedPane {
     pub hc_attached: bool,
     /// 保存最近输出的文件名（位于 `terminals/` 目录下）。
     pub output: Option<String>,
+    /// 窗格是否已锁定写入（防止外部写入）。
+    pub locked: bool,
+    /// 窗格语义标签（`tinc tag`）。
+    pub tag: Option<String>,
 }
 
 /// 单个标签的持久化信息。
@@ -43,6 +47,10 @@ pub(crate) struct SavedTab {
     pub name: String,
     /// 是否已固定（居左且在「关闭其他标签」中保留）。
     pub pinned: bool,
+    /// 是否开启广播输入到全部窗格。
+    pub broadcast: bool,
+    /// 处于放大状态的窗格下标（对应 `panes`）。
+    pub zoomed: Option<usize>,
     /// 标签内的全部拆分窗格（至少 1 个）。
     pub panes: Vec<SavedPane>,
     /// 前台窗格位置。
@@ -224,6 +232,12 @@ impl TincState {
                 if tab.pinned {
                     out.push_str("          \"pinned\": true,\n");
                 }
+                if tab.broadcast {
+                    out.push_str("          \"broadcast\": true,\n");
+                }
+                if let Some(zoomed) = tab.zoomed {
+                    out.push_str(&format!("          \"zoomed\": {zoomed},\n"));
+                }
                 out.push_str(&format!("          \"paneAt\": {},\n", tab.pane_at));
                 if let Some(layout) = &tab.layout {
                     out.push_str(&format!("          \"layout\": {},\n", layout.to_json()));
@@ -240,6 +254,12 @@ impl TincState {
                     }
                     if let Some(output) = pane.output.as_deref().filter(|s| !s.is_empty()) {
                         extra.push_str(&format!(", \"output\": {}", json_string(output)));
+                    }
+                    if pane.locked {
+                        extra.push_str(", \"locked\": true");
+                    }
+                    if let Some(tag) = pane.tag.as_deref().filter(|s| !s.is_empty()) {
+                        extra.push_str(&format!(", \"tag\": {}", json_string(tag)));
                     }
                     out.push_str(&format!(
                         "            {{ \"cwd\": {}, \"share\": {:.3}{extra} }}{comma}\n",
@@ -334,6 +354,14 @@ fn parse_saved_window(obj: &BTreeMap<String, Json>) -> SavedWindow {
                 .get("pinned")
                 .and_then(Json::as_bool)
                 .unwrap_or(false);
+            let broadcast = tab_obj
+                .get("broadcast")
+                .and_then(Json::as_bool)
+                .unwrap_or(false);
+            let zoomed = tab_obj
+                .get("zoomed")
+                .and_then(Json::as_number)
+                .and_then(|n| (n >= 0.0).then_some(n as usize));
             let pane_at = tab_obj
                 .get("paneAt")
                 .and_then(Json::as_number)
@@ -369,12 +397,24 @@ fn parse_saved_window(obj: &BTreeMap<String, Json>) -> SavedWindow {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned);
+                    let locked = p_obj
+                        .get("locked")
+                        .and_then(Json::as_bool)
+                        .unwrap_or(false);
+                    let tag = p_obj
+                        .get("tag")
+                        .and_then(Json::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
                     panes.push(SavedPane {
                         cwd,
                         share,
                         hc,
                         hc_attached,
                         output,
+                        locked,
+                        tag,
                     });
                 }
             }
@@ -382,9 +422,12 @@ fn parse_saved_window(obj: &BTreeMap<String, Json>) -> SavedWindow {
                 .get("layout")
                 .and_then(crate::app::layout::SavedLayout::from_json);
             if !panes.is_empty() {
+                let zoomed = zoomed.filter(|&z| z < panes.len());
                 tabs.push(SavedTab {
                     name,
                     pinned,
+                    broadcast,
+                    zoomed,
                     pane_at: pane_at.min(panes.len().saturating_sub(1)),
                     panes,
                     layout,
@@ -475,15 +518,30 @@ mod tests {
                     tabs: vec![SavedTab {
                         name: "prod".to_owned(),
                         pinned: true,
+                        broadcast: true,
+                        zoomed: Some(1),
                         pane_at: 0,
                         layout: None,
-                        panes: vec![SavedPane {
-                            cwd: "/tmp".to_owned(),
-                            share: 1.0,
-                            hc: None,
-                            hc_attached: false,
-                            output: Some("abc-1-0".to_owned()),
-                        }],
+                        panes: vec![
+                            SavedPane {
+                                cwd: "/tmp".to_owned(),
+                                share: 1.0,
+                                hc: None,
+                                hc_attached: false,
+                                output: Some("abc-1-0".to_owned()),
+                                locked: true,
+                                tag: Some("claude-main".to_owned()),
+                            },
+                            SavedPane {
+                                cwd: "/var".to_owned(),
+                                share: 1.0,
+                                hc: None,
+                                hc_attached: false,
+                                output: None,
+                                locked: false,
+                                tag: None,
+                            },
+                        ],
                     }],
                 },
                 SavedWindow {
@@ -494,6 +552,8 @@ mod tests {
                     tabs: vec![SavedTab {
                         name: String::new(),
                         pinned: false,
+                        broadcast: false,
+                        zoomed: None,
                         pane_at: 0,
                         layout: None,
                         panes: vec![SavedPane {
@@ -502,6 +562,8 @@ mod tests {
                             hc: None,
                             hc_attached: false,
                             output: None,
+                            locked: false,
+                            tag: None,
                         }],
                     }],
                 },
@@ -517,7 +579,13 @@ mod tests {
         assert!(!parsed.windows[1].agent_sidebar_open);
         assert_eq!(parsed.windows[1].agent_sidebar_width, None);
         assert!(parsed.windows[0].tabs[0].pinned);
+        assert!(parsed.windows[0].tabs[0].broadcast);
+        assert_eq!(parsed.windows[0].tabs[0].zoomed, Some(1));
+        assert!(parsed.windows[0].tabs[0].panes[0].locked);
+        assert_eq!(parsed.windows[0].tabs[0].panes[0].tag.as_deref(), Some("claude-main"));
         assert!(!parsed.windows[1].tabs[0].pinned);
+        assert!(!parsed.windows[1].tabs[0].broadcast);
+        assert_eq!(parsed.windows[1].tabs[0].zoomed, None);
         assert_eq!(parsed.windows[0].tabs[0].name, "prod");
         assert_eq!(parsed.windows[0].tabs[0].panes[0].output.as_deref(), Some("abc-1-0"));
         assert_eq!(parsed.windows[1].tabs[0].panes[0].output, None);
