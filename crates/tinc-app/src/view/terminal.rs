@@ -69,8 +69,8 @@ fn with_terminal_palette(app: &mut App, draw: impl FnOnce(&mut App)) {
     app.palette = saved;
 }
 
-/// 顶栏：最左侧固定边栏开关按钮（对齐 Winc）、中间自适应胶囊标签栏（横向滚动、标签间分隔线、
-/// 状态点、圆底关闭按钮、内联重命名），右侧依次排列「+」新建、「连接至…」与查找按钮。
+/// 顶栏：最左侧固定边栏开关按钮（对齐 Winc）、中间自适应胶囊标签栏（横向滚动、状态点、
+/// 圆底关闭按钮、内联重命名）紧跟「+」新建按钮，右侧依次排列「连接至…」与查找按钮。
 fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
@@ -89,21 +89,20 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
 
     let find = Rect::new(header.right() - BUTTONS_END - BUTTON, button_y, BUTTON, BUTTON);
     let connect = Rect::new(find.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
-    let new = Rect::new(connect.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
     let broadcast_pill = app.active_tab_broadcast().map(|total| {
         let text = if is_en() { format!("Broadcast {total}") } else if is_zh_hant() { format!("廣播 {total}") } else { format!("广播 {total}") };
         let tw = frame.measure(Font::ui(app.fonts.ui_small), &text);
         let pw = (tw + 14.0).ceil();
-        let rect = Rect::new(new.x - TAB_GAP - pw, button_y, pw, BUTTON);
+        let rect = Rect::new(connect.x - TAB_GAP - pw, button_y, pw, BUTTON);
         (rect, text)
     });
-    let right_edge = broadcast_pill.as_ref().map_or(new.x, |(r, _)| r.x);
-    let room = (right_edge - TAB_GAP - left).max(0.0);
+    let right_edge = broadcast_pill.as_ref().map_or(connect.x, |(r, _)| r.x);
+    let room = (right_edge - TAB_GAP - BUTTON - TAB_GAP - left).max(0.0);
     let area = Rect::new(left, header.y, room, header.h).intersect(header);
     app.tab_area = area;
 
     let mut hits = Vec::new();
-    draw_header_tabs(app, frame, area, y, &mut hits);
+    let new_x = draw_header_tabs(app, frame, area, y, &mut hits);
 
     if let Some((pill, text)) = broadcast_pill {
         let hovered = app.hover == Some(HeaderHit::BroadcastInput);
@@ -114,6 +113,7 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
         hits.push((pill, HeaderHit::BroadcastInput));
     }
 
+    let new = Rect::new(new_x, button_y, BUTTON, BUTTON);
     let new_hovered = app.hover == Some(HeaderHit::New);
     draw_button(frame, p, new, header, new_hovered, false);
     let new_color = if new_hovered { p.text } else { p.text_muted };
@@ -162,13 +162,14 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
 }
 
 /// 绘制横向标签列表：按名称自适应宽度（[`fit_named_tabs`]）、超出时横向滚动与两端渐隐。
+/// 返回「+」新建按钮的左沿 x 坐标。
 fn draw_header_tabs(
     app: &mut App,
     frame: &mut Frame<'_>,
     area: Rect,
     y: f32,
     hits: &mut Vec<(Rect, HeaderHit)>,
-) {
+) -> f32 {
     const TRACK_PAD: f32 = 2.0;
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
@@ -177,7 +178,7 @@ fn draw_header_tabs(
     if n == 0 {
         app.tab_scroll = 0.0;
         app.tab_max_scroll = 0.0;
-        return;
+        return area.x;
     }
 
     let inner_room = (area.w - 2.0 * TRACK_PAD).max(0.0);
@@ -284,6 +285,8 @@ fn draw_header_tabs(
         let right_fade = Rect::new(tabs_clip.right() - fw, y, fw, TAB_PILL_HEIGHT);
         fade(frame, right_fade, track_bg, false);
     }
+
+    (track.right() + TAB_GAP).min(area.right() + TAB_GAP)
 }
 
 /// 单个终端标签：底色、状态点、名字、圆底关闭按钮或内联重命名输入框。
