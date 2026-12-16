@@ -47,6 +47,11 @@ impl TincApp {
         self.cached_frame_interval
     }
 
+    /// 返回纯 PTY 突发输出合并使用的帧间隔（高刷屏上限 60Hz，低刷屏保持原生刷新率）。
+    fn pty_frame_interval(&self) -> Duration {
+        pty_frame_interval_for(self.frame_interval())
+    }
+
     /// 是否启用界面动画（同时尊重应用配置与 macOS 系统「减弱动态效果」）。
     pub(crate) fn animations_enabled(&self) -> bool {
         if self.config.ui_animations == Some(false) {
@@ -71,11 +76,17 @@ impl TincApp {
         }
     }
 
-    /// 启停 macOS `CADisplayLink`（无变动时自动暂停）。
-    pub(super) fn is_minimized(&self) -> bool {
-        self.window
+    /// 同步缓存的窗口最小化状态（仅在窗口生命周期事件与绘制入口刷新，避免 `about_to_wait` 频繁查询 `AppKit`）。
+    pub(crate) fn refresh_minimized(&mut self) {
+        self.cached_minimized = self
+            .window
             .as_ref()
-            .is_some_and(|w| w.is_minimized() == Some(true))
+            .is_some_and(|w| w.is_minimized() == Some(true));
+    }
+
+    /// 返回已缓存的窗口最小化状态。
+    pub(super) fn is_minimized(&self) -> bool {
+        self.cached_minimized
     }
 
     pub(super) fn set_display_link_running(&mut self, running: bool) {
@@ -181,7 +192,7 @@ impl TincApp {
             return;
         }
         if let Some(last) = self.last_draw {
-            let next = last + self.frame_interval();
+            let next = last + self.pty_frame_interval();
             if now < next {
                 if self.has_display_link() {
                     self.pty_pending_redraw = true;
@@ -201,6 +212,7 @@ impl TincApp {
 
     /// 绘制当前帧（委托 `crate::view::draw`）。
     pub fn redraw(&mut self) {
+        self.refresh_minimized();
         if self.is_minimized() {
             self.set_display_link_running(false);
             self.dirty = false;
@@ -215,6 +227,19 @@ impl TincApp {
             && !self.has_active_animation()
         {
             self.set_display_link_running(false);
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if self.display_link_running
+            && !self.dirty
+            && self.pty_pending_redraw
+            && !self.has_active_animation()
+            && let Some(last) = self.last_draw
+            && should_defer_pty_vsync(
+                Instant::now().saturating_duration_since(last),
+                self.pty_frame_interval(),
+            )
+        {
             return;
         }
         let pty_tick = std::mem::take(&mut self.pty_pending_redraw);
@@ -666,4 +691,45 @@ fn tick_flash_map(
         }
     }
     (redraw, run_display_link, expire)
+}
+
+/// 纯 PTY 突发输出合并的最小帧间隔（60Hz / 16.667ms），避免 120Hz 高刷屏在连续刷屏时双倍 CPU 重绘。
+const PTY_MIN_FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
+
+/// 计算纯 PTY 突发输出合并的目标帧间隔（120Hz 夹紧至 ~16.667ms，60Hz/30Hz 保持原生刷新率）。
+pub(crate) fn pty_frame_interval_for(native: Duration) -> Duration {
+    native.max(PTY_MIN_FRAME_INTERVAL)
+}
+
+/// 判断当前 `VSync` 回调距上次绘制是否过近，应延后至下一 `VSync` 合并绘制纯 PTY 帧。
+///
+/// 预留 2ms `VSync` 抖动容差，确保 120Hz 屏幕按「隔一帧画一帧」稳定落在 ~60Hz。
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn should_defer_pty_vsync(elapsed: Duration, pty_interval: Duration) -> bool {
+    elapsed < pty_interval.saturating_sub(Duration::from_millis(2))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PTY_MIN_FRAME_INTERVAL, pty_frame_interval_for, should_defer_pty_vsync};
+    use std::time::Duration;
+
+    #[test]
+    fn pty_frame_interval_caps_high_refresh_at_60hz_and_preserves_lower_rates() {
+        let hz120 = Duration::from_nanos(1_000_000_000_000 / 120_000);
+        let hz60 = Duration::from_micros(16_667);
+        let hz30 = Duration::from_nanos(1_000_000_000_000 / 30_000);
+
+        assert_eq!(pty_frame_interval_for(hz120), PTY_MIN_FRAME_INTERVAL);
+        assert_eq!(pty_frame_interval_for(hz60), hz60);
+        assert_eq!(pty_frame_interval_for(hz30), hz30);
+    }
+
+    #[test]
+    fn pty_vsync_defer_skips_8ms_tick_and_draws_on_16ms_tick() {
+        let pty_interval = pty_frame_interval_for(Duration::from_micros(8_333));
+        assert!(should_defer_pty_vsync(Duration::from_micros(8_333), pty_interval));
+        assert!(!should_defer_pty_vsync(Duration::from_millis(16), pty_interval));
+        assert!(!should_defer_pty_vsync(Duration::from_micros(16_667), pty_interval));
+    }
 }

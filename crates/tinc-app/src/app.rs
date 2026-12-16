@@ -813,6 +813,8 @@ pub struct TincApp {
     notify_shell_command: Arc<dyn Fn(crate::shell_command::Done) + Send + Sync>,
     /// 按当前显示器刷新率缓存的帧间隔（默认 60Hz），避免高频 PTY 期间重复查询 `AppKit`。
     cached_frame_interval: Duration,
+    /// 缓存的窗口最小化状态，避免 `about_to_wait` 每轮遍历窗口触发 `AppKit` FFI 查询。
+    cached_minimized: bool,
     /// 顶栏与侧边栏文本测量/截断的帧间缓存（字号/缩放变化时清空）。
     pub(crate) text_cache: std::cell::RefCell<crate::view::TextLayoutCache>,
     /// 绘制 `draw_panes` 时复用的窗格 ID 临时缓冲。
@@ -1057,6 +1059,7 @@ impl TincApp {
             #[cfg(target_os = "macos")]
             notify_shell_command,
             cached_frame_interval: Duration::from_micros(16_667),
+            cached_minimized: false,
             text_cache: std::cell::RefCell::new(crate::view::TextLayoutCache::default()),
             scratch_pane_ids: Vec::new(),
             scratch_tab_names: Vec::new(),
@@ -1137,6 +1140,7 @@ impl TincApp {
         self.place_traffic_lights();
         self.sync_window_corners();
         self.refresh_frame_interval();
+        self.refresh_minimized();
         self.note_window_frame();
         if !self.is_settings_window {
             self.start_helper();
@@ -1182,6 +1186,7 @@ impl TincApp {
     pub fn on_moved(&mut self) {
         self.title_click = None;
         self.refresh_frame_interval();
+        self.refresh_minimized();
         self.window_frame_changed();
     }
 
@@ -1608,6 +1613,7 @@ impl TincApp {
 
     /// 窗口尺寸变化处理。
     pub fn on_resized(&mut self) {
+        self.refresh_minimized();
         if self.is_minimized() {
             self.set_display_link_running(false);
         }
@@ -1671,6 +1677,7 @@ impl TincApp {
     /// 处理窗口焦点变化。
     pub fn on_focus(&mut self, focused: bool) {
         self.focused = focused;
+        self.refresh_minimized();
         self.settings.invalidate_backdrop();
         if !focused {
             self.option_side = (false, false);

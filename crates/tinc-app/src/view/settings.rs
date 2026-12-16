@@ -2133,11 +2133,47 @@ fn draw_tinc_logo(frame: &mut Frame<'_>, rect: Rect, clip: Rect, elapsed_ms: Opt
         return;
     }
 
-    static SCRATCH: OnceLock<Mutex<Vec<u8>>> = OnceLock::new();
-    let scratch = SCRATCH.get_or_init(|| Mutex::new(Vec::new()));
-    let mut pixels = scratch.lock().unwrap_or_else(|e| e.into_inner());
-    rasterize_tinc_icon_into(size, elapsed_ms, 1.0, &mut pixels);
-    frame.pixels((rect.x, rect.y), size, size, &pixels, clip);
+    let Some(ms) = elapsed_ms else {
+        return;
+    };
+    let (bucket, quantized_ms) = quantize_about_logo_frame(ms);
+
+    struct MorphLogoCache {
+        size: u32,
+        bucket: u32,
+        pixels: Vec<u8>,
+    }
+    static CACHE_MORPH: OnceLock<Mutex<MorphLogoCache>> = OnceLock::new();
+    let cache = CACHE_MORPH.get_or_init(|| {
+        Mutex::new(MorphLogoCache {
+            size: 0,
+            bucket: u32::MAX,
+            pixels: Vec::new(),
+        })
+    });
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.size != size || guard.bucket != bucket || guard.pixels.is_empty() {
+        rasterize_tinc_icon_into(size, Some(quantized_ms), 1.0, &mut guard.pixels);
+        guard.size = size;
+        guard.bucket = bucket;
+    }
+    frame.pixels((rect.x, rect.y), size, size, &guard.pixels, clip);
+}
+
+/// 将「关于」页 Logo 变形进度按 ~30fps（`ABOUT_LOGO_FRAME_MS`）量化为 `(缓存档位键, 量化毫秒)`，
+/// 使同一 33ms 窗口内的相邻重绘直接复用已光栅化的位图。
+pub(crate) fn quantize_about_logo_frame(elapsed_ms: f32) -> (u32, f32) {
+    use crate::app::settings::{ABOUT_LOGO_CYCLE_MS, ABOUT_LOGO_FRAME_MS, ABOUT_LOGO_INTRO_MS};
+    let step_ms = ABOUT_LOGO_FRAME_MS as f32;
+    if elapsed_ms <= ABOUT_LOGO_INTRO_MS {
+        let step = (elapsed_ms.max(0.0) / step_ms).floor() as u32;
+        let q = (step as f32 * step_ms).min(ABOUT_LOGO_INTRO_MS);
+        (step, q)
+    } else {
+        let cycle = (elapsed_ms - ABOUT_LOGO_INTRO_MS) % ABOUT_LOGO_CYCLE_MS;
+        let step = (cycle / step_ms).floor() as u32;
+        (0x8000_0000 | step, ABOUT_LOGO_INTRO_MS + step as f32 * step_ms)
+    }
 }
 
 /// 按 `crates/tinc-app/assets/icon.svg`（1024×1024）光栅化为直通 RGBA8。
@@ -2684,4 +2720,33 @@ fn outline(frame: &mut Frame<'_>, color: Color, rect: Rect, radius: f32, clip: R
     let inner = rect.inset(0.5, 0.5);
     let shapes = Stroke::rounded_rect(Rect::new(inner.x, inner.y, inner.w, inner.h), radius - 0.5);
     frame.stroke(&shapes, 1.0, color, clip);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::quantize_about_logo_frame;
+    use crate::app::settings::{ABOUT_LOGO_CYCLE_MS, ABOUT_LOGO_INTRO_MS};
+
+    #[test]
+    fn quantize_about_logo_frame_buckets_at_30fps_and_wraps_cycle() {
+        // 入场期同一 33ms 档位命中同一键，跨档位递增
+        let (k0, ms0) = quantize_about_logo_frame(10.0);
+        let (k1, ms1) = quantize_about_logo_frame(32.5);
+        let (k2, ms2) = quantize_about_logo_frame(33.5);
+        assert_eq!(k0, k1);
+        assert_eq!(ms0, ms1);
+        assert_ne!(k1, k2);
+        assert_eq!(ms2, 33.0);
+
+        // 循环变形期与入场期键不冲突，同一 33ms 档位共享缓存，且跨整周期回绕一致
+        let (ck0, cms0) = quantize_about_logo_frame(ABOUT_LOGO_INTRO_MS + 100.0);
+        let (ck1, cms1) = quantize_about_logo_frame(ABOUT_LOGO_INTRO_MS + 120.0);
+        let (ck_wrap, cms_wrap) =
+            quantize_about_logo_frame(ABOUT_LOGO_INTRO_MS + ABOUT_LOGO_CYCLE_MS + 105.0);
+        assert_ne!(ck0, k0);
+        assert_eq!(ck0, ck1);
+        assert_eq!(cms0, cms1);
+        assert_eq!(ck0, ck_wrap);
+        assert_eq!(cms0, cms_wrap);
+    }
 }

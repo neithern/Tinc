@@ -998,6 +998,24 @@ pub(crate) const ABOUT_LOGO_INTRO_MS: f32 = 550.0;
 pub(crate) const ABOUT_LOGO_CYCLE_MS: f32 = 2800.0;
 /// 「关于」页图标变形阶段的帧间隔（约 30 fps）。
 pub(crate) const ABOUT_LOGO_FRAME_MS: u64 = 33;
+/// 「关于」页图标变形阶段的唤醒间隔（约 30 fps）。
+pub(crate) const ABOUT_LOGO_MORPH_INTERVAL: Duration = Duration::from_millis(ABOUT_LOGO_FRAME_MS);
+/// 计算「关于」页图标在已播放 `ms` 毫秒时距下一帧的等待时长（停顿期直睡到停顿结束，变形期 ~30 fps）。
+pub(crate) fn about_logo_next_delay_for(ms: f32) -> Duration {
+    if ms <= ABOUT_LOGO_INTRO_MS {
+        return ABOUT_LOGO_MORPH_INTERVAL;
+    }
+    let cycle = (ms - ABOUT_LOGO_INTRO_MS) % ABOUT_LOGO_CYCLE_MS;
+    let delay_ms = if (900.0..1400.0).contains(&cycle) {
+        ((1400.0 - cycle).ceil() as u64).max(ABOUT_LOGO_FRAME_MS)
+    } else if cycle >= 2300.0 {
+        ((ABOUT_LOGO_CYCLE_MS - cycle).ceil() as u64).max(ABOUT_LOGO_FRAME_MS)
+    } else {
+        ABOUT_LOGO_FRAME_MS
+    };
+    Duration::from_millis(delay_ms)
+}
+
 /// 设置「集成」页后台探测结果的缓存有效期（TTL），避免反复切页重复扫描。
 const INTEGRATION_PROBE_TTL: Duration = Duration::from_secs(30);
 
@@ -1378,19 +1396,7 @@ impl SettingsUi {
 
     /// 返回「关于」页图标下次需要重绘的等待时长（静态停顿期直接睡到停顿结束，变形期按 ~30 fps 调度）。
     pub(crate) fn about_logo_next_delay(&self) -> Option<Duration> {
-        let ms = self.about_logo_build()?;
-        if ms <= ABOUT_LOGO_INTRO_MS {
-            return Some(Duration::from_millis(ABOUT_LOGO_FRAME_MS));
-        }
-        let cycle = (ms - ABOUT_LOGO_INTRO_MS) % ABOUT_LOGO_CYCLE_MS;
-        let delay_ms = if (900.0..1400.0).contains(&cycle) {
-            ((1400.0 - cycle).ceil() as u64).max(ABOUT_LOGO_FRAME_MS)
-        } else if cycle >= 2300.0 {
-            ((ABOUT_LOGO_CYCLE_MS - cycle).ceil() as u64).max(ABOUT_LOGO_FRAME_MS)
-        } else {
-            ABOUT_LOGO_FRAME_MS
-        };
-        Some(Duration::from_millis(delay_ms))
+        Some(about_logo_next_delay_for(self.about_logo_build()?))
     }
 
     /// 当前是否处于搜索过滤状态。
@@ -2863,5 +2869,31 @@ mod tests {
 
         let parsed = TincPrefs::from_json_str(&json);
         assert_eq!(parsed, prefs);
+    }
+
+    #[test]
+    fn about_logo_next_delay_throttles_morph_and_sleeps_through_plateaus() {
+        use super::{ABOUT_LOGO_INTRO_MS, ABOUT_LOGO_MORPH_INTERVAL, about_logo_next_delay_for};
+        use std::time::Duration;
+
+        // 入场期与变形期均按 ~30fps（33ms）节流
+        assert_eq!(about_logo_next_delay_for(120.0), ABOUT_LOGO_MORPH_INTERVAL);
+        assert_eq!(
+            about_logo_next_delay_for(ABOUT_LOGO_INTRO_MS + 200.0),
+            ABOUT_LOGO_MORPH_INTERVAL
+        );
+        assert_eq!(
+            about_logo_next_delay_for(ABOUT_LOGO_INTRO_MS + 1800.0),
+            ABOUT_LOGO_MORPH_INTERVAL
+        );
+        // 两个 500ms 停顿期直接睡到停顿结束
+        assert_eq!(
+            about_logo_next_delay_for(ABOUT_LOGO_INTRO_MS + 1000.0),
+            Duration::from_millis(400)
+        );
+        assert_eq!(
+            about_logo_next_delay_for(ABOUT_LOGO_INTRO_MS + 2400.0),
+            Duration::from_millis(400)
+        );
     }
 }

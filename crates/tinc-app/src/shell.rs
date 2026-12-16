@@ -1746,6 +1746,9 @@ impl ApplicationHandler<TincEvent> for TincShell {
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 app.on_resized();
             }
+            WindowEvent::Occluded(_) => {
+                app.refresh_minimized();
+            }
             WindowEvent::ThemeChanged(theme) => {
                 app.apply_system_theme(theme);
                 #[cfg(target_os = "macos")]
