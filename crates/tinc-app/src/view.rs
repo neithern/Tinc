@@ -344,10 +344,14 @@ pub(in crate::view) fn draw_pill_button(
     let active_hover = enabled && hovered;
     let (fill, text_color) = match role {
         PillButtonRole::Primary | PillButtonRole::Destructive => {
+            // 浅色主题下主按钮使用 `p.accent` 以与开关胶囊同色（避免 GitHub Light 下 `accent_fill` 变绿、开关为蓝的色相分裂）；
+            // 深色主题下使用 `p.accent_fill` 保证纯白文字对比度（各深色主题的 `accent` 与 `accent_fill` 均为同色系）。
             let base = if role == PillButtonRole::Destructive {
                 p.error
-            } else {
+            } else if p.dark {
                 p.accent_fill
+            } else {
+                p.accent
             };
             let fill = if !enabled {
                 base.alpha(0.45)
