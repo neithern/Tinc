@@ -62,6 +62,14 @@ pub(crate) enum TincEvent {
     InstallUpdate(String, String),
     /// 应用内升级替换 `.app` 完成后重启新版本并退出当前进程。
     RelaunchApp(PathBuf),
+    /// 后台异步探测完成后的完整本地 Shell 列表。
+    ShellsDetected(Vec<crate::app::terminal::ShellChoice>),
+    /// 后台异步探测完成后的 `herdr-core` (`hc`) 可用性结果。
+    HcAvailabilityProbed(bool),
+    /// 后台异步加载完成后的完整主题列表（含自定义主题目录）。
+    ThemesLoaded(Arc<Themes>),
+    /// 错峰恢复下一个尚未创建的后台会话窗口（每次 1 个，避免阻塞首窗绘制与抢占焦点）。
+    RestoreNextWindow,
 }
 
 struct WindowSlot {
@@ -147,7 +155,17 @@ pub struct TincShell {
     prefs: crate::app::settings::TincPrefs,
     hc_config: crate::app::hc::HcConfig,
     hc_available: bool,
+    hc_probed: bool,
     shells: Option<Vec<crate::app::terminal::ShellChoice>>,
+    shells_probing: bool,
+    fonts_warmed: bool,
+    ssh_hosts_refreshed: bool,
+    custom_themes_loaded: bool,
+    custom_themes_loading: bool,
+    /// 首窗预启动的 `winc-pty` 客户端（含预分配的窗口 `key`），首个非设置窗口创建时直接认领。
+    prewarmed_client: Option<(u32, winc_pty::client::Client)>,
+    /// 首帧完成后的后台延迟预热（字体列表、本地 Shell、`hc` 可用性、自定义主题）触发时刻。
+    deferred_warmup_at: Option<std::time::Instant>,
     themes: Arc<Themes>,
     font_system: Option<FontSystem>,
     pending_windows: Vec<SavedWindow>,
@@ -166,7 +184,12 @@ pub struct TincShell {
 }
 
 impl TincShell {
-    fn new(proxy: EventLoopProxy<TincEvent>, config: Config, themes: Arc<Themes>) -> Self {
+    fn new(
+        proxy: EventLoopProxy<TincEvent>,
+        config: Config,
+        themes: Arc<Themes>,
+        custom_themes_loaded: bool,
+    ) -> Self {
         let mut state = TincState::load();
         let running_marker = crate::app::output::running_marker_path();
         let crashed_last_time = running_marker
@@ -220,11 +243,28 @@ impl TincShell {
         let quick_saved = state.quick_terminal;
         let search_history = state.search_history;
         let hc_config = crate::app::hc::HcConfig::load();
-        let hc_available = crate::app::hc::is_available(&hc_config);
+        let probe_hc_now =
+            should_probe_hc_on_startup(&hc_config, &pending_windows, quick_saved.as_ref());
+        let hc_available = if probe_hc_now {
+            crate::app::hc::is_available(&hc_config)
+        } else {
+            false
+        };
+        // 为即将创建的首个非设置窗口提前拉起 winc-pty 辅助进程，与后续 GUI/字体/渲染器初始化并行。
+        let prewarmed_key = 0u32;
+        let prewarmed_client = crate::app::helper::helper_path().and_then(|path| {
+            let wake_proxy = proxy.clone();
+            winc_pty::client::Client::start(&path, move || {
+                let _ = wake_proxy.send_event(TincEvent::Terminal(prewarmed_key));
+            })
+            .ok()
+            .map(|client| (prewarmed_key, client))
+        });
+        let next_key = if prewarmed_client.is_some() { 1 } else { 0 };
         Self {
             proxy,
             windows: Vec::new(),
-            next_key: 0,
+            next_key,
             focused_key: None,
             quick_key: None,
             settings_key: None,
@@ -233,7 +273,15 @@ impl TincShell {
             prefs: crate::app::settings::TincPrefs::load(),
             hc_config,
             hc_available,
+            hc_probed: probe_hc_now,
             shells: None,
+            shells_probing: false,
+            fonts_warmed: false,
+            ssh_hosts_refreshed: false,
+            custom_themes_loaded,
+            custom_themes_loading: false,
+            prewarmed_client,
+            deferred_warmup_at: None,
             themes,
             font_system: None,
             pending_windows,
@@ -324,6 +372,10 @@ impl TincShell {
                 saved.push(snapshot);
             }
         }
+        // 尚有错峰排队等待恢复的后台窗口时一并保留到保存快照中，防止中途保存或退出导致未恢复窗口丢失。
+        if !self.pending_windows.is_empty() {
+            saved.extend(self.pending_windows.iter().cloned());
+        }
         if quick.is_none() {
             // 下拉终端窗口尚未创建（或已无标签）时沿用上次保存的快照，避免被覆盖丢失。
             quick = self.quick_saved.clone();
@@ -342,7 +394,7 @@ impl TincShell {
     }
 
     fn spawn_window(&mut self, event_loop: &ActiveEventLoop) -> Option<u32> {
-        self.spawn_window_inner(event_loop, false, None)
+        self.spawn_window_inner(event_loop, false, None, false)
     }
 
     fn ensure_font_system(&mut self) -> Option<FontSystem> {
@@ -373,8 +425,15 @@ impl TincShell {
         restored: Option<SavedWindow>,
         is_settings_window: bool,
     ) -> (u32, TincApp) {
-        let key = self.next_key;
-        self.next_key += 1;
+        let (key, prewarmed_client) = if !is_settings_window
+            && let Some((pre_key, client)) = self.prewarmed_client.take()
+        {
+            (pre_key, Some(client))
+        } else {
+            let key = self.next_key;
+            self.next_key += 1;
+            (key, None)
+        };
         let proxy = self.proxy.clone();
         let wake = Arc::new(move || {
             let _ = proxy.send_event(TincEvent::Terminal(key));
@@ -424,8 +483,8 @@ impl TincShell {
         };
         let shells = self
             .shells
-            .get_or_insert_with(crate::app::terminal::detect_local_shells)
-            .clone();
+            .clone()
+            .unwrap_or_else(crate::app::terminal::minimal_local_shells);
         let mut app = TincApp::new(
             key,
             self.config.clone(),
@@ -450,12 +509,20 @@ impl TincShell {
             self.hc_config.clone(),
             self.hc_available,
             is_settings_window,
+            prewarmed_client,
         );
         app.adopt_update_state(self.update_state.clone());
         (key, app)
     }
 
-    fn attach_created_window(&mut self, key: u32, mut app: TincApp, window: Window, quick: bool) {
+    fn attach_created_window(
+        &mut self,
+        key: u32,
+        mut app: TincApp,
+        window: Window,
+        quick: bool,
+        background: bool,
+    ) {
         let window = Arc::new(window);
         window.set_ime_allowed(true);
         #[cfg(target_os = "macos")]
@@ -470,8 +537,86 @@ impl TincShell {
                 let _ = text_proxy.send_event(TincEvent::NativeText(key, text));
             });
         }
-        app.attach_window(window);
+        app.attach_window(window, background);
         self.windows.push(WindowSlot { key, app });
+        if self.deferred_warmup_at.is_none()
+            && (!self.fonts_warmed
+                || !self.ssh_hosts_refreshed
+                || (!self.shells_probing && self.shells.is_none())
+                || !self.hc_probed
+                || (!self.custom_themes_loaded && !self.custom_themes_loading))
+        {
+            self.deferred_warmup_at =
+                Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
+        }
+    }
+
+    /// 在首帧空闲或打开设置窗口时后台预热系统字体列表，避免冷启动阶段与主线程 `FontSystem::new()` 争抢 CoreText 锁。
+    fn trigger_fonts_warmup(&mut self) {
+        if self.fonts_warmed {
+            return;
+        }
+        self.fonts_warmed = true;
+        let _ = std::thread::Builder::new()
+            .name("tinc-fonts-warmup".to_owned())
+            .spawn(|| {
+                let _ = cpui_render::installed_fonts();
+            });
+    }
+
+    /// 后台异步探测完整本地 Shell 列表、（如尚未探测）`hc` 可用性、自定义主题目录与 `~/.ssh/config` 主机列表，完成后回填到全部窗口。
+    fn trigger_deferred_probes(&mut self) {
+        if !self.ssh_hosts_refreshed {
+            self.ssh_hosts_refreshed = true;
+            crate::app::ssh_config::spawn_refresh_ssh_hosts();
+        }
+        let need_shells = self.shells.is_none() && !self.shells_probing;
+        let need_hc = !self.hc_probed;
+        let need_themes = !self.custom_themes_loaded && !self.custom_themes_loading;
+        if !need_shells && !need_hc && !need_themes {
+            return;
+        }
+        if need_shells {
+            self.shells_probing = true;
+        }
+        if need_hc {
+            self.hc_probed = true;
+        }
+        if need_themes {
+            self.custom_themes_loading = true;
+        }
+        let proxy = self.proxy.clone();
+        let hc_config = need_hc.then(|| self.hc_config.clone());
+        let _ = std::thread::Builder::new()
+            .name("tinc-startup-probe".to_owned())
+            .spawn(move || {
+                if need_shells {
+                    let shells = crate::app::terminal::detect_local_shells();
+                    let _ = proxy.send_event(TincEvent::ShellsDetected(shells));
+                }
+                if let Some(cfg) = hc_config {
+                    let available = crate::app::hc::is_available(&cfg);
+                    let _ = proxy.send_event(TincEvent::HcAvailabilityProbed(available));
+                }
+                if need_themes {
+                    let themes_dir = crate::paths::themes_dir();
+                    let (loaded, _) = Themes::load(themes_dir.as_deref());
+                    let _ = proxy.send_event(TincEvent::ThemesLoaded(Arc::new(loaded)));
+                }
+            });
+    }
+
+    /// 轮询首帧后的延迟后台预热定时点；到期后一次性触发字体预热与环境探测。
+    fn poll_deferred_warmup(&mut self) -> Option<std::time::Instant> {
+        let at = self.deferred_warmup_at?;
+        if std::time::Instant::now() >= at {
+            self.deferred_warmup_at = None;
+            self.trigger_fonts_warmup();
+            self.trigger_deferred_probes();
+            None
+        } else {
+            Some(at)
+        }
     }
 
     fn spawn_window_inner(
@@ -479,6 +624,7 @@ impl TincShell {
         event_loop: &ActiveEventLoop,
         quick: bool,
         restored: Option<SavedWindow>,
+        background: bool,
     ) -> Option<u32> {
         let Some(font_system) = self.ensure_font_system() else {
             if self.windows.is_empty() {
@@ -526,10 +672,10 @@ impl TincShell {
         }
         match event_loop.create_window(attrs) {
             Ok(window) => {
-                self.attach_created_window(key, app, window, quick);
+                self.attach_created_window(key, app, window, quick, background);
                 if quick {
                     self.quick_key = Some(key);
-                } else {
+                } else if !background {
                     self.focused_key = Some(key);
                 }
                 Some(key)
@@ -556,6 +702,9 @@ impl TincShell {
         event_loop: &ActiveEventLoop,
         page: Option<crate::app::settings::Page>,
     ) {
+        self.deferred_warmup_at = None;
+        self.trigger_fonts_warmup();
+        self.trigger_deferred_probes();
         if let Some(key) = self.settings_key
             && let Some(slot) = self
                 .windows
@@ -613,7 +762,7 @@ impl TincShell {
         }
         match event_loop.create_window(attrs) {
             Ok(window) => {
-                self.attach_created_window(key, app, window, false);
+                self.attach_created_window(key, app, window, false, false);
                 self.settings_key = Some(key);
                 self.focused_key = Some(key);
                 Some(key)
@@ -734,7 +883,7 @@ impl TincShell {
         }
         let qkey = match self.quick_key {
             Some(k) if self.windows.iter().any(|s| s.key == k && !s.app.should_close) => k,
-            _ => match self.spawn_window_inner(event_loop, true, None) {
+            _ => match self.spawn_window_inner(event_loop, true, None, false) {
                 Some(k) => k,
                 None => return,
             },
@@ -1448,6 +1597,22 @@ impl TincShell {
 
 impl ApplicationHandler<TincEvent> for TincShell {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.windows.is_empty() {
+            if let Some(focused_win) =
+                take_focused_pending_window(&mut self.pending_windows, self.initial_focused)
+            {
+                if let Some(key) =
+                    self.spawn_window_inner(event_loop, false, Some(focused_win), false)
+                {
+                    self.raise_window(key);
+                }
+                if !self.pending_windows.is_empty() {
+                    let _ = self.proxy.send_event(TincEvent::RestoreNextWindow);
+                }
+            } else {
+                self.spawn_window(event_loop);
+            }
+        }
         if !self.menus_installed {
             self.menus_installed = true;
             #[cfg(target_os = "macos")]
@@ -1460,25 +1625,6 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 crate::macos::install_quick_hotkey(self.prefs.quick_terminal_hotkey, move || {
                     let _ = hotkey_proxy.send_event(TincEvent::ToggleQuickTerminal);
                 });
-            }
-        }
-        if self.windows.is_empty() {
-            let pending = std::mem::take(&mut self.pending_windows);
-            if pending.is_empty() {
-                self.spawn_window(event_loop);
-            } else {
-                let mut keys = Vec::with_capacity(pending.len());
-                for saved_win in pending {
-                    if let Some(key) = self.spawn_window_inner(event_loop, false, Some(saved_win)) {
-                        keys.push(key);
-                    }
-                }
-                if let Some(&focus_key) = keys
-                    .get(self.initial_focused)
-                    .or_else(|| keys.last())
-                {
-                    self.raise_window(focus_key);
-                }
             }
         }
         self.deliver_pending_upgrade_notice();
@@ -1723,6 +1869,59 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 event_loop.exit();
                 return;
             }
+            TincEvent::ShellsDetected(shells) => {
+                self.shells_probing = false;
+                self.shells = Some(shells.clone());
+                for slot in &mut self.windows {
+                    slot.app.shells = shells.clone();
+                    if slot.app.is_settings_window {
+                        slot.app.request_redraw();
+                    }
+                }
+            }
+            TincEvent::HcAvailabilityProbed(available) => {
+                self.hc_available = available;
+                for slot in &mut self.windows {
+                    slot.app.hc_available = available;
+                    if slot.app.is_settings_window {
+                        slot.app.request_redraw();
+                    }
+                }
+                if available && let Some(app) = self.terminal_window_mut() {
+                    app.maybe_show_hc_guide_notice();
+                }
+            }
+            TincEvent::ThemesLoaded(themes) => {
+                self.custom_themes_loading = false;
+                self.custom_themes_loaded = true;
+                self.themes = Arc::clone(&themes);
+                for slot in &mut self.windows {
+                    slot.app.themes = Arc::clone(&themes);
+                    if slot.app.is_settings_window {
+                        slot.app.request_redraw();
+                    }
+                }
+            }
+            TincEvent::RestoreNextWindow => {
+                if !self.pending_windows.is_empty() {
+                    let next_win = self.pending_windows.remove(0);
+                    let prev_focused = self.focused_key;
+                    let _ = self.spawn_window_inner(event_loop, false, Some(next_win), true);
+                    if let Some(fkey) = prev_focused
+                        && self
+                            .windows
+                            .iter()
+                            .any(|s| s.key == fkey && !s.app.should_close)
+                    {
+                        self.focused_key = Some(fkey);
+                        #[cfg(not(target_os = "macos"))]
+                        self.raise_window(fkey);
+                    }
+                    if !self.pending_windows.is_empty() {
+                        let _ = self.proxy.send_event(TincEvent::RestoreNextWindow);
+                    }
+                }
+            }
         }
         self.drop_closed(event_loop);
     }
@@ -1851,11 +2050,13 @@ impl ApplicationHandler<TincEvent> for TincShell {
             }
         }
         let update_wake = self.poll_auto_update_check();
+        let warmup_wake = self.poll_deferred_warmup();
         let wake = self
             .windows
             .iter_mut()
             .filter_map(|slot| slot.app.next_wake())
             .chain(update_wake)
+            .chain(warmup_wake)
             .min();
         event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
@@ -1905,19 +2106,18 @@ fn spawn_post_upgrade_sync(proxy: EventLoopProxy<TincEvent>) {
 /// 启动 Tinc 事件循环。
 pub fn run() {
     crate::shell_command::enter_real_path();
-    crate::app::ssh_config::spawn_refresh_ssh_hosts();
-    let _ = std::thread::Builder::new()
-        .name("tinc-fonts-warmup".to_owned())
-        .spawn(|| {
-            let _ = cpui_render::installed_fonts();
-        });
     let config = crate::paths::config_path()
         .and_then(|path| Config::reload_from(&path).map(|(c, _)| c))
         .unwrap_or_default();
     crate::i18n::apply_choice(config.language);
-    let themes_dir = crate::paths::themes_dir();
-    let (themes, _) = Themes::load(themes_dir.as_deref());
-    let themes = Arc::new(themes);
+    let built_in = Themes::built_in();
+    let (themes, custom_themes_loaded) = if config_uses_only_builtin_themes(&config, &built_in) {
+        (Arc::new(built_in), false)
+    } else {
+        let themes_dir = crate::paths::themes_dir();
+        let (loaded, _) = Themes::load(themes_dir.as_deref());
+        (Arc::new(loaded), true)
+    };
     let event_loop = match EventLoop::<TincEvent>::with_user_event().build() {
         Ok(el) => el,
         Err(err) => {
@@ -1944,7 +2144,12 @@ pub fn run() {
             let _ = proxy.send_event(TincEvent::Ipc(req, reply));
         }
     });
-    let mut shell = TincShell::new(event_loop.create_proxy(), config, themes);
+    let mut shell = TincShell::new(
+        event_loop.create_proxy(),
+        config,
+        themes,
+        custom_themes_loaded,
+    );
     if let Err(err) = event_loop.run_app(&mut shell) {
         if crate::i18n::is_en() {
             eprintln!("tinc: event loop exited abnormally: {err}");
@@ -1954,6 +2159,53 @@ pub fn run() {
             eprintln!("tinc: 事件循环异常退出：{err}");
         }
     }
+}
+
+/// 从待恢复窗口队列中优先取出初始焦点窗口；若索引越界则回退为最后一个窗口。
+fn take_focused_pending_window(
+    pending: &mut Vec<SavedWindow>,
+    initial_focused: usize,
+) -> Option<SavedWindow> {
+    if pending.is_empty() {
+        return None;
+    }
+    let idx = if initial_focused < pending.len() {
+        initial_focused
+    } else {
+        pending.len() - 1
+    };
+    Some(pending.remove(idx))
+}
+
+/// 判断配置所指定的深/浅色主题是否均已包含在内置主题中（未指定时默认命中内置首项）。
+fn config_uses_only_builtin_themes(config: &Config, built_in: &Themes) -> bool {
+    let dark_ok = config
+        .dark_theme
+        .as_deref()
+        .is_none_or(|id| built_in.index_of(true, id).is_some());
+    let light_ok = config
+        .light_theme
+        .as_deref()
+        .is_none_or(|id| built_in.index_of(false, id).is_some());
+    dark_ok && light_ok
+}
+
+/// 判断启动阶段是否需要同步探测 `herdr-core` (`hc`) 可执行文件：
+/// 仅当配置后端为 `HerdrCore` 或待恢复会话（含下拉终端）存在 `hc` 窗格时返回 `true`。
+fn should_probe_hc_on_startup(
+    hc_config: &crate::app::hc::HcConfig,
+    pending_windows: &[SavedWindow],
+    quick_saved: Option<&SavedWindow>,
+) -> bool {
+    if hc_config.backend == crate::app::hc::TerminalBackend::HerdrCore {
+        return true;
+    }
+    pending_windows
+        .iter()
+        .chain(quick_saved)
+        .flat_map(|w| w.tabs.iter())
+        .flat_map(|t| t.panes.iter())
+        .any(|p| p.hc.is_some())
 }
 
 /// 汇总待落盘的 `TincState`；当普通窗口列表为空且存在下拉终端快照时，保留已有磁盘状态中的
@@ -1984,8 +2236,15 @@ fn build_state_for_save(
 
 #[cfg(test)]
 mod tests {
-    use super::build_state_for_save;
+    use super::{
+        build_state_for_save, config_uses_only_builtin_themes, should_probe_hc_on_startup,
+        take_focused_pending_window,
+    };
+    use crate::app::hc::{HcConfig, TerminalBackend};
     use crate::app::state::{SavedPane, SavedTab, SavedWindow, TincState};
+    use crate::app::tabs::{DeferredPaneSpawn, DeferredTabSpawn, pop_deferred_tab_for_pane};
+    use crate::app::TextMetrics;
+    use crate::theme::{Themes, ViewFonts};
 
     fn sample_window(cwd: &str) -> SavedWindow {
         SavedWindow {
@@ -2049,5 +2308,119 @@ mod tests {
             Some("/tmp/quick")
         );
         assert_eq!(out.search_history, vec!["new".to_owned()]);
+    }
+
+    #[test]
+    fn should_probe_hc_on_startup_skips_for_local_without_hc_panes() {
+        let mut cfg = HcConfig::default();
+        cfg.backend = TerminalBackend::Local;
+        let normal = vec![sample_window("/tmp/a")];
+        let quick = sample_window("/tmp/q");
+        assert!(!should_probe_hc_on_startup(&cfg, &normal, Some(&quick)));
+    }
+
+    #[test]
+    fn should_probe_hc_on_startup_triggers_for_herdr_core_backend() {
+        let mut cfg = HcConfig::default();
+        cfg.backend = TerminalBackend::HerdrCore;
+        assert!(should_probe_hc_on_startup(&cfg, &[], None));
+    }
+
+    #[test]
+    fn should_probe_hc_on_startup_triggers_when_any_saved_pane_has_hc() {
+        let mut cfg = HcConfig::default();
+        cfg.backend = TerminalBackend::Local;
+        let mut win = sample_window("/tmp/a");
+        win.tabs[0].panes[0].hc = Some("127.0.0.1:9999".to_owned());
+        assert!(should_probe_hc_on_startup(&cfg, &[win], None));
+
+        let mut quick = sample_window("/tmp/q");
+        quick.tabs[0].panes[0].hc = Some("127.0.0.1:9998".to_owned());
+        assert!(should_probe_hc_on_startup(&cfg, &[], Some(&quick)));
+    }
+
+    #[test]
+    fn text_metrics_placeholder_has_positive_non_zero_cell() {
+        let fonts = ViewFonts::of(&winc_config::Config::default());
+        let metrics = TextMetrics::placeholder(&fonts);
+        assert!(metrics.terminal_cell >= 1.0);
+        assert!(metrics.terminal.ascent > 0.0);
+        assert!(metrics.terminal.descent > 0.0);
+        assert!(metrics.ui.cap_height > 0.0);
+        assert!(metrics.ui.x_height > 0.0);
+    }
+
+    #[test]
+    fn config_uses_only_builtin_themes_matches_defaults_and_detects_custom() {
+        let built_in = Themes::built_in();
+        let mut cfg = winc_config::Config::default();
+        assert!(config_uses_only_builtin_themes(&cfg, &built_in));
+
+        cfg.dark_theme = Some("winc-night".to_owned());
+        cfg.light_theme = Some("veil-snow".to_owned());
+        assert!(config_uses_only_builtin_themes(&cfg, &built_in));
+
+        cfg.dark_theme = Some("my-custom-dark-theme".to_owned());
+        assert!(!config_uses_only_builtin_themes(&cfg, &built_in));
+    }
+
+    #[test]
+    fn take_focused_pending_window_prioritizes_focused_and_preserves_rest_for_save() {
+        let mut pending = vec![
+            sample_window("/tmp/w0"),
+            sample_window("/tmp/w1"),
+            sample_window("/tmp/w2"),
+        ];
+        let focused_win = take_focused_pending_window(&mut pending, 1).expect("focused window");
+        assert_eq!(focused_win.tabs[0].panes[0].cwd, "/tmp/w1");
+        assert_eq!(pending.len(), 2);
+        assert_eq!(pending[0].tabs[0].panes[0].cwd, "/tmp/w0");
+        assert_eq!(pending[1].tabs[0].panes[0].cwd, "/tmp/w2");
+
+        // 模拟中途保存：已打开的焦点窗口 + 尚未错峰恢复的 pending_windows 合并保存，不丢失任何窗口。
+        let mut merged = vec![focused_win];
+        merged.extend(pending.iter().cloned());
+        let saved = build_state_for_save(merged, 0, None, Vec::new(), TincState::default)
+            .expect("saved state");
+        assert_eq!(saved.windows.len(), 3);
+        assert_eq!(saved.focused, 0);
+        assert_eq!(saved.windows[0].tabs[0].panes[0].cwd, "/tmp/w1");
+        assert_eq!(saved.windows[1].tabs[0].panes[0].cwd, "/tmp/w0");
+        assert_eq!(saved.windows[2].tabs[0].panes[0].cwd, "/tmp/w2");
+    }
+
+    #[test]
+    fn pop_deferred_tab_for_pane_pops_matching_tab_on_demand_and_preserves_fifo_order() {
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back(DeferredTabSpawn {
+            pane_ids: vec![10, 11],
+            panes: vec![DeferredPaneSpawn::Hc {
+                pane_id: 10,
+                generation: 1,
+                addr: "127.0.0.1:1".to_owned(),
+                cwd_str: "/tmp".to_owned(),
+            }],
+        });
+        queue.push_back(DeferredTabSpawn {
+            pane_ids: vec![20, 21],
+            panes: vec![DeferredPaneSpawn::Hc {
+                pane_id: 20,
+                generation: 2,
+                addr: "127.0.0.1:2".to_owned(),
+                cwd_str: "/tmp".to_owned(),
+            }],
+        });
+        queue.push_back(DeferredTabSpawn {
+            pane_ids: vec![30],
+            panes: vec![],
+        });
+
+        // 按需切换到窗格 21 所在标签：优先弹出第 2 项，且不影响剩余队列 FIFO 顺序。
+        let popped = pop_deferred_tab_for_pane(&mut queue, 21).expect("matching deferred tab");
+        assert_eq!(popped.pane_ids, vec![20, 21]);
+        assert!(pop_deferred_tab_for_pane(&mut queue, 21).is_none());
+        assert_eq!(queue.len(), 2);
+        assert_eq!(queue.pop_front().unwrap().pane_ids, vec![10, 11]);
+        assert_eq!(queue.pop_front().unwrap().pane_ids, vec![30]);
     }
 }

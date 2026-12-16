@@ -198,6 +198,29 @@ pub(crate) fn program_name(program: &str) -> String {
         .to_owned()
 }
 
+/// 按单个路径构造 `ShellChoice`（不做文件系统扫描，供启动最小列表使用）。
+fn shell_choice_from_path(path: &str) -> Option<ShellChoice> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    Some(ShellChoice {
+        name: program_name(trimmed),
+        program: trimmed.to_owned(),
+        args: Vec::new(),
+    })
+}
+
+/// 启动阶段使用的最小本地 Shell 列表：仅读取 `$SHELL` 环境变量，避免首帧前同步扫描 `/etc/shells` 与多处候选路径。
+pub(crate) fn minimal_local_shells() -> Vec<ShellChoice> {
+    std::env::var("SHELL")
+        .ok()
+        .as_deref()
+        .and_then(shell_choice_from_path)
+        .into_iter()
+        .collect()
+}
+
 /// 探测本机可用的 Shell 列表（优先 `$SHELL`，其次 `/etc/shells` 与常见路径）。
 pub(crate) fn detect_local_shells() -> Vec<ShellChoice> {
     use std::path::Path;

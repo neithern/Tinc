@@ -9,9 +9,9 @@ pub(crate) use confirm::{ConfirmAction, ConfirmDialog, ConfirmHit};
 pub(crate) mod find;
 mod geometry;
 mod render_loop;
-mod tabs;
+pub(crate) mod tabs;
 mod hc_ops;
-mod helper;
+pub(crate) mod helper;
 use helper::{integration_dir, local_env, os_bytes, pty_theme};
 mod keyboard;
 mod links;
@@ -487,25 +487,68 @@ pub(crate) struct GlobalFindState {
     pub scroll_acc: f32,
 }
 
+/// 轻量字体度量快照（避免依赖 `cpui_render::Metrics` 的 `#[non_exhaustive]` 构造限制，支持窗口挂载前零开销占位）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FontMetrics {
+    pub ascent: f32,
+    pub descent: f32,
+    pub x_height: f32,
+    pub cap_height: f32,
+}
+
+impl From<Metrics> for FontMetrics {
+    fn from(m: Metrics) -> Self {
+        Self {
+            ascent: m.ascent,
+            descent: m.descent,
+            x_height: m.x_height,
+            cap_height: m.cap_height,
+        }
+    }
+}
+
 /// 字体度量缓存。
 pub(crate) struct TextMetrics {
     /// 界面字体度量。
-    pub ui: Metrics,
+    pub ui: FontMetrics,
     /// 终端等宽字体度量。
-    pub terminal: Metrics,
+    pub terminal: FontMetrics,
     /// 终端单格宽度（逻辑像素）。
     pub terminal_cell: f32,
 }
 
 impl TextMetrics {
+    /// 窗口挂载前使用的零开销估算占位度量，避免 `TincApp::new()` 在拿不到真实 DPI 前提前做一次冗余字形测量；
+    /// `attach_window()` 在创建渲染器后立即调用 [`TincApp::measure_fonts`] 按真实缩放比例测量一次。
+    pub(crate) fn placeholder(sizes: &ViewFonts) -> Self {
+        let ui_size = sizes.ui.max(1.0);
+        let term_size = sizes.terminal.max(1.0);
+        let term_cell = (term_size * 0.6).max(1.0);
+        Self {
+            ui: FontMetrics {
+                ascent: ui_size * 0.8,
+                descent: ui_size * 0.2,
+                x_height: ui_size * 0.5,
+                cap_height: ui_size * 0.7,
+            },
+            terminal: FontMetrics {
+                ascent: term_size * 0.8,
+                descent: term_size * 0.2,
+                x_height: term_size * 0.5,
+                cap_height: term_size * 0.7,
+            },
+            terminal_cell: term_cell,
+        }
+    }
+
     /// 按当前字号与渲染缩放比例计算字体度量；终端字符格宽对齐到整数物理像素（[`Metrics::on_pixel_grid`]）。
     pub(crate) fn of(fonts: &FontSystem, sizes: &ViewFonts, scale: f32) -> Self {
         let terminal = fonts
             .metrics(Font::new(TERMINAL_FONT, sizes.terminal))
             .on_pixel_grid(scale);
         Self {
-            ui: fonts.metrics(Font::ui(sizes.ui)),
-            terminal,
+            ui: FontMetrics::from(fonts.metrics(Font::ui(sizes.ui))),
+            terminal: FontMetrics::from(terminal),
             terminal_cell: terminal.cell.max(1.0),
         }
     }
@@ -684,6 +727,10 @@ pub struct TincApp {
     pub active: usize,
     /// 待新建的终端队列。
     pub(crate) pending_spawns: Vec<PendingSpawn>,
+    /// 恢复会话时后台标签页的错峰/按需拉起队列（按标签分组，避免多标签同时拉起 Login Shell 造成惊群）。
+    deferred_tab_spawns: std::collections::VecDeque<tabs::DeferredTabSpawn>,
+    /// 下一个后台标签页错峰拉起的预定时刻。
+    deferred_tab_spawn_at: Option<Instant>,
     /// 启动待恢复的单窗口会话（握手完成后应用）。
     restore_state: Option<state::SavedWindow>,
     /// 新版本首次启动时待写入首个活动终端窗格的 `--help` 欢迎字节流（可选绑定目标窗格 ID）。
@@ -837,6 +884,9 @@ pub struct TincApp {
     /// 显示链接当前是否处于运行状态（空闲时自动暂停，零后台开销）。
     #[cfg(target_os = "macos")]
     display_link_running: bool,
+    /// 首次按需创建 `DisplayLink` 失败后标记为不可用，避免后续重复尝试创建。
+    #[cfg(target_os = "macos")]
+    display_link_unavailable: bool,
     /// 是否有尚未在下一 `VSync` 帧绘制的 PTY 输出变更。
     pty_pending_redraw: bool,
     /// 后台检查更新结果接收端。
@@ -895,10 +945,11 @@ impl TincApp {
         hc_config: hc::HcConfig,
         hc_available: bool,
         is_settings_window: bool,
+        prewarmed_client: Option<Client>,
     ) -> Self {
         let mut fonts = ViewFonts::of(&config);
         apply_terminal_line_height(&mut fonts, prefs.terminal_line_height);
-        let metrics = TextMetrics::of(&font_system, &fonts, 1.0);
+        let metrics = TextMetrics::placeholder(&fonts);
         #[cfg(target_os = "macos")]
         let system_dark = crate::macos::system_is_dark();
         #[cfg(not(target_os = "macos"))]
@@ -988,7 +1039,7 @@ impl TincApp {
             wheel_zoom_acc: 0.0,
             wheel_zooming: false,
             pinch_acc: 0.0,
-            client: None,
+            client: prewarmed_client,
             ready: false,
             crashed: false,
             tabs: Vec::new(),
@@ -996,6 +1047,8 @@ impl TincApp {
             closed_tabs: Vec::new(),
             active: 0,
             pending_spawns,
+            deferred_tab_spawns: std::collections::VecDeque::new(),
+            deferred_tab_spawn_at: None,
             restore_state,
             welcome_replay: None,
             rename: None,
@@ -1046,7 +1099,7 @@ impl TincApp {
             error_entered: None,
             error_leaving: None,
             error_action: None,
-            clipboard: Clipboard::new().ok(),
+            clipboard: None,
             should_close: false,
             wake,
             open_window,
@@ -1074,6 +1127,8 @@ impl TincApp {
             display_link: None,
             #[cfg(target_os = "macos")]
             display_link_running: false,
+            #[cfg(target_os = "macos")]
+            display_link_unavailable: false,
             pty_pending_redraw: false,
             update_check_rx: None,
             update_download_rx: None,
@@ -1095,8 +1150,8 @@ impl TincApp {
         }
     }
 
-    /// 绑定系统窗口并初始化渲染器与 `winc-pty`。
-    pub fn attach_window(&mut self, window: Arc<Window>) {
+    /// 绑定系统窗口并初始化渲染器与 `winc-pty`；`show_background` 为真时以不抢焦方式显示（供多窗口错峰恢复）。
+    pub fn attach_window(&mut self, window: Arc<Window>, show_background: bool) {
         if let Some(theme) = window.theme() {
             self.apply_system_theme(theme);
         }
@@ -1146,22 +1201,38 @@ impl TincApp {
         self.refresh_minimized();
         self.note_window_frame();
         if !self.is_settings_window {
-            self.start_helper();
+            if let Some(client) = &self.client {
+                client.send(&ToHelper::Theme(pty_theme(&self.terminal_palette)));
+            } else {
+                self.start_helper();
+            }
+            if self.client.is_some() {
+                self.poll_terminal();
+            }
         }
         // 先在窗口显示前绘制首帧再显示，避免最大化启动或首帧丢失导致白屏/全空（对齐 Winc）。
         self.redraw();
         if !self.is_quick_terminal {
-            window.set_visible(true);
+            #[cfg(target_os = "macos")]
+            if show_background {
+                crate::macos::show_window_background(&window);
+            } else {
+                window.set_visible(true);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = show_background;
+                window.set_visible(true);
+            }
         }
-        #[cfg(target_os = "macos")]
-        {
-            let redraw_win = Arc::clone(&window);
-            self.display_link = crate::macos::DisplayLink::new(&window, move || {
-                redraw_win.request_redraw();
-            });
-            self.display_link_running = false;
+    }
+
+    /// 按需懒初始化系统剪贴板句柄，避免在冷启动首帧前触碰剪贴板服务。
+    pub(super) fn clipboard_mut(&mut self) -> Option<&mut Clipboard> {
+        if self.clipboard.is_none() {
+            self.clipboard = Clipboard::new().ok();
         }
-        self.request_redraw();
+        self.clipboard.as_mut()
     }
 
     /// 同步系统窗口四角圆角半径（全屏时为 `0`），供岛屿卡片计算同心圆角。

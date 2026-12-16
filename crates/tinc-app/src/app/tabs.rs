@@ -1,6 +1,47 @@
 //! 标签与分屏窗格生命周期、会话恢复/保存、焦点与需关注窗格跳转。
 
+use std::collections::VecDeque;
 use super::*;
+
+/// 后台标签页错峰拉起间隔（每 80ms 拉起 1 个后台标签页的全部窗格，避免 Login Shell 惊群）。
+pub(super) const DEFERRED_TAB_SPAWN_INTERVAL: Duration = Duration::from_millis(80);
+
+/// 后台标签页延迟拉起的单窗格描述（保留 UI 结构、CWD、layout、tag、lock 完整，仅推迟 PTY/`hc` 进程启动）。
+pub(crate) enum DeferredPaneSpawn {
+    Local {
+        pane_id: u16,
+        program: Option<Vec<u8>>,
+        args: Vec<Vec<u8>>,
+        cwd: Vec<u8>,
+        scrollback: u32,
+        integration: Option<Vec<u8>>,
+        output_saved: Option<String>,
+        is_active_pane: bool,
+    },
+    Hc {
+        pane_id: u16,
+        generation: u64,
+        addr: String,
+        cwd_str: String,
+    },
+}
+
+/// 待错峰或按需拉起的单个后台标签页。
+pub(crate) struct DeferredTabSpawn {
+    /// 该标签页内包含的窗格 ID 列表（用于切换标签时按需精准匹配并优先拉起）。
+    pub pane_ids: Vec<u16>,
+    /// 该标签页需要发送给 `winc-pty` / `hc` 的窗格启动任务。
+    pub panes: Vec<DeferredPaneSpawn>,
+}
+
+/// 从延迟队列中按窗格 ID 弹出对应的后台标签页任务（供切换标签时立即优先拉起）。
+pub(crate) fn pop_deferred_tab_for_pane(
+    queue: &mut VecDeque<DeferredTabSpawn>,
+    pane_id: u16,
+) -> Option<DeferredTabSpawn> {
+    let idx = queue.iter().position(|b| b.pane_ids.contains(&pane_id))?;
+    queue.remove(idx)
+}
 
 impl TincApp {
     /// 标记会话状态已变更，延迟防抖后自动写回 `state.json`（防强杀/断电丢失工作区）。
@@ -246,6 +287,8 @@ impl TincApp {
             self.hc_panes.clear();
             self.tabs.clear();
             self.split_layouts.clear();
+            self.deferred_tab_spawns.clear();
+            self.deferred_tab_spawn_at = None;
             self.active = 0;
             if self.restore_state.is_none() {
                 self.pending_spawns.push(PendingSpawn {
@@ -1007,6 +1050,9 @@ impl TincApp {
             }
         }
         self.cleanup_pane_metadata(id);
+        if let Some(active_pane_id) = self.tabs.get(self.active).map(|t| t.id) {
+            self.spawn_deferred_tab_for_pane(active_pane_id);
+        }
         self.invalidate_agent_panel_cache();
         if self.tabs.is_empty() && self.pending_spawns.is_empty() {
             if self.is_quick_terminal {
@@ -1049,6 +1095,7 @@ impl TincApp {
             self.dismiss_tooltip();
             self.active = index;
             let pane_id = self.tabs[index].id;
+            self.spawn_deferred_tab_for_pane(pane_id);
             self.mark_pane_seen(pane_id);
             if self
                 .find
@@ -1225,11 +1272,24 @@ impl TincApp {
         let fallback_cwd = self.terminal_start_dir();
         let (program, args) = self.spawn_shell(None);
         let size = self.default_grid_size();
-        let hc_ready = hc::is_available(&self.hc_config);
-        self.hc_available = hc_ready;
+        let needs_hc = self.hc_config.backend == hc::TerminalBackend::HerdrCore
+            || saved
+                .tabs
+                .iter()
+                .flat_map(|t| t.panes.iter())
+                .any(|p| p.hc.is_some());
+        let hc_ready = if needs_hc {
+            let ready = hc::is_available(&self.hc_config);
+            self.hc_available = ready;
+            ready
+        } else {
+            self.hc_available
+        };
         let active_tab_idx = saved.active.min(saved.tabs.len().saturating_sub(1));
         for (tab_idx, saved_tab) in saved.tabs.into_iter().enumerate() {
+            let is_active_tab = tab_idx == active_tab_idx;
             let mut panes = Vec::new();
+            let mut tab_deferred = Vec::new();
             let active_pane_idx = saved_tab.pane_at.min(saved_tab.panes.len().saturating_sub(1));
             for (pane_idx, saved_pane) in saved_tab.panes.into_iter().enumerate() {
                 let id = self.alloc_pane_id();
@@ -1244,7 +1304,7 @@ impl TincApp {
                 {
                     self.pane_tags.insert(id, tag.to_owned());
                 }
-                let is_active_pane = tab_idx == active_tab_idx && pane_idx == active_pane_idx;
+                let is_active_pane = is_active_tab && pane_idx == active_pane_idx;
                 let cwd = resolve_local_cwd(saved_pane.cwd.as_bytes(), &fallback_cwd);
                 let cwd_str = String::from_utf8_lossy(&cwd).into_owned();
                 if let Some(addr) = saved_pane.hc
@@ -1263,47 +1323,75 @@ impl TincApp {
                     let generation = self.next_hc_generation();
                     self.hc_panes
                         .insert(id, hc::HcPane::restoring(addr.clone(), mode, generation));
-                    hc::spawn_restore_check(
-                        self.hc_config.clone(),
-                        id,
-                        generation,
-                        addr,
-                        cwd_str,
-                        self.hc_tx.clone(),
-                        Arc::clone(&self.wake),
-                    );
-                } else {
-                    let output = self.start_pane_output(saved_pane.output.as_deref());
-                    let (output_name, mut replay, record) = match output {
-                        Some(out) => (Some(out.name), out.replay, Some(out.record)),
-                        None => (None, Vec::new(), None),
-                    };
-                    if is_active_pane {
-                        replay.extend_from_slice(&self.take_welcome_replay_for(id));
-                    }
-                    let env = local_env(&self.config, self.window_key, id);
-                    if let Some(client) = &self.client {
-                        client.send(&ToHelper::Spawn {
-                            tab: id,
-                            program: program.clone(),
-                            args: args.clone(),
-                            login: !cfg!(windows),
-                            cwd: cwd.clone(),
-                            env,
-                            scrollback,
-                            size,
-                            integration: integration.clone(),
-                            banner: Vec::new(),
-                            replay,
-                            record,
+                    if is_active_tab {
+                        hc::spawn_restore_check(
+                            self.hc_config.clone(),
+                            id,
+                            generation,
+                            addr,
+                            cwd_str,
+                            self.hc_tx.clone(),
+                            Arc::clone(&self.wake),
+                        );
+                    } else {
+                        tab_deferred.push(DeferredPaneSpawn::Hc {
+                            pane_id: id,
+                            generation,
+                            addr,
+                            cwd_str,
                         });
                     }
-                    let mut pane = TermTab::new(id, size);
-                    pane.cwd = cwd;
-                    pane.share = saved_pane.share;
-                    pane.name = saved_tab.name.clone();
-                    pane.output = output_name;
-                    panes.push(pane);
+                } else {
+                    if is_active_tab {
+                        let output = self.start_pane_output(saved_pane.output.as_deref());
+                        let (output_name, mut replay, record) = match output {
+                            Some(out) => (Some(out.name), out.replay, Some(out.record)),
+                            None => (None, Vec::new(), None),
+                        };
+                        if is_active_pane {
+                            replay.extend_from_slice(&self.take_welcome_replay_for(id));
+                        }
+                        let env = local_env(&self.config, self.window_key, id);
+                        if let Some(client) = &self.client {
+                            client.send(&ToHelper::Spawn {
+                                tab: id,
+                                program: program.clone(),
+                                args: args.clone(),
+                                login: !cfg!(windows),
+                                cwd: cwd.clone(),
+                                env,
+                                scrollback,
+                                size,
+                                integration: integration.clone(),
+                                banner: Vec::new(),
+                                replay,
+                                record,
+                            });
+                        }
+                        let mut pane = TermTab::new(id, size);
+                        pane.cwd = cwd;
+                        pane.share = saved_pane.share;
+                        pane.name = saved_tab.name.clone();
+                        pane.output = output_name;
+                        panes.push(pane);
+                    } else {
+                        tab_deferred.push(DeferredPaneSpawn::Local {
+                            pane_id: id,
+                            program: program.clone(),
+                            args: args.clone(),
+                            cwd: cwd.clone(),
+                            scrollback,
+                            integration: integration.clone(),
+                            output_saved: saved_pane.output.clone(),
+                            is_active_pane,
+                        });
+                        let mut pane = TermTab::new(id, size);
+                        pane.cwd = cwd;
+                        pane.share = saved_pane.share;
+                        pane.name = saved_tab.name.clone();
+                        pane.output = saved_pane.output;
+                        panes.push(pane);
+                    }
                     continue;
                 }
                 let mut pane = TermTab::new(id, size);
@@ -1335,13 +1423,138 @@ impl TincApp {
                 let index = self.tabs.len();
                 put_group(&mut self.tabs, index, panes, saved_tab.pane_at);
                 self.split_layouts.push(layout);
+                if !tab_deferred.is_empty() {
+                    self.deferred_tab_spawns.push_back(DeferredTabSpawn {
+                        pane_ids,
+                        panes: tab_deferred,
+                    });
+                }
             }
+        }
+        if !self.deferred_tab_spawns.is_empty() {
+            self.deferred_tab_spawn_at = Some(Instant::now() + DEFERRED_TAB_SPAWN_INTERVAL);
         }
         if !self.tabs.is_empty() {
             self.active = saved.active.min(self.tabs.len() - 1);
             self.invalidate_agent_panel_cache();
             self.sync_terminal_sizes();
             self.mark_state_dirty();
+        }
+    }
+
+    /// 执行单个延迟后台标签页内全部窗格的 PTY/`hc` 拉起（已关闭的窗格自动跳过）。
+    fn execute_deferred_tab_spawn(&mut self, batch: DeferredTabSpawn) {
+        let size = self.default_grid_size();
+        let mut spawned_any = false;
+        for item in batch.panes {
+            match item {
+                DeferredPaneSpawn::Local {
+                    pane_id,
+                    program,
+                    args,
+                    cwd,
+                    scrollback,
+                    integration,
+                    output_saved,
+                    is_active_pane,
+                } => {
+                    if self.pane_by_id(pane_id).is_none() {
+                        continue;
+                    }
+                    let output = self.start_pane_output(output_saved.as_deref());
+                    let (output_name, mut replay, record) = match output {
+                        Some(out) => (Some(out.name), out.replay, Some(out.record)),
+                        None => (None, Vec::new(), None),
+                    };
+                    if is_active_pane {
+                        replay.extend_from_slice(&self.take_welcome_replay_for(pane_id));
+                    }
+                    if let Some(pane) = self.pane_by_id_mut(pane_id) {
+                        pane.output = output_name;
+                    }
+                    let env = local_env(&self.config, self.window_key, pane_id);
+                    if let Some(client) = &self.client {
+                        client.send(&ToHelper::Spawn {
+                            tab: pane_id,
+                            program,
+                            args,
+                            login: !cfg!(windows),
+                            cwd,
+                            env,
+                            scrollback,
+                            size,
+                            integration,
+                            banner: Vec::new(),
+                            replay,
+                            record,
+                        });
+                        spawned_any = true;
+                    }
+                }
+                DeferredPaneSpawn::Hc {
+                    pane_id,
+                    generation,
+                    addr,
+                    cwd_str,
+                } => {
+                    if self.pane_by_id(pane_id).is_none() {
+                        continue;
+                    }
+                    hc::spawn_restore_check(
+                        self.hc_config.clone(),
+                        pane_id,
+                        generation,
+                        addr,
+                        cwd_str,
+                        self.hc_tx.clone(),
+                        Arc::clone(&self.wake),
+                    );
+                    spawned_any = true;
+                }
+            }
+        }
+        if spawned_any {
+            self.sync_terminal_sizes();
+        }
+    }
+
+    /// 当用户或 IPC 切换/访问尚未拉起的后台标签页时，立即优先拉起该标签页的全部窗格。
+    pub(super) fn spawn_deferred_tab_for_pane(&mut self, pane_id: u16) -> bool {
+        let Some(batch) = pop_deferred_tab_for_pane(&mut self.deferred_tab_spawns, pane_id) else {
+            return false;
+        };
+        if self.deferred_tab_spawns.is_empty() {
+            self.deferred_tab_spawn_at = None;
+        }
+        self.execute_deferred_tab_spawn(batch);
+        true
+    }
+
+    /// 轮询后台标签页错峰拉起队列：每隔 [`DEFERRED_TAB_SPAWN_INTERVAL`] 拉起 1 个后台标签页。
+    pub(super) fn poll_deferred_tab_spawns(&mut self, now: Instant) -> Option<Instant> {
+        if self.deferred_tab_spawns.is_empty() {
+            self.deferred_tab_spawn_at = None;
+            return None;
+        }
+        self.client.as_ref()?;
+        let at = self
+            .deferred_tab_spawn_at
+            .unwrap_or_else(|| now + DEFERRED_TAB_SPAWN_INTERVAL);
+        if now >= at {
+            if let Some(batch) = self.deferred_tab_spawns.pop_front() {
+                self.execute_deferred_tab_spawn(batch);
+            }
+            if self.deferred_tab_spawns.is_empty() {
+                self.deferred_tab_spawn_at = None;
+                None
+            } else {
+                let next = now + DEFERRED_TAB_SPAWN_INTERVAL;
+                self.deferred_tab_spawn_at = Some(next);
+                Some(next)
+            }
+        } else {
+            self.deferred_tab_spawn_at = Some(at);
+            Some(at)
         }
     }
 

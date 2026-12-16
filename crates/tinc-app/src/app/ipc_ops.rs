@@ -107,6 +107,7 @@ impl TincApp {
     /// 通过 IPC 清空指定窗格（或活动窗格）屏幕与回滚历史。
     pub(crate) fn ipc_clear_pane(&mut self, pane: Option<u16>) -> Result<u16, String> {
         let target_id = self.resolve_target_pane_id(pane)?;
+        self.spawn_deferred_tab_for_pane(target_id);
         let Some(client) = &self.client else {
             return Err(tr("终端辅助进程未连接", "Terminal helper not connected").to_owned());
         };
@@ -301,6 +302,7 @@ impl TincApp {
         if enter {
             bytes.push(b'\r');
         }
+        self.spawn_deferred_tab_for_pane(target_id);
         let Some(client) = &self.client else {
             return Err(tr("终端辅助进程未连接", "Terminal helper not connected").to_owned());
         };
@@ -461,6 +463,7 @@ impl TincApp {
                 return;
             }
         };
+        self.spawn_deferred_tab_for_pane(target_id);
         let Some(target) = self.pane_by_id(target_id) else {
             let _ = reply.send(crate::ipc::json_error(&pane_not_found_err(target_id)));
             return;
@@ -501,6 +504,7 @@ impl TincApp {
                 return;
             }
         };
+        self.spawn_deferred_tab_for_pane(target_id);
         if self.locked_panes.contains(&target_id) {
             self.show_notice_level(
                 NoticeLevel::Warning,

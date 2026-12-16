@@ -1649,6 +1649,18 @@ fn ns_window(window: &Window) -> Option<&AnyObject> {
     }
 }
 
+/// 在后台显示窗口（置于最底层且不抢占当前前台窗口的键盘焦点），用于多窗口错峰恢复。
+pub(crate) fn show_window_background(window: &Window) {
+    let Some(win) = ns_window(window) else {
+        window.set_visible(true);
+        return;
+    };
+    // SAFETY: `win` 为存活的 `NSWindow`，`orderBack:` 为 AppKit 标准无抢焦显示接口，仅在主线程调用。
+    unsafe {
+        let _: () = msg_send![win, orderBack: std::ptr::null::<AnyObject>()];
+    }
+}
+
 
 /// 查询本地路径在 macOS 上的默认关联应用 Bundle ID（如 `com.deeix.winc`）。
 pub fn default_app_bundle_id(path: &Path) -> Option<String> {

@@ -248,7 +248,7 @@ impl TincApp {
                             if let Some(text) = self
                                 .pane_by_id(id)
                                 .and_then(|tab| self.selected_text_for(tab, true).ok().flatten())
-                                && let Some(cb) = &mut self.clipboard
+                                && let Some(cb) = self.clipboard_mut()
                             {
                                 let _ = cb.set_text(text);
                             }
@@ -328,7 +328,7 @@ impl TincApp {
                     if self.is_pane_viewed(id) {
                         match self.prefs.osc52_write {
                             settings::Osc52Policy::Allow => {
-                                if let Some(cb) = &mut self.clipboard {
+                                if let Some(cb) = self.clipboard_mut() {
                                     let _ = cb.set_text(text);
                                 }
                                 false
@@ -684,7 +684,7 @@ fn pty_msg_meta(msg: &FromHelper) -> Option<(u16, bool)> {
     }
 }
 
-fn helper_path() -> Option<PathBuf> {
+pub(crate) fn helper_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("WINC_PTY") {
         return Some(path.into());
     }
