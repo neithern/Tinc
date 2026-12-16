@@ -304,6 +304,80 @@ pub(in crate::view) fn draw_button(
     }
 }
 
+/// 文本胶囊操作按钮的视觉语义（统一 Toast 动作按钮、设置页右侧操作按钮与确认对话框按钮）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::view) enum PillButtonRole {
+    /// 主操作按钮（主题强调填充色 + 白色文字）。
+    Primary,
+    /// 危险操作按钮（错误红色填充 + 白色文字）。
+    Destructive,
+    /// 次要操作按钮（中性浅底，悬停加深，与 Winc ButtonRole::Normal 一致）。
+    Secondary,
+}
+
+/// 按 `ui_small` 字体测量文本胶囊操作按钮的建议宽度。
+pub(in crate::view) fn pill_button_width(
+    frame: &mut Frame<'_>,
+    app: &App,
+    label: &str,
+    h_pad: f32,
+    min_w: f32,
+) -> f32 {
+    (frame.measure(Font::ui(app.fonts.ui_small), label) + h_pad)
+        .max(min_w)
+        .ceil()
+}
+
+/// 绘制全胶囊圆角文本操作按钮。
+#[allow(clippy::too_many_arguments)]
+pub(in crate::view) fn draw_pill_button(
+    app: &App,
+    frame: &mut Frame<'_>,
+    rect: Rect,
+    label: &str,
+    role: PillButtonRole,
+    hovered: bool,
+    enabled: bool,
+    clip: Rect,
+) {
+    let p = &*app.palette;
+    let active_hover = enabled && hovered;
+    let (fill, text_color) = match role {
+        PillButtonRole::Primary | PillButtonRole::Destructive => {
+            let base = if role == PillButtonRole::Destructive {
+                p.error
+            } else {
+                p.accent_fill
+            };
+            let fill = if !enabled {
+                base.alpha(0.45)
+            } else if active_hover {
+                base.alpha(0.85)
+            } else {
+                base
+            };
+            let fg = if enabled {
+                p.text_on_accent
+            } else {
+                p.text_on_accent.alpha(0.7)
+            };
+            (fill, fg)
+        }
+        PillButtonRole::Secondary => (
+            if active_hover {
+                p.selected_inactive
+            } else {
+                p.hover
+            },
+            if enabled { p.text } else { p.text_dim },
+        ),
+    };
+    frame.rect_clipped(rect, rect.h / 2.0, fill, clip);
+    let lw = frame.measure(Font::ui(app.fonts.ui_small), label);
+    let tx = (rect.x + (rect.w - lw) / 2.0).round();
+    ui_text_small(frame, app, tx, rect, label, text_color, clip);
+}
+
 /// 绘制选项开关（`Aa`、`ab`、`.*` 等）的底色：打开时用淡强调色，悬停时再叠加一层浅色（正圆/全胶囊圆角）。
 pub(in crate::view) fn draw_toggle(
     frame: &mut Frame<'_>,

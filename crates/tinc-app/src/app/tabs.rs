@@ -810,26 +810,41 @@ impl TincApp {
             return;
         }
         // `herdr-core` 托管的窗格在关闭窗口时仅断开 `hc attach`，进程会在后台继续运行，
-        // 因此关闭窗口时不需要对这类窗格弹出强杀确认。
-        let busy: Vec<&str> = if self.crashed {
-            Vec::new()
+        // 因此仅本地（内置 PTY）前台进程会因关窗被终止并需要确认。
+        let (local_busy, hc_busy) = if self.crashed {
+            (Vec::new(), 0)
         } else {
-            self.tabs
-                .iter()
-                .flat_map(|t| t.panes())
-                .filter(|p| !self.hc_panes.contains_key(&p.id))
-                .filter_map(|p| p.busy())
-                .collect()
+            split_busy_panes(
+                self.tabs
+                    .iter()
+                    .flat_map(|t| t.panes())
+                    .map(|p| (self.hc_panes.contains_key(&p.id), p.busy())),
+            )
         };
-        if !busy.is_empty() && self.config.terminal_confirm_close != Some(false) {
-            let title = if busy.len() == 1 {
-                t!("terminal-close-window-confirm-one", name = busy[0])
+        if !local_busy.is_empty() && self.config.terminal_confirm_close != Some(false) {
+            let title = if local_busy.len() == 1 {
+                t!("terminal-close-window-confirm-one", name = local_busy[0])
             } else {
-                t!("terminal-close-window-confirm-many", count = busy.len())
+                t!("terminal-close-window-confirm-many", count = local_busy.len())
             };
+            let mut detail = t!("terminal-close-window-confirm-detail").to_owned();
+            if hc_busy > 0 {
+                detail.push(' ');
+                detail.push_str(&crate::i18n::pick3(
+                    format!("另有 {hc_busy} 个 herdr-core 终端将在后台继续保活。"),
+                    format!("另有 {hc_busy} 個 herdr-core 終端將在後台繼續保活。"),
+                    format!("{hc_busy} herdr-core terminal(s) will keep running in the background."),
+                ));
+            } else if self.hc_available && self.hc_config.backend == hc::TerminalBackend::Local {
+                detail.push(' ');
+                detail.push_str(crate::i18n::tr(
+                    "可在「设置 → 集成」切换为 herdr-core，实现关窗保活。",
+                    "Switch to herdr-core in Settings → Integration to keep terminals alive after closing.",
+                ));
+            }
             self.open_confirm(
                 title,
-                t!("terminal-close-window-confirm-detail").to_owned(),
+                detail,
                 t!("cmd-close-window").to_owned(),
                 true,
                 ConfirmAction::CloseWindow,
@@ -1563,5 +1578,48 @@ mod cwd_tests {
             resolve_local_cwd(missing.as_os_str().as_encoded_bytes(), fallback),
             fallback
         );
+    }
+}
+
+/// 按窗格是否由 `herdr-core` 托管拆分忙碌窗格：返回（本地前台进程名列表, `hc` 忙碌窗格数）。
+///
+/// 仅本地窗格会在关窗时被终止；`hc` 窗格会在后台继续保活。
+pub(crate) fn split_busy_panes<'a>(
+    panes: impl IntoIterator<Item = (bool, Option<&'a str>)>,
+) -> (Vec<&'a str>, usize) {
+    let mut local = Vec::new();
+    let mut hc_busy = 0;
+    for (is_hc, busy) in panes {
+        match (is_hc, busy) {
+            (false, Some(name)) => local.push(name),
+            (true, Some(_)) => hc_busy += 1,
+            (_, None) => {}
+        }
+    }
+    (local, hc_busy)
+}
+
+#[cfg(test)]
+mod close_window_tests {
+    use super::split_busy_panes;
+
+    #[test]
+    fn splits_local_and_hc_busy() {
+        let (local, hc) = split_busy_panes([
+            (false, Some("vim")),
+            (true, Some("claude")),
+            (true, None),
+            (false, None),
+            (false, Some("ssh")),
+        ]);
+        assert_eq!(local, vec!["vim", "ssh"]);
+        assert_eq!(hc, 1);
+    }
+
+    #[test]
+    fn only_hc_busy_needs_no_confirm() {
+        let (local, hc) = split_busy_panes([(true, Some("a")), (true, Some("b"))]);
+        assert!(local.is_empty());
+        assert_eq!(hc, 2);
     }
 }

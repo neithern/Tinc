@@ -44,12 +44,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let hover = confirm.hover;
     let focused_btn = confirm.focused;
 
-    let action_w = (frame.measure(Font::ui(detail_size), &action_label) + 28.0)
-        .ceil()
-        .max(72.0);
-    let cancel_w = (frame.measure(Font::ui(detail_size), cancel_label) + 28.0)
-        .ceil()
-        .max(72.0);
+    let action_w = pill_button_width(frame, app, &action_label, 28.0, 72.0);
+    let cancel_w = pill_button_width(frame, app, cancel_label, 28.0, 72.0);
     let buttons_w = action_w + BUTTON_GAP + cancel_w;
 
     let natural_text_w = frame
@@ -136,34 +132,54 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     );
 
     // 确认按钮（危险操作使用错误色，普通确认使用强调填充色，与 Winc 3a42b8c74 一致）。
-    let base_fill = if destructive { p.error } else { p.accent_fill };
-    let confirm_fill = if hover == Some(ConfirmHit::Confirm) {
-        base_fill.alpha(0.85)
-    } else {
-        base_fill
-    };
     if focused_btn == ConfirmHit::Confirm {
         let ring_color = if destructive { p.error } else { p.accent };
-        draw_focus_ring(frame, confirm_rect, confirm_rect.h / 2.0, ring_color, p.editor_bg, card);
+        draw_focus_ring(
+            frame,
+            confirm_rect,
+            confirm_rect.h / 2.0,
+            ring_color,
+            p.editor_bg,
+            card,
+        );
     }
-    frame.rect_clipped(confirm_rect, confirm_rect.h / 2.0, confirm_fill, card);
-    let tw = frame.measure(Font::ui(detail_size), &action_label);
-    let tx = (confirm_rect.x + (confirm_rect.w - tw) / 2.0).round();
-    ui_text_small(frame, app, tx, confirm_rect, &action_label, p.text_on_accent, card);
+    let confirm_role = if destructive {
+        PillButtonRole::Destructive
+    } else {
+        PillButtonRole::Primary
+    };
+    draw_pill_button(
+        app,
+        frame,
+        confirm_rect,
+        &action_label,
+        confirm_role,
+        hover == Some(ConfirmHit::Confirm),
+        true,
+        card,
+    );
 
     // 取消按钮（默认 hover 底色，悬停加深为 selected_inactive，与 Winc ButtonRole::Normal 一致）。
-    let cancel_fill = if hover == Some(ConfirmHit::Cancel) {
-        p.selected_inactive
-    } else {
-        p.hover
-    };
     if focused_btn == ConfirmHit::Cancel {
-        draw_focus_ring(frame, cancel_rect, cancel_rect.h / 2.0, p.accent, p.editor_bg, card);
+        draw_focus_ring(
+            frame,
+            cancel_rect,
+            cancel_rect.h / 2.0,
+            p.accent,
+            p.editor_bg,
+            card,
+        );
     }
-    frame.rect_clipped(cancel_rect, cancel_rect.h / 2.0, cancel_fill, card);
-    let cw = frame.measure(Font::ui(detail_size), cancel_label);
-    let cx = (cancel_rect.x + (cancel_rect.w - cw) / 2.0).round();
-    ui_text_small(frame, app, cx, cancel_rect, cancel_label, p.text, card);
+    draw_pill_button(
+        app,
+        frame,
+        cancel_rect,
+        cancel_label,
+        PillButtonRole::Secondary,
+        hover == Some(ConfirmHit::Cancel),
+        true,
+        card,
+    );
 
     if let Some(confirm) = app.confirm.as_mut() {
         confirm.confirm_rect = confirm_rect;

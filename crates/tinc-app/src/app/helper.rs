@@ -156,6 +156,7 @@ impl TincApp {
                     self.crashed = false;
                     self.restore_session_tabs();
                     self.flush_spawns();
+                    self.maybe_show_hc_guide_notice();
                 } else {
                     self.client = None;
                     self.show_notice_level(

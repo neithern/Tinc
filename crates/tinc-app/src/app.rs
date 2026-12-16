@@ -494,6 +494,8 @@ pub(crate) enum ToastActionKind {
     OpenIntegrationSettings,
     /// 用户确认后将 OSC 52 请求的文本写入系统剪贴板。
     WriteClipboard(String),
+    /// 一键切换为 `herdr-core` 后端以保活终端。
+    EnableHcBackend,
 }
 
 /// 右上角 Toast 附带的可选操作按钮。

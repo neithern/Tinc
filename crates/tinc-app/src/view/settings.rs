@@ -1197,10 +1197,7 @@ fn draw_action_row_tail(
     tail: ActionRowTail<'_>,
     clip: Rect,
 ) {
-    let palette = std::sync::Arc::clone(&app.palette);
-    let p = &*palette;
-    let tw = frame.measure(Font::ui(app.fonts.ui_small), tail.btn_label);
-    let bw = (tw + 20.0).ceil();
+    let bw = pill_button_width(frame, app, tail.btn_label, 20.0, 0.0);
     let btn = Rect::new(
         row.right() - SETTINGS_INSET - bw,
         row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
@@ -1213,28 +1210,22 @@ fn draw_action_row_tail(
         let shown = truncate_end(frame, tail.hint, app.fonts.ui_small, hint_max_w);
         ui_text_small(frame, app, hint_x, row, &shown, tail.hint_color, clip);
     }
-    let hovered = tail.clickable && app.settings.hover == Some(tail.hit);
-    let fill = if tail.primary {
-        if hovered {
-            p.accent.alpha(0.88)
-        } else {
-            p.accent
-        }
-    } else if hovered {
-        p.hover
+    let hovered = app.settings.hover == Some(tail.hit);
+    let role = if tail.primary {
+        PillButtonRole::Primary
     } else {
-        p.selected_inactive
+        PillButtonRole::Secondary
     };
-    frame.rect_clipped(btn, btn.h / 2.0, fill, clip);
-    let text_color = if tail.primary {
-        p.editor_bg
-    } else if tail.clickable {
-        p.text
-    } else {
-        p.text_dim
-    };
-    let tx = (btn.x + (btn.w - tw) / 2.0).round();
-    ui_text_small(frame, app, tx, btn, tail.btn_label, text_color, clip);
+    draw_pill_button(
+        app,
+        frame,
+        btn,
+        tail.btn_label,
+        role,
+        hovered,
+        tail.clickable,
+        clip,
+    );
     if tail.clickable {
         let hit = btn.intersect(clip);
         if hit.h > 0.0 && hit.w > 0.0 {

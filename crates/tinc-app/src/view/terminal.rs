@@ -1673,9 +1673,9 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
         _ => (err.as_str(), None),
     };
 
-    let action_btn_w = action_label.as_ref().map_or(0.0, |label| {
-        (frame.measure(Font::ui(small), label) + 16.0).max(56.0).ceil()
-    });
+    let action_btn_w = action_label
+        .as_ref()
+        .map_or(0.0, |label| pill_button_width(frame, app, label, 16.0, 56.0));
     let action_slot_w = if action_btn_w > 0.0 {
         action_btn_w + 6.0
     } else {
@@ -1765,20 +1765,14 @@ fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
                 btn_h,
             );
             let btn_hovered = app.hover == Some(HeaderHit::ErrorAction);
-            let fill = if btn_hovered {
-                p.accent_fill.alpha(0.85)
-            } else {
-                p.accent_fill
-            };
-            frame.rect_clipped(btn, btn.h / 2.0, fill, rect);
-            let lw = frame.measure(Font::ui(small), label);
-            ui_text_small(
-                frame,
+            draw_pill_button(
                 app,
-                (btn.x + (btn.w - lw) / 2.0).round(),
+                frame,
                 btn,
                 label,
-                p.text_on_accent,
+                PillButtonRole::Primary,
+                btn_hovered,
+                true,
                 rect,
             );
             action_btn_rect = Some(btn);

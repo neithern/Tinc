@@ -1079,11 +1079,47 @@ impl TincApp {
         self.request_redraw();
     }
 
+    /// 若检测到本机已安装 `herdr-core` 但当前仍使用内置 PTY 且未提示过，在普通主窗口顶部展示一次性保活引导。
+    pub(crate) fn maybe_show_hc_guide_notice(&mut self) {
+        if self.is_quick_terminal
+            || self.is_settings_window
+            || self.hc_config.backend != hc::TerminalBackend::Local
+            || !self.hc_available
+            || self.prefs.hc_guide_dismissed
+            || self.tabs.is_empty()
+            || self.error.is_some()
+        {
+            return;
+        }
+        self.show_notice_with_action(
+            NoticeLevel::Info,
+            crate::i18n::tr(
+                "检测到本机已安装 herdr-core，切换后关窗或升级可保活终端",
+                "herdr-core detected; switch backend to keep sessions alive across restarts",
+            )
+            .to_owned(),
+            ToastAction {
+                label: crate::i18n::tr("立即切换", "Switch Now").to_owned(),
+                kind: ToastActionKind::EnableHcBackend,
+            },
+            Duration::from_secs(20),
+        );
+    }
+
     /// 收起当前右上角 Toast（开启动效时原地平滑淡出）。
     pub(crate) fn dismiss_notice(&mut self) {
         let msg = self.error.take();
         let level = self.error_level;
         let action = self.error_action.take();
+        if action
+            .as_ref()
+            .is_some_and(|a| matches!(a.kind, ToastActionKind::EnableHcBackend))
+            && !self.prefs.hc_guide_dismissed
+        {
+            self.prefs.hc_guide_dismissed = true;
+            self.prefs.save();
+            (self.notify_config)();
+        }
         self.error_until = None;
         self.error_entered = None;
         if let Some(msg) = msg

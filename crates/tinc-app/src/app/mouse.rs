@@ -156,6 +156,10 @@ impl TincApp {
                     Some(ToastActionKind::WriteClipboard(_)) => {
                         tr("将文本写入系统剪贴板", "Copy text to system clipboard")
                     }
+                    Some(ToastActionKind::EnableHcBackend) => tr(
+                        "切换为 herdr-core 后端以保活终端",
+                        "Switch to the herdr-core backend to keep sessions alive",
+                    ),
                     Some(ToastActionKind::OpenUrl(_)) | None => {
                         tr("在浏览器中打开", "Open in Browser")
                     }
@@ -738,6 +742,21 @@ impl TincApp {
                             if let Some(cb) = &mut self.clipboard {
                                 let _ = cb.set_text(text);
                             }
+                        }
+                        ToastActionKind::EnableHcBackend => {
+                            self.hc_config.backend = hc::TerminalBackend::HerdrCore;
+                            self.hc_config.save();
+                            self.prefs.hc_guide_dismissed = true;
+                            self.prefs.save();
+                            (self.notify_config)();
+                            self.show_notice_level(
+                                NoticeLevel::Success,
+                                tr(
+                                    "已切换为 herdr-core 后端，新开的终端将支持保活",
+                                    "Switched to herdr-core; new terminals will stay alive",
+                                )
+                                .to_owned(),
+                            );
                         }
                     }
                 }

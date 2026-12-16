@@ -1432,6 +1432,8 @@ pub(crate) struct TincPrefs {
     pub auto_check_updates: bool,
     /// 最近一次成功检查更新的 Unix 时间戳（秒，0 表示尚未检查）。
     pub last_update_check_secs: u64,
+    /// 是否已向用户展示或忽略 `herdr-core` 保活切换引导。
+    pub hc_guide_dismissed: bool,
 }
 
 impl Default for TincPrefs {
@@ -1452,6 +1454,7 @@ impl Default for TincPrefs {
             terminal_padding: 8,
             auto_check_updates: true,
             last_update_check_secs: 0,
+            hc_guide_dismissed: false,
         }
     }
 }
@@ -1465,7 +1468,12 @@ impl TincPrefs {
         let Ok(text) = std::fs::read_to_string(&path) else {
             return Self::default();
         };
-        let Some(json) = winc_config::Json::parse(&text) else {
+        Self::from_json_str(&text)
+    }
+
+    /// 从 JSON 字符串解析偏好；格式损坏或缺少字段时回退默认值。
+    pub(crate) fn from_json_str(text: &str) -> Self {
+        let Some(json) = winc_config::Json::parse(text) else {
             return Self::default();
         };
         let Some(obj) = json.as_object() else {
@@ -1535,6 +1543,10 @@ impl TincPrefs {
             .get("lastUpdateCheck")
             .and_then(winc_config::Json::as_number)
             .map_or(0, |v| v.max(0.0).round() as u64);
+        let hc_guide_dismissed = obj
+            .get("hcGuideDismissed")
+            .and_then(winc_config::Json::as_bool)
+            .unwrap_or(false);
         Self {
             click_to_move_cursor,
             window_opacity,
@@ -1551,16 +1563,14 @@ impl TincPrefs {
             terminal_padding,
             auto_check_updates,
             last_update_check_secs,
+            hc_guide_dismissed,
         }
     }
 
-    /// 将当前偏好异步写回 `prefs.json`（由后台单写者线程合并落盘）。
-    pub(crate) fn save(&self) {
-        let Some(path) = crate::paths::prefs_path() else {
-            return;
-        };
-        let out = format!(
-            "{{\n  \"clickToMoveCursor\": {},\n  \"windowOpacity\": {},\n  \"windowVibrancy\": {},\n  \"quickTerminalHotkey\": \"{}\",\n  \"quickTerminalHeight\": {},\n  \"quickTerminalHideOnBlur\": {},\n  \"agentNotify\": \"{}\",\n  \"osc52Write\": \"{}\",\n  \"bellMode\": \"{}\",\n  \"closeOnCleanExit\": {},\n  \"shiftEnterNewline\": {},\n  \"terminalLineHeight\": {},\n  \"terminalPadding\": {},\n  \"autoCheckUpdates\": {},\n  \"lastUpdateCheck\": {}\n}}\n",
+    /// 序列化为 `prefs.json` 文本。
+    pub(crate) fn to_json_string(&self) -> String {
+        format!(
+            "{{\n  \"clickToMoveCursor\": {},\n  \"windowOpacity\": {},\n  \"windowVibrancy\": {},\n  \"quickTerminalHotkey\": \"{}\",\n  \"quickTerminalHeight\": {},\n  \"quickTerminalHideOnBlur\": {},\n  \"agentNotify\": \"{}\",\n  \"osc52Write\": \"{}\",\n  \"bellMode\": \"{}\",\n  \"closeOnCleanExit\": {},\n  \"shiftEnterNewline\": {},\n  \"terminalLineHeight\": {},\n  \"terminalPadding\": {},\n  \"autoCheckUpdates\": {},\n  \"lastUpdateCheck\": {},\n  \"hcGuideDismissed\": {}\n}}\n",
             self.click_to_move_cursor,
             self.window_opacity,
             self.window_vibrancy,
@@ -1576,8 +1586,16 @@ impl TincPrefs {
             self.terminal_padding,
             self.auto_check_updates,
             self.last_update_check_secs,
-        );
-        crate::paths::enqueue_write_atomic(path, out, false);
+            self.hc_guide_dismissed,
+        )
+    }
+
+    /// 将当前偏好异步写回 `prefs.json`（由后台单写者线程合并落盘）。
+    pub(crate) fn save(&self) {
+        let Some(path) = crate::paths::prefs_path() else {
+            return;
+        };
+        crate::paths::enqueue_write_atomic(path, self.to_json_string(), false);
     }
 }
 
@@ -2410,7 +2428,7 @@ pub(crate) fn toggle_fallback_font(current: Option<&str>, name: &str) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::{BellMode, Osc52Policy};
+    use super::{BellMode, Osc52Policy, TincPrefs};
 
     #[test]
     fn osc52_policy_roundtrips_and_defaults_to_ask() {
@@ -2431,5 +2449,16 @@ mod tests {
             assert_eq!(BellMode::parse(mode.as_str()), mode);
         }
         assert_eq!(BellMode::parse("unexpected"), BellMode::Visual);
+    }
+
+    #[test]
+    fn prefs_roundtrips_hc_guide_dismissed() {
+        let mut prefs = TincPrefs::default();
+        assert!(!prefs.hc_guide_dismissed);
+        prefs.hc_guide_dismissed = true;
+        let json = prefs.to_json_string();
+        assert!(json.contains("\"hcGuideDismissed\": true"));
+        let parsed = TincPrefs::from_json_str(&json);
+        assert!(parsed.hc_guide_dismissed);
     }
 }
