@@ -187,13 +187,14 @@ impl TincApp {
     /// 按刷新率合并高频 PTY 输出重绘；空闲首帧立即绘制以保持输入零延迟。
     pub(super) fn schedule_pty_redraw(&mut self) {
         let now = Instant::now();
-        self.settings.invalidate_backdrop_pty(now);
         if self.dirty {
+            self.settings.invalidate_backdrop_pty(now);
             return;
         }
         if let Some(last) = self.last_draw {
             let next = last + self.pty_frame_interval();
             if now < next {
+                self.settings.invalidate_backdrop_pty(now);
                 if self.has_display_link() {
                     self.pty_pending_redraw = true;
                     self.set_display_link_running(true);
@@ -341,7 +342,10 @@ impl TincApp {
                 self.invalidate_agent_panel_cache();
                 self.last_agent_panel_frame_inval = Some(now);
                 let header_changed = self.ensure_tab_header_cache();
-                if self.agent_panel.open || header_changed {
+                if self.agent_panel.open
+                    || self.agent_panel.popover_anchor.is_some()
+                    || header_changed
+                {
                     redraw = true;
                 }
             } else {

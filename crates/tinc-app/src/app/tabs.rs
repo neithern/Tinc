@@ -1105,6 +1105,7 @@ impl TincApp {
             .is_some();
         let (all, _) = take_group(&mut self.tabs, self.active);
         put_group(&mut self.tabs, self.active, all, at);
+        self.invalidate_agent_panel_cache();
         self.preedit.clear();
         self.preedit_cursor = None;
         self.ime.field_preedit.clear();

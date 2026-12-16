@@ -1175,7 +1175,7 @@ impl SettingsUi {
         self.mcp_copied = false;
         self.remote_hooks_copied = false;
         self.agent_notice = None;
-        self.backdrop = None;
+        self.invalidate_backdrop();
         self.about_logo_at = (self.page == Page::About).then(Instant::now);
     }
 
@@ -1381,7 +1381,7 @@ impl SettingsUi {
         self.hits.clear();
         self.search.set_text("");
         self.about_logo_at = None;
-        self.backdrop = None;
+        self.invalidate_backdrop();
         self.remote_hooks_copied = false;
     }
 

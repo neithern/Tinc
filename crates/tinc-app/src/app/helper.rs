@@ -112,7 +112,10 @@ impl TincApp {
                 self.agent_panel_inval_due = None;
                 if !changed {
                     let header_changed = self.ensure_tab_header_cache();
-                    if self.agent_panel.open || header_changed {
+                    if self.agent_panel.open
+                        || self.agent_panel.popover_anchor.is_some()
+                        || header_changed
+                    {
                         changed = true;
                     }
                 }
