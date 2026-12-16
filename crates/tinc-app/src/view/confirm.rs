@@ -142,10 +142,11 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     } else {
         base_fill
     };
-    frame.rect_clipped(confirm_rect, confirm_rect.h / 2.0, confirm_fill, card);
     if focused_btn == ConfirmHit::Confirm {
-        draw_focus_ring(frame, confirm_rect, confirm_rect.h / 2.0, p.accent, card);
+        let ring_color = if destructive { p.error } else { p.accent };
+        draw_focus_ring(frame, confirm_rect, confirm_rect.h / 2.0, ring_color, p.editor_bg, card);
     }
+    frame.rect_clipped(confirm_rect, confirm_rect.h / 2.0, confirm_fill, card);
     let tw = frame.measure(Font::ui(detail_size), &action_label);
     let tx = (confirm_rect.x + (confirm_rect.w - tw) / 2.0).round();
     ui_text_small(frame, app, tx, confirm_rect, &action_label, p.text_on_accent, card);
@@ -156,10 +157,10 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     } else {
         p.hover
     };
-    frame.rect_clipped(cancel_rect, cancel_rect.h / 2.0, cancel_fill, card);
     if focused_btn == ConfirmHit::Cancel {
-        draw_focus_ring(frame, cancel_rect, cancel_rect.h / 2.0, p.accent, card);
+        draw_focus_ring(frame, cancel_rect, cancel_rect.h / 2.0, p.accent, p.editor_bg, card);
     }
+    frame.rect_clipped(cancel_rect, cancel_rect.h / 2.0, cancel_fill, card);
     let cw = frame.measure(Font::ui(detail_size), cancel_label);
     let cx = (cancel_rect.x + (cancel_rect.w - cw) / 2.0).round();
     ui_text_small(frame, app, cx, cancel_rect, cancel_label, p.text, card);
@@ -170,21 +171,17 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     }
 }
 
+/// 绘制与设置页主题卡片一致的同心圆角焦点环（1.5px 外环 + 1px 卡片底色呼吸间隙）。
 fn draw_focus_ring(
     frame: &mut Frame<'_>,
     rect: Rect,
     radius: f32,
     color: cpui_render::Color,
+    bg: cpui_render::Color,
     clip: Rect,
 ) {
-    let ring = color.alpha(0.7);
-    let t = 1.5;
-    let r = Rect::new(rect.x - 1.5, rect.y - 1.5, rect.w + 3.0, rect.h + 3.0);
-    let _ = radius;
-    frame.rect_clipped(Rect::new(r.x, r.y, r.w, t), 0.0, ring, clip);
-    frame.rect_clipped(Rect::new(r.x, r.bottom() - t, r.w, t), 0.0, ring, clip);
-    frame.rect_clipped(Rect::new(r.x, r.y, t, r.h), 0.0, ring, clip);
-    frame.rect_clipped(Rect::new(r.right() - t, r.y, t, r.h), 0.0, ring, clip);
+    frame.rect_clipped(rect.inset(-2.5, -2.5), radius + 2.5, color.alpha(0.75), clip);
+    frame.rect_clipped(rect.inset(-1.0, -1.0), radius + 1.0, bg, clip);
 }
 
 /// 按字符宽度将文本折行为不超过 `max_w` 的多行（保留显式换行）。
