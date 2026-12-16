@@ -1700,9 +1700,8 @@ impl TincApp {
         }
         self.reset_blink();
         if focused {
-            if let Some(tab) = self.tabs.get_mut(self.active) {
-                tab.mark_seen();
-                self.invalidate_agent_panel_cache();
+            if let Some(pane_id) = self.tabs.get(self.active).map(|t| t.id) {
+                self.mark_pane_seen(pane_id);
             }
             self.mark_state_dirty();
         }

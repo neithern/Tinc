@@ -628,8 +628,8 @@ impl TincApp {
             col: hit.end_col,
         };
         self.rect_select = None;
+        self.mark_pane_seen(hit.pane_id);
         if let Some(pane) = self.pane_by_id_mut(hit.pane_id) {
-            pane.mark_seen();
             pane.reveal(hit.line_no);
             pane.selection = Some(Selection {
                 anchor: start,

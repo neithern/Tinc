@@ -7,7 +7,7 @@ use crate::i18n::{is_en, is_zh_hant, tr};
 use std::f32::consts::PI;
 
 use cpui_render::{Color, Frame, Rect, Stroke};
-use winc_pty::protocol::{StatusKind, StatusState};
+use winc_pty::protocol::StatusKind;
 
 use super::*;
 use crate::app::agent_panel::{AgentPanelEntry, AgentPanelHit};
@@ -220,35 +220,56 @@ fn draw_entry_row(
         frame.rect_clipped(row, RADIUS_ISLAND, fill, clip);
     }
 
-    // 左上角 5×5 状态小点（与顶部标签页共用绘制、TabMark 语义与配色）。
-    if let Some(mark) = entry.mark {
-        super::terminal::draw_status_dot(frame, row, super::terminal::mark_color(p, mark), clip);
-    }
-
     let top_y = row.y + 4.0;
     let top_h = BUTTON_SMALL;
+    let row_surface_bg = bg.map_or(p.frame_bg, |fill| over(p.frame_bg, fill));
     let text_x = if let Some(kind) = entry.agent_kind {
-        let icon_size = 14.0;
-        let icon_rect = Rect::new(
-            row.x + 9.0,
-            top_y + (top_h - icon_size) / 2.0,
-            icon_size,
-            icon_size,
-        );
-        let icon_color = if entry.ended {
+        // 方案 A（微条合一 + 徽章与标题同行）：14px 原色图标居中对齐第一行标题，下方紧贴微流光/进度条，左上角镂空角标，Idle 零光条零圆点。
+        let base_icon_color = if entry.ended {
             p.text_dim
         } else if entry.is_active || row_hovered {
             p.text
         } else {
             p.text_muted
         };
-        agent_icons::draw(frame, kind, icon_rect, icon_color, clip);
+        super::terminal::draw_agent_icon_with_status(
+            frame,
+            p,
+            kind,
+            (row.x + 16.0, top_y + top_h / 2.0),
+            14.0,
+            2.0,
+            entry.visual_state,
+            entry.progress,
+            base_icon_color,
+            row_surface_bg,
+            app.agent_status_anim_phase(),
+            app.animations_enabled(),
+            clip,
+        );
         row.x + 28.0
     } else {
+        // 无 Agent 图标的普通终端窗格保留左上角状态指示器。
+        if let Some(color) = crate::app::agent_panel::agent_state_dot_color(p, entry.visual_state) {
+            super::terminal::draw_agent_status_indicator(
+                frame,
+                (row.x + 8.5, row.y + 8.5),
+                color,
+                entry.visual_state,
+                app.agent_status_anim_phase(),
+                app.animations_enabled(),
+                1.0,
+                clip,
+            );
+        } else if entry.visual_state == crate::app::agent_panel::AgentVisualState::Idle
+            && let Some(mark) = entry.mark
+        {
+            super::terminal::draw_status_dot(frame, row, super::terminal::mark_color(p, mark), clip);
+        }
         row.x + 10.0
     };
 
-    // 第一行标题右侧仅保留锁定图标（多窗格预览统一由顶栏悬浮窗承担）。
+    // 第一行标题右侧：锁定图标与（有 OSC 7501 进度时的）紧凑百分比。
     let mut top_right = row.right() - 8.0;
     if entry.locked {
         draw_lock_icon(
@@ -259,6 +280,17 @@ fn draw_entry_row(
             clip,
         );
         top_right -= 16.0;
+    }
+    if !entry.ended
+        && entry.visual_state == crate::app::agent_panel::AgentVisualState::Working
+        && let Some(pct) = entry.progress
+    {
+        let pct_label = format!("{}%", pct.min(100));
+        let pct_w = frame.measure(cpui_render::Font::ui(app.fonts.ui_small), &pct_label).ceil();
+        let pct_x = top_right - pct_w;
+        let pct_row = Rect::new(pct_x, top_y, pct_w, top_h);
+        ui_text_small(frame, app, pct_x, pct_row, &pct_label, p.accent, pct_row.intersect(clip));
+        top_right = pct_x - 6.0;
     }
 
     let top_w = (top_right - text_x - 2.0).max(24.0);
@@ -295,7 +327,7 @@ fn draw_entry_row(
         );
         sub_right = action_btn.x - 4.0;
     } else if !entry.ended
-        && entry.state == Some(StatusState::Blocked)
+        && entry.visual_state == crate::app::agent_panel::AgentVisualState::Blocked
         && matches!(entry.status_kind, None | Some(StatusKind::Permission))
         && !app.is_approve_cooling_down(entry.pane_id)
     {
@@ -312,18 +344,13 @@ fn draw_entry_row(
         sub_right = action_btn.x - 4.0;
     }
 
-    // 第二行副标题：直接使用缓存中预格式化的状态 + 摘要或目录。
+    // 第二行副标题：展示 Hook/OSC 7501 摘要或工作目录（不含状态文字前缀）。
     let sub_row = Rect::new(
         text_x,
         row.y + 26.0,
         (sub_right - text_x).max(24.0),
         18.0,
     );
-    let sub_color = match entry.state {
-        Some(StatusState::Blocked) => p.warning,
-        Some(StatusState::Error) => p.error,
-        _ => p.text_muted,
-    };
     let shown_sub = truncate_end_cached(app, frame, &entry.subtitle, app.fonts.ui_small, sub_row.w);
     ui_text_small(
         frame,
@@ -331,7 +358,7 @@ fn draw_entry_row(
         sub_row.x,
         sub_row,
         &shown_sub,
-        sub_color,
+        p.text_muted,
         sub_row.intersect(clip),
     );
 
@@ -443,6 +470,7 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
     } else {
         return;
     };
+    app.sync_agent_snapshots();
     let Some(tab) = app.tabs.get(tab_idx) else {
         return;
     };
@@ -543,44 +571,41 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
     }
 }
 
-/// 解析浮窗内单个窗格格子的状态色（优先 OSC 7501/启发式状态，其次进程退出/运行态与 `TabMark`）。
+/// 解析浮窗内单个窗格格子的状态色（直接从统一 `AgentVisualState` 派生，空闲时回退到进程忙态/命令块标记）。
 fn popover_cell_dot_color(
     p: &Palette,
     pane: &crate::app::terminal::TermTab,
-    state: Option<StatusState>,
+    visual_state: crate::app::agent_panel::AgentVisualState,
 ) -> Option<Color> {
-    match state {
-        Some(StatusState::Blocked) => Some(p.warning),
-        Some(StatusState::Error) => Some(p.error),
-        Some(StatusState::Working | StatusState::Done) => Some(p.accent),
-        Some(StatusState::Idle) => pane
+    if let Some(color) = crate::app::agent_panel::agent_state_dot_color(p, visual_state) {
+        return Some(color);
+    }
+    match visual_state {
+        crate::app::agent_panel::AgentVisualState::Ended => match pane.ended {
+            Some(crate::app::terminal::TabEnd::Exited(0)) => Some(p.text_dim),
+            Some(
+                crate::app::terminal::TabEnd::Exited(_)
+                | crate::app::terminal::TabEnd::Disconnected,
+            ) => Some(p.error),
+            None => None,
+        },
+        crate::app::agent_panel::AgentVisualState::Idle => pane
             .busy()
             .is_some()
             .then_some(p.accent)
             .or_else(|| pane.mark().map(|m| super::terminal::mark_color(p, m))),
-        None => match pane.ended {
-            Some(crate::app::terminal::TabEnd::Exited(0)) => Some(p.text_dim),
-            Some(crate::app::terminal::TabEnd::Exited(_) | crate::app::terminal::TabEnd::Disconnected) => {
-                Some(p.error)
-            }
-            None => pane
-                .busy()
-                .is_some()
-                .then_some(p.accent)
-                .or_else(|| pane.mark().map(|m| super::terminal::mark_color(p, m))),
-        },
+        _ => None,
     }
 }
 
-/// 生成浮窗内窗格格子第二行的精简状态文案与配色。
+/// 生成浮窗内窗格格子第二行的精简文案与配色（仅展示 Hook/OSC 7501 摘要、标签或工作目录，不含状态文字前缀）。
 fn popover_cell_subtitle(
     app: &App,
     p: &Palette,
     pane: &crate::app::terminal::TermTab,
-    is_active_cell: bool,
     is_broadcast: bool,
     is_zoomed: bool,
-    status: Option<&winc_pty::protocol::ProgramStatus>,
+    snap: Option<&crate::app::agent_panel::PaneAgentSnapshot>,
 ) -> (String, Color) {
     if let Some(end) = pane.ended {
         return match end {
@@ -602,32 +627,14 @@ fn popover_cell_subtitle(
     }
 
     let tag = app.pane_tags.get(&pane.id).map(String::as_str);
-    if let Some(st) = status {
-        let color = match st.state {
-            StatusState::Blocked => p.warning,
-            StatusState::Error => p.error,
-            StatusState::Working => p.accent,
-            StatusState::Done | StatusState::Idle => p.text_dim,
+    if let Some(st) = snap
+        && !st.summary.is_empty()
+    {
+        let text = match tag {
+            Some(t) => format!("#{t} · {}", st.summary),
+            None => st.summary.clone(),
         };
-        let label = crate::app::agent_panel::format_status_label(
-            false,
-            is_active_cell,
-            Some(st.state),
-            st.kind,
-            st.progress,
-        );
-        let detail = [st.title.as_deref(), st.msg.as_deref()]
-            .into_iter()
-            .flatten()
-            .map(str::trim)
-            .find(|v| !v.is_empty());
-        let text = match (tag, detail) {
-            (Some(t), Some(d)) => format!("#{t} · {label} · {d}"),
-            (Some(t), None) => format!("#{t} · {label}"),
-            (None, Some(d)) => format!("{label} · {d}"),
-            (None, None) => label,
-        };
-        return (text, color);
+        return (text, p.text_dim);
     }
 
     let mut parts: Vec<String> = Vec::new();
@@ -669,8 +676,9 @@ fn draw_popover_cell(
     is_broadcast: bool,
     is_zoomed: bool,
 ) -> Option<Rect> {
+    use crate::app::agent_panel::AgentVisualState;
     let is_locked = app.locked_panes.contains(&pane.id);
-    let agent_info = crate::app::ipc_ops::pane_agent_info(pane);
+    let snap = app.pane_agent_snapshot(pane.id);
     let active_fill = over(p.frame_bg, p.current_file);
     let fill_color = if is_active_cell {
         if is_hovered {
@@ -702,15 +710,20 @@ fn draw_popover_cell(
         return None;
     }
 
-    let eff = crate::app::ipc_ops::effective_status(pane);
-    let status_ref = eff.as_ref().map(|(s, _)| s);
-    let state = status_ref.map(|s| s.state);
-    let kind = status_ref.and_then(|s| s.kind);
-    let progress = status_ref.and_then(|s| s.progress);
+    let visual_state = snap.map_or(
+        if pane.ended.is_some() {
+            AgentVisualState::Ended
+        } else {
+            AgentVisualState::Idle
+        },
+        |s| s.visual_state,
+    );
+    let kind = snap.and_then(|s| s.status_kind);
+    let progress = snap.and_then(|s| s.progress);
     let has_progress = progress.is_some() && pane.ended.is_none() && cell.w >= 24.0 && cell.h >= 20.0;
     let show_approve = interactive
         && pane.ended.is_none()
-        && state == Some(StatusState::Blocked)
+        && visual_state == AgentVisualState::Blocked
         && matches!(kind, None | Some(StatusKind::Permission))
         && !app.is_approve_cooling_down(pane.id)
         && cell.w >= 46.0
@@ -730,7 +743,7 @@ fn draw_popover_cell(
         None
     };
 
-    let dot_color = popover_cell_dot_color(p, pane, state);
+    let dot_color = popover_cell_dot_color(p, pane, visual_state);
 
     let fg = if pane.ended.is_some() {
         p.text_dim
@@ -762,9 +775,23 @@ fn draw_popover_cell(
         right_limit -= 12.0;
     }
 
-    let agent_kind = agent_info.and_then(|(k, _)| k);
+    let agent_kind = snap.and_then(|s| s.agent_kind);
     let mut tx = cell.x + 7.0;
-    if let Some(dc) = dot_color
+    if let Some(dc) = crate::app::agent_panel::agent_state_dot_color(p, visual_state)
+        && cell.w >= 26.0
+    {
+        super::terminal::draw_agent_status_indicator(
+            frame,
+            (tx + 2.5, top_row.y + top_row.h / 2.0),
+            dc,
+            visual_state,
+            app.agent_status_anim_phase(),
+            app.animations_enabled(),
+            1.0,
+            cell_clip,
+        );
+        tx += 9.0;
+    } else if let Some(dc) = dot_color
         && cell.w >= 26.0
     {
         let dot = Rect::new(tx, top_row.y + (top_row.h - 5.0) / 2.0, 5.0, 5.0);
@@ -801,10 +828,9 @@ fn draw_popover_cell(
             app,
             p,
             pane,
-            is_active_cell,
             is_broadcast,
             is_zoomed,
-            status_ref,
+            snap,
         );
         if !sub_text.is_empty() {
             let sub_y = cell.y + 20.0;

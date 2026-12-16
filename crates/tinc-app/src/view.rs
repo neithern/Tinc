@@ -522,6 +522,18 @@ pub(in crate::view) fn tab_track_bg(p: &Palette) -> Color {
     over(p.frame_bg, p.hover)
 }
 
+/// 单个胶囊标签在当前激活/悬停状态下的实际不透明表面色（用于未读角标镂空描边无缝贴合底色）。
+pub(in crate::view) fn tab_surface_bg(p: &Palette, active: bool, hovered: bool) -> Color {
+    let track = tab_track_bg(p);
+    if active {
+        segment_colors(p, track).0
+    } else if hovered {
+        over(track, p.hover)
+    } else {
+        track
+    }
+}
+
 /// 分段标签的底：激活项在轨道内凸起成带 0.5px 细边的高亮卡片（圆角与外层 `RADIUS_ISLAND` 同心，
 /// 配色与描边厚度对齐设置页 `controls::segment_track`），悬停项叠柔和同心圆角高亮。
 pub(in crate::view) fn draw_tab_fill(

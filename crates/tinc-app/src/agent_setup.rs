@@ -963,15 +963,53 @@ emit_osc7501() {
   fi
 }
 
+extract_msg_b64() {
+  [ ! -t 0 ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 -c '
+import base64, json, os, sys
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    raise SystemExit(0)
+if not isinstance(d, dict):
+    raise SystemExit(0)
+msg = ""
+tool = d.get("tool_name")
+if isinstance(tool, str) and tool.strip():
+    inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+    arg = ""
+    for k in ("command", "file_path", "path", "pattern", "query", "description"):
+        v = inp.get(k)
+        if isinstance(v, str) and v.strip():
+            arg = os.path.basename(v.strip()) if k in ("file_path", "path") else v.strip()
+            break
+    msg = f"{tool.strip()}: {arg}" if arg else tool.strip()
+if not msg:
+    for k in ("last_assistant_message", "message", "prompt", "title"):
+        v = d.get(k)
+        if isinstance(v, str) and v.strip():
+            msg = v.strip()
+            break
+msg = " ".join(msg.split())
+if msg:
+    msg = msg[:80]
+    print(":msg=" + base64.b64encode(msg.encode("utf-8")).decode("ascii"), end="")
+' 2>/dev/null
+}
+
 case "${1:-}" in
   working)
-    emit_osc7501 'state=working:app=Claude'
+    msg_part=$(extract_msg_b64)
+    emit_osc7501 "state=working:app=Claude${msg_part}"
     ;;
   blocked)
-    emit_osc7501 'state=blocked:kind=permission:app=Claude'
+    msg_part=$(extract_msg_b64)
+    emit_osc7501 "state=blocked:kind=permission:app=Claude${msg_part}"
     ;;
   done)
-    emit_osc7501 'state=done:app=Claude'
+    msg_part=$(extract_msg_b64)
+    emit_osc7501 "state=done:app=Claude${msg_part}"
     ;;
   clear)
     emit_osc7501 'state=clear'
@@ -992,15 +1030,53 @@ emit_osc7501() {
   fi
 }
 
+extract_msg_b64() {
+  [ ! -t 0 ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 -c '
+import base64, json, os, sys
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    raise SystemExit(0)
+if not isinstance(d, dict):
+    raise SystemExit(0)
+msg = ""
+tool = d.get("tool_name")
+if isinstance(tool, str) and tool.strip():
+    inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+    arg = ""
+    for k in ("command", "file_path", "path", "pattern", "query", "description"):
+        v = inp.get(k)
+        if isinstance(v, str) and v.strip():
+            arg = os.path.basename(v.strip()) if k in ("file_path", "path") else v.strip()
+            break
+    msg = f"{tool.strip()}: {arg}" if arg else tool.strip()
+if not msg:
+    for k in ("last_assistant_message", "message", "prompt", "title"):
+        v = d.get(k)
+        if isinstance(v, str) and v.strip():
+            msg = v.strip()
+            break
+msg = " ".join(msg.split())
+if msg:
+    msg = msg[:80]
+    print(":msg=" + base64.b64encode(msg.encode("utf-8")).decode("ascii"), end="")
+' 2>/dev/null
+}
+
 case "${1:-}" in
   working)
-    emit_osc7501 'state=working:app=Antigravity'
+    msg_part=$(extract_msg_b64)
+    emit_osc7501 "state=working:app=Antigravity${msg_part}"
     ;;
   blocked)
-    emit_osc7501 'state=blocked:kind=permission:app=Antigravity'
+    msg_part=$(extract_msg_b64)
+    emit_osc7501 "state=blocked:kind=permission:app=Antigravity${msg_part}"
     ;;
   done)
-    emit_osc7501 'state=done:app=Antigravity'
+    msg_part=$(extract_msg_b64)
+    emit_osc7501 "state=done:app=Antigravity${msg_part}"
     ;;
   clear)
     emit_osc7501 'state=clear'
@@ -1021,16 +1097,46 @@ emit_osc7501() {
   fi
 }
 
+extract_msg_b64() {
+  [ -n "${1:-}" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  RAW_PAYLOAD="$1" python3 -c '
+import base64, json, os
+try:
+    d = json.loads(os.environ.get("RAW_PAYLOAD", ""))
+except Exception:
+    raise SystemExit(0)
+if not isinstance(d, dict):
+    raise SystemExit(0)
+msg = ""
+for k in ("last-assistant-message", "last_assistant_message", "message", "title"):
+    v = d.get(k)
+    if isinstance(v, str) and v.strip():
+        msg = v.strip()
+        break
+if not msg and isinstance(d.get("input-messages"), list):
+    for item in reversed(d["input-messages"]):
+        if isinstance(item, str) and item.strip():
+            msg = item.strip()
+            break
+msg = " ".join(msg.split())
+if msg:
+    msg = msg[:80]
+    print(":msg=" + base64.b64encode(msg.encode("utf-8")).decode("ascii"), end="")
+' 2>/dev/null
+}
+
 payload="${1:-}"
+msg_part=$(extract_msg_b64 "$payload")
 case "$payload" in
   *approval*|*permission*|*input-required*)
-    emit_osc7501 'state=blocked:kind=permission:app=Codex'
+    emit_osc7501 "state=blocked:kind=permission:app=Codex${msg_part}"
     ;;
   *error*|*failed*)
-    emit_osc7501 'state=error:app=Codex'
+    emit_osc7501 "state=error:app=Codex${msg_part}"
     ;;
   *)
-    emit_osc7501 'state=done:app=Codex'
+    emit_osc7501 "state=done:app=Codex${msg_part}"
     ;;
 esac
 "#;
@@ -1066,10 +1172,45 @@ emit_osc7501() {
   fi
 }
 
+extract_msg_b64() {
+  [ ! -t 0 ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 -c '
+import base64, json, os, sys
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    raise SystemExit(0)
+if not isinstance(d, dict):
+    raise SystemExit(0)
+msg = ""
+tool = d.get("tool_name")
+if isinstance(tool, str) and tool.strip():
+    inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+    arg = ""
+    for k in ("command", "file_path", "path", "pattern", "query", "description"):
+        v = inp.get(k)
+        if isinstance(v, str) and v.strip():
+            arg = os.path.basename(v.strip()) if k in ("file_path", "path") else v.strip()
+            break
+    msg = f"{tool.strip()}: {arg}" if arg else tool.strip()
+if not msg:
+    for k in ("last_assistant_message", "message", "prompt", "title"):
+        v = d.get(k)
+        if isinstance(v, str) and v.strip():
+            msg = v.strip()
+            break
+msg = " ".join(msg.split())
+if msg:
+    msg = msg[:80]
+    print(":msg=" + base64.b64encode(msg.encode("utf-8")).decode("ascii"), end="")
+' 2>/dev/null
+}
+
 case "${1:-}" in
-  working) emit_osc7501 'state=working:app=Claude' ;;
-  blocked) emit_osc7501 'state=blocked:kind=permission:app=Claude' ;;
-  done)    emit_osc7501 'state=done:app=Claude' ;;
+  working) msg_part=$(extract_msg_b64); emit_osc7501 "state=working:app=Claude${msg_part}" ;;
+  blocked) msg_part=$(extract_msg_b64); emit_osc7501 "state=blocked:kind=permission:app=Claude${msg_part}" ;;
+  done)    msg_part=$(extract_msg_b64); emit_osc7501 "state=done:app=Claude${msg_part}" ;;
   clear)   emit_osc7501 'state=clear' ;;
 esac
 EOF
@@ -1088,10 +1229,45 @@ emit_osc7501() {
   fi
 }
 
+extract_msg_b64() {
+  [ ! -t 0 ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  python3 -c '
+import base64, json, os, sys
+try:
+    d = json.loads(sys.stdin.read())
+except Exception:
+    raise SystemExit(0)
+if not isinstance(d, dict):
+    raise SystemExit(0)
+msg = ""
+tool = d.get("tool_name")
+if isinstance(tool, str) and tool.strip():
+    inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
+    arg = ""
+    for k in ("command", "file_path", "path", "pattern", "query", "description"):
+        v = inp.get(k)
+        if isinstance(v, str) and v.strip():
+            arg = os.path.basename(v.strip()) if k in ("file_path", "path") else v.strip()
+            break
+    msg = f"{tool.strip()}: {arg}" if arg else tool.strip()
+if not msg:
+    for k in ("last_assistant_message", "message", "prompt", "title"):
+        v = d.get(k)
+        if isinstance(v, str) and v.strip():
+            msg = v.strip()
+            break
+msg = " ".join(msg.split())
+if msg:
+    msg = msg[:80]
+    print(":msg=" + base64.b64encode(msg.encode("utf-8")).decode("ascii"), end="")
+' 2>/dev/null
+}
+
 case "${1:-}" in
-  working) emit_osc7501 'state=working:app=Antigravity' ;;
-  blocked) emit_osc7501 'state=blocked:kind=permission:app=Antigravity' ;;
-  done)    emit_osc7501 'state=done:app=Antigravity' ;;
+  working) msg_part=$(extract_msg_b64); emit_osc7501 "state=working:app=Antigravity${msg_part}" ;;
+  blocked) msg_part=$(extract_msg_b64); emit_osc7501 "state=blocked:kind=permission:app=Antigravity${msg_part}" ;;
+  done)    msg_part=$(extract_msg_b64); emit_osc7501 "state=done:app=Antigravity${msg_part}" ;;
   clear)   emit_osc7501 'state=clear' ;;
 esac
 EOF
@@ -1110,16 +1286,46 @@ emit_osc7501() {
   fi
 }
 
+extract_msg_b64() {
+  [ -n "${1:-}" ] || return 0
+  command -v python3 >/dev/null 2>&1 || return 0
+  RAW_PAYLOAD="$1" python3 -c '
+import base64, json, os
+try:
+    d = json.loads(os.environ.get("RAW_PAYLOAD", ""))
+except Exception:
+    raise SystemExit(0)
+if not isinstance(d, dict):
+    raise SystemExit(0)
+msg = ""
+for k in ("last-assistant-message", "last_assistant_message", "message", "title"):
+    v = d.get(k)
+    if isinstance(v, str) and v.strip():
+        msg = v.strip()
+        break
+if not msg and isinstance(d.get("input-messages"), list):
+    for item in reversed(d["input-messages"]):
+        if isinstance(item, str) and item.strip():
+            msg = item.strip()
+            break
+msg = " ".join(msg.split())
+if msg:
+    msg = msg[:80]
+    print(":msg=" + base64.b64encode(msg.encode("utf-8")).decode("ascii"), end="")
+' 2>/dev/null
+}
+
 payload="${1:-}"
+msg_part=$(extract_msg_b64 "$payload")
 case "$payload" in
   *approval*|*permission*|*input-required*)
-    emit_osc7501 'state=blocked:kind=permission:app=Codex'
+    emit_osc7501 "state=blocked:kind=permission:app=Codex${msg_part}"
     ;;
   *error*|*failed*)
-    emit_osc7501 'state=error:app=Codex'
+    emit_osc7501 "state=error:app=Codex${msg_part}"
     ;;
   *)
-    emit_osc7501 'state=done:app=Codex'
+    emit_osc7501 "state=done:app=Codex${msg_part}"
     ;;
 esac
 EOF

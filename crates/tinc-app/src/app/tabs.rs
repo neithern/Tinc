@@ -1044,7 +1044,8 @@ impl TincApp {
             self.hover_link_key = None;
             self.dismiss_tooltip();
             self.active = index;
-            self.tabs[index].mark_seen();
+            let pane_id = self.tabs[index].id;
+            self.mark_pane_seen(pane_id);
             if self
                 .find
                 .as_ref()
@@ -1105,6 +1106,9 @@ impl TincApp {
             .is_some();
         let (all, _) = take_group(&mut self.tabs, self.active);
         put_group(&mut self.tabs, self.active, all, at);
+        if let Some(pane_id) = self.tabs.get(self.active).map(|t| t.id) {
+            self.mark_pane_seen(pane_id);
+        }
         self.invalidate_agent_panel_cache();
         self.preedit.clear();
         self.preedit_cursor = None;
@@ -1535,9 +1539,7 @@ impl TincApp {
         {
             self.focus_pane(at);
         }
-        if let Some(pane) = self.pane_by_id_mut(pane_id) {
-            pane.mark_seen();
-        }
+        self.mark_pane_seen(pane_id);
         if let Some(window) = &self.window {
             window.focus_window();
         }

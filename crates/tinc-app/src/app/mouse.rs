@@ -9,44 +9,16 @@ const ZOOM_WHEEL_PIXELS: f32 = 48.0;
 /// 双指捏合调整字号时，每调整一档所需的相对缩放量（对齐 Winc）。
 const FONT_PINCH_STEP: f32 = 0.1;
 
-/// 将 OSC 7501 程序状态格式化为单行悬浮提示文案。
-fn format_status_tip(status: &ProgramStatus) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(app) = status.app.as_deref().filter(|v| !v.is_empty()) {
-        parts.push(app.to_owned());
-    }
-    let state_text = match (status.state, status.kind) {
-        (StatusState::Blocked, Some(StatusKind::Permission)) => tr("等待批准", "Waiting for approval"),
-        (StatusState::Blocked, Some(StatusKind::Question)) => tr("等待回答", "Waiting for answer"),
-        (StatusState::Blocked, Some(StatusKind::Auth)) => tr("等待认证", "Waiting for auth"),
-        (StatusState::Blocked, None) => tr("等待处理", "Waiting for action"),
-        (StatusState::Error, _) => tr("出错", "Error"),
-        (StatusState::Working, _) => tr("运行中", "Running"),
-        (StatusState::Done, _) => tr("已完成", "Done"),
-        (StatusState::Idle, _) => tr("空闲", "Idle"),
-    };
-    if let Some(pct) = status.progress {
-        parts.push(format!("{state_text} {pct}%"));
-    } else {
-        parts.push(state_text.to_owned());
-    }
-    if let Some(title) = status.title.as_deref().filter(|v| !v.is_empty()) {
-        parts.push(title.to_owned());
-    }
-    if let Some(msg) = status.msg.as_deref().filter(|v| !v.is_empty()) {
-        parts.push(msg.to_owned());
-    }
-    parts.join(" · ")
-}
-
 impl TincApp {
     /// 构造单窗格标签悬停提示文案（仅在无多窗格浮窗时由 `active_tooltip` 调用）。
+    /// 直接复用统一 `PaneAgentSnapshot`，仅展示标签/Agent 名、Hook 摘要、进度百分比、退出/锁定与工作目录，不再拼接状态描述词。
     fn single_pane_tab_tooltip(&self, tab: &TermTab) -> Option<String> {
         let mut parts: Vec<String> = Vec::new();
         if let Some(tag) = self.pane_tags.get(&tab.id) {
             parts.push(format!("#{tag}"));
         }
-        let eff = crate::app::ipc_ops::effective_status(tab);
+        let snap = self.pane_agent_snapshot(tab.id);
+        let agent_name = snap.and_then(|s| s.agent_name.as_deref());
         let ended_text = tab.ended.map(|end| match end {
             TabEnd::Exited(0) => tr("已退出", "Exited").to_owned(),
             TabEnd::Exited(code) => {
@@ -68,17 +40,27 @@ impl TincApp {
         let label = tab.label();
         let label_redundant = label.is_empty()
             || (!cwd.is_empty() && (cwd == label || cwd.ends_with(&format!("/{label}"))))
-            || eff
-                .as_ref()
-                .and_then(|(s, _)| s.app.as_deref())
-                .is_some_and(|app_name| app_name == label);
+            || agent_name.is_some_and(|name| name.eq_ignore_ascii_case(label));
+        if let Some(name) = agent_name {
+            parts.push(name.to_owned());
+        }
         if !label_redundant {
             parts.push(label.to_owned());
         }
         if let Some(end) = ended_text {
             parts.push(end);
-        } else if let Some((st, _)) = eff {
-            parts.push(format_status_tip(&st));
+        } else if let Some(st) = snap {
+            if let Some(pct) = st.progress {
+                parts.push(format!("{pct}%"));
+            }
+            if !st.summary.is_empty() {
+                parts.push(st.summary.clone());
+            } else if agent_name.is_none()
+                && let Some(proc_name) = tab.busy()
+                && proc_name != label
+            {
+                parts.push(proc_name.to_owned());
+            }
         } else if let Some(proc_name) = tab.busy()
             && proc_name != label
         {

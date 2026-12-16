@@ -985,52 +985,6 @@ pub(crate) fn pane_agent_info(
     Some((kind, display))
 }
 
-/// 解析单个窗格对应的内置 `AgentKind`（优先 OSC 7501 `app`，其次进程名与窗口标题）。
-pub(crate) fn pane_agent_kind(pane: &TermTab) -> Option<crate::agent_setup::AgentKind> {
-    pane_agent_info(pane).and_then(|(kind, _)| kind)
-}
-
-/// 返回标签组主/副代表 Agent 图标：单窗格直接返回 `(kind, None)`；
-/// 多窗格按 `Blocked > Error > Working > Done > 焦点窗格` 排序选取，并优先选出不同种类的副图标做错位叠放提示。
-pub(crate) fn tab_agent_icons(
-    tab: &TermTab,
-) -> (
-    Option<crate::agent_setup::AgentKind>,
-    Option<crate::agent_setup::AgentKind>,
-) {
-    if tab.pane_count() <= 1 {
-        return (pane_agent_kind(tab), None);
-    }
-    let mut ranked: Vec<((u8, bool, usize), crate::agent_setup::AgentKind)> = tab
-        .split_order()
-        .into_iter()
-        .enumerate()
-        .filter_map(|(idx, p)| {
-            let kind = pane_agent_kind(p)?;
-            let rank = match effective_status(p).map(|(s, _)| s.state) {
-                Some(StatusState::Blocked) => 4u8,
-                Some(StatusState::Error) => 3,
-                Some(StatusState::Working) => 2,
-                Some(StatusState::Done) => 1,
-                Some(StatusState::Idle) | None => 0,
-            };
-            Some(((rank, p.id == tab.id, usize::MAX - idx), kind))
-        })
-        .collect();
-    if ranked.is_empty() {
-        return (None, None);
-    }
-    ranked.sort_by_key(|a| std::cmp::Reverse(a.0));
-    let primary = ranked[0].1;
-    let secondary = ranked
-        .iter()
-        .skip(1)
-        .find(|&&(_, k)| k != primary)
-        .or_else(|| ranked.get(1))
-        .map(|&(_, k)| k);
-    (Some(primary), secondary)
-}
-
 /// 返回窗格当前有效状态 `(status, inferred)`：优先原生 OSC 7501，缺失时对已识别 Agent 做轻量屏幕启发式回退。
 /// 若窗格已回到空闲 Shell 提示符，则过滤残留的 `Working`/`Blocked` 状态。
 pub(crate) fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {

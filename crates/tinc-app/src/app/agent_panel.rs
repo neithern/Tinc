@@ -13,6 +13,110 @@ pub(crate) const SIDEBAR_ANIM: Duration = Duration::from_millis(160);
 pub(crate) const POPUP_IN: Duration = Duration::from_millis(150);
 /// 浮层原地淡出动画时长（对齐 Winc `POPUP_OUT`）。
 pub(crate) const POPUP_OUT: Duration = Duration::from_millis(110);
+/// 启发式 `Working -> Idle` 防闪烁滞回时长（超过此静默窗口才跃迁为 `DoneUnread`/`Idle`）。
+pub(crate) const HEURISTIC_HYSTERESIS: Duration = Duration::from_millis(1500);
+/// 人工回车提交后对启发式 `Blocked` 误判的短暂抑制窗口。
+pub(crate) const MANUAL_SUBMIT_BLOCKED_SUPPRESS: Duration = Duration::from_millis(1200);
+/// Agent 状态图标动画（`Working` 旋转环 / `Blocked` 呼吸波纹）节流帧间隔（~20fps，兼顾流畅与低 CPU）。
+pub(crate) const AGENT_STATUS_ANIM_INTERVAL: Duration = Duration::from_millis(50);
+
+/// 统一的 Agent 视觉状态（面板条目、顶部标签、多窗格浮窗、顶栏开关角标四处完全同源）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentVisualState {
+    /// 等待用户批准 / 回答 / 认证（查看后仍保持，直到脱离阻塞或人工提交）。
+    Blocked,
+    /// 出错未读（查看后转为 `Idle`）。
+    Error,
+    /// 正在运行（含 1.5s 启发式滞回窗口内）。
+    Working,
+    /// 刚完成未读（查看或人工输入后转为 `Idle`）。
+    DoneUnread,
+    /// 空闲或已读完成。
+    Idle,
+    /// 窗格进程已退出。
+    Ended,
+}
+
+impl AgentVisualState {
+    /// 聚合优先级：`Blocked > Error > Working > DoneUnread > Idle/Ended`。
+    pub(crate) const fn priority(self) -> u8 {
+        match self {
+            Self::Blocked => 4,
+            Self::Error => 3,
+            Self::Working => 2,
+            Self::DoneUnread => 1,
+            Self::Idle | Self::Ended => 0,
+        }
+    }
+
+    /// 是否需要在标签或顶栏角标上展示状态指示点。
+    pub(crate) const fn is_attention(self) -> bool {
+        self.priority() > 0
+    }
+}
+
+/// 统一的 Agent 状态圆点配色（Codex / Antigravity 视觉语义）。
+pub(crate) fn agent_state_dot_color(
+    p: &crate::theme::Palette,
+    state: AgentVisualState,
+) -> Option<cpui_render::Color> {
+    match state {
+        AgentVisualState::Blocked => Some(p.warning),
+        AgentVisualState::Error => Some(p.error),
+        AgentVisualState::Working => Some(p.accent),
+        AgentVisualState::DoneUnread => Some(p.git_added),
+        AgentVisualState::Idle | AgentVisualState::Ended => None,
+    }
+}
+
+/// 单个窗格的统一 Agent 状态快照（一次刷新生成，供四处 UI 共享读取）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PaneAgentSnapshot {
+    pub pane_id: u16,
+    pub agent_kind: Option<crate::agent_setup::AgentKind>,
+    pub agent_name: Option<String>,
+    pub visual_state: AgentVisualState,
+    pub raw_state: Option<StatusState>,
+    pub status_kind: Option<StatusKind>,
+    pub progress: Option<u8>,
+    pub inferred: bool,
+    pub approve_enter_only: bool,
+    pub summary: String,
+}
+
+/// 按 `pane_id` 维护的启发式滞回与抑制状态机。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HeuristicPaneState {
+    pub last_state: Option<StatusState>,
+    pub last_working_at: Option<Instant>,
+    /// 仅当处于 `Working -> Idle` 1.5s 滞回窗口内时记录一次性精准唤醒时刻（零轮询）。
+    pub hysteresis_until: Option<Instant>,
+    pub inferred_done_unread: bool,
+    pub suppressed_blocked_until: Option<Instant>,
+}
+
+/// 启发式视觉状态机单步推进结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VisualTransition {
+    pub visual_state: AgentVisualState,
+    pub raw_state: Option<StatusState>,
+    /// 本步是否首次由启发式 `Working` 跃迁为未读完成（用于去重触发一次通知）。
+    pub became_done_unread: bool,
+}
+
+/// 快照同步后的变更摘要，供后台 150ms / 滞回唤醒判断是否需要重绘（保持 P0-3 零空转）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct SnapshotSyncOutcome {
+    pub panel_changed: bool,
+    pub header_changed: bool,
+    pub attention_changed: bool,
+}
+
+impl SnapshotSyncOutcome {
+    pub(crate) const fn needs_redraw(self, panel_visible: bool) -> bool {
+        self.header_changed || self.attention_changed || (panel_visible && self.panel_changed)
+    }
+}
 
 /// Agent 状态总览边栏内的可点击命中项。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,11 +149,12 @@ pub(crate) struct AgentPanelEntry {
     pub is_active: bool,
     pub agent_kind: Option<crate::agent_setup::AgentKind>,
     pub has_agent: bool,
-    pub state: Option<StatusState>,
+    pub visual_state: AgentVisualState,
+    pub progress: Option<u8>,
     pub status_kind: Option<StatusKind>,
     pub approve_enter_only: bool,
     pub locked: bool,
-    /// 左上角状态小点（与顶部标签页共用 `TabMark` 语义与配色）。
+    /// 仅当 `visual_state == Idle` 时回退显示的命令块状态小点。
     pub mark: Option<TabMark>,
     /// 预格式化的第一行标题（随缓存复用，避免每帧 `format!` / `clone`）。
     pub heading: String,
@@ -59,14 +164,24 @@ pub(crate) struct AgentPanelEntry {
     pub priority: u8,
 }
 
-/// 顶栏单个标签的缓存元数据（代表 Agent 图标与聚合有效状态），避免每帧重复扫描屏幕指纹。
+/// 顶栏单个标签中展示的单个 Agent 窗格徽标（图标 + 该窗格自身视觉状态与可选进度）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TabAgentBadge {
+    pub kind: crate::agent_setup::AgentKind,
+    pub visual_state: AgentVisualState,
+    pub progress: Option<u8>,
+}
+
+/// 顶栏单个标签最多并排展示的 Agent 徽标数（按状态优先级与当前聚焦窗格排序）。
+pub(crate) const MAX_TAB_AGENT_BADGES: usize = 3;
+
+/// 顶栏单个标签的缓存元数据（各 Agent 窗格徽标、统一聚合视觉状态与进度），由单窗格快照派生。
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct TabHeaderMeta {
-    pub agent_icons: (
-        Option<crate::agent_setup::AgentKind>,
-        Option<crate::agent_setup::AgentKind>,
-    ),
-    pub effective_status: Option<ProgramStatus>,
+    pub agent_badges: Vec<TabAgentBadge>,
+    pub visual_state: Option<AgentVisualState>,
+    pub progress: Option<u8>,
+    pub progress_state: Option<AgentVisualState>,
 }
 
 /// Agent 状态总览左侧边栏状态。
@@ -106,14 +221,17 @@ pub(crate) struct AgentPanelUi {
     cache_dirty: bool,
     /// 上次构建 `cached_entries` 时的视图键 `(active, active_pane_id, picking_target, locale)`。
     cached_key: (usize, Option<u16>, bool, winc_i18n::Locale),
-    /// `cached_attention` 是否需要重建。
-    attention_dirty: bool,
-    /// 缓存的顶栏边栏按钮状态指示点。
-    cached_attention: Option<StatusState>,
-    /// `cached_tab_headers` 是否需要重建。
-    tab_header_dirty: bool,
-    /// 缓存的顶栏各标签 Agent 图标与聚合有效状态（按 `tab.id` 索引）。
+    /// 统一的单窗格快照缓存（按 `pane_id` 索引），供四处 UI 共享读取。
+    snapshots_dirty: bool,
+    cached_snapshots: HashMap<u16, PaneAgentSnapshot>,
+    /// 按 `pane_id` 索引的启发式滞回与人工提交抑制状态。
+    heuristic_states: HashMap<u16, HeuristicPaneState>,
+    /// 缓存的顶栏边栏按钮状态指示点（由快照聚合）。
+    cached_attention: Option<AgentVisualState>,
+    /// 缓存的顶栏各标签 Agent 图标与聚合视觉状态（按 `tab.id` 索引，由快照聚合）。
     cached_tab_headers: HashMap<u16, TabHeaderMeta>,
+    /// 状态指示动画的连续相位基准时刻。
+    anim_epoch: Instant,
 }
 
 impl Default for AgentPanelUi {
@@ -136,10 +254,12 @@ impl Default for AgentPanelUi {
             cached_entries: Vec::new(),
             cache_dirty: true,
             cached_key: (usize::MAX, None, false, winc_i18n::Locale::ZhCn),
-            attention_dirty: true,
+            snapshots_dirty: true,
+            cached_snapshots: HashMap::new(),
+            heuristic_states: HashMap::new(),
             cached_attention: None,
-            tab_header_dirty: true,
             cached_tab_headers: HashMap::new(),
+            anim_epoch: Instant::now(),
         }
     }
 }
@@ -168,35 +288,288 @@ impl AgentPanelUi {
 }
 
 impl TincApp {
-    /// 使 Agent 面板条目、顶栏状态指示点与标签头元数据缓存失效（窗格内容/状态/标签/锁/顺序变化时调用）。
+    /// 使统一 Agent 快照、面板条目、顶栏角标与标签头元数据缓存失效（窗格内容/状态/标签/锁/顺序变化时调用）。
     pub(crate) fn invalidate_agent_panel_cache(&mut self) {
+        self.agent_panel.snapshots_dirty = true;
         self.agent_panel.cache_dirty = true;
-        self.agent_panel.attention_dirty = true;
-        self.agent_panel.tab_header_dirty = true;
     }
 
-    /// 仅在脏时重算所有标签的 `(agent_icons, effective_status)` 缓存，移除已关闭标签，
-    /// 并返回缓存内容是否发生实质变化（用于过滤后台标签无效重绘）。
-    pub(crate) fn ensure_tab_header_cache(&mut self) -> bool {
-        if !self.agent_panel.tab_header_dirty {
-            return false;
+    /// 标记指定窗格为已读：同步设置 `tab.status_seen = true`、清除启发式 `inferred_done_unread`，
+    /// 并使 Agent 快照缓存失效，保证标签与面板红/绿未读点即时熄灭。
+    pub(crate) fn mark_pane_seen(&mut self, pane_id: u16) {
+        let mut changed = false;
+        if let Some(pane) = self.pane_by_id_mut(pane_id) {
+            if !pane.status_seen || pane.mark().is_some() {
+                changed = true;
+            }
+            pane.mark_seen();
         }
-        let next: Vec<(u16, TabHeaderMeta)> = self
+        if let Some(st) = self.agent_panel.heuristic_states.get_mut(&pane_id)
+            && st.inferred_done_unread
+        {
+            st.inferred_done_unread = false;
+            changed = true;
+        }
+        if changed {
+            self.invalidate_agent_panel_cache();
+        }
+    }
+
+    /// 记录用户向窗格主动发送输入（键盘/粘贴/快捷回复）：
+    /// 仅在存在未读态或处于启发式 `Blocked` 回车提交时才修改状态并失效缓存，
+    /// 避免普通打字每字符触发全窗格重扫，也不在普通 Shell 回车时挂无效的 1.2s 定时器。
+    pub(crate) fn note_manual_pane_input(&mut self, pane_id: u16, submitted: bool) {
+        let mut changed = false;
+        let has_native_status = if let Some(pane) = self.pane_by_id_mut(pane_id) {
+            if !pane.status_seen || pane.mark().is_some() {
+                changed = true;
+            }
+            pane.mark_seen();
+            if pane
+                .status
+                .as_ref()
+                .is_some_and(|s| matches!(s.state, StatusState::Error | StatusState::Done))
+            {
+                pane.status = None;
+                changed = true;
+            }
+            pane.status.is_some()
+        } else {
+            return;
+        };
+
+        let is_heuristic_blocked = !has_native_status
+            && (self
+                .agent_panel
+                .cached_snapshots
+                .get(&pane_id)
+                .is_some_and(|s| s.inferred && s.visual_state == AgentVisualState::Blocked)
+                || self
+                    .agent_panel
+                    .heuristic_states
+                    .get(&pane_id)
+                    .is_some_and(|st| st.last_state == Some(StatusState::Blocked)));
+
+        if let Some(tracker) = self.agent_panel.heuristic_states.get_mut(&pane_id)
+            && tracker.inferred_done_unread
+        {
+            tracker.inferred_done_unread = false;
+            changed = true;
+        }
+
+        if submitted && is_heuristic_blocked {
+            let tracker = self
+                .agent_panel
+                .heuristic_states
+                .entry(pane_id)
+                .or_default();
+            tracker.suppressed_blocked_until =
+                Some(Instant::now() + MANUAL_SUBMIT_BLOCKED_SUPPRESS);
+            changed = true;
+        }
+
+        if changed {
+            self.invalidate_agent_panel_cache();
+        }
+    }
+
+    /// 是否存在需要驱动小图标动画的 Agent 状态（仅 `Working` 与 `Blocked` 动效，其余零空转）。
+    pub(crate) fn has_animated_agent_status(&self) -> bool {
+        matches!(
+            self.agent_panel.cached_attention,
+            Some(AgentVisualState::Working | AgentVisualState::Blocked)
+        )
+    }
+
+    /// 返回当前 Agent 状态图标动画的连续相位（秒）。
+    pub(crate) fn agent_status_anim_phase(&self) -> f32 {
+        self.agent_panel.anim_epoch.elapsed().as_secs_f32()
+    }
+
+    /// 返回启发式滞回或人工提交抑制队列中最早的一次性精准唤醒时刻（零轮询）。
+    pub(crate) fn next_heuristic_wake(&self) -> Option<Instant> {
+        let mut earliest: Option<Instant> = None;
+        for st in self.agent_panel.heuristic_states.values() {
+            for t in [st.hysteresis_until, st.suppressed_blocked_until]
+                .into_iter()
+                .flatten()
+            {
+                earliest = Some(earliest.map_or(t, |cur| cur.min(t)));
+            }
+        }
+        earliest
+    }
+
+    /// 一次遍历刷新全部窗格的 `PaneAgentSnapshot`，并派生更新：
+    /// 1) 顶栏各标签 `TabHeaderMeta`；
+    /// 2) 顶栏边栏按钮角标 `cached_attention`；
+    /// 3) 清理已关闭窗格的 `HeuristicPaneState`；
+    /// 4) 对首次启发式 `Working -> DoneUnread` 的后台窗格去重触发一次提示音/系统通知。
+    pub(crate) fn sync_agent_snapshots(&mut self) -> SnapshotSyncOutcome {
+        if !self.agent_panel.snapshots_dirty {
+            return SnapshotSyncOutcome::default();
+        }
+        let now = Instant::now();
+        let mut live_ids = std::collections::HashSet::new();
+        let mut next_snapshots: HashMap<u16, PaneAgentSnapshot> = HashMap::new();
+        let mut newly_done_notifies: Vec<(Option<String>, String)> = Vec::new();
+
+        for tab in &self.tabs {
+            for pane in tab.split_order() {
+                live_ids.insert(pane.id);
+                let is_viewed = self.is_pane_viewed(pane.id);
+                let eff = effective_status(pane);
+                let raw_tuple = eff.as_ref().map(|(s, inferred)| (s.state, *inferred));
+                let tracker = self
+                    .agent_panel
+                    .heuristic_states
+                    .entry(pane.id)
+                    .or_default();
+                let transition = resolve_pane_visual_state(
+                    pane.ended.is_some(),
+                    raw_tuple,
+                    pane.status_seen,
+                    is_viewed,
+                    now,
+                    tracker,
+                );
+                let (agent_kind, agent_name) = match ipc_ops::pane_agent_info(pane) {
+                    Some((kind, name)) => (kind, Some(name.to_owned())),
+                    None => (None, None),
+                };
+                if transition.became_done_unread {
+                    newly_done_notifies.push((agent_name.clone(), pane.label().to_owned()));
+                }
+                let status_ref = eff.as_ref().map(|(s, _)| s);
+                let status_kind = if transition.visual_state == AgentVisualState::Blocked {
+                    status_ref.and_then(|s| s.kind)
+                } else {
+                    None
+                };
+                let progress = if matches!(
+                    transition.visual_state,
+                    AgentVisualState::Working | AgentVisualState::Blocked | AgentVisualState::Error
+                ) {
+                    status_ref.and_then(|s| s.progress)
+                } else {
+                    None
+                };
+                let inferred = eff.as_ref().is_some_and(|(_, inf)| *inf);
+                let approve_enter_only = transition.visual_state == AgentVisualState::Blocked
+                    && matches!(status_kind, None | Some(StatusKind::Permission))
+                    && ipc_ops::heuristic_press_enter_only(pane);
+                // 方案 B：仅采用原生 OSC 7501 显式上报的 `title`/`msg` 作为摘要，
+                // 不再盲抓终端可见屏幕底行（避免各家 CLI TUI 底部状态栏/边框造成杂讯），无摘要时由 UI 回退到工作目录。
+                let summary = status_ref
+                    .and_then(|s| {
+                        let parts: Vec<&str> = [s.title.as_deref(), s.msg.as_deref()]
+                            .into_iter()
+                            .flatten()
+                            .map(str::trim)
+                            .filter(|v| !v.is_empty())
+                            .collect();
+                        (!parts.is_empty()).then(|| parts.join(" · "))
+                    })
+                    .unwrap_or_default();
+
+                next_snapshots.insert(
+                    pane.id,
+                    PaneAgentSnapshot {
+                        pane_id: pane.id,
+                        agent_kind,
+                        agent_name,
+                        visual_state: transition.visual_state,
+                        raw_state: transition.raw_state,
+                        status_kind,
+                        progress,
+                        inferred,
+                        approve_enter_only,
+                        summary,
+                    },
+                );
+            }
+        }
+
+        self.agent_panel
+            .heuristic_states
+            .retain(|id, _| live_ids.contains(id));
+
+        let panel_changed = self.agent_panel.cached_snapshots != next_snapshots;
+        self.agent_panel.cached_snapshots = next_snapshots;
+
+        let next_headers: Vec<(u16, TabHeaderMeta)> = self
             .tabs
             .iter()
-            .map(|tab| (tab.id, compute_tab_header_meta(tab)))
+            .map(|tab| {
+                (
+                    tab.id,
+                    aggregate_tab_header_meta(tab, &self.agent_panel.cached_snapshots),
+                )
+            })
             .collect();
-        self.agent_panel.tab_header_dirty = false;
-        refresh_tab_header_map(&mut self.agent_panel.cached_tab_headers, next)
+        let header_changed =
+            refresh_tab_header_map(&mut self.agent_panel.cached_tab_headers, next_headers);
+
+        let next_attention = aggregate_attention_level(self.agent_panel.cached_snapshots.values());
+        let attention_changed = self.agent_panel.cached_attention != next_attention;
+        self.agent_panel.cached_attention = next_attention;
+
+        self.agent_panel.snapshots_dirty = false;
+        if panel_changed {
+            self.agent_panel.cache_dirty = true;
+        }
+
+        for (agent_name, tab_label) in newly_done_notifies {
+            self.notify_inferred_done(agent_name.as_deref(), &tab_label);
+        }
+
+        SnapshotSyncOutcome {
+            panel_changed,
+            header_changed,
+            attention_changed,
+        }
     }
 
-    /// `O(1)` 读取指定标签的缓存元数据（调用前应先执行 [`Self::ensure_tab_header_cache`]）。
+    /// 启发式 `Working -> DoneUnread` 跃迁时按 `prefs.agent_notify` 触发一次去重提醒。
+    fn notify_inferred_done(&mut self, agent_name: Option<&str>, tab_label: &str) {
+        if !self.focused {
+            self.request_attention();
+        }
+        #[cfg(target_os = "macos")]
+        match self.prefs.agent_notify {
+            settings::AgentNotifyMode::Off => {}
+            settings::AgentNotifyMode::Sound => {
+                crate::macos::play_notification_sound();
+            }
+            settings::AgentNotifyMode::System => {
+                let title = agent_name
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or(if tab_label.is_empty() {
+                        "Tinc"
+                    } else {
+                        tab_label
+                    });
+                let body = tr("任务已完成", "Task completed");
+                crate::macos::post_notification(title, "", body);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (agent_name, tab_label);
+    }
+
+    /// `O(1)` 读取指定窗格的统一 Agent 快照（调用前应先执行 [`Self::sync_agent_snapshots`]）。
+    pub(crate) fn pane_agent_snapshot(&self, pane_id: u16) -> Option<&PaneAgentSnapshot> {
+        self.agent_panel.cached_snapshots.get(&pane_id)
+    }
+
+    /// `O(1)` 读取指定标签的缓存元数据（调用前应先执行 [`Self::sync_agent_snapshots`]）。
     pub(crate) fn tab_header_meta(&self, tab_id: u16) -> Option<&TabHeaderMeta> {
         self.agent_panel.cached_tab_headers.get(&tab_id)
     }
 
-    /// 返回已缓存的 Agent 面板窗格列表，仅在数据失效或视图键变化时重新扫描与排序。
+    /// 返回已缓存的 Agent 面板窗格列表，仅在快照或视图键变化时重建排序。
     pub(crate) fn ensure_agent_panel_entries(&mut self) -> &[AgentPanelEntry] {
+        self.sync_agent_snapshots();
         let key = (
             self.active,
             self.tabs.get(self.active).map(|t| t.id),
@@ -211,16 +584,13 @@ impl TincApp {
         &self.agent_panel.cached_entries
     }
 
-    /// 返回已缓存的顶栏边栏按钮状态指示点，仅在数据失效时重新扫描。
-    pub(crate) fn agent_panel_attention_level_cached(&mut self) -> Option<StatusState> {
-        if self.agent_panel.attention_dirty {
-            self.agent_panel.cached_attention = self.agent_panel_attention_level();
-            self.agent_panel.attention_dirty = false;
-        }
+    /// 返回已缓存的顶栏边栏按钮状态指示点（直接由统一快照聚合）。
+    pub(crate) fn agent_panel_attention_level_cached(&mut self) -> Option<AgentVisualState> {
+        self.sync_agent_snapshots();
         self.agent_panel.cached_attention
     }
 
-    /// 构建左侧边栏条目列表：
+    /// 构建左侧边栏条目列表（完全从已同步的 `cached_snapshots` 派生，不再重复扫描终端行）：
     /// - 普通浏览模式：仅展示正在运行 Agent 的窗格并按窗格平铺（同标签多个 Agent 分别呈现）；
     /// - 「选择目标发送」模式：优先展示非当前活动且运行中的 Agent 窗格（无 Agent 时回退到全部窗格）。
     pub(crate) fn agent_panel_entries(&self) -> Vec<AgentPanelEntry> {
@@ -229,11 +599,13 @@ impl TincApp {
         for (tab_idx, tab) in self.tabs.iter().enumerate() {
             let active_pane_id = tab.id;
             for pane in tab.split_order() {
-                if !picking_target && ipc_ops::pane_agent_info(pane).is_none() {
+                let snap = self.agent_panel.cached_snapshots.get(&pane.id);
+                let has_agent = snap.is_some_and(|s| s.agent_name.is_some());
+                if !picking_target && !has_agent {
                     continue;
                 }
                 let is_active = tab_idx == self.active && pane.id == active_pane_id;
-                out.push(self.build_panel_entry(tab_idx, pane, is_active));
+                out.push(self.build_panel_entry(tab_idx, pane, is_active, snap));
             }
         }
         if picking_target {
@@ -262,80 +634,55 @@ impl TincApp {
         tab_idx: usize,
         pane: &TermTab,
         is_active: bool,
+        snap: Option<&PaneAgentSnapshot>,
     ) -> AgentPanelEntry {
-        let eff = effective_status(pane);
-        let status = eff.as_ref().map(|(s, _)| s);
-        let (agent_kind, agent) = match ipc_ops::pane_agent_info(pane) {
-            Some((kind, name)) => (kind, Some(name.to_owned())),
-            None => (None, None),
-        };
-        let state = status.map(|s| s.state);
-        let kind = status.and_then(|s| s.kind);
-        let progress = status.and_then(|s| s.progress);
-        let approve_enter_only = state == Some(StatusState::Blocked)
-            && matches!(kind, None | Some(StatusKind::Permission))
-            && ipc_ops::heuristic_press_enter_only(pane);
+        let ended = pane.ended.is_some();
+        let visual_state = snap.map_or(
+            if ended {
+                AgentVisualState::Ended
+            } else {
+                AgentVisualState::Idle
+            },
+            |s| s.visual_state,
+        );
+        let agent_kind = snap.and_then(|s| s.agent_kind);
+        let agent = snap.and_then(|s| s.agent_name.as_deref());
+        let status_kind = snap.and_then(|s| s.status_kind);
+        let approve_enter_only = snap.is_some_and(|s| s.approve_enter_only);
         let locked = self.is_pane_locked(pane.id);
-        let priority = match state {
-            Some(StatusState::Blocked) => 5,
-            Some(StatusState::Error) => 4,
-            Some(StatusState::Working) => 3,
-            Some(StatusState::Done) => 2,
-            Some(StatusState::Idle) if agent.is_some() => 1,
-            _ if agent.is_some() => 1,
-            _ => 0,
+        let priority = match visual_state {
+            AgentVisualState::Blocked => 5,
+            AgentVisualState::Error => 4,
+            AgentVisualState::Working => 3,
+            AgentVisualState::DoneUnread => 2,
+            AgentVisualState::Idle if agent.is_some() => 1,
+            AgentVisualState::Idle | AgentVisualState::Ended => 0,
         };
-        let summary = status
-            .and_then(|s| {
-                let parts: Vec<&str> = [s.title.as_deref(), s.msg.as_deref()]
-                    .into_iter()
-                    .flatten()
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .collect();
-                (!parts.is_empty()).then(|| parts.join(" · "))
-            })
-            .unwrap_or_else(|| last_nonempty_line(pane));
+        let summary = snap.map_or("", |s| s.summary.as_str());
         let tag = self.pane_tags.get(&pane.id).map(String::as_str);
         let label = pane.label();
-        let ended = pane.ended.is_some();
-        let heading = match (agent.as_deref(), tag) {
+        let heading = match (agent, tag) {
             (Some(a), Some(t)) => format!("{a} #{t}"),
             (Some(a), None) => format!("{a} · {label}"),
             (None, Some(t)) => format!("#{t} · {label}"),
             (None, None) => label.to_owned(),
         };
-        let state_label = format_status_label(ended, is_active, state, kind, progress);
-        let cwd_short = if summary.is_empty() {
+        // 第二行去掉状态文字前缀（状态由左上角动态图标表达），有 Hook/OSC 7501 摘要时展示摘要，否则展示工作目录。
+        let subtitle = if !summary.is_empty() {
+            summary.to_owned()
+        } else {
             crate::paths::shorten_home(&String::from_utf8_lossy(&pane.cwd))
-        } else {
-            String::new()
         };
-        let detail = if !summary.is_empty() {
-            summary.as_str()
-        } else {
-            cwd_short.as_str()
-        };
-        let subtitle = if detail.is_empty() {
-            state_label
-        } else {
-            format!("{state_label} · {detail}")
-        };
-        let mark = if ended {
-            None
-        } else if state == Some(StatusState::Blocked) {
-            Some(TabMark::Blocked)
-        } else {
-            pane.mark()
-        };
+        let mark = if ended { None } else { pane.mark() };
         AgentPanelEntry {
             pane_id: pane.id,
             tab_idx,
             is_active,
             agent_kind,
             has_agent: agent.is_some(),
-            state,
-            status_kind: kind,
+            visual_state,
+            progress: snap.and_then(|s| s.progress),
+            status_kind,
             approve_enter_only,
             locked,
             mark,
@@ -344,28 +691,6 @@ impl TincApp {
             ended,
             priority,
         }
-    }
-
-    /// 返回当前窗口内最紧急的 Agent 状态，用于顶栏边栏开关按钮的状态指示点。
-    pub(crate) fn agent_panel_attention_level(&self) -> Option<StatusState> {
-        let mut best: Option<(u8, StatusState)> = None;
-        for tab in &self.tabs {
-            for pane in tab.panes() {
-                let Some((status, _)) = effective_status(pane) else {
-                    continue;
-                };
-                let rank = match status.state {
-                    StatusState::Blocked => 3,
-                    StatusState::Error => 2,
-                    StatusState::Working => 1,
-                    _ => 0,
-                };
-                if rank > 0 && best.is_none_or(|(r, _)| rank > r) {
-                    best = Some((rank, status.state));
-                }
-            }
-        }
-        best.map(|(_, s)| s)
     }
 
     /// 展开左侧 Agent 总览边栏（可选附带待发送给目标 Agent 的载荷）。
@@ -454,9 +779,7 @@ impl TincApp {
     /// 在边栏中点击或回车聚焦指定窗格（不关闭边栏，且保持键盘焦点在终端）。
     pub(crate) fn jump_to_pane(&mut self, pane_id: u16) {
         let _ = self.ipc_focus_pane(pane_id);
-        if let Some(pane) = self.pane_by_id_mut(pane_id) {
-            pane.mark_seen();
-        }
+        self.mark_pane_seen(pane_id);
         self.set_focus(Focus::Terminal);
         self.request_redraw();
     }
@@ -484,19 +807,17 @@ impl TincApp {
         if self.is_approve_cooling_down(pane_id) {
             return;
         }
-        let Some(pane) = self.pane_by_id_mut(pane_id) else {
-            return;
-        };
-        if pane.ended.is_some() {
+        if self
+            .pane_by_id(pane_id)
+            .is_none_or(|pane| pane.ended.is_some())
+        {
             return;
         }
-        pane.mark_seen();
         let mut bytes = text.as_bytes().to_vec();
         bytes.push(b'\r');
         self.send_bytes_to_pane(pane_id, bytes);
         self.approve_cooldowns
             .insert(pane_id, Instant::now() + Duration::from_millis(900));
-        self.invalidate_agent_panel_cache();
         self.request_redraw();
     }
 
@@ -764,90 +1085,280 @@ impl TincApp {
     }
 }
 
-/// 格式化面板行副标题的状态前缀文本（仅在构建缓存条目或浮窗格状态时调用）。
-pub(crate) fn format_status_label(
+/// 根据窗格退出状态、有效状态 `(state, inferred)`、已读标志与视野状态，
+/// 推进单窗格启发式滞回状态机并返回统一 `AgentVisualState`。
+pub(crate) fn resolve_pane_visual_state(
     ended: bool,
-    is_active: bool,
-    state: Option<StatusState>,
-    kind: Option<StatusKind>,
-    progress: Option<u8>,
-) -> String {
+    raw: Option<(StatusState, bool)>,
+    status_seen: bool,
+    is_viewed: bool,
+    now: Instant,
+    tracker: &mut HeuristicPaneState,
+) -> VisualTransition {
     if ended {
-        return tr("已退出", "Exited").to_owned();
+        tracker.last_state = None;
+        tracker.last_working_at = None;
+        tracker.hysteresis_until = None;
+        tracker.inferred_done_unread = false;
+        tracker.suppressed_blocked_until = None;
+        return VisualTransition {
+            visual_state: AgentVisualState::Ended,
+            raw_state: None,
+            became_done_unread: false,
+        };
     }
-    match (state, kind) {
-        (Some(StatusState::Blocked), Some(StatusKind::Permission)) => {
-            tr("等待批准", "Approval").to_owned()
-        }
-        (Some(StatusState::Blocked), Some(StatusKind::Question)) => {
-            tr("等待回答", "Question").to_owned()
-        }
-        (Some(StatusState::Blocked), Some(StatusKind::Auth)) => {
-            tr("等待认证", "Auth").to_owned()
-        }
-        (Some(StatusState::Blocked), None) => tr("等待处理", "Blocked").to_owned(),
-        (Some(StatusState::Error), _) => tr("出错", "Error").to_owned(),
-        (Some(StatusState::Working), _) => match progress {
-            Some(pct) => {
-                if is_en() {
-                    format!("Running {pct}%")
-                } else if is_zh_hant() {
-                    format!("執行 {pct}%")
+
+    if tracker
+        .suppressed_blocked_until
+        .is_some_and(|until| now >= until)
+    {
+        tracker.suppressed_blocked_until = None;
+    }
+
+    let Some((raw_state, inferred)) = raw else {
+        tracker.last_state = None;
+        tracker.last_working_at = None;
+        tracker.hysteresis_until = None;
+        tracker.inferred_done_unread = false;
+        return VisualTransition {
+            visual_state: AgentVisualState::Idle,
+            raw_state: None,
+            became_done_unread: false,
+        };
+    };
+
+    if !inferred {
+        tracker.last_state = Some(raw_state);
+        tracker.last_working_at = None;
+        tracker.hysteresis_until = None;
+        tracker.inferred_done_unread = false;
+        let visual_state = match raw_state {
+            StatusState::Blocked => AgentVisualState::Blocked,
+            StatusState::Working => AgentVisualState::Working,
+            StatusState::Error => {
+                if status_seen {
+                    AgentVisualState::Idle
                 } else {
-                    format!("运行 {pct}%")
+                    AgentVisualState::Error
                 }
             }
-            None => tr("运行中", "Running").to_owned(),
-        },
-        (Some(StatusState::Done), _) => tr("已完成", "Done").to_owned(),
-        (Some(StatusState::Idle), _) => tr("空闲", "Idle").to_owned(),
-        (None, _) => {
-            if is_active {
-                tr("当前", "Active").to_owned()
+            StatusState::Done => {
+                if status_seen {
+                    AgentVisualState::Idle
+                } else {
+                    AgentVisualState::DoneUnread
+                }
+            }
+            StatusState::Idle => AgentVisualState::Idle,
+        };
+        return VisualTransition {
+            visual_state,
+            raw_state: Some(raw_state),
+            became_done_unread: false,
+        };
+    }
+
+    match raw_state {
+        StatusState::Blocked => {
+            if tracker
+                .suppressed_blocked_until
+                .is_some_and(|until| now < until)
+            {
+                tracker.last_state = Some(StatusState::Idle);
+                tracker.hysteresis_until = None;
+                VisualTransition {
+                    visual_state: AgentVisualState::Idle,
+                    raw_state: Some(StatusState::Idle),
+                    became_done_unread: false,
+                }
             } else {
-                tr("终端", "Terminal").to_owned()
+                tracker.last_state = Some(StatusState::Blocked);
+                tracker.last_working_at = None;
+                tracker.hysteresis_until = None;
+                tracker.inferred_done_unread = false;
+                VisualTransition {
+                    visual_state: AgentVisualState::Blocked,
+                    raw_state: Some(StatusState::Blocked),
+                    became_done_unread: false,
+                }
+            }
+        }
+        StatusState::Error => {
+            tracker.last_state = Some(StatusState::Error);
+            tracker.last_working_at = None;
+            tracker.hysteresis_until = None;
+            tracker.inferred_done_unread = false;
+            let visual_state = if status_seen {
+                AgentVisualState::Idle
+            } else {
+                AgentVisualState::Error
+            };
+            VisualTransition {
+                visual_state,
+                raw_state: Some(StatusState::Error),
+                became_done_unread: false,
+            }
+        }
+        StatusState::Working => {
+            tracker.last_state = Some(StatusState::Working);
+            tracker.last_working_at = Some(now);
+            tracker.hysteresis_until = None;
+            tracker.inferred_done_unread = false;
+            VisualTransition {
+                visual_state: AgentVisualState::Working,
+                raw_state: Some(StatusState::Working),
+                became_done_unread: false,
+            }
+        }
+        StatusState::Done => {
+            tracker.last_state = Some(StatusState::Done);
+            tracker.last_working_at = None;
+            tracker.hysteresis_until = None;
+            let visual_state = if status_seen {
+                tracker.inferred_done_unread = false;
+                AgentVisualState::Idle
+            } else {
+                AgentVisualState::DoneUnread
+            };
+            VisualTransition {
+                visual_state,
+                raw_state: Some(StatusState::Done),
+                became_done_unread: false,
+            }
+        }
+        StatusState::Idle => {
+            if let Some(last_work) = tracker.last_working_at {
+                if now.saturating_duration_since(last_work) < HEURISTIC_HYSTERESIS {
+                    tracker.hysteresis_until = Some(last_work + HEURISTIC_HYSTERESIS);
+                    return VisualTransition {
+                        visual_state: AgentVisualState::Working,
+                        raw_state: Some(StatusState::Working),
+                        became_done_unread: false,
+                    };
+                }
+                tracker.last_working_at = None;
+                tracker.hysteresis_until = None;
+                tracker.last_state = Some(StatusState::Idle);
+                if !is_viewed {
+                    let newly_done = !tracker.inferred_done_unread;
+                    tracker.inferred_done_unread = true;
+                    return VisualTransition {
+                        visual_state: AgentVisualState::DoneUnread,
+                        raw_state: Some(StatusState::Done),
+                        became_done_unread: newly_done,
+                    };
+                }
+                tracker.inferred_done_unread = false;
+                return VisualTransition {
+                    visual_state: AgentVisualState::Idle,
+                    raw_state: Some(StatusState::Idle),
+                    became_done_unread: false,
+                };
+            }
+            tracker.hysteresis_until = None;
+            tracker.last_state = Some(StatusState::Idle);
+            if tracker.inferred_done_unread {
+                if is_viewed {
+                    tracker.inferred_done_unread = false;
+                    VisualTransition {
+                        visual_state: AgentVisualState::Idle,
+                        raw_state: Some(StatusState::Idle),
+                        became_done_unread: false,
+                    }
+                } else {
+                    VisualTransition {
+                        visual_state: AgentVisualState::DoneUnread,
+                        raw_state: Some(StatusState::Done),
+                        became_done_unread: false,
+                    }
+                }
+            } else {
+                VisualTransition {
+                    visual_state: AgentVisualState::Idle,
+                    raw_state: Some(StatusState::Idle),
+                    became_done_unread: false,
+                }
             }
         }
     }
 }
 
-/// 提取窗格可见屏幕最后一条非空文本行作为状态摘要。
-fn last_nonempty_line(tab: &TermTab) -> String {
-    tab.rows
-        .iter()
-        .rev()
-        .map(|row| logical_text(row).trim())
-        .find(|s| !s.is_empty())
-        .map(|s| winc_pty::strip_ansi(s).into_owned())
-        .unwrap_or_default()
+/// 从一组窗格快照聚合最高紧急度的状态（`Blocked > Error > Working > DoneUnread`）。
+pub(crate) fn aggregate_attention_level<'a>(
+    snapshots: impl IntoIterator<Item = &'a PaneAgentSnapshot>,
+) -> Option<AgentVisualState> {
+    snapshots
+        .into_iter()
+        .map(|s| s.visual_state)
+        .filter(|s| s.is_attention())
+        .max_by_key(|s| s.priority())
 }
 
-/// 计算标签组内最紧要的有效程序状态（统一聚合原生 OSC 7501 与启发式 Agent 状态：Blocked > Error > Working/带进度 > Done）。
-fn group_effective_status(tab: &TermTab) -> Option<ProgramStatus> {
-    tab.panes()
-        .filter_map(|p| crate::app::ipc_ops::effective_status(p).map(|(s, _)| s))
-        .filter(|s| s.state != StatusState::Idle || s.progress.is_some())
-        .max_by_key(|s| {
-            let rank = match s.state {
-                StatusState::Blocked => 4u8,
-                StatusState::Error => 3,
-                StatusState::Working => 2,
-                StatusState::Done => 1,
-                StatusState::Idle => 0,
-            };
-            (rank, s.progress.is_some())
-        })
+/// 从单个标签下各窗格的统一快照聚合 `TabHeaderMeta`（代表图标、视觉状态与进度条）。
+fn aggregate_tab_header_meta(
+    tab: &TermTab,
+    snapshots: &HashMap<u16, PaneAgentSnapshot>,
+) -> TabHeaderMeta {
+    let panes: Vec<(usize, u16, bool)> = tab
+        .split_order()
+        .into_iter()
+        .enumerate()
+        .map(|(idx, p)| (idx, p.id, p.id == tab.id))
+        .collect();
+    aggregate_tab_header_from_panes(&panes, snapshots)
 }
 
-/// 计算单个标签的顶栏缓存元数据。
-fn compute_tab_header_meta(tab: &TermTab) -> TabHeaderMeta {
+pub(crate) fn aggregate_tab_header_from_panes(
+    panes: &[(usize, u16, bool)],
+    snapshots: &HashMap<u16, PaneAgentSnapshot>,
+) -> TabHeaderMeta {
+    let mut ranked_badges: Vec<((u8, bool, usize), TabAgentBadge)> = Vec::new();
+    let mut best_state: Option<AgentVisualState> = None;
+    let mut best_progress: Option<(u8, u8, AgentVisualState)> = None;
+
+    for &(idx, pane_id, is_active_pane) in panes {
+        let Some(snap) = snapshots.get(&pane_id) else {
+            continue;
+        };
+        if let Some(kind) = snap.agent_kind {
+            ranked_badges.push((
+                (snap.visual_state.priority(), is_active_pane, usize::MAX - idx),
+                TabAgentBadge {
+                    kind,
+                    visual_state: snap.visual_state,
+                    progress: snap.progress,
+                },
+            ));
+        }
+        if snap.visual_state.is_attention()
+            && best_state.is_none_or(|cur| snap.visual_state.priority() > cur.priority())
+        {
+            best_state = Some(snap.visual_state);
+        }
+        if let Some(pct) = snap.progress
+            && snap.visual_state != AgentVisualState::Ended
+            && best_progress.is_none_or(|(prio, _, _)| snap.visual_state.priority() > prio)
+        {
+            best_progress = Some((snap.visual_state.priority(), pct, snap.visual_state));
+        }
+    }
+
+    ranked_badges.sort_by_key(|a| std::cmp::Reverse(a.0));
+    let agent_badges = ranked_badges
+        .into_iter()
+        .take(MAX_TAB_AGENT_BADGES)
+        .map(|(_, badge)| badge)
+        .collect();
+
     TabHeaderMeta {
-        agent_icons: crate::app::ipc_ops::tab_agent_icons(tab),
-        effective_status: group_effective_status(tab),
+        agent_badges,
+        visual_state: best_state,
+        progress: best_progress.map(|(_, pct, _)| pct),
+        progress_state: best_progress.map(|(_, _, st)| st),
     }
 }
 
-/// 将新快照同步到 `cache`（移除已关闭标签），并返回是否有任何标签的图标或有效状态发生实质变化。
+/// 将新快照同步到 `cache`（移除已关闭标签），并返回是否有任何标签的图标或聚合视觉状态发生实质变化。
 fn refresh_tab_header_map(
     cache: &mut HashMap<u16, TabHeaderMeta>,
     entries: impl IntoIterator<Item = (u16, TabHeaderMeta)>,
@@ -863,28 +1374,288 @@ fn refresh_tab_header_map(
 
 #[cfg(test)]
 mod tests {
-    use super::{TabHeaderMeta, refresh_tab_header_map};
+    use super::{
+        AgentVisualState, HEURISTIC_HYSTERESIS, HeuristicPaneState, MANUAL_SUBMIT_BLOCKED_SUPPRESS,
+        PaneAgentSnapshot, TabAgentBadge, TabHeaderMeta, agent_state_dot_color,
+        aggregate_attention_level, aggregate_tab_header_from_panes, refresh_tab_header_map,
+        resolve_pane_visual_state,
+    };
     use crate::agent_setup::AgentKind;
     use std::collections::HashMap;
-    use winc_pty::protocol::{ProgramStatus, StatusKind, StatusState};
+    use std::time::{Duration, Instant};
+    use winc_pty::protocol::StatusState;
 
-    fn status(state: StatusState, progress: Option<u8>) -> ProgramStatus {
-        ProgramStatus {
-            state,
-            kind: (state == StatusState::Blocked).then_some(StatusKind::Permission),
-            app: Some("claude".to_owned()),
-            title: None,
-            msg: None,
+    fn snapshot(
+        pane_id: u16,
+        agent_kind: Option<AgentKind>,
+        visual_state: AgentVisualState,
+        progress: Option<u8>,
+    ) -> PaneAgentSnapshot {
+        PaneAgentSnapshot {
+            pane_id,
+            agent_kind,
+            agent_name: agent_kind.map(|k| k.display_name().to_owned()),
+            visual_state,
+            raw_state: None,
+            status_kind: None,
             progress,
+            inferred: false,
+            approve_enter_only: false,
+            summary: String::new(),
         }
+    }
+
+    #[test]
+    fn unified_dot_colors_and_priority_aggregation() {
+        let (themes, _) = crate::theme::Themes::load(None);
+        let palette = crate::app::palette_for(&winc_config::Config::default(), &themes, true);
+        assert_eq!(
+            agent_state_dot_color(&palette, AgentVisualState::Blocked),
+            Some(palette.warning)
+        );
+        assert_eq!(
+            agent_state_dot_color(&palette, AgentVisualState::Error),
+            Some(palette.error)
+        );
+        assert_eq!(
+            agent_state_dot_color(&palette, AgentVisualState::Working),
+            Some(palette.accent)
+        );
+        assert_eq!(
+            agent_state_dot_color(&palette, AgentVisualState::DoneUnread),
+            Some(palette.git_added)
+        );
+        assert_eq!(agent_state_dot_color(&palette, AgentVisualState::Idle), None);
+        assert_eq!(agent_state_dot_color(&palette, AgentVisualState::Ended), None);
+
+        let mut map = HashMap::new();
+        map.insert(
+            1,
+            snapshot(1, Some(AgentKind::Claude), AgentVisualState::DoneUnread, None),
+        );
+        map.insert(
+            2,
+            snapshot(2, Some(AgentKind::Codex), AgentVisualState::Working, Some(65)),
+        );
+        assert_eq!(
+            aggregate_attention_level(map.values()),
+            Some(AgentVisualState::Working)
+        );
+        let meta = aggregate_tab_header_from_panes(&[(0, 1, true), (1, 2, false)], &map);
+        assert_eq!(meta.visual_state, Some(AgentVisualState::Working));
+        assert_eq!(
+            meta.agent_badges,
+            vec![
+                TabAgentBadge {
+                    kind: AgentKind::Codex,
+                    visual_state: AgentVisualState::Working,
+                    progress: Some(65),
+                },
+                TabAgentBadge {
+                    kind: AgentKind::Claude,
+                    visual_state: AgentVisualState::DoneUnread,
+                    progress: None,
+                },
+            ]
+        );
+        assert_eq!(meta.progress, Some(65));
+        assert_eq!(meta.progress_state, Some(AgentVisualState::Working));
+
+        // 全部已读（Idle）后标签与角标状态同步熄灭。
+        map.get_mut(&1).unwrap().visual_state = AgentVisualState::Idle;
+        map.get_mut(&2).unwrap().visual_state = AgentVisualState::Idle;
+        map.get_mut(&2).unwrap().progress = None;
+        assert_eq!(aggregate_attention_level(map.values()), None);
+        let idle_meta = aggregate_tab_header_from_panes(&[(0, 1, true), (1, 2, false)], &map);
+        assert_eq!(idle_meta.visual_state, None);
+        assert_eq!(idle_meta.progress, None);
+    }
+
+    #[test]
+    fn native_status_seen_clears_done_and_error_but_keeps_blocked() {
+        let now = Instant::now();
+        let mut tracker = HeuristicPaneState::default();
+
+        // Done 未读 -> DoneUnread，查看后 -> Idle。
+        let r1 = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Done, false)),
+            false,
+            false,
+            now,
+            &mut tracker,
+        );
+        assert_eq!(r1.visual_state, AgentVisualState::DoneUnread);
+        let r2 = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Done, false)),
+            true,
+            true,
+            now,
+            &mut tracker,
+        );
+        assert_eq!(r2.visual_state, AgentVisualState::Idle);
+
+        // Error 未读 -> Error，查看后 -> Idle。
+        let r3 = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Error, false)),
+            false,
+            false,
+            now,
+            &mut tracker,
+        );
+        assert_eq!(r3.visual_state, AgentVisualState::Error);
+        let r4 = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Error, false)),
+            true,
+            true,
+            now,
+            &mut tracker,
+        );
+        assert_eq!(r4.visual_state, AgentVisualState::Idle);
+
+        // Blocked 即使已查看仍保持 Blocked。
+        let r5 = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Blocked, false)),
+            true,
+            true,
+            now,
+            &mut tracker,
+        );
+        assert_eq!(r5.visual_state, AgentVisualState::Blocked);
+    }
+
+    #[test]
+    fn heuristic_hysteresis_debounces_and_transitions_to_done_unread() {
+        let t0 = Instant::now();
+        let mut tracker = HeuristicPaneState::default();
+
+        // 1) 启发式命中 Working。
+        let w = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Working, true)),
+            false,
+            false,
+            t0,
+            &mut tracker,
+        );
+        assert_eq!(w.visual_state, AgentVisualState::Working);
+        assert!(!w.became_done_unread);
+        assert!(tracker.hysteresis_until.is_none());
+
+        // 2) 500ms 后短暂落回 Idle（仍在 1.5s 滞回内）：保持 Working 并挂一次性唤醒。
+        let t1 = t0 + Duration::from_millis(500);
+        let hold = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Idle, true)),
+            false,
+            false,
+            t1,
+            &mut tracker,
+        );
+        assert_eq!(hold.visual_state, AgentVisualState::Working);
+        assert!(!hold.became_done_unread);
+        assert_eq!(tracker.hysteresis_until, Some(t0 + HEURISTIC_HYSTERESIS));
+
+        // 3) 达到 1.5s 静默且窗格不在视野内：跃迁为 DoneUnread 并首次触发通知标记。
+        let t2 = t0 + HEURISTIC_HYSTERESIS;
+        let done = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Idle, true)),
+            false,
+            false,
+            t2,
+            &mut tracker,
+        );
+        assert_eq!(done.visual_state, AgentVisualState::DoneUnread);
+        assert!(done.became_done_unread);
+        assert!(tracker.hysteresis_until.is_none());
+
+        // 4) 再次刷新不重复触发通知标记。
+        let still_done = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Idle, true)),
+            false,
+            false,
+            t2 + Duration::from_millis(100),
+            &mut tracker,
+        );
+        assert_eq!(still_done.visual_state, AgentVisualState::DoneUnread);
+        assert!(!still_done.became_done_unread);
+
+        // 5) 窗格切入视野（已读）后立即熄灭为 Idle。
+        let seen = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Idle, true)),
+            true,
+            true,
+            t2 + Duration::from_millis(200),
+            &mut tracker,
+        );
+        assert_eq!(seen.visual_state, AgentVisualState::Idle);
+        assert!(!tracker.inferred_done_unread);
+
+        // 6) 若未读完成后 Agent 退出回到普通 Shell（raw = None），应清空残留的 inferred_done_unread。
+        tracker.inferred_done_unread = true;
+        let back_to_shell = resolve_pane_visual_state(
+            false,
+            None,
+            false,
+            false,
+            t2 + Duration::from_millis(300),
+            &mut tracker,
+        );
+        assert_eq!(back_to_shell.visual_state, AgentVisualState::Idle);
+        assert!(!tracker.inferred_done_unread);
+    }
+
+    #[test]
+    fn manual_submit_suppresses_stale_heuristic_blocked_briefly() {
+        let t0 = Instant::now();
+        let mut tracker = HeuristicPaneState {
+            suppressed_blocked_until: Some(t0 + MANUAL_SUBMIT_BLOCKED_SUPPRESS),
+            ..HeuristicPaneState::default()
+        };
+
+        // 抑制窗口内，残留屏幕上的 Blocked 提示被压制为 Idle。
+        let suppressed = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Blocked, true)),
+            true,
+            true,
+            t0 + Duration::from_millis(400),
+            &mut tracker,
+        );
+        assert_eq!(suppressed.visual_state, AgentVisualState::Idle);
+
+        // 超过 1.2s 后若屏幕仍为 Blocked，恢复显示 Blocked。
+        let resumed = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Blocked, true)),
+            true,
+            true,
+            t0 + MANUAL_SUBMIT_BLOCKED_SUPPRESS,
+            &mut tracker,
+        );
+        assert_eq!(resumed.visual_state, AgentVisualState::Blocked);
+        assert!(tracker.suppressed_blocked_until.is_none());
     }
 
     #[test]
     fn tab_header_cache_returns_false_when_unchanged_and_true_on_icon_or_status_change() {
         let mut cache = HashMap::new();
         let initial = TabHeaderMeta {
-            agent_icons: (Some(AgentKind::Claude), None),
-            effective_status: Some(status(StatusState::Working, Some(40))),
+            agent_badges: vec![TabAgentBadge {
+                kind: AgentKind::Claude,
+                visual_state: AgentVisualState::Working,
+                progress: Some(40),
+            }],
+            visual_state: Some(AgentVisualState::Working),
+            progress: Some(40),
+            progress_state: Some(AgentVisualState::Working),
         };
         assert!(refresh_tab_header_map(&mut cache, [(1, initial.clone())]));
         assert_eq!(cache.get(&1), Some(&initial));
@@ -892,19 +1663,32 @@ mod tests {
         // 相同内容再次刷新不应触发变更。
         assert!(!refresh_tab_header_map(&mut cache, [(1, initial.clone())]));
 
-        // Agent 图标变化应返回 true 并更新缓存。
+        // Agent 徽标列表变化应返回 true 并更新缓存。
         let icon_changed = TabHeaderMeta {
-            agent_icons: (Some(AgentKind::Claude), Some(AgentKind::Codex)),
-            effective_status: initial.effective_status.clone(),
+            agent_badges: vec![
+                TabAgentBadge {
+                    kind: AgentKind::Claude,
+                    visual_state: AgentVisualState::Working,
+                    progress: Some(40),
+                },
+                TabAgentBadge {
+                    kind: AgentKind::Codex,
+                    visual_state: AgentVisualState::Idle,
+                    progress: None,
+                },
+            ],
+            ..initial.clone()
         };
         assert!(refresh_tab_header_map(&mut cache, [(1, icon_changed.clone())]));
         assert_eq!(cache.get(&1), Some(&icon_changed));
         assert!(!refresh_tab_header_map(&mut cache, [(1, icon_changed.clone())]));
 
-        // ProgramStatus 状态变化应返回 true 并更新缓存。
+        // 聚合视觉状态变化应返回 true 并更新缓存。
         let status_changed = TabHeaderMeta {
-            agent_icons: icon_changed.agent_icons,
-            effective_status: Some(status(StatusState::Blocked, None)),
+            agent_badges: icon_changed.agent_badges.clone(),
+            visual_state: Some(AgentVisualState::Blocked),
+            progress: None,
+            progress_state: None,
         };
         assert!(refresh_tab_header_map(&mut cache, [(1, status_changed.clone())]));
         assert_eq!(cache.get(&1), Some(&status_changed));

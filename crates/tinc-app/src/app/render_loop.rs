@@ -341,12 +341,27 @@ impl TincApp {
                 self.agent_panel_inval_due = None;
                 self.invalidate_agent_panel_cache();
                 self.last_agent_panel_frame_inval = Some(now);
-                let header_changed = self.ensure_tab_header_cache();
-                if self.agent_panel.open
-                    || self.agent_panel.popover_anchor.is_some()
-                    || header_changed
-                {
+                let outcome = self.sync_agent_snapshots();
+                if outcome.needs_redraw(
+                    self.agent_panel.open || self.agent_panel.popover_anchor.is_some(),
+                ) {
                     redraw = true;
+                }
+            } else {
+                due = Some(due.map_or(at, |d| d.min(at)));
+            }
+        }
+        if let Some(at) = self.next_heuristic_wake() {
+            if now >= at {
+                self.invalidate_agent_panel_cache();
+                let outcome = self.sync_agent_snapshots();
+                if outcome.needs_redraw(
+                    self.agent_panel.open || self.agent_panel.popover_anchor.is_some(),
+                ) {
+                    redraw = true;
+                }
+                if let Some(next_at) = self.next_heuristic_wake() {
+                    due = Some(due.map_or(next_at, |d| d.min(next_at)));
                 }
             } else {
                 due = Some(due.map_or(at, |d| d.min(at)));
@@ -529,6 +544,18 @@ impl TincApp {
                 } else {
                     due = Some(due.map_or(next, |d| d.min(next)));
                 }
+            }
+        }
+
+        if animations && !self.is_minimized() && self.has_animated_agent_status() {
+            let delay = agent_panel::AGENT_STATUS_ANIM_INTERVAL;
+            let next = self.last_draw.map_or(now, |last| last + delay);
+            if now >= next {
+                redraw = true;
+                let after = now + delay;
+                due = Some(due.map_or(after, |d| d.min(after)));
+            } else {
+                due = Some(due.map_or(next, |d| d.min(next)));
             }
         }
 

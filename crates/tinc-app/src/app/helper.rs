@@ -111,11 +111,10 @@ impl TincApp {
                 self.last_agent_panel_frame_inval = Some(now);
                 self.agent_panel_inval_due = None;
                 if !changed {
-                    let header_changed = self.ensure_tab_header_cache();
-                    if self.agent_panel.open
-                        || self.agent_panel.popover_anchor.is_some()
-                        || header_changed
-                    {
+                    let outcome = self.sync_agent_snapshots();
+                    if outcome.needs_redraw(
+                        self.agent_panel.open || self.agent_panel.popover_anchor.is_some(),
+                    ) {
                         changed = true;
                     }
                 }
@@ -640,7 +639,7 @@ impl TincApp {
                 .is_some_and(|t| t.panes().any(|p| p.id == id))
     }
 
-    fn request_attention(&self) {
+    pub(super) fn request_attention(&self) {
         if !self.focused
             && let Some(window) = &self.window
         {
@@ -849,7 +848,8 @@ impl TincApp {
         if self.client.is_none() {
             return;
         }
-        let (credit_due, cleared_status) = {
+        let submitted = bytes.contains(&b'\r') || bytes.contains(&b'\n');
+        let credit_due = {
             let Some(pane) = self.pane_by_id_mut(pane_id) else {
                 return;
             };
@@ -859,22 +859,9 @@ impl TincApp {
             pane.scroll = 0;
             pane.scroll_frac = 0.0;
             pane.jump = None;
-            let cleared_status = if ipc_ops::is_idle_shell_prompt(pane)
-                && pane
-                    .status
-                    .as_ref()
-                    .is_some_and(|s| matches!(s.state, StatusState::Error | StatusState::Done))
-            {
-                pane.status = None;
-                true
-            } else {
-                false
-            };
-            (std::mem::take(&mut pane.credit_due), cleared_status)
+            std::mem::take(&mut pane.credit_due)
         };
-        if cleared_status {
-            self.invalidate_agent_panel_cache();
-        }
+        self.note_manual_pane_input(pane_id, submitted);
         let Some(client) = &self.client else {
             return;
         };

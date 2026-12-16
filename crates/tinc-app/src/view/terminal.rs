@@ -148,14 +148,18 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     icons::sidebar(frame, center(sidebar_btn), app.agent_panel.open, sidebar_color, full_header);
     if !app.agent_panel.open
         && let Some(level) = app.agent_panel_attention_level_cached()
+        && let Some(dot_color) = crate::app::agent_panel::agent_state_dot_color(p, level)
     {
-        let dot_color = match level {
-            StatusState::Blocked => p.warning,
-            StatusState::Error => p.error,
-            _ => p.accent,
-        };
-        let dot = Rect::new(sidebar_btn.right() - 6.0, sidebar_btn.y + 3.0, 5.0, 5.0);
-        frame.rect_clipped(dot, 2.5, dot_color, full_header);
+        draw_agent_status_indicator(
+            frame,
+            (sidebar_btn.right() - 3.5, sidebar_btn.y + 5.5),
+            dot_color,
+            level,
+            app.agent_status_anim_phase(),
+            app.animations_enabled(),
+            1.0,
+            full_header,
+        );
     }
     hits.push((sidebar_btn, HeaderHit::AgentPanel));
 
@@ -182,20 +186,24 @@ fn draw_header_tabs(
         return area.x;
     }
 
-    app.ensure_tab_header_cache();
+    app.sync_agent_snapshots();
     let inner_room = (area.w - 2.0 * TRACK_PAD).max(0.0);
     let ui_size = app.fonts.ui;
-    // 每个标签按名字宽度 + 左右留白/关闭按钮（46px）算期望宽度；命中单个或双叠放 Agent 图标时额外预留空间。
+    // 每个标签按名字宽度 + 左右留白/关闭按钮（46px）算期望宽度；命中 Agent 图标时按并排外圈徽标数预留空间。
     let mut names = std::mem::take(&mut app.scratch_tab_names);
     names.clear();
     names.extend(app.tabs.iter().map(|tab| {
-        let icon_extra = match app
-            .tab_header_meta(tab.id)
-            .map_or((None, None), |m| m.agent_icons)
-        {
-            (Some(_), Some(_)) => 25.0,
-            (Some(_), None) => 18.0,
-            _ => 0.0,
+        let header_meta = app.tab_header_meta(tab.id);
+        let badge_count = header_meta.map_or(0, |m| m.agent_badges.len());
+        let icon_extra = if badge_count > 0 {
+            14.0 + (badge_count.saturating_sub(1)) as f32 * TAB_AGENT_STEP
+        } else {
+            let has_leading_dot = header_meta
+                .and_then(|m| m.visual_state)
+                .is_some_and(|vs| crate::app::agent_panel::agent_state_dot_color(p, vs).is_some())
+                || tab.group_mark().is_some()
+                || app.tab_hc_badge(tab).is_some();
+            if has_leading_dot { 3.5 } else { 0.0 }
         };
         let label = match &app.rename {
             Some((id, field)) if *id == tab.id => field.text(),
@@ -333,42 +341,71 @@ fn draw_terminal_tab(
         _ => p.text_muted,
     };
     let header_meta = app.tab_header_meta(tab.id);
-    let agent_icons = header_meta.map_or((None, None), |m| m.agent_icons);
-    draw_tab_label(app, frame, rect, clip, tab.label(), color, agent_icons);
-
-    // 左上角 5×5 状态点（统一聚合 OSC 7501 / 启发式 Agent 状态，其次命令块标记与 herdr-core 托管状态）。
-    let eff_status = header_meta.and_then(|m| m.effective_status.as_ref());
+    let agent_badges = header_meta.map_or(&[][..], |m| m.agent_badges.as_slice());
+    let cutout_bg = tab_surface_bg(p, active, hovered);
     let hc_badge = app.tab_hc_badge(tab);
-    let top_dot = eff_status
-        .map(|s| match s.state {
-            StatusState::Blocked => p.warning,
-            StatusState::Error => p.error,
-            StatusState::Working | StatusState::Done | StatusState::Idle => p.accent,
-        })
-        .or_else(|| tab.group_mark().map(|mark| mark_color(p, mark)))
-        .or_else(|| {
-            hc_badge.map(|badge| match badge {
-                crate::app::hc::HcBadge::Lost => p.warning,
-                crate::app::hc::HcBadge::Starting => p.text_dim,
-                crate::app::hc::HcBadge::Kept | crate::app::hc::HcBadge::Attached => p.accent,
+
+    // 无 Agent 图标的普通终端标签：把状态点（含运行中小灰圆点）画在左上角，
+    // 与有 Agent 标签的徽章左上角小圆点保持完全一致的坐标（x + 8.0, cy - 6.5）与半径（2.375）。
+    let mut non_agent_leading_dot = false;
+    if agent_badges.is_empty() {
+        let dot_center = (rect.x + 8.0, rect.y + TAB_PILL_HEIGHT / 2.0 - 6.5);
+        if let Some(vs) = header_meta.and_then(|m| m.visual_state)
+            && let Some(dot_color) = crate::app::agent_panel::agent_state_dot_color(p, vs)
+        {
+            draw_agent_status_indicator(
+                frame,
+                dot_center,
+                dot_color,
+                vs,
+                app.agent_status_anim_phase(),
+                app.animations_enabled(),
+                1.0,
+                clip,
+            );
+            non_agent_leading_dot = true;
+        } else if let Some(dot) = tab
+            .group_mark()
+            .map(|mark| mark_color(p, mark))
+            .or_else(|| {
+                hc_badge.map(|badge| match badge {
+                    crate::app::hc::HcBadge::Lost => p.warning,
+                    crate::app::hc::HcBadge::Starting => p.text_dim,
+                    crate::app::hc::HcBadge::Kept | crate::app::hc::HcBadge::Attached => p.accent,
+                })
             })
-        });
-    if let Some(dot) = top_dot {
-        draw_status_dot(frame, rect, dot, clip);
+        {
+            let dot_r = 2.375;
+            let at = Rect::new(dot_center.0 - dot_r, dot_center.1 - dot_r, dot_r * 2.0, dot_r * 2.0);
+            frame.rect_clipped(at, dot_r, dot, clip);
+            non_agent_leading_dot = true;
+        }
     }
 
-    // 底部 2px 进度条（缩进在底边平直段内，优先显示 OSC 7501 进度，其次显示 herdr-core 状态）。
-    if let Some(status) = eff_status
-        && let Some(pct) = status.progress
+    draw_tab_label(
+        app,
+        frame,
+        rect,
+        clip,
+        tab.label(),
+        color,
+        cutout_bg,
+        agent_badges,
+        non_agent_leading_dot,
+    );
+
+    // 底部 2px 进度条（方案 A：有 Agent 图标的标签由图标下方微条直接承载 OSC 7501 进度，避免双条叠加；
+    // 仅对无 Agent 的普通终端保留 OSC 7501 底边进度条，其余标签仍保留 herdr-core 远端状态条）。
+    if agent_badges.is_empty()
+        && let Some(pct) = header_meta.and_then(|m| m.progress)
     {
         let frac = f32::from(pct.min(100)) / 100.0;
         let bar_w = (rect.w - 16.0).max(0.0) * frac;
         if bar_w > 0.5 {
-            let bar_color = match status.state {
-                StatusState::Blocked => p.warning,
-                StatusState::Error => p.error,
-                _ => p.accent,
-            };
+            let bar_color = header_meta
+                .and_then(|m| m.progress_state)
+                .and_then(|st| crate::app::agent_panel::agent_state_dot_color(p, st))
+                .unwrap_or(p.accent);
             let bar = Rect::new(rect.x + 8.0, rect.bottom() - 3.0, bar_w, 2.0);
             frame.rect_clipped(bar, 1.0, bar_color, clip);
         }
@@ -416,10 +453,80 @@ fn draw_terminal_tab(
     None
 }
 
-/// 在卡片（顶部标签或 Agent 面板行）左上角绘制统一的 `5×5` 状态小圆点。
+/// 在卡片（顶部标签或 Agent 面板行）左上角绘制统一的 `5×5` 静态状态小圆点。
 pub(super) fn draw_status_dot(frame: &mut Frame<'_>, rect: Rect, color: Color, clip: Rect) {
     let at = Rect::new(rect.x + 6.0, rect.y + 6.0, 5.0, 5.0);
     frame.rect_clipped(at, 2.5, color, clip);
+}
+
+/// 在指定中心点绘制统一的 Agent 状态小图标/动画指示器（四处 UI 共用，`scale` 控制缩放比例）：
+/// - `Working`：旋转 250° 弧环 + 淡底轨（减弱动态效果时为静态点 + 淡环）；
+/// - `Blocked`：实心核心点 + 1.4s 缓出扩散呼吸波纹环；
+/// - `Error`：实心红点 + 静态外环（0 FPS）；
+/// - `DoneUnread`：实心绿点（0 FPS）。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_agent_status_indicator(
+    frame: &mut Frame<'_>,
+    (cx, cy): (f32, f32),
+    color: Color,
+    state: crate::app::agent_panel::AgentVisualState,
+    phase_secs: f32,
+    animated: bool,
+    scale: f32,
+    clip: Rect,
+) {
+    use crate::app::agent_panel::AgentVisualState;
+    use std::f32::consts::{PI, TAU};
+
+    let s = scale.max(0.5);
+    let sw = 1.0 + (s - 1.0) * 0.55;
+    let core_d = (5.0 * (1.0 + (s - 1.0) * 0.78)).round();
+    let core_r = core_d / 2.0;
+
+    match state {
+        AgentVisualState::Working => {
+            let r = 3.1 * s;
+            let track = [Stroke::Arc(cx, cy, r, 0.0, TAU)];
+            frame.stroke(&track, 1.2 * sw, color.alpha(0.22), clip);
+            if animated {
+                let start = (phase_secs / 0.9).fract() * TAU;
+                let arc = [Stroke::Arc(cx, cy, r, start, start + 1.38 * PI)];
+                frame.stroke(&arc, 1.35 * sw, color, clip);
+            } else {
+                let d = (4.6 * (1.0 + (s - 1.0) * 0.78)).round();
+                let dot = Rect::new(cx - d / 2.0, cy - d / 2.0, d, d);
+                frame.rect_clipped(dot, d / 2.0, color, clip);
+            }
+        }
+        AgentVisualState::Blocked => {
+            if animated {
+                let t = (phase_secs / 1.4).fract();
+                let ease = 1.0 - (1.0 - t) * (1.0 - t);
+                let radius = (2.4 + 2.8 * ease) * s;
+                let alpha = 0.58 * (1.0 - ease);
+                if alpha > 0.02 {
+                    let ring = [Stroke::Arc(cx, cy, radius, 0.0, TAU)];
+                    frame.stroke(&ring, 1.1 * sw, color.alpha(alpha), clip);
+                }
+            } else {
+                let ring = [Stroke::Arc(cx, cy, 3.9 * s, 0.0, TAU)];
+                frame.stroke(&ring, 1.0 * sw, color.alpha(0.32), clip);
+            }
+            let core = Rect::new(cx - core_r, cy - core_r, core_d, core_d);
+            frame.rect_clipped(core, core_r, color, clip);
+        }
+        AgentVisualState::Error => {
+            let ring = [Stroke::Arc(cx, cy, 3.9 * s, 0.0, TAU)];
+            frame.stroke(&ring, 1.0 * sw, color.alpha(0.28), clip);
+            let core = Rect::new(cx - core_r, cy - core_r, core_d, core_d);
+            frame.rect_clipped(core, core_r, color, clip);
+        }
+        AgentVisualState::DoneUnread => {
+            let core = Rect::new(cx - core_r, cy - core_r, core_d, core_d);
+            frame.rect_clipped(core, core_r, color, clip);
+        }
+        AgentVisualState::Idle | AgentVisualState::Ended => {}
+    }
 }
 
 /// 标签与 Agent 面板共用的状态点颜色（对齐 Winc `mark_color`）。
@@ -432,7 +539,123 @@ pub(super) fn mark_color(p: &Palette, mark: TabMark) -> Color {
     }
 }
 
-/// 标签名称（可选左侧单图标或双 Agent 错位叠放图标）：路径中间省略，命令和进程名末尾截断（与 Winc 一致）。
+/// 标签栏多 Agent 徽标并排时的中心间距（逻辑像素，12.5px 图标 + 5px 净间距，避免微流光条与右上角标碰撞）。
+const TAB_AGENT_STEP: f32 = 17.5;
+
+/// 方案 3（原色图标 + 底部微流光条 + 右上角完成绿点）：以 Agent 图标为核心、克制联动状态动效
+/// （Agent 面板与顶栏标签共用，图标本身颜色保持不变，仅 Ended 降灰）：
+/// - `Idle`：仅干净原色图标，零光条零圆点（0 FPS）；
+/// - `Ended`：低不透明度单色图标（0 FPS）；
+/// - `Working`：原色图标 + 底部蓝色微流光条（有 OSC 7501 进度时切为实测进度条；减弱动态效果时为静态居中条）；
+/// - `Blocked`：原色图标 + 底部琥珀呼吸条（减弱动态效果时为静态琥珀条）；
+/// - `DoneUnread`：原色图标 + 右上角静态镂空绿点，呼应 Tinc 图标上的绿色 `i` 点（0 FPS）；
+/// - `Error`：原色图标 + 右上角静态镂空红点（0 FPS）。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_agent_icon_with_status(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    kind: crate::agent_setup::AgentKind,
+    (cx, cy): (f32, f32),
+    icon_size: f32,
+    bar_h: f32,
+    state: crate::app::agent_panel::AgentVisualState,
+    progress: Option<u8>,
+    base_icon_color: Color,
+    cutout_bg: Color,
+    phase_secs: f32,
+    animated: bool,
+    clip: Rect,
+) {
+    use crate::app::agent_panel::AgentVisualState;
+    use std::f32::consts::TAU;
+
+    let has_bar = matches!(state, AgentVisualState::Working | AgentVisualState::Blocked);
+    let bar_gap = (bar_h * 1.0).clamp(2.0, 2.5);
+    let icon_color = if state == AgentVisualState::Ended {
+        p.text_dim
+    } else {
+        base_icon_color
+    };
+
+    // 1. 居中 Agent 图标（任何状态下位置固定，不随微流光条显隐跳动）
+    let icon_rect = Rect::new(
+        cx - icon_size / 2.0,
+        cy - icon_size / 2.0,
+        icon_size,
+        icon_size,
+    );
+    super::agent_icons::draw(frame, kind, icon_rect, icon_color, clip);
+
+    // 2. Working / Blocked 底部微流光条（或实测进度条），紧贴固定图标正下方
+    if has_bar {
+        let bar_w = icon_size.max(13.0);
+        let bar_x = cx - bar_w / 2.0;
+        let bar_y = icon_rect.bottom() + bar_gap;
+        let bar_r = bar_h / 2.0;
+        let track = Rect::new(bar_x, bar_y, bar_w, bar_h);
+        let track_clip = track.intersect(clip);
+        if track_clip.w > 0.0 && track_clip.h > 0.0 {
+            match state {
+                AgentVisualState::Working => {
+                    frame.rect_clipped(track, bar_r, p.accent.alpha(0.22), clip);
+                    if let Some(pct) = progress {
+                        let fill_w = (bar_w * (f32::from(pct.min(100)) / 100.0)).max(bar_h);
+                        let fill = Rect::new(bar_x, bar_y, fill_w, bar_h);
+                        frame.rect_clipped(fill, bar_r, p.accent, track_clip);
+                    } else if animated {
+                        let seg_w = bar_w * 0.48;
+                        let wave = 0.5 - 0.5 * ((phase_secs / 1.25).fract() * TAU).cos();
+                        let seg_x = bar_x + (bar_w - seg_w) * wave;
+                        let seg = Rect::new(seg_x, bar_y, seg_w, bar_h);
+                        frame.rect_clipped(seg, bar_r, p.accent, track_clip);
+                    } else {
+                        let seg_w = bar_w * 0.56;
+                        let seg = Rect::new(bar_x + (bar_w - seg_w) / 2.0, bar_y, seg_w, bar_h);
+                        frame.rect_clipped(seg, bar_r, p.accent, track_clip);
+                    }
+                }
+                AgentVisualState::Blocked => {
+                    if animated {
+                        let wave = 0.5 - 0.5 * ((phase_secs / 1.5).fract() * TAU).cos();
+                        let alpha = 0.35 + 0.65 * wave;
+                        let w = bar_w * (0.82 + 0.18 * wave);
+                        let bar = Rect::new(cx - w / 2.0, bar_y, w, bar_h);
+                        frame.rect_clipped(bar, bar_r, p.warning.alpha(alpha), clip);
+                    } else {
+                        frame.rect_clipped(track, bar_r, p.warning.alpha(0.85), clip);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // 3. DoneUnread / Error 左上角静态镂空角标（0 FPS）
+    let corner_color = match state {
+        AgentVisualState::DoneUnread => Some(p.git_added),
+        AgentVisualState::Error => Some(p.error),
+        _ => None,
+    };
+    if let Some(dot_color) = corner_color {
+        let dot_r = (icon_size * 0.19).clamp(2.2, 3.1);
+        let cutout_r = dot_r + (icon_size * 0.08).clamp(1.0, 1.35);
+        let dx = cx - icon_size * 0.44;
+        let dy = cy - icon_size * 0.44 - 1.0;
+        let cutout = Rect::new(
+            dx - cutout_r,
+            dy - cutout_r,
+            cutout_r * 2.0,
+            cutout_r * 2.0,
+        );
+        frame.rect_clipped(cutout, cutout_r, cutout_bg, clip);
+        let dot = Rect::new(dx - dot_r, dy - dot_r, dot_r * 2.0, dot_r * 2.0);
+        frame.rect_clipped(dot, dot_r, dot_color, clip);
+    }
+}
+
+/// 标签名称（可选左侧并排 Agent 徽标，每个图标各自携带方案 3 微流光条 / 右上角标状态）：
+/// 路径中间省略，命令和进程名末尾截断（与 Winc 一致）。
+#[allow(clippy::too_many_arguments)]
 fn draw_tab_label(
     app: &App,
     frame: &mut Frame<'_>,
@@ -440,40 +663,46 @@ fn draw_tab_label(
     clip: Rect,
     label: &str,
     color: Color,
-    agents: (
-        Option<crate::agent_setup::AgentKind>,
-        Option<crate::agent_setup::AgentKind>,
-    ),
+    cutout_bg: Color,
+    badges: &[crate::app::agent_panel::TabAgentBadge],
+    has_leading_dot: bool,
 ) {
-    let (primary_agent, secondary_agent) = agents;
-    let text_left = if let Some(kind) = primary_agent {
-        const ICON_SIZE: f32 = 13.0;
-        let icon_clip = rect.intersect(clip);
-        if let Some(sec) = secondary_agent
-            && icon_clip.w > 0.0
-            && icon_clip.h > 0.0
-        {
-            const SEC_SIZE: f32 = 12.0;
-            let sec_rect = Rect::new(
-                rect.x + 19.0,
-                rect.y + ((TAB_PILL_HEIGHT - SEC_SIZE) / 2.0).floor() + 0.5,
-                SEC_SIZE,
-                SEC_SIZE,
-            );
-            super::agent_icons::draw(frame, sec, sec_rect, color.alpha(0.55), icon_clip);
-        }
-        let icon_rect = Rect::new(
-            rect.x + 12.0,
-            rect.y + ((TAB_PILL_HEIGHT - ICON_SIZE) / 2.0).floor(),
-            ICON_SIZE,
-            ICON_SIZE,
-        );
-        if icon_clip.w > 0.0 && icon_clip.h > 0.0 {
-            super::agent_icons::draw(frame, kind, icon_rect, color, icon_clip);
-        }
-        if secondary_agent.is_some() { 37.0 } else { 30.0 }
+    const ICON_SIZE: f32 = 12.5;
+    const BAR_H: f32 = 2.0;
+    const FIRST_CX: f32 = 13.5;
+
+    let text_left = if badges.is_empty() {
+        if has_leading_dot { 15.5 } else { 12.0 }
     } else {
-        12.0
+        // 标签被挤压变窄时优先保留最高优先级徽标，避免与右侧关闭按钮或标题碰撞。
+        let usable = (rect.w - 24.0 - 20.0 - 26.0).max(0.0);
+        let visible_count = ((usable / TAB_AGENT_STEP).floor() as usize + 1).clamp(1, badges.len());
+        let icon_clip = rect.intersect(clip);
+        if icon_clip.w > 0.0 && icon_clip.h > 0.0 {
+            let p = &*app.palette;
+            let cy = rect.y + TAB_PILL_HEIGHT / 2.0;
+            let phase = app.agent_status_anim_phase();
+            let animated = app.animations_enabled();
+            for (idx, badge) in badges.iter().take(visible_count).enumerate() {
+                let cx = rect.x + FIRST_CX + idx as f32 * TAB_AGENT_STEP;
+                draw_agent_icon_with_status(
+                    frame,
+                    p,
+                    badge.kind,
+                    (cx, cy),
+                    ICON_SIZE,
+                    BAR_H,
+                    badge.visual_state,
+                    badge.progress,
+                    color,
+                    cutout_bg,
+                    phase,
+                    animated,
+                    icon_clip,
+                );
+            }
+        }
+        26.0 + (visible_count.saturating_sub(1)) as f32 * TAB_AGENT_STEP
     };
     let text = Rect::new(
         rect.x + text_left,
