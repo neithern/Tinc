@@ -425,19 +425,47 @@ impl TincApp {
             return;
         }
 
-        // Shift+PageUp / Shift+PageDown 翻页回滚历史。
-        if m.shift_key() && !cmd && !m.control_key() && !m.alt_key() {
-            let page_dir = match &event.logical_key {
-                Key::Named(NamedKey::PageUp) => Some(1.0),
-                Key::Named(NamedKey::PageDown) => Some(-1.0),
-                _ => None,
-            };
-            if let Some(dir) = page_dir {
-                if let Some(tab) = self.tabs.get_mut(self.active) {
-                    let step = f64::from(tab.grid_rows().saturating_sub(1).max(1) as u32);
-                    let (pos, _) = tab.scroll_position();
+        // 滚回历史快捷键：Shift+PgUp/PgDn（整页）、⌥+PgUp/PgDn（半页）、Shift/⌘+Home/End（到顶/到底）。
+        if !m.control_key()
+            && let Some(tab) = self.tabs.get_mut(self.active)
+        {
+            let (pos, limit) = tab.scroll_position();
+            let not_alt = !tab.modes.has(Modes::ALT_SCREEN);
+            let handled = match &event.logical_key {
+                Key::Named(NamedKey::PageUp) | Key::Named(NamedKey::PageDown)
+                    if !cmd
+                        && ((m.shift_key() && !m.alt_key())
+                            || (m.alt_key() && !m.shift_key() && not_alt && limit > 0.0)) =>
+                {
+                    let dir = if matches!(&event.logical_key, Key::Named(NamedKey::PageUp)) {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    let step = if m.alt_key() {
+                        f64::from((tab.grid_rows() / 2).max(1) as u32)
+                    } else {
+                        f64::from(tab.grid_rows().saturating_sub(1).max(1) as u32)
+                    };
                     tab.set_scroll_position(pos + dir * step);
+                    true
                 }
+                Key::Named(NamedKey::Home) | Key::Named(NamedKey::End)
+                    if limit > 0.0
+                        && !m.alt_key()
+                        && ((cmd && !m.shift_key()) || (m.shift_key() && !cmd && not_alt)) =>
+                {
+                    let target = if matches!(&event.logical_key, Key::Named(NamedKey::Home)) {
+                        limit
+                    } else {
+                        0.0
+                    };
+                    tab.set_scroll_position(target);
+                    true
+                }
+                _ => false,
+            };
+            if handled {
                 self.fetch_missing_history();
                 self.request_redraw();
                 return;
@@ -519,6 +547,10 @@ impl TincApp {
                             }
                             'e' if m.shift_key() => {
                                 self.send_to_agent_auto();
+                                return;
+                            }
+                            'e' => {
+                                self.open_find_with_selection();
                                 return;
                             }
                             'a' => {
@@ -619,14 +651,40 @@ impl TincApp {
             hc::spawn_send_ctrl_backslash(self.hc_config.clone(), hp.addr.clone());
             return;
         }
-        let (modes, keyboard) = (tab.modes, tab.keyboard);
         let option_meta = self.option_is_meta();
-        if let Some(bytes) = encode_key(event, m, option_meta, modes, keyboard) {
-            self.rect_select = None;
-            if let Some(tab) = self.tabs.get_mut(self.active) {
-                tab.selection = None;
+        if self.active_tab_broadcast().is_some() {
+            // 广播输入：按各目标窗格自身的 modes（DECCKM 等）与 keyboard 协议独立编码按键。
+            let targets: Vec<(u16, Modes, u8)> = tab
+                .split_order()
+                .into_iter()
+                .map(|p| (p.id, p.modes, p.keyboard))
+                .collect();
+            let mut sent = false;
+            for (pane_id, modes, keyboard) in targets {
+                if let Some(bytes) = encode_key(event, m, option_meta, modes, keyboard) {
+                    if !sent {
+                        self.reset_blink();
+                        self.rect_select = None;
+                        if let Some(tab) = self.tabs.get_mut(self.active) {
+                            tab.selection = None;
+                        }
+                        sent = true;
+                    }
+                    self.send_bytes_to_pane(pane_id, bytes);
+                }
             }
-            self.send_input(bytes);
+            if sent {
+                self.request_redraw_with(perf::RedrawCause::Input);
+            }
+        } else {
+            let (modes, keyboard) = (tab.modes, tab.keyboard);
+            if let Some(bytes) = encode_key(event, m, option_meta, modes, keyboard) {
+                self.rect_select = None;
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.selection = None;
+                }
+                self.send_input(bytes);
+            }
         }
     }
 
