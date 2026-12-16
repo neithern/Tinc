@@ -1285,7 +1285,7 @@ unsafe fn build_main_menu() {
             );
             add_cmd_item(
                 &menu,
-                tr("均分所有分屏", "Equalize Splits"),
+                tr("均分窗格", "Equalize Panes"),
                 MenuCommand::EqualizeSplits,
                 "=",
                 MOD_COMMAND | MOD_OPTION,

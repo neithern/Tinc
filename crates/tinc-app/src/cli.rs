@@ -70,7 +70,7 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
                                       关闭指定或当前窗格（程序化关闭，无需弹窗确认）
   tinc clear [--pane <id> | --tag <t>]
                                       清空指定或当前窗格屏幕与回滚历史
-  tinc zoom [--pane <id> | --tag <t>] 切换指定或当前窗格的分屏最大化状态
+  tinc zoom [--pane <id> | --tag <t>] 切换指定或当前窗格的最大化状态
   tinc rename [--pane <id> | --tag <t>] (<name> | --clear)
                                       重命名指定或当前窗格所在标签页（--clear 恢复自动标题）
   tinc tag [--pane <id>] (<name> | --clear)

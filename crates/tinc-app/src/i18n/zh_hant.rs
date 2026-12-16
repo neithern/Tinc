@@ -247,8 +247,8 @@ pub(super) fn translate(zh: &'static str) -> &'static str {
         "未找到匹配的设置" => "未找到符合的設定",
         "未找到可发送的命令块内容" => "未找到可傳送的命令區塊內容",
         "未找到目标窗格" => "未找到目標窗格",
-        "未检测到其他运行中的 Agent 窗格：请先在另一标签或分屏启动 Claude / Antigravity / Codex 等 CLI Agent" => {
-            "未偵測到其他執行中的 Agent 窗格：請先在另一個分頁或分割窗格啟動 Claude / Antigravity / Codex 等 CLI Agent"
+        "未检测到其他运行中的 Agent 窗格：请先在另一标签或窗格启动 Claude / Antigravity / Codex 等 CLI Agent" => {
+            "未偵測到其他執行中的 Agent 窗格：請先在另一個分頁或窗格啟動 Claude / Antigravity / Codex 等 CLI Agent"
         }
         "未检测到已安装的 AI Agent" => "未偵測到已安裝的 AI Agent",
         "未配置" => "未設定",
@@ -432,7 +432,6 @@ pub(super) fn translate(zh: &'static str) -> &'static str {
         "闪烁并响铃" => "閃爍並響鈴",
         "允许写入" => "允許寫入",
         "将文本写入系统剪贴板" => "將文字寫入系統剪貼簿",
-        "均分所有分屏" => "均分所有分割",
         "使用指定 Shell 新建" => "使用指定 Shell 新增",
         "连接到…" => "連線至…",
         "与下一窗格互换位置" => "與下一窗格互換位置",
@@ -444,7 +443,6 @@ pub(super) fn translate(zh: &'static str) -> &'static str {
         "已放大" => "已放大",
         "广播中" => "廣播中",
         "已锁定" => "已鎖定",
-        "还原分屏" => "還原分割",
         "远程 Agent Hooks" => "遠端 Agent Hooks",
         "已复制远端 Hooks 安装脚本到剪贴板" => "已複製遠端 Hooks 安裝指令碼至剪貼簿",
         "无需远端安装 Tinc，粘贴到 SSH 主机执行（支持 tmux）" => {
@@ -459,7 +457,7 @@ pub(super) fn translate(zh: &'static str) -> &'static str {
         "按默认行高的百分比调节行距" => "依預設行高的百分比調整行距",
         "窗格内边距" => "窗格內邊距",
         "终端内容区域四周的留白像素" => "終端機內容區域四周的留白像素",
-        "调整分屏比例" => "調整分割比例",
+        "调整窗格比例" => "調整窗格比例",
         "拆出为独立标签" => "拆出為獨立分頁",
         "复制标签" => "複製分頁",
         "键盘选择链接 / 路径" => "鍵盤選擇連結 / 路徑",

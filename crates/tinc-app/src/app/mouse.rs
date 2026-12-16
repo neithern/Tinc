@@ -124,7 +124,7 @@ impl TincApp {
             HeaderHit::PaneSplitDown(_) => (tr("向下拆分", "Split Down"), Some(if mac { "⇧⌘D" } else { "Ctrl+Shift+D" })),
             HeaderHit::PaneZoom(_) => (
                 if self.active_tab_zoomed() {
-                    tr("还原分屏", "Restore Split")
+                    tr("还原窗格", "Restore Pane")
                 } else {
                     tr("放大窗格", "Zoom Pane")
                 },
