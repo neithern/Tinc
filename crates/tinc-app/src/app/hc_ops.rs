@@ -490,7 +490,7 @@ impl TincApp {
         else {
             return;
         };
-        if let Some(cb) = &mut self.clipboard {
+        if let Some(cb) = self.clipboard_mut() {
             let _ = cb.set_text(addr);
         }
     }

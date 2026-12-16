@@ -100,7 +100,7 @@ impl TincApp {
         }) else {
             return;
         };
-        if let Some(cb) = &mut self.clipboard {
+        if let Some(cb) = self.clipboard_mut() {
             let _ = cb.set_text(text);
         }
     }
@@ -154,7 +154,7 @@ impl TincApp {
         }) else {
             return;
         };
-        if let Some(cb) = &mut self.clipboard {
+        if let Some(cb) = self.clipboard_mut() {
             let _ = cb.set_text(text);
         }
     }
@@ -380,6 +380,7 @@ impl TincApp {
                 {
                     return;
                 }
+                let _ = self.clipboard_mut();
                 let clip = self.clipboard.as_mut();
                 handle_field_key(&mut self.settings.search, event, self.modifiers, cmd, clip);
                 self.settings.scroll = 0.0;
@@ -943,7 +944,7 @@ impl TincApp {
                 HintOutcome::Match(target, raw) => {
                     self.link_hints = None;
                     if self.modifiers.shift_key() {
-                        if let Some(cb) = &mut self.clipboard {
+                        if let Some(cb) = self.clipboard_mut() {
                             let _ = cb.set_text(raw);
                         }
                         self.show_notice_level(
@@ -984,6 +985,7 @@ impl TincApp {
             Key::Named(NamedKey::Enter) => self.finish_rename(true),
             Key::Named(NamedKey::Escape) => self.finish_rename(false),
             _ => {
+                let _ = self.clipboard_mut();
                 if let Some((_, field)) = &mut self.rename {
                     let clip = self.clipboard.as_mut();
                     handle_field_key(field, event, self.modifiers, cmd, clip);
@@ -1027,6 +1029,7 @@ impl TincApp {
             }
             _ => {
                 let mut changed = false;
+                let _ = self.clipboard_mut();
                 if let Some(find) = &mut self.find {
                     let before = find.field.text().to_owned();
                     let clip = self.clipboard.as_mut();
@@ -1093,6 +1096,7 @@ impl TincApp {
             }
             _ => {
                 let mut changed = false;
+                let _ = self.clipboard_mut();
                 if let Some(gf) = &mut self.global_find {
                     let before = gf.field.text().to_owned();
                     let clip = self.clipboard.as_mut();
@@ -1109,9 +1113,6 @@ impl TincApp {
     }
 
     pub(super) fn paste_clipboard(&mut self) {
-        let Some(cb) = self.clipboard.as_mut() else {
-            return;
-        };
         let Some((pane, modes, ended)) = self
             .tabs
             .get(self.active)
@@ -1122,6 +1123,9 @@ impl TincApp {
         if self.crashed || ended {
             return;
         }
+        let Some(cb) = self.clipboard_mut() else {
+            return;
+        };
         // 剪贴板里没有文字时（比如刚截的图）仍然走粘贴编码：开了括号粘贴的程序会收到空括号
         // 粘贴，借此知道用户按了粘贴并自己读系统剪贴板（如 Claude Code、Codex）；未开括号粘贴
         // 时编码为空，不会往终端写任何字节。

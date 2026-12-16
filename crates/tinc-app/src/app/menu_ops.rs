@@ -71,7 +71,7 @@ impl TincApp {
                 Focus::SettingsSearch => {
                     let selected = self.settings.search.selected_text().to_owned();
                     if !selected.is_empty() {
-                        if let Some(cb) = &mut self.clipboard {
+                        if let Some(cb) = self.clipboard_mut() {
                             let _ = cb.set_text(&selected);
                         }
                         self.settings.search.insert("");
@@ -83,10 +83,10 @@ impl TincApp {
                     if let Some((_, field)) = &mut self.rename {
                         let selected = field.selected_text().to_owned();
                         if !selected.is_empty() {
-                            if let Some(cb) = &mut self.clipboard {
+                            field.insert("");
+                            if let Some(cb) = self.clipboard_mut() {
                                 let _ = cb.set_text(&selected);
                             }
-                            field.insert("");
                             self.request_redraw();
                         }
                     }
@@ -96,10 +96,10 @@ impl TincApp {
                     if let Some(find) = &mut self.find {
                         let selected = find.field.selected_text().to_owned();
                         if !selected.is_empty() {
-                            if let Some(cb) = &mut self.clipboard {
+                            find.field.insert("");
+                            if let Some(cb) = self.clipboard_mut() {
                                 let _ = cb.set_text(&selected);
                             }
-                            find.field.insert("");
                             changed = true;
                         }
                     }
@@ -113,10 +113,10 @@ impl TincApp {
                     if let Some(gf) = &mut self.global_find {
                         let selected = gf.field.selected_text().to_owned();
                         if !selected.is_empty() {
-                            if let Some(cb) = &mut self.clipboard {
+                            gf.field.insert("");
+                            if let Some(cb) = self.clipboard_mut() {
                                 let _ = cb.set_text(&selected);
                             }
-                            gf.field.insert("");
                             changed = true;
                         }
                     }
@@ -129,31 +129,47 @@ impl TincApp {
             },
             MenuCommand::Copy => match self.focus {
                 Focus::SettingsSearch => {
-                    if let Some(cb) = &mut self.clipboard
-                        && !self.settings.search.selected_text().is_empty()
+                    let selected = self.settings.search.selected_text().to_owned();
+                    if !selected.is_empty()
+                        && let Some(cb) = self.clipboard_mut()
                     {
-                        let _ = cb.set_text(self.settings.search.selected_text());
+                        let _ = cb.set_text(&selected);
                     }
                 }
                 Focus::Rename => {
-                    if let (Some((_, field)), Some(cb)) = (&self.rename, &mut self.clipboard)
-                        && !field.selected_text().is_empty()
+                    let selected = self
+                        .rename
+                        .as_ref()
+                        .map(|(_, field)| field.selected_text().to_owned())
+                        .unwrap_or_default();
+                    if !selected.is_empty()
+                        && let Some(cb) = self.clipboard_mut()
                     {
-                        let _ = cb.set_text(field.selected_text());
+                        let _ = cb.set_text(&selected);
                     }
                 }
                 Focus::Find => {
-                    if let (Some(find), Some(cb)) = (&self.find, &mut self.clipboard)
-                        && !find.field.selected_text().is_empty()
+                    let selected = self
+                        .find
+                        .as_ref()
+                        .map(|find| find.field.selected_text().to_owned())
+                        .unwrap_or_default();
+                    if !selected.is_empty()
+                        && let Some(cb) = self.clipboard_mut()
                     {
-                        let _ = cb.set_text(find.field.selected_text());
+                        let _ = cb.set_text(&selected);
                     }
                 }
                 Focus::GlobalFind => {
-                    if let (Some(gf), Some(cb)) = (&self.global_find, &mut self.clipboard)
-                        && !gf.field.selected_text().is_empty()
+                    let selected = self
+                        .global_find
+                        .as_ref()
+                        .map(|gf| gf.field.selected_text().to_owned())
+                        .unwrap_or_default();
+                    if !selected.is_empty()
+                        && let Some(cb) = self.clipboard_mut()
                     {
-                        let _ = cb.set_text(gf.field.selected_text());
+                        let _ = cb.set_text(&selected);
                     }
                 }
                 Focus::AgentPanel => {}
@@ -161,27 +177,23 @@ impl TincApp {
             },
             MenuCommand::Paste => match self.focus {
                 Focus::SettingsSearch => {
-                    if let Some(text) = self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()) {
+                    if let Some(text) = self.clipboard_mut().and_then(|cb| cb.get_text().ok()) {
                         self.settings.search.insert(&text);
                         self.settings.scroll = 0.0;
                         self.request_redraw();
                     }
                 }
                 Focus::Rename => {
-                    if let (Some((_, field)), Some(text)) = (
-                        &mut self.rename,
-                        self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()),
-                    ) {
+                    let text = self.clipboard_mut().and_then(|cb| cb.get_text().ok());
+                    if let (Some((_, field)), Some(text)) = (&mut self.rename, text) {
                         field.insert(&text);
                         self.request_redraw();
                     }
                 }
                 Focus::Find => {
                     let mut changed = false;
-                    if let (Some(find), Some(text)) = (
-                        &mut self.find,
-                        self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()),
-                    ) {
+                    let text = self.clipboard_mut().and_then(|cb| cb.get_text().ok());
+                    if let (Some(find), Some(text)) = (&mut self.find, text) {
                         find.field.insert(&text);
                         changed = true;
                     }
@@ -192,10 +204,8 @@ impl TincApp {
                 }
                 Focus::GlobalFind => {
                     let mut changed = false;
-                    if let (Some(gf), Some(text)) = (
-                        &mut self.global_find,
-                        self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()),
-                    ) {
+                    let text = self.clipboard_mut().and_then(|cb| cb.get_text().ok());
+                    if let (Some(gf), Some(text)) = (&mut self.global_find, text) {
                         gf.field.insert(&text);
                         changed = true;
                     }

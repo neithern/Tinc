@@ -756,7 +756,7 @@ impl TincApp {
                             (self.open_settings_cb)(Some(settings::Page::Integration));
                         }
                         ToastActionKind::WriteClipboard(text) => {
-                            if let Some(cb) = &mut self.clipboard {
+                            if let Some(cb) = self.clipboard_mut() {
                                 let _ = cb.set_text(text);
                             }
                         }
@@ -990,13 +990,13 @@ impl TincApp {
                 self.request_redraw();
             }
             settings::HitEffect::CopyMcpConfig => {
-                if let Some(cb) = &mut self.clipboard {
+                if let Some(cb) = self.clipboard_mut() {
                     let _ = cb.set_text(crate::agent_setup::mcp_json_snippet());
                 }
                 self.request_redraw();
             }
             settings::HitEffect::CopyRemoteHooks => {
-                if let Some(cb) = &mut self.clipboard {
+                if let Some(cb) = self.clipboard_mut() {
                     let _ = cb.set_text(crate::agent_setup::remote_hooks_script());
                 }
                 self.request_redraw();

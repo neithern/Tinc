@@ -66,11 +66,11 @@ impl TincApp {
         true
     }
 
-    /// 是否存在可用的硬件 `VSync` 显示链接。
+    /// 是否存在可用的硬件 `VSync` 显示链接（采用懒初始化：首次启动动画或高刷合并时再创建）。
     fn has_display_link(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
-            self.display_link.is_some()
+            self.window.is_some() && !self.display_link_unavailable
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -118,10 +118,33 @@ impl TincApp {
 
     pub(super) fn set_display_link_running(&mut self, running: bool) {
         #[cfg(target_os = "macos")]
-        if self.display_link_running != running {
-            self.display_link_running = running;
-            if let Some(link) = &mut self.display_link {
-                link.set_running(running);
+        {
+            if !running {
+                if self.display_link_running {
+                    self.display_link_running = false;
+                    if let Some(link) = &mut self.display_link {
+                        link.set_running(false);
+                    }
+                }
+                return;
+            }
+            if self.display_link.is_none()
+                && !self.display_link_unavailable
+                && let Some(window) = &self.window
+            {
+                let redraw_win = Arc::clone(window);
+                self.display_link = crate::macos::DisplayLink::new(window, move || {
+                    redraw_win.request_redraw();
+                });
+                if self.display_link.is_none() {
+                    self.display_link_unavailable = true;
+                }
+            }
+            if let Some(link) = &mut self.display_link
+                && !self.display_link_running
+            {
+                self.display_link_running = true;
+                link.set_running(true);
             }
         }
         #[cfg(not(target_os = "macos"))]
@@ -225,7 +248,9 @@ impl TincApp {
                 if self.has_display_link() {
                     self.pty_pending_redraw = true;
                     self.set_display_link_running(true);
-                } else {
+                }
+                if !self.has_display_link() {
+                    self.pty_pending_redraw = false;
                     self.pty_redraw_at =
                         Some(self.pty_redraw_at.map_or(next, |cur| cur.min(next)));
                 }
@@ -471,6 +496,10 @@ impl TincApp {
             }
         }
 
+        if let Some(at) = self.poll_deferred_tab_spawns(now) {
+            due = Some(due.map_or(at, |d| d.min(at)));
+        }
+
         if let Some(at) = self.prefs_save_due {
             if now >= at {
                 self.prefs_save_due = None;
@@ -649,6 +678,11 @@ impl TincApp {
         }
         if use_display_link {
             self.set_display_link_running(run_display_link);
+            if run_display_link && !self.has_display_link() {
+                let next = now + Duration::from_millis(16);
+                due = Some(due.map_or(next, |d| d.min(next)));
+                redraw = true;
+            }
         }
 
         if let Some(find) = &self.find {
