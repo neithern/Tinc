@@ -468,13 +468,10 @@ pub fn install_hooks(kind: AgentKind) -> Result<String, String> {
     if let Some(parent) = script_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| if is_en() { format!("Failed to create directory: {e}") } else if is_zh_hant() { format!("建立目錄失敗：{e}") } else { format!("创建目录失败：{e}") })?;
     }
-    let script_body = match kind {
-        AgentKind::Claude => CLAUDE_OSC7501_SH,
-        AgentKind::Codex => CODEX_OSC7501_SH,
-        AgentKind::Agy => AGY_OSC7501_SH,
-        _ => return Err(tr("不支持的 Agent", "Unsupported Agent").to_owned()),
+    let Some(script_body) = local_hook_script(kind) else {
+        return Err(tr("不支持的 Agent", "Unsupported Agent").to_owned());
     };
-    crate::paths::write_atomic(&script_path, script_body, false).map_err(|e| if is_en() { format!("Failed to write bridge script: {e}") } else if is_zh_hant() { format!("寫入橋接指令碼失敗：{e}") } else { format!("写入桥接脚本失败：{e}") })?;
+    crate::paths::write_atomic(&script_path, &script_body, false).map_err(|e| if is_en() { format!("Failed to write bridge script: {e}") } else if is_zh_hant() { format!("寫入橋接指令碼失敗：{e}") } else { format!("写入桥接脚本失败：{e}") })?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -925,20 +922,15 @@ fn codex_notify_toml(script: &str) -> String {
     format!("notify = [{}]", json_string(script))
 }
 
-const CLAUDE_OSC7501_SH: &str = r#"#!/bin/sh
-# Bridge Claude Code hooks to Tinc OSC 7501 program status.
-[ "${TERM_PROGRAM:-}" = "tinc" ] || exit 0
-[ -w /dev/tty ] || exit 0
-
-emit_osc7501() {
+const SH_EMIT_OSC7501: &str = r#"emit_osc7501() {
   if [ -n "${TMUX:-}" ]; then
     printf '\033Ptmux;\033\033]7501;%s\033\033\\\033\\' "$1" > /dev/tty
   else
     printf '\033]7501;%s\033\\' "$1" > /dev/tty
   fi
-}
+}"#;
 
-extract_msg_b64() {
+const SH_EXTRACT_MSG_B64_STDIN: &str = r#"extract_msg_b64() {
   [ ! -t 0 ] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
   python3 -c '
@@ -971,108 +963,9 @@ if msg:
     msg = msg[:80]
     print(":msg=" + base64.b64encode(msg.encode("utf-8")).decode("ascii"), end="")
 ' 2>/dev/null
-}
+}"#;
 
-case "${1:-}" in
-  working)
-    msg_part=$(extract_msg_b64)
-    emit_osc7501 "state=working:app=Claude${msg_part}"
-    ;;
-  blocked)
-    msg_part=$(extract_msg_b64)
-    emit_osc7501 "state=blocked:kind=permission:app=Claude${msg_part}"
-    ;;
-  done)
-    msg_part=$(extract_msg_b64)
-    emit_osc7501 "state=done:app=Claude${msg_part}"
-    ;;
-  clear)
-    emit_osc7501 'state=clear'
-    ;;
-esac
-"#;
-
-const AGY_OSC7501_SH: &str = r#"#!/bin/sh
-# Bridge Antigravity hooks to Tinc OSC 7501 program status.
-[ "${TERM_PROGRAM:-}" = "tinc" ] || exit 0
-[ -w /dev/tty ] || exit 0
-
-emit_osc7501() {
-  if [ -n "${TMUX:-}" ]; then
-    printf '\033Ptmux;\033\033]7501;%s\033\033\\\033\\' "$1" > /dev/tty
-  else
-    printf '\033]7501;%s\033\\' "$1" > /dev/tty
-  fi
-}
-
-extract_msg_b64() {
-  [ ! -t 0 ] || return 0
-  command -v python3 >/dev/null 2>&1 || return 0
-  python3 -c '
-import base64, json, os, sys
-try:
-    d = json.loads(sys.stdin.read())
-except Exception:
-    raise SystemExit(0)
-if not isinstance(d, dict):
-    raise SystemExit(0)
-msg = ""
-tool = d.get("tool_name")
-if isinstance(tool, str) and tool.strip():
-    inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
-    arg = ""
-    for k in ("command", "file_path", "path", "pattern", "query", "description"):
-        v = inp.get(k)
-        if isinstance(v, str) and v.strip():
-            arg = os.path.basename(v.strip()) if k in ("file_path", "path") else v.strip()
-            break
-    msg = f"{tool.strip()}: {arg}" if arg else tool.strip()
-if not msg:
-    for k in ("last_assistant_message", "message", "prompt", "title"):
-        v = d.get(k)
-        if isinstance(v, str) and v.strip():
-            msg = v.strip()
-            break
-msg = " ".join(msg.split())
-if msg:
-    msg = msg[:80]
-    print(":msg=" + base64.b64encode(msg.encode("utf-8")).decode("ascii"), end="")
-' 2>/dev/null
-}
-
-case "${1:-}" in
-  working)
-    msg_part=$(extract_msg_b64)
-    emit_osc7501 "state=working:app=Antigravity${msg_part}"
-    ;;
-  blocked)
-    msg_part=$(extract_msg_b64)
-    emit_osc7501 "state=blocked:kind=permission:app=Antigravity${msg_part}"
-    ;;
-  done)
-    msg_part=$(extract_msg_b64)
-    emit_osc7501 "state=done:app=Antigravity${msg_part}"
-    ;;
-  clear)
-    emit_osc7501 'state=clear'
-    ;;
-esac
-"#;
-
-const CODEX_OSC7501_SH: &str = r#"#!/bin/sh
-# Bridge Codex CLI notify callback to Tinc OSC 7501 program status.
-[ "${TERM_PROGRAM:-}" = "tinc" ] || exit 0
-[ -w /dev/tty ] || exit 0
-
-emit_osc7501() {
-  if [ -n "${TMUX:-}" ]; then
-    printf '\033Ptmux;\033\033]7501;%s\033\033\\\033\\' "$1" > /dev/tty
-  else
-    printf '\033]7501;%s\033\\' "$1" > /dev/tty
-  fi
-}
-
-extract_msg_b64() {
+const SH_EXTRACT_MSG_B64_CODEX: &str = r#"extract_msg_b64() {
   [ -n "${1:-}" ] || return 0
   command -v python3 >/dev/null 2>&1 || return 0
   RAW_PAYLOAD="$1" python3 -c '
@@ -1099,29 +992,75 @@ if msg:
     msg = msg[:80]
     print(":msg=" + base64.b64encode(msg.encode("utf-8")).decode("ascii"), end="")
 ' 2>/dev/null
+}"#;
+
+fn hook_env_guard(remote: bool) -> &'static str {
+    if remote {
+        r#"[ "${TINC_OSC7501:-1}" = "0" ] && exit 0"#
+    } else {
+        r#"[ "${TERM_PROGRAM:-}" = "tinc" ] || exit 0"#
+    }
 }
 
-payload="${1:-}"
-msg_part=$(extract_msg_b64 "$payload")
-case "$payload" in
-  *approval*|*permission*|*input-required*)
-    emit_osc7501 "state=blocked:kind=permission:app=Codex${msg_part}"
-    ;;
-  *error*|*failed*)
-    emit_osc7501 "state=error:app=Codex${msg_part}"
-    ;;
-  *)
-    emit_osc7501 "state=done:app=Codex${msg_part}"
-    ;;
-esac
-"#;
+fn build_stdin_hook_script(app: &str, comment: &str, remote: bool) -> String {
+    let guard = hook_env_guard(remote);
+    format!(
+        "#!/bin/sh\n# {comment}\n{guard}\n[ -w /dev/tty ] || exit 0\n\n{SH_EMIT_OSC7501}\n\n{SH_EXTRACT_MSG_B64_STDIN}\n\ncase \"${{1:-}}\" in\n  working)\n    msg_part=$(extract_msg_b64)\n    emit_osc7501 \"state=working:app={app}${{msg_part}}\"\n    ;;\n  blocked)\n    msg_part=$(extract_msg_b64)\n    emit_osc7501 \"state=blocked:kind=permission:app={app}${{msg_part}}\"\n    ;;\n  done)\n    msg_part=$(extract_msg_b64)\n    emit_osc7501 \"state=done:app={app}${{msg_part}}\"\n    ;;\n  clear)\n    emit_osc7501 'state=clear'\n    ;;\nesac\n"
+    )
+}
+
+fn build_codex_hook_script(comment: &str, remote: bool) -> String {
+    let guard = hook_env_guard(remote);
+    format!(
+        "#!/bin/sh\n# {comment}\n{guard}\n[ -w /dev/tty ] || exit 0\n\n{SH_EMIT_OSC7501}\n\n{SH_EXTRACT_MSG_B64_CODEX}\n\npayload=\"${{1:-}}\"\nmsg_part=$(extract_msg_b64 \"$payload\")\ncase \"$payload\" in\n  *approval*|*permission*|*input-required*)\n    emit_osc7501 \"state=blocked:kind=permission:app=Codex${{msg_part}}\"\n    ;;\n  *error*|*failed*)\n    emit_osc7501 \"state=error:app=Codex${{msg_part}}\"\n    ;;\n  *)\n    emit_osc7501 \"state=done:app=Codex${{msg_part}}\"\n    ;;\nesac\n"
+    )
+}
+
+fn local_hook_script(kind: AgentKind) -> Option<String> {
+    match kind {
+        AgentKind::Claude => Some(build_stdin_hook_script(
+            "Claude",
+            "Bridge Claude Code hooks to Tinc OSC 7501 program status.",
+            false,
+        )),
+        AgentKind::Agy => Some(build_stdin_hook_script(
+            "Antigravity",
+            "Bridge Antigravity hooks to Tinc OSC 7501 program status.",
+            false,
+        )),
+        AgentKind::Codex => Some(build_codex_hook_script(
+            "Bridge Codex CLI notify callback to Tinc OSC 7501 program status.",
+            false,
+        )),
+        _ => None,
+    }
+}
 
 /// 返回可在远程 SSH / 容器主机上直接执行的精简 OSC 7501 Hooks 安装脚本（无需远端安装 Tinc，支持 `tmux` DCS 透传）。
 pub fn remote_hooks_script() -> &'static str {
-    REMOTE_OSC7501_INSTALL_SH
+    static SCRIPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SCRIPT.get_or_init(|| {
+        let claude = build_stdin_hook_script(
+            "Claude",
+            "Bridge remote Claude Code hooks to Tinc OSC 7501 program status.",
+            true,
+        );
+        let agy = build_stdin_hook_script(
+            "Antigravity",
+            "Bridge remote Antigravity / Gemini hooks to Tinc OSC 7501 program status.",
+            true,
+        );
+        let codex = build_codex_hook_script(
+            "Bridge remote Codex CLI notify callback to Tinc OSC 7501 program status.",
+            true,
+        );
+        format!(
+            "{REMOTE_OSC7501_INSTALL_HEAD}cat <<'EOF' > \"$CLAUDE_SH\"\n{claude}EOF\n\ncat <<'EOF' > \"$AGY_SH\"\n{agy}EOF\n\ncat <<'EOF' > \"$CODEX_SH\"\n{codex}EOF\n\n{REMOTE_OSC7501_INSTALL_TAIL}"
+        )
+    })
 }
 
-const REMOTE_OSC7501_INSTALL_SH: &str = r##"#!/bin/sh
+const REMOTE_OSC7501_INSTALL_HEAD: &str = r##"#!/bin/sh
 # Install lightweight Tinc OSC 7501 agent hooks on a remote host (no Tinc binary needed).
 # Usage: tinc hooks --print-remote | ssh <host> sh
 set -eu
@@ -1133,179 +1072,9 @@ CLAUDE_SH="${HOOK_DIR}/claude-osc7501.sh"
 CODEX_SH="${HOOK_DIR}/codex-osc7501.sh"
 AGY_SH="${HOOK_DIR}/agy-osc7501.sh"
 
-cat <<'EOF' > "$CLAUDE_SH"
-#!/bin/sh
-# Bridge remote Claude Code hooks to Tinc OSC 7501 program status.
-[ "${TINC_OSC7501:-1}" = "0" ] && exit 0
-[ -w /dev/tty ] || exit 0
+"##;
 
-emit_osc7501() {
-  if [ -n "${TMUX:-}" ]; then
-    printf '\033Ptmux;\033\033]7501;%s\033\033\\\033\\' "$1" > /dev/tty
-  else
-    printf '\033]7501;%s\033\\' "$1" > /dev/tty
-  fi
-}
-
-extract_msg_b64() {
-  [ ! -t 0 ] || return 0
-  command -v python3 >/dev/null 2>&1 || return 0
-  python3 -c '
-import base64, json, os, sys
-try:
-    d = json.loads(sys.stdin.read())
-except Exception:
-    raise SystemExit(0)
-if not isinstance(d, dict):
-    raise SystemExit(0)
-msg = ""
-tool = d.get("tool_name")
-if isinstance(tool, str) and tool.strip():
-    inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
-    arg = ""
-    for k in ("command", "file_path", "path", "pattern", "query", "description"):
-        v = inp.get(k)
-        if isinstance(v, str) and v.strip():
-            arg = os.path.basename(v.strip()) if k in ("file_path", "path") else v.strip()
-            break
-    msg = f"{tool.strip()}: {arg}" if arg else tool.strip()
-if not msg:
-    for k in ("last_assistant_message", "message", "prompt", "title"):
-        v = d.get(k)
-        if isinstance(v, str) and v.strip():
-            msg = v.strip()
-            break
-msg = " ".join(msg.split())
-if msg:
-    msg = msg[:80]
-    print(":msg=" + base64.b64encode(msg.encode("utf-8")).decode("ascii"), end="")
-' 2>/dev/null
-}
-
-case "${1:-}" in
-  working) msg_part=$(extract_msg_b64); emit_osc7501 "state=working:app=Claude${msg_part}" ;;
-  blocked) msg_part=$(extract_msg_b64); emit_osc7501 "state=blocked:kind=permission:app=Claude${msg_part}" ;;
-  done)    msg_part=$(extract_msg_b64); emit_osc7501 "state=done:app=Claude${msg_part}" ;;
-  clear)   emit_osc7501 'state=clear' ;;
-esac
-EOF
-
-cat <<'EOF' > "$AGY_SH"
-#!/bin/sh
-# Bridge remote Antigravity / Gemini hooks to Tinc OSC 7501 program status.
-[ "${TINC_OSC7501:-1}" = "0" ] && exit 0
-[ -w /dev/tty ] || exit 0
-
-emit_osc7501() {
-  if [ -n "${TMUX:-}" ]; then
-    printf '\033Ptmux;\033\033]7501;%s\033\033\\\033\\' "$1" > /dev/tty
-  else
-    printf '\033]7501;%s\033\\' "$1" > /dev/tty
-  fi
-}
-
-extract_msg_b64() {
-  [ ! -t 0 ] || return 0
-  command -v python3 >/dev/null 2>&1 || return 0
-  python3 -c '
-import base64, json, os, sys
-try:
-    d = json.loads(sys.stdin.read())
-except Exception:
-    raise SystemExit(0)
-if not isinstance(d, dict):
-    raise SystemExit(0)
-msg = ""
-tool = d.get("tool_name")
-if isinstance(tool, str) and tool.strip():
-    inp = d.get("tool_input") if isinstance(d.get("tool_input"), dict) else {}
-    arg = ""
-    for k in ("command", "file_path", "path", "pattern", "query", "description"):
-        v = inp.get(k)
-        if isinstance(v, str) and v.strip():
-            arg = os.path.basename(v.strip()) if k in ("file_path", "path") else v.strip()
-            break
-    msg = f"{tool.strip()}: {arg}" if arg else tool.strip()
-if not msg:
-    for k in ("last_assistant_message", "message", "prompt", "title"):
-        v = d.get(k)
-        if isinstance(v, str) and v.strip():
-            msg = v.strip()
-            break
-msg = " ".join(msg.split())
-if msg:
-    msg = msg[:80]
-    print(":msg=" + base64.b64encode(msg.encode("utf-8")).decode("ascii"), end="")
-' 2>/dev/null
-}
-
-case "${1:-}" in
-  working) msg_part=$(extract_msg_b64); emit_osc7501 "state=working:app=Antigravity${msg_part}" ;;
-  blocked) msg_part=$(extract_msg_b64); emit_osc7501 "state=blocked:kind=permission:app=Antigravity${msg_part}" ;;
-  done)    msg_part=$(extract_msg_b64); emit_osc7501 "state=done:app=Antigravity${msg_part}" ;;
-  clear)   emit_osc7501 'state=clear' ;;
-esac
-EOF
-
-cat <<'EOF' > "$CODEX_SH"
-#!/bin/sh
-# Bridge remote Codex CLI notify callback to Tinc OSC 7501 program status.
-[ "${TINC_OSC7501:-1}" = "0" ] && exit 0
-[ -w /dev/tty ] || exit 0
-
-emit_osc7501() {
-  if [ -n "${TMUX:-}" ]; then
-    printf '\033Ptmux;\033\033]7501;%s\033\033\\\033\\' "$1" > /dev/tty
-  else
-    printf '\033]7501;%s\033\\' "$1" > /dev/tty
-  fi
-}
-
-extract_msg_b64() {
-  [ -n "${1:-}" ] || return 0
-  command -v python3 >/dev/null 2>&1 || return 0
-  RAW_PAYLOAD="$1" python3 -c '
-import base64, json, os
-try:
-    d = json.loads(os.environ.get("RAW_PAYLOAD", ""))
-except Exception:
-    raise SystemExit(0)
-if not isinstance(d, dict):
-    raise SystemExit(0)
-msg = ""
-for k in ("last-assistant-message", "last_assistant_message", "message", "title"):
-    v = d.get(k)
-    if isinstance(v, str) and v.strip():
-        msg = v.strip()
-        break
-if not msg and isinstance(d.get("input-messages"), list):
-    for item in reversed(d["input-messages"]):
-        if isinstance(item, str) and item.strip():
-            msg = item.strip()
-            break
-msg = " ".join(msg.split())
-if msg:
-    msg = msg[:80]
-    print(":msg=" + base64.b64encode(msg.encode("utf-8")).decode("ascii"), end="")
-' 2>/dev/null
-}
-
-payload="${1:-}"
-msg_part=$(extract_msg_b64 "$payload")
-case "$payload" in
-  *approval*|*permission*|*input-required*)
-    emit_osc7501 "state=blocked:kind=permission:app=Codex${msg_part}"
-    ;;
-  *error*|*failed*)
-    emit_osc7501 "state=error:app=Codex${msg_part}"
-    ;;
-  *)
-    emit_osc7501 "state=done:app=Codex${msg_part}"
-    ;;
-esac
-EOF
-
-chmod +x "$CLAUDE_SH" "$AGY_SH" "$CODEX_SH"
+const REMOTE_OSC7501_INSTALL_TAIL: &str = r##"chmod +x "$CLAUDE_SH" "$AGY_SH" "$CODEX_SH"
 echo "[tinc] Wrote remote OSC 7501 hook scripts to $HOOK_DIR"
 
 install_json_hooks() {
@@ -1601,5 +1370,21 @@ mod tests {
             .expect("invoke sh -n");
         let _ = std::fs::remove_file(&path);
         assert!(status.success(), "remote_hooks_script must pass `sh -n`");
+
+        for kind in [AgentKind::Claude, AgentKind::Agy, AgentKind::Codex] {
+            let local = local_hook_script(kind).expect("local hook script");
+            assert!(local.contains("emit_osc7501"));
+            assert!(local.contains("extract_msg_b64"));
+            let local_path = std::env::temp_dir()
+                .join(format!("tinc-local-hook-{:?}-{}.sh", kind, std::process::id()));
+            std::fs::write(&local_path, &local).expect("write local hook script");
+            let st = std::process::Command::new("sh")
+                .arg("-n")
+                .arg(&local_path)
+                .status()
+                .expect("invoke sh -n");
+            let _ = std::fs::remove_file(&local_path);
+            assert!(st.success(), "{kind:?} local hook script must pass `sh -n`");
+        }
     }
 }
