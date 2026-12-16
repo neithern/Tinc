@@ -66,9 +66,6 @@ pub(crate) mod winc {
 /// 启动 Tinc 独立终端应用（命令行命中控制子命令时以无界面 CLI 模式执行）。
 pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if !args.is_empty() {
-        i18n::init_cli_locale();
-    }
     if let Some(code) = cli::try_run(&args) {
         std::process::exit(if code == std::process::ExitCode::SUCCESS {
             0

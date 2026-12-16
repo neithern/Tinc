@@ -2,29 +2,47 @@
 
 mod zh_hant;
 
+use std::sync::OnceLock;
 use winc_i18n::{Locale, LocaleChoice};
+
+static LOCALE_INITIALIZED: OnceLock<()> = OnceLock::new();
+
+/// 幂等懒初始化 CLI 语言：仅在首次访问面向用户的本地化文案时执行一次，
+/// 使 `--version` / `--json` / `mcp` / `send` / `wait` 等自动化快路径完全跳过读取 `config.json`。
+/// GUI 入口通过 [`apply_choice`] 立即标记已初始化，不受影响。
+#[inline]
+pub(crate) fn ensure_cli_locale() {
+    #[cfg(not(test))]
+    let _ = LOCALE_INITIALIZED.get_or_init(|| {
+        let _ = init_cli_locale();
+    });
+}
 
 /// 当前界面语言。
 #[inline]
 pub(crate) fn locale() -> Locale {
+    ensure_cli_locale();
     winc_i18n::locale()
 }
 
 /// 当前界面语言是否为英文。
 #[inline]
 pub(crate) fn is_en() -> bool {
+    ensure_cli_locale();
     winc_i18n::locale() == Locale::EnUs
 }
 
 /// 当前界面语言是否为繁体中文。
 #[inline]
 pub(crate) fn is_zh_hant() -> bool {
+    ensure_cli_locale();
     winc_i18n::locale() == Locale::ZhHant
 }
 
 /// 按当前界面语言返回简体中文、繁体中文或英文静态文案。
 #[inline]
 pub(crate) fn tr(zh: &'static str, en: &'static str) -> &'static str {
+    ensure_cli_locale();
     match winc_i18n::locale() {
         Locale::EnUs => en,
         Locale::ZhCn => zh,
@@ -36,6 +54,7 @@ pub(crate) fn tr(zh: &'static str, en: &'static str) -> &'static str {
 #[inline]
 #[allow(dead_code)]
 pub(crate) fn pick3<T>(zh_cn: T, zh_hant: T, en: T) -> T {
+    ensure_cli_locale();
     match winc_i18n::locale() {
         Locale::EnUs => en,
         Locale::ZhCn => zh_cn,
@@ -45,6 +64,7 @@ pub(crate) fn pick3<T>(zh_cn: T, zh_hant: T, en: T) -> T {
 
 /// 返回汉字字形所用的语言，按界面语言决定（对齐 Winc `cjk_language`）。
 pub(crate) fn cjk_language() -> Option<&'static str> {
+    ensure_cli_locale();
     match winc_i18n::locale() {
         Locale::ZhCn => Some("zh-cn"),
         Locale::ZhHant => Some("zh-hant"),
@@ -56,6 +76,7 @@ pub(crate) fn cjk_language() -> Option<&'static str> {
 pub(crate) fn apply_choice(choice: Option<LocaleChoice>) -> Locale {
     let locale = choice.unwrap_or_default().resolve();
     winc_i18n::set_locale(locale);
+    let _ = LOCALE_INITIALIZED.set(());
     locale
 }
 

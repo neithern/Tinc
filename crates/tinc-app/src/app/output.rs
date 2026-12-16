@@ -85,12 +85,14 @@ pub(crate) fn running_marker_path() -> Option<PathBuf> {
 }
 
 /// 启动时登记运行中标记：若上次遗留了标记文件说明发生过异常退出/崩溃，返回 `true`。
+/// 标记内容通过后台单写者异步原子落盘，避免阻塞首帧前主线程 I/O。
 pub(crate) fn mark_session_started(marker: &Path) -> bool {
     let crashed = marker.exists();
-    if let Some(parent) = marker.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::write(marker, format!("{}\n", std::process::id()));
+    crate::paths::enqueue_write_atomic(
+        marker.to_path_buf(),
+        format!("{}\n", std::process::id()),
+        false,
+    );
     crashed
 }
 
@@ -232,15 +234,18 @@ mod tests {
 
         // 首次启动：无残留标记，不视为崩溃。
         assert!(!mark_session_started(&marker));
+        crate::paths::flush_async_writes();
         assert!(marker.exists());
 
         // 未调用 mark_clean_exit 即再次启动：检测到上次异常退出。
         assert!(mark_session_started(&marker));
+        crate::paths::flush_async_writes();
 
         // 正常退出后再次启动：标记已清除，不再视为崩溃。
         mark_clean_exit(&marker);
         assert!(!marker.exists());
         assert!(!mark_session_started(&marker));
+        crate::paths::flush_async_writes();
 
         let _ = std::fs::remove_dir_all(&dir);
     }

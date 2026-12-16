@@ -11,7 +11,7 @@ use std::io::{BufRead, BufReader, Read as _, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 #[cfg(unix)]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 
@@ -263,10 +263,23 @@ pub const MAX_WAIT_TIMEOUT_MS: u64 = 3_600_000;
 
 /// 当前 GUI 实例监听的 Socket 路径（供 `local_env` 注入 `$TINC_SOCKET`）。
 static SOCKET_PATH: OnceLock<PathBuf> = OnceLock::new();
+/// 后台 `bind` / 目录安全校验失败标记（置位后不再对外暴露不可连接的 `$TINC_SOCKET`）。
+#[cfg(unix)]
+static SOCKET_FAILED: AtomicBool = AtomicBool::new(false);
 
-/// 返回当前 GUI 进程监听的 Socket 路径（若已启动）。
+/// 返回当前 GUI 进程监听的 Socket 路径（若已启动且未绑定失败）。
 pub fn current_socket_path() -> Option<&'static PathBuf> {
+    #[cfg(unix)]
+    if SOCKET_FAILED.load(Ordering::Acquire) {
+        return None;
+    }
     SOCKET_PATH.get()
+}
+
+/// 计算当前用户私有 IPC 目录的确定性路径（不做磁盘创建或权限校验，供主线程零阻塞生成 Socket 路径）。
+#[cfg(unix)]
+fn expected_ipc_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("tinc-ipc-{}", crate::paths::current_user_tag()))
 }
 
 /// 返回当前用户私有的 IPC 目录（`0700` 权限且校验非符号链接），消除共享临时目录的竞态窗口。
@@ -286,13 +299,19 @@ fn pointer_path() -> PathBuf {
     dir.join(format!("tinc-{user}.sock-path"))
 }
 
-/// 持有 IPC 监听资源，应用退出时自动清理 Socket 文件。
+/// 持有 IPC 监听资源，应用退出时自动清理本进程创建的 Socket 文件。
 pub struct IpcGuard {
     path: PathBuf,
+    #[cfg(unix)]
+    created: std::sync::Arc<AtomicBool>,
 }
 
 impl Drop for IpcGuard {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        if !self.created.load(Ordering::Acquire) {
+            return;
+        }
         let _ = std::fs::remove_file(&self.path);
         let ptr = pointer_path();
         if let Ok(saved) = std::fs::read_to_string(&ptr)
@@ -303,7 +322,8 @@ impl Drop for IpcGuard {
     }
 }
 
-/// 启动本地 Unix Socket 监听线程；收到合法请求时通过 `dispatch` 投递给主事件循环并回写 JSON 响应。
+/// 启动本地 Unix Socket 监听线程；主线程仅计算确定性 Socket 路径并写入 `SOCKET_PATH`，
+/// 目录安全校验、旧文件清理、`bind` 与指针落盘均在后台线程完成，避免阻塞冷启动首帧。
 #[cfg(unix)]
 pub fn start_server(
     dispatch: impl Fn(IpcRequest, mpsc::Sender<String>) + Send + Sync + 'static,
@@ -311,19 +331,40 @@ pub fn start_server(
     use std::os::unix::fs::PermissionsExt;
 
     let pid = std::process::id();
-    let dir = secure_ipc_dir()?;
-    let path = dir.join(format!("tinc-{pid}.sock"));
-    let _ = std::fs::remove_file(&path);
-    let listener = UnixListener::bind(&path).ok()?;
-    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    let expected_dir = expected_ipc_dir();
+    let path = expected_dir.join(format!("tinc-{pid}.sock"));
     let _ = SOCKET_PATH.set(path.clone());
-    let _ = crate::paths::write_atomic(&pointer_path(), &path.to_string_lossy(), true);
 
     let dispatch = std::sync::Arc::new(dispatch);
     let active = std::sync::Arc::new(AtomicUsize::new(0));
+    let created = std::sync::Arc::new(AtomicBool::new(false));
+    let created_bg = std::sync::Arc::clone(&created);
+    let bg_path = path.clone();
+
     std::thread::Builder::new()
         .name("tinc-ipc".to_owned())
         .spawn(move || {
+            let Some(dir) = secure_ipc_dir() else {
+                SOCKET_FAILED.store(true, Ordering::Release);
+                return;
+            };
+            if dir != expected_dir {
+                SOCKET_FAILED.store(true, Ordering::Release);
+                return;
+            }
+            let _ = std::fs::remove_file(&bg_path);
+            let Ok(listener) = UnixListener::bind(&bg_path) else {
+                SOCKET_FAILED.store(true, Ordering::Release);
+                return;
+            };
+            created_bg.store(true, Ordering::Release);
+            let _ = std::fs::set_permissions(&bg_path, std::fs::Permissions::from_mode(0o600));
+            let _ = crate::paths::write_atomic(
+                &dir.join("active.sock-path"),
+                &bg_path.to_string_lossy(),
+                true,
+            );
+
             for mut stream in listener.incoming().flatten() {
                 let mut cur = active.load(Ordering::Acquire);
                 let acquired = loop {
@@ -360,7 +401,7 @@ pub fn start_server(
         })
         .ok()?;
 
-    Some(IpcGuard { path })
+    Some(IpcGuard { path, created })
 }
 
 #[cfg(unix)]
