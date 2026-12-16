@@ -3,8 +3,8 @@
 //! 图标在构建期（`build.rs`）以 64×64 预光栅化并无损压缩（纯单色图标用 RLE Alpha 掩码，
 //! 官方彩色/渐变/滤镜图标用无头 QOI），运行时零 `resvg` / 矢量引擎依赖。
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
 
 use cpui_render::{Color, Frame, Rect};
 
@@ -15,7 +15,13 @@ include!(concat!(env!("OUT_DIR"), "/agent_icons_data.rs"));
 /// 解码缩放后 RGBA 图标缓存容量上限（防止主题/DPI 频繁切换导致内存无限增长）。
 const RGBA_CACHE_CAP: usize = 256;
 
-/// 在 `rect` 内绘制指定 `AgentKind` 的图标（带像素尺寸与主题色级缓存）。
+type RgbaIconCache = HashMap<(AgentKind, u32, [u8; 4]), Box<[u8]>>;
+
+thread_local! {
+    static RGBA_CACHE: RefCell<RgbaIconCache> = RefCell::new(HashMap::new());
+}
+
+/// 在 `rect` 内绘制指定 `AgentKind` 的图标（带像素尺寸与主题色级线程局部缓存）。
 ///
 /// 对于包含 `currentColor` 的单色/混合图标，使用 `color` 的 RGB 动态着色；
 /// 对于官方固定彩色/多色图标，保留原版色彩并统一应用 `color.a` 透明度。
@@ -33,44 +39,44 @@ pub(in crate::view) fn draw(
         (color.b * 255.0).round().clamp(0.0, 255.0) as u8,
         (color.a.clamp(0.0, 1.0) * 255.0).round().clamp(0.0, 255.0) as u8,
     ];
-    let rgba = cached_rgba(kind, px, rgba_color);
-
     let x = (rect.x + (rect.w - px as f32 / frame.scale()) / 2.0).round();
     let y = (rect.y + (rect.h - px as f32 / frame.scale()) / 2.0).round();
-    frame.pixels((x, y), px, px, &rgba, clip);
+    with_cached_rgba(kind, px, rgba_color, |rgba| {
+        frame.pixels((x, y), px, px, rgba, clip);
+    });
 }
 
-type RgbaIconCache = Mutex<HashMap<(AgentKind, u32, [u8; 4]), Arc<[u8]>>>;
-
-fn cached_rgba(kind: AgentKind, size: u32, rgba_color: [u8; 4]) -> Arc<[u8]> {
-    static RGBA_CACHE: OnceLock<RgbaIconCache> = OnceLock::new();
-    let cache = RGBA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+fn with_cached_rgba<R>(
+    kind: AgentKind,
+    size: u32,
+    rgba_color: [u8; 4],
+    f: impl FnOnce(&[u8]) -> R,
+) -> R {
     let asset = icon_asset(kind);
     let cache_color = match asset {
         IconAsset::Color(_) => [0, 0, 0, rgba_color[3]],
         IconAsset::Mono(_) | IconAsset::Hybrid { .. } => rgba_color,
     };
     let key = (kind, size, cache_color);
-    {
-        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(buf) = guard.get(&key) {
-            return Arc::clone(buf);
-        }
-    }
-    let rgba: Arc<[u8]> = Arc::from(render_icon_rgba(kind, size, rgba_color));
-    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.len() >= RGBA_CACHE_CAP {
-        let mut drop_n = guard.len() / 2;
-        guard.retain(|_, _| {
-            if drop_n > 0 {
-                drop_n -= 1;
-                false
-            } else {
-                true
+    RGBA_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if !cache.contains_key(&key) {
+            if cache.len() >= RGBA_CACHE_CAP {
+                let mut drop_n = cache.len() / 2;
+                cache.retain(|_, _| {
+                    if drop_n > 0 {
+                        drop_n -= 1;
+                        false
+                    } else {
+                        true
+                    }
+                });
             }
-        });
-    }
-    Arc::clone(guard.entry(key).or_insert_with(|| Arc::clone(&rgba)))
+            let rgba = render_icon_rgba(kind, size, rgba_color).into_boxed_slice();
+            cache.insert(key, rgba);
+        }
+        f(&cache[&key])
+    })
 }
 
 /// 将预光栅化资产解码并按预乘面积滤波缩放到 `size × size` 的直通 RGBA 像素缓冲。
@@ -359,5 +365,20 @@ mod tests {
                 .any(|px| px[3] > 64 && (px[0] != px[1] || px[1] != px[2]));
             assert!(has_chroma, "{kind:?} expected chromatic official pixels");
         }
+    }
+
+    #[test]
+    fn thread_local_rgba_cache_reuses_buffer_and_dedupes_color_icon_rgb() {
+        let first_ptr =
+            with_cached_rgba(AgentKind::Claude, 24, [0x11, 0x22, 0x33, 0xFF], |buf| {
+                assert_eq!(buf.len(), 24 * 24 * 4);
+                buf.as_ptr()
+            });
+        // 官方彩色图标不依赖主题 RGB，不同 RGB 但相同 Alpha 应命中同一份缓存缓冲。
+        let second_ptr =
+            with_cached_rgba(AgentKind::Claude, 24, [0xAA, 0xBB, 0xCC, 0xFF], |buf| {
+                buf.as_ptr()
+            });
+        assert_eq!(first_ptr, second_ptr);
     }
 }
