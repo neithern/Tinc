@@ -721,7 +721,12 @@ impl TincShell {
                         .as_ref()
                         .is_some_and(|w| crate::macos::is_window_visible(w))
             });
-            crate::macos::hide_quick_window(window, !other_visible);
+            crate::macos::hide_quick_window(
+                window,
+                !other_visible,
+                self.prefs.quick_terminal_position,
+                self.prefs.quick_terminal_animate,
+            );
             if self.focused_key == Some(qkey) {
                 self.focused_key = None;
             }
@@ -1757,7 +1762,12 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     && let Some(window) = &app.window
                     && crate::macos::is_window_visible(window)
                 {
-                    crate::macos::hide_quick_window(window, false);
+                    crate::macos::hide_quick_window(
+                        window,
+                        false,
+                        self.prefs.quick_terminal_position,
+                        self.prefs.quick_terminal_animate,
+                    );
                     if self.focused_key == Some(key) {
                         self.focused_key = None;
                     }

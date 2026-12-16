@@ -8,6 +8,7 @@ use std::ffi::{CStr, CString, OsStr, c_char};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use block2::RcBlock;
@@ -2182,6 +2183,56 @@ pub fn configure_quick_window(window: &Window) {
     }
 }
 
+static QUICK_ANIM_GEN: AtomicU64 = AtomicU64::new(0);
+static QUICK_HIDING: AtomicBool = AtomicBool::new(false);
+
+/// 查询系统辅助功能是否启用了「减弱动态效果」（异常或空时返回 `false`）。
+fn reduce_motion_enabled() -> bool {
+    // SAFETY: `NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion` 为 AppKit 公开只读属性。
+    unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        workspace.as_ref().is_some_and(|w| {
+            let enabled: Bool = msg_send![w, accessibilityDisplayShouldReduceMotion];
+            enabled.as_bool()
+        })
+    }
+}
+
+/// 构造 Core Animation 三次贝塞尔缓动曲线 `CAMediaTimingFunction`。
+fn timing_function(c1x: f32, c1y: f32, c2x: f32, c2y: f32) -> Option<Retained<AnyObject>> {
+    // SAFETY: `CAMediaTimingFunction functionWithControlPoints::::` 为 QuartzCore 公开类方法，返回自动释放对象。
+    unsafe {
+        let ptr: *mut AnyObject = objc2::runtime::MessageReceiver::send_message(
+            class!(CAMediaTimingFunction),
+            sel!(functionWithControlPoints::::),
+            (c1x, c1y, c2x, c2y),
+        );
+        Retained::retain(ptr)
+    }
+}
+
+/// 计算下拉终端呼出起点 / 收起终点的短距偏移 `NSRect`（避免越界到相邻多屏造成闪烁穿帮）。
+fn quick_window_animated_rect(
+    target: CGRect,
+    position: crate::app::settings::QuickTerminalPosition,
+    is_show: bool,
+) -> CGRect {
+    use crate::app::settings::QuickTerminalPosition;
+    let offset_y = (target.size.height * 0.18).min(36.0);
+    let offset_x = (target.size.width * 0.18).min(36.0);
+    let origin = match position {
+        QuickTerminalPosition::Top => CGPoint::new(target.origin.x, target.origin.y + offset_y),
+        QuickTerminalPosition::Bottom => CGPoint::new(target.origin.x, target.origin.y - offset_y),
+        QuickTerminalPosition::Left => CGPoint::new(target.origin.x - offset_x, target.origin.y),
+        QuickTerminalPosition::Right => CGPoint::new(target.origin.x + offset_x, target.origin.y),
+        QuickTerminalPosition::Center => {
+            let dy = if is_show { 14.0 } else { 10.0 };
+            CGPoint::new(target.origin.x, target.origin.y - dy)
+        }
+    };
+    CGRect::new(origin, target.size)
+}
+
 /// 按屏幕可见区域、停靠位置与宽高百分比计算下拉终端的目标 `NSRect`。
 fn quick_window_rect(
     vf: CGRect,
@@ -2225,7 +2276,7 @@ fn quick_window_rect(
     }
 }
 
-/// 将下拉终端定位到当前鼠标所在屏幕的指定停靠位置并激活置前（可选播放滑入/淡入动画）。
+/// 将下拉终端定位到当前鼠标所在屏幕的指定停靠位置并激活置前（可选播放短距滑入 + 淡入动画）。
 pub(crate) fn show_quick_window(
     window: &Window,
     position: crate::app::settings::QuickTerminalPosition,
@@ -2233,7 +2284,8 @@ pub(crate) fn show_quick_window(
     height_pct: u8,
     animate: bool,
 ) {
-    use crate::app::settings::QuickTerminalPosition;
+    QUICK_ANIM_GEN.fetch_add(1, Ordering::AcqRel);
+    QUICK_HIDING.store(false, Ordering::Release);
     let Some(ns_win) = ns_window(window) else {
         return;
     };
@@ -2264,72 +2316,45 @@ pub(crate) fn show_quick_window(
         }
         let target_rect = target_screen.map(|scr| {
             let vf: CGRect = msg_send![&*scr, visibleFrame];
-            (vf, quick_window_rect(vf, position, width_pct, height_pct))
+            quick_window_rect(vf, position, width_pct, height_pct)
         });
 
         let app: Option<Retained<AnyObject>> = msg_send![class!(NSApplication), sharedApplication];
         let nil: *const AnyObject = std::ptr::null();
 
-        if let Some((vf, rect)) = target_rect {
+        if let Some(rect) = target_rect {
             if animate {
-                if position == QuickTerminalPosition::Center {
-                    let _: () = msg_send![ns_win, setFrame: rect, display: Bool::YES, animate: Bool::NO];
-                    let _: () = msg_send![ns_win, setAlphaValue: 0.0f64];
-                    if let Some(app) = &app {
-                        let _: () = msg_send![&**app, activateIgnoringOtherApps: Bool::YES];
-                    }
-                    let _: () = msg_send![ns_win, makeKeyAndOrderFront: nil];
-                    let _: () = msg_send![class!(NSAnimationContext), beginGrouping];
-                    let ctx: Option<Retained<AnyObject>> =
-                        msg_send![class!(NSAnimationContext), currentContext];
-                    if let Some(ctx) = ctx {
-                        let _: () = msg_send![&*ctx, setDuration: 0.16f64];
-                        let _: () = msg_send![&*ctx, setAllowsImplicitAnimation: Bool::YES];
-                    }
-                    let animator: Option<Retained<AnyObject>> = msg_send![ns_win, animator];
-                    if let Some(animator) = animator {
-                        let _: () = msg_send![&*animator, setAlphaValue: 1.0f64];
-                    }
-                    let _: () = msg_send![class!(NSAnimationContext), endGrouping];
+                let reduce_motion = reduce_motion_enabled();
+                let start = if reduce_motion {
+                    rect
                 } else {
-                    let start = match position {
-                        QuickTerminalPosition::Top => CGRect::new(
-                            CGPoint::new(rect.origin.x, vf.origin.y + vf.size.height),
-                            rect.size,
-                        ),
-                        QuickTerminalPosition::Bottom => CGRect::new(
-                            CGPoint::new(rect.origin.x, vf.origin.y - rect.size.height),
-                            rect.size,
-                        ),
-                        QuickTerminalPosition::Left => CGRect::new(
-                            CGPoint::new(vf.origin.x - rect.size.width, rect.origin.y),
-                            rect.size,
-                        ),
-                        QuickTerminalPosition::Right => CGRect::new(
-                            CGPoint::new(vf.origin.x + vf.size.width, rect.origin.y),
-                            rect.size,
-                        ),
-                        QuickTerminalPosition::Center => rect,
-                    };
-                    let _: () = msg_send![ns_win, setAlphaValue: 1.0f64];
-                    let _: () = msg_send![ns_win, setFrame: start, display: Bool::NO, animate: Bool::NO];
-                    if let Some(app) = &app {
-                        let _: () = msg_send![&**app, activateIgnoringOtherApps: Bool::YES];
+                    quick_window_animated_rect(rect, position, true)
+                };
+                let duration: f64 = if reduce_motion { 0.09 } else { 0.18 };
+                let _: () = msg_send![ns_win, setFrame: start, display: Bool::YES, animate: Bool::NO];
+                let _: () = msg_send![ns_win, setAlphaValue: 0.0f64];
+                if let Some(app) = &app {
+                    let _: () = msg_send![&**app, activateIgnoringOtherApps: Bool::YES];
+                }
+                let _: () = msg_send![ns_win, makeKeyAndOrderFront: nil];
+                let _: () = msg_send![class!(NSAnimationContext), beginGrouping];
+                let ctx: Option<Retained<AnyObject>> =
+                    msg_send![class!(NSAnimationContext), currentContext];
+                if let Some(ctx) = ctx {
+                    let _: () = msg_send![&*ctx, setDuration: duration];
+                    if let Some(tf) = timing_function(0.16, 1.0, 0.3, 1.0) {
+                        let _: () = msg_send![&*ctx, setTimingFunction: &*tf];
                     }
-                    let _: () = msg_send![ns_win, makeKeyAndOrderFront: nil];
-                    let _: () = msg_send![class!(NSAnimationContext), beginGrouping];
-                    let ctx: Option<Retained<AnyObject>> =
-                        msg_send![class!(NSAnimationContext), currentContext];
-                    if let Some(ctx) = ctx {
-                        let _: () = msg_send![&*ctx, setDuration: 0.16f64];
-                        let _: () = msg_send![&*ctx, setAllowsImplicitAnimation: Bool::YES];
-                    }
-                    let animator: Option<Retained<AnyObject>> = msg_send![ns_win, animator];
-                    if let Some(animator) = animator {
+                    let _: () = msg_send![&*ctx, setAllowsImplicitAnimation: Bool::YES];
+                }
+                let animator: Option<Retained<AnyObject>> = msg_send![ns_win, animator];
+                if let Some(animator) = animator {
+                    if !reduce_motion {
                         let _: () = msg_send![&*animator, setFrame: rect, display: Bool::YES];
                     }
-                    let _: () = msg_send![class!(NSAnimationContext), endGrouping];
+                    let _: () = msg_send![&*animator, setAlphaValue: 1.0f64];
                 }
+                let _: () = msg_send![class!(NSAnimationContext), endGrouping];
                 return;
             }
             let _: () = msg_send![ns_win, setAlphaValue: 1.0f64];
@@ -2348,7 +2373,10 @@ pub(crate) fn resize_quick_window_in_place(
     position: crate::app::settings::QuickTerminalPosition,
     width_pct: u8,
     height_pct: u8,
+    animate: bool,
 ) {
+    QUICK_ANIM_GEN.fetch_add(1, Ordering::AcqRel);
+    QUICK_HIDING.store(false, Ordering::Release);
     let Some(ns_win) = ns_window(window) else {
         return;
     };
@@ -2359,34 +2387,135 @@ pub(crate) fn resize_quick_window_in_place(
         if let Some(scr) = scr {
             let vf: CGRect = msg_send![&*scr, visibleFrame];
             let rect = quick_window_rect(vf, position, width_pct, height_pct);
-            let _: () = msg_send![ns_win, setAlphaValue: 1.0f64];
-            let _: () = msg_send![ns_win, setFrame: rect, display: Bool::YES, animate: Bool::NO];
+            if animate && !reduce_motion_enabled() {
+                let _: () = msg_send![class!(NSAnimationContext), beginGrouping];
+                let ctx: Option<Retained<AnyObject>> =
+                    msg_send![class!(NSAnimationContext), currentContext];
+                if let Some(ctx) = ctx {
+                    let _: () = msg_send![&*ctx, setDuration: 0.15f64];
+                    if let Some(tf) = timing_function(0.16, 1.0, 0.3, 1.0) {
+                        let _: () = msg_send![&*ctx, setTimingFunction: &*tf];
+                    }
+                    let _: () = msg_send![&*ctx, setAllowsImplicitAnimation: Bool::YES];
+                }
+                let animator: Option<Retained<AnyObject>> = msg_send![ns_win, animator];
+                if let Some(animator) = animator {
+                    let _: () = msg_send![&*animator, setAlphaValue: 1.0f64];
+                    let _: () = msg_send![&*animator, setFrame: rect, display: Bool::YES];
+                } else {
+                    let _: () = msg_send![ns_win, setAlphaValue: 1.0f64];
+                    let _: () = msg_send![ns_win, setFrame: rect, display: Bool::YES, animate: Bool::NO];
+                }
+                let _: () = msg_send![class!(NSAnimationContext), endGrouping];
+            } else {
+                let _: () = msg_send![ns_win, setAlphaValue: 1.0f64];
+                let _: () = msg_send![ns_win, setFrame: rect, display: Bool::YES, animate: Bool::NO];
+            }
         }
     }
 }
 
 /// 隐藏下拉终端窗口；仅当无其他可见普通窗口且由热键收起时传入 `hide_app = true`，
 /// 此时再调用 `NSApp hide:` 将焦点交回上一个应用（避免连带隐藏其他正常终端窗口）。
-pub fn hide_quick_window(window: &Window, hide_app: bool) {
+pub(crate) fn hide_quick_window(
+    window: &Window,
+    hide_app: bool,
+    position: crate::app::settings::QuickTerminalPosition,
+    animate: bool,
+) {
+    if animate && QUICK_HIDING.load(Ordering::Relaxed) {
+        return;
+    }
     let Some(ns_win) = ns_window(window) else {
         return;
     };
-    // SAFETY: 主线程调用 orderOut: 温和隐藏下拉终端窗口；按需调用 NSApp hide: 交回前台焦点。
+    let generation = QUICK_ANIM_GEN.fetch_add(1, Ordering::AcqRel) + 1;
+    // SAFETY: 主线程执行收起动画或立即隐藏窗口；完成后重置 alpha 避免下次无动画显示透明。
     unsafe {
         let nil: *const AnyObject = std::ptr::null();
-        let _: () = msg_send![ns_win, orderOut: nil];
-        if hide_app {
-            let app: Option<Retained<AnyObject>> =
-                msg_send![class!(NSApplication), sharedApplication];
-            if let Some(app) = app {
-                let _: () = msg_send![&*app, hide: nil];
+        if !animate {
+            QUICK_HIDING.store(false, Ordering::Release);
+            let _: () = msg_send![ns_win, orderOut: nil];
+            let _: () = msg_send![ns_win, setAlphaValue: 1.0f64];
+            if hide_app {
+                let app: Option<Retained<AnyObject>> =
+                    msg_send![class!(NSApplication), sharedApplication];
+                if let Some(app) = app {
+                    let _: () = msg_send![&*app, hide: nil];
+                }
+            }
+            return;
+        }
+
+        let Some(retained_win) = Retained::retain(std::ptr::from_ref(ns_win).cast_mut()) else {
+            return;
+        };
+        QUICK_HIDING.store(true, Ordering::Release);
+        let frame: CGRect = msg_send![ns_win, frame];
+        let reduce_motion = reduce_motion_enabled();
+        let end_rect = if reduce_motion {
+            frame
+        } else {
+            quick_window_animated_rect(frame, position, false)
+        };
+        let duration: f64 = if reduce_motion { 0.09 } else { 0.13 };
+
+        let completion = RcBlock::new(move || {
+            if QUICK_ANIM_GEN.load(Ordering::Acquire) != generation {
+                return;
+            }
+            QUICK_HIDING.store(false, Ordering::Release);
+            // SAFETY: `NSAnimationContext` 完成回调在主线程触发，`retained_win` 持有效 `NSWindow`。
+            let nil: *const AnyObject = std::ptr::null();
+            let _: () = msg_send![&*retained_win, orderOut: nil];
+            let _: () = msg_send![&*retained_win, setAlphaValue: 1.0f64];
+            if hide_app {
+                let app: Option<Retained<AnyObject>> =
+                    msg_send![class!(NSApplication), sharedApplication];
+                if let Some(app) = app {
+                    let _: () = msg_send![&*app, hide: nil];
+                }
+            }
+        });
+
+        let _: () = msg_send![class!(NSAnimationContext), beginGrouping];
+        let ctx: Option<Retained<AnyObject>> =
+            msg_send![class!(NSAnimationContext), currentContext];
+        if let Some(ctx) = ctx {
+            let _: () = msg_send![&*ctx, setDuration: duration];
+            if let Some(tf) = timing_function(0.4, 0.0, 1.0, 1.0) {
+                let _: () = msg_send![&*ctx, setTimingFunction: &*tf];
+            }
+            let _: () = msg_send![&*ctx, setAllowsImplicitAnimation: Bool::YES];
+            let _: () = msg_send![&*ctx, setCompletionHandler: &*completion];
+            let animator: Option<Retained<AnyObject>> = msg_send![ns_win, animator];
+            if let Some(animator) = animator {
+                let _: () = msg_send![&*animator, setAlphaValue: 0.0f64];
+                if !reduce_motion {
+                    let _: () = msg_send![&*animator, setFrame: end_rect, display: Bool::YES];
+                }
+            }
+        } else {
+            QUICK_HIDING.store(false, Ordering::Release);
+            let _: () = msg_send![ns_win, orderOut: nil];
+            let _: () = msg_send![ns_win, setAlphaValue: 1.0f64];
+            if hide_app {
+                let app: Option<Retained<AnyObject>> =
+                    msg_send![class!(NSApplication), sharedApplication];
+                if let Some(app) = app {
+                    let _: () = msg_send![&*app, hide: nil];
+                }
             }
         }
+        let _: () = msg_send![class!(NSAnimationContext), endGrouping];
     }
 }
 
 /// 判断窗口当前是否可见且处于前台激活状态。
 pub fn is_window_visible_and_active(window: &Window) -> bool {
+    if QUICK_HIDING.load(Ordering::Relaxed) {
+        return false;
+    }
     let Some(ns_win) = ns_window(window) else {
         return false;
     };
@@ -2415,6 +2544,97 @@ pub fn is_window_visible(window: &Window) -> bool {
     unsafe {
         let visible: Bool = msg_send![ns_win, isVisible];
         visible.as_bool()
+    }
+}
+
+#[cfg(test)]
+mod quick_terminal_tests {
+    use super::{quick_window_animated_rect, quick_window_rect};
+    use crate::app::settings::QuickTerminalPosition;
+    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+
+    fn assert_close(actual: f64, expected: f64) {
+        assert!(
+            (actual - expected).abs() < 1e-6,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    #[test]
+    fn quick_window_rect_positions_and_negative_multiscreen() {
+        // 负坐标副屏 visibleFrame：origin = (-1920, -200), size = (1920, 1080)
+        let vf = CGRect::new(CGPoint::new(-1920.0, -200.0), CGSize::new(1920.0, 1080.0));
+
+        let top = quick_window_rect(vf, QuickTerminalPosition::Top, 80, 50);
+        assert_close(top.size.width, 1536.0);
+        assert_close(top.size.height, 540.0);
+        assert_close(top.origin.x, -1920.0 + (1920.0 - 1536.0) * 0.5);
+        assert_close(top.origin.y, -200.0 + 1080.0 - 540.0);
+
+        let bottom = quick_window_rect(vf, QuickTerminalPosition::Bottom, 80, 50);
+        assert_close(bottom.size.width, 1536.0);
+        assert_close(bottom.size.height, 540.0);
+        assert_close(bottom.origin.x, -1920.0 + (1920.0 - 1536.0) * 0.5);
+        assert_close(bottom.origin.y, -200.0);
+
+        let left = quick_window_rect(vf, QuickTerminalPosition::Left, 40, 50);
+        assert_close(left.size.width, 768.0);
+        assert_close(left.size.height, 1080.0);
+        assert_close(left.origin.x, -1920.0);
+        assert_close(left.origin.y, -200.0);
+
+        let right = quick_window_rect(vf, QuickTerminalPosition::Right, 40, 50);
+        assert_close(right.size.width, 768.0);
+        assert_close(right.size.height, 1080.0);
+        assert_close(right.origin.x, -1920.0 + 1920.0 - 768.0);
+        assert_close(right.origin.y, -200.0);
+
+        let center = quick_window_rect(vf, QuickTerminalPosition::Center, 50, 50);
+        assert_close(center.size.width, 960.0);
+        assert_close(center.size.height, 540.0);
+        assert_close(center.origin.x, -1920.0 + 480.0);
+        assert_close(center.origin.y, -200.0 + 270.0);
+    }
+
+    #[test]
+    fn quick_window_animated_rect_directions_cap_and_center() {
+        // 大尺寸：0.18 * 500 = 90 > 36，应被上限截断为 36pt。
+        let big = CGRect::new(CGPoint::new(100.0, 200.0), CGSize::new(600.0, 500.0));
+        for is_show in [true, false] {
+            let top = quick_window_animated_rect(big, QuickTerminalPosition::Top, is_show);
+            assert_close(top.origin.x, 100.0);
+            assert_close(top.origin.y, 236.0);
+            assert_close(top.size.width, 600.0);
+            assert_close(top.size.height, 500.0);
+
+            let bottom = quick_window_animated_rect(big, QuickTerminalPosition::Bottom, is_show);
+            assert_close(bottom.origin.x, 100.0);
+            assert_close(bottom.origin.y, 164.0);
+
+            let left = quick_window_animated_rect(big, QuickTerminalPosition::Left, is_show);
+            assert_close(left.origin.x, 64.0);
+            assert_close(left.origin.y, 200.0);
+
+            let right = quick_window_animated_rect(big, QuickTerminalPosition::Right, is_show);
+            assert_close(right.origin.x, 136.0);
+            assert_close(right.origin.y, 200.0);
+        }
+
+        // 小尺寸：0.18 * 100 = 18 < 36，按比例偏移 18pt。
+        let small = CGRect::new(CGPoint::new(50.0, 80.0), CGSize::new(100.0, 100.0));
+        let top_small = quick_window_animated_rect(small, QuickTerminalPosition::Top, true);
+        assert_close(top_small.origin.y, 98.0);
+        let left_small = quick_window_animated_rect(small, QuickTerminalPosition::Left, false);
+        assert_close(left_small.origin.x, 32.0);
+
+        // Center：呼出上浮 14pt（起点 y - 14），收起轻降 10pt（终点 y - 10）。
+        let center_show = quick_window_animated_rect(big, QuickTerminalPosition::Center, true);
+        assert_close(center_show.origin.x, 100.0);
+        assert_close(center_show.origin.y, 186.0);
+
+        let center_hide = quick_window_animated_rect(big, QuickTerminalPosition::Center, false);
+        assert_close(center_hide.origin.x, 100.0);
+        assert_close(center_hide.origin.y, 190.0);
     }
 }
 

@@ -1487,6 +1487,7 @@ impl TincApp {
                 self.prefs.quick_terminal_position,
                 self.prefs.quick_terminal_width,
                 self.prefs.quick_terminal_height,
+                self.prefs.quick_terminal_animate,
             );
         }
         let _ = height_changed;

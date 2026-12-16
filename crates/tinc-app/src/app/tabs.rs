@@ -810,7 +810,12 @@ impl TincApp {
         if self.is_quick_terminal {
             #[cfg(target_os = "macos")]
             if let Some(window) = &self.window {
-                crate::macos::hide_quick_window(window, false);
+                crate::macos::hide_quick_window(
+                    window,
+                    false,
+                    self.prefs.quick_terminal_position,
+                    self.prefs.quick_terminal_animate,
+                );
             }
             return;
         }
@@ -866,7 +871,12 @@ impl TincApp {
             if self.is_quick_terminal {
                 #[cfg(target_os = "macos")]
                 if let Some(window) = &self.window {
-                    crate::macos::hide_quick_window(window, false);
+                    crate::macos::hide_quick_window(
+                        window,
+                        false,
+                        self.prefs.quick_terminal_position,
+                        self.prefs.quick_terminal_animate,
+                    );
                 }
             } else {
                 self.should_close = true;
@@ -998,7 +1008,12 @@ impl TincApp {
             if self.is_quick_terminal {
                 #[cfg(target_os = "macos")]
                 if let Some(window) = &self.window {
-                    crate::macos::hide_quick_window(window, false);
+                    crate::macos::hide_quick_window(
+                        window,
+                        false,
+                        self.prefs.quick_terminal_position,
+                        self.prefs.quick_terminal_animate,
+                    );
                 }
                 self.new_tab(Vec::new());
             } else {
