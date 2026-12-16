@@ -271,8 +271,8 @@ impl AgentStatus {
     pub fn summary(self) -> &'static str {
         match (self.supports_hooks, self.hooks_installed, self.skill_installed) {
             (true, true, true) => tr("已配置 Hooks & Skill", "Hooks & Skill configured"),
-            (true, true, false) => tr("已配置 Hooks（未装 Skill）", "Hooks configured (Skill missing)"),
-            (true, false, true) => tr("已安装 Skill（未配 Hooks）", "Skill installed (Hooks missing)"),
+            (true, true, false) => tr("已配置 Hooks，未装 Skill", "Hooks configured, Skill missing"),
+            (true, false, true) => tr("已安装 Skill，未配 Hooks", "Skill installed, Hooks missing"),
             (false, _, true) => tr("已安装 Skill", "Skill installed"),
             _ => tr("未配置", "Not configured"),
         }
