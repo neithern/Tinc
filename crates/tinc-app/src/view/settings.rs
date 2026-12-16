@@ -111,7 +111,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     // 左侧分类导航。
     let searching = app.settings.searching();
     let mut ny = search.bottom() + 12.0;
-    for page in Page::ALL {
+    for &page in Page::ALL {
         let row = Rect::new(nav.x + 10.0, ny, nav.w - 20.0, SETTINGS_NAV_ROW);
         let current = page == app.settings.page && !searching;
         let hovered = app.settings.hover == Some(Hit::Page(page));
@@ -124,6 +124,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         match page {
             Page::Appearance => icons::appearance(frame, icon, p.text, nav),
             Page::Terminal => icons::console(frame, icon, p.text, nav),
+            Page::Interaction => icons::sliders(frame, icon, p.text, nav),
+            Page::QuickTerminal => draw_quick_terminal_icon(frame, icon, p.text, nav),
             Page::Integration => icons::modules(frame, icon, p.text, nav),
             Page::Shortcuts => icons::keyboard(frame, icon, p.text, nav),
             Page::About => icons::about(frame, icon, p.text, nav),
@@ -221,7 +223,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         } else {
             match app.settings.page {
                 Page::Appearance => draw_appearance(app, frame, body, x, w, start_y),
-                Page::Terminal => draw_terminal_page(app, frame, body, x, w, start_y),
+                Page::Terminal | Page::Interaction | Page::QuickTerminal => {
+                    draw_page_sections(app, frame, body, x, w, start_y, app.settings.page)
+                }
                 Page::Integration => draw_integration_page(app, frame, body, x, w, start_y),
                 Page::Shortcuts => draw_shortcuts_page(app, frame, body, x, w, start_y),
                 Page::About => draw_about_page(app, frame, body, x, w, start_y),
@@ -865,7 +869,7 @@ fn draw_page_sections(
     y
 }
 
-/// 绘制外观页：界面组、字体组、深色主题网格、浅色主题网格。
+/// 绘制外观页：界面组、主题区（颜色模式 + 深浅色主题网格）、字体排版与光标色彩组。
 fn draw_appearance(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -874,11 +878,18 @@ fn draw_appearance(
     w: f32,
     mut y: f32,
 ) -> f32 {
-    y = draw_page_sections(app, frame, clip, x, w, y, Page::Appearance);
-    y += SETTINGS_GROUP_GAP;
-    y = draw_theme_section(app, frame, clip, x, w, y, tr("深色主题", "Dark Themes"), true);
-    y += SETTINGS_GROUP_GAP;
-    y = draw_theme_section(app, frame, clip, x, w, y, tr("浅色主题", "Light Themes"), false);
+    for (i, section) in Page::Appearance.sections().iter().enumerate() {
+        if i > 0 {
+            y += SETTINGS_GROUP_GAP;
+        }
+        y = draw_setting_group(app, frame, clip, x, w, y, section.title.get(), section.items);
+        if section.items == [SettingKey::ThemeMode] {
+            y += SETTINGS_GROUP_GAP;
+            y = draw_theme_section(app, frame, clip, x, w, y, tr("深色主题", "Dark Themes"), true);
+            y += SETTINGS_GROUP_GAP;
+            y = draw_theme_section(app, frame, clip, x, w, y, tr("浅色主题", "Light Themes"), false);
+        }
+    }
     y
 }
 
@@ -1050,16 +1061,19 @@ fn draw_theme_section(
 }
 
 /// 终端设置页：字体与光标、显示与缓冲、行为与集成三组。
-/// 绘制终端设置页（按 `Page::Terminal.sections()` 声明式分组渲染）。
-fn draw_terminal_page(
-    app: &mut App,
-    frame: &mut Frame<'_>,
-    clip: Rect,
-    x: f32,
-    w: f32,
-    y: f32,
-) -> f32 {
-    draw_page_sections(app, frame, clip, x, w, y, Page::Terminal)
+/// 绘制左侧栏「下拉终端」图标（14×11 圆角屏框 + 顶部滑出抽屉与拉手，对齐 `icons::console` 线宽）。
+fn draw_quick_terminal_icon(frame: &mut Frame<'_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
+    let w = 14.0;
+    let h = 11.0;
+    let x = (cx - w / 2.0).round();
+    let y = (cy - h / 2.0).round();
+    let outer = Rect::new(x, y, w, h);
+    let drawer = Rect::new(x + 1.0, y + 1.0, w - 2.0, 4.5);
+    frame.rect_clipped(drawer, [1.8, 1.8, 0.0, 0.0], color.alpha(0.28), clip);
+    let shapes = Stroke::rounded_rect(outer, 2.5);
+    frame.stroke(&shapes, 1.35, color, clip);
+    frame.rect_clipped(Rect::new(x + 1.0, y + 5.0, w - 2.0, 1.15), 0.0, color, clip);
+    frame.rect_clipped(Rect::new(cx - 2.0, y + 7.5, 4.0, 1.25), 0.6, color, clip);
 }
 
 /// 绘制集成设置页：Shell 集成、后端配置（选择 `herdr-core` 时自动展示检测状态与安装按钮），以及 macOS 下的系统集成。
@@ -2407,16 +2421,13 @@ fn draw_search_results(
     };
 
     let mut drew_any = false;
-    for page in [Page::Appearance, Page::Terminal, Page::Integration] {
+    for &page in Page::ALL {
+        if matches!(page, Page::Shortcuts | Page::About) {
+            continue;
+        }
         let keys: Vec<SettingKey> = ALL_SETTINGS
             .into_iter()
-            .filter(|&key| {
-                #[cfg(not(target_os = "macos"))]
-                if key == SettingKey::OptionAsMeta {
-                    return false;
-                }
-                key.spec().page == page && matches(key)
-            })
+            .filter(|&key| key.is_available() && key.spec().page == page && matches(key))
             .collect();
         if keys.is_empty() {
             continue;

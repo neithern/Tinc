@@ -73,14 +73,18 @@ const COMMON_MONO_FONTS: &[&str] = &[
     "Ubuntu Mono",
 ];
 
-/// 设置页分类（只保留终端应用必要的五页）。
+/// 设置页分类（macOS 7 页 / 非 macOS 6 页）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
-    /// 外观与配色主题。
+    /// 外观、字体排版与配色主题。
     Appearance,
-    /// 终端字号、光标、显示与行为。
+    /// Shell、启动目录、显示缓冲与会话生命周期。
     Terminal,
-    /// Shell 集成与 `herdr-core` 后端。
+    /// 键盘输入、鼠标触控、剪贴板与提示。
+    Interaction,
+    /// 全局下拉终端（macOS）。
+    QuickTerminal,
+    /// Shell 集成、`herdr-core` 后端与 AI Agent 集成。
     Integration,
     /// 常用快捷键一览。
     Shortcuts,
@@ -89,138 +93,191 @@ pub(crate) enum Page {
 }
 
 impl Page {
-    /// 全部设置分类页（按左侧栏顺序）。
-    pub(crate) const ALL: [Page; 5] = [
-        Page::Appearance,
-        Page::Terminal,
-        Page::Integration,
-        Page::Shortcuts,
-        Page::About,
-    ];
+    /// 全部设置分类页（按左侧栏顺序，非 macOS 隐藏下拉终端页）。
+    pub(crate) const ALL: &'static [Page] = Self::all_for_platform(cfg!(target_os = "macos"));
+
+    /// 返回指定平台下左侧栏展示的全部设置分类页（零堆分配）。
+    pub(crate) const fn all_for_platform(is_macos: bool) -> &'static [Page] {
+        if is_macos {
+            &[
+                Page::Appearance,
+                Page::Terminal,
+                Page::Interaction,
+                Page::QuickTerminal,
+                Page::Integration,
+                Page::Shortcuts,
+                Page::About,
+            ]
+        } else {
+            &[
+                Page::Appearance,
+                Page::Terminal,
+                Page::Interaction,
+                Page::Integration,
+                Page::Shortcuts,
+                Page::About,
+            ]
+        }
+    }
 
     /// 页面标题。
     pub(crate) fn title(self) -> &'static str {
         match self {
             Page::Appearance => tr("外观", "Appearance"),
             Page::Terminal => tr("终端", "Terminal"),
+            Page::Interaction => tr("交互", "Interaction"),
+            Page::QuickTerminal => tr("下拉终端", "Quick Terminal"),
             Page::Integration => tr("集成", "Integration"),
             Page::Shortcuts => tr("快捷键", "Shortcuts"),
             Page::About => tr("关于", "About"),
         }
     }
 
-    /// 返回当前设置页的声明式分组结构（零分配静态表，对齐 Winc `b3fcb30` 分组粒度）。
+    /// 返回当前设置页的声明式分组结构（零分配静态表）。
     pub(crate) fn sections(self) -> &'static [SettingSection] {
+        self.sections_for_platform(cfg!(target_os = "macos"))
+    }
+
+    /// 返回指定平台下某一设置页的声明式分组结构（零堆分配）。
+    pub(crate) const fn sections_for_platform(self, is_macos: bool) -> &'static [SettingSection] {
         use SettingKey as K;
 
-        const UI_ITEMS: &[SettingKey] = if cfg!(target_os = "macos") {
-            &[K::Language, K::ThemeMode, K::Zoom, K::WindowOpacity, K::WindowVibrancy]
-        } else {
-            &[K::Language, K::ThemeMode, K::Zoom, K::WindowOpacity]
-        };
-        const APPEARANCE_SECTIONS: &[SettingSection] = &[
+        const UI_ITEMS_MAC: &[SettingKey] = &[
+            K::Language,
+            K::Zoom,
+            K::WindowOpacity,
+            K::WindowVibrancy,
+        ];
+        const UI_ITEMS_OTHER: &[SettingKey] = &[K::Language, K::Zoom, K::WindowOpacity];
+
+        const APPEARANCE_SECTIONS_MAC: &[SettingSection] = &[
             SettingSection {
                 title: SectionTitle::Tr("界面", "Interface"),
-                items: UI_ITEMS,
+                items: UI_ITEMS_MAC,
+            },
+            SettingSection {
+                title: SectionTitle::Tr("主题", "Theme"),
+                items: &[K::ThemeMode],
             },
             SettingSection {
                 title: SectionTitle::Tr("界面字体", "UI Font"),
                 items: &[K::UiFont, K::UiSize, K::UiFontWeight],
             },
             SettingSection {
-                title: SectionTitle::Tr("终端字体", "Terminal Font"),
-                items: &[K::TermFont, K::TermSize, K::TermFontWeight],
+                title: SectionTitle::Tr("终端字体与排版", "Terminal Typography"),
+                items: &[
+                    K::TermFont,
+                    K::TermSize,
+                    K::TermFontWeight,
+                    K::TermLineHeight,
+                    K::TermPadding,
+                ],
             },
             SettingSection {
-                title: SectionTitle::Cursor,
-                items: &[K::CursorStyle, K::CursorBlinking],
+                title: SectionTitle::Tr("光标与色彩", "Cursor & Colors"),
+                items: &[
+                    K::CursorStyle,
+                    K::CursorBlinking,
+                    K::Contrast,
+                    K::BoldBright,
+                ],
+            },
+        ];
+        const APPEARANCE_SECTIONS_OTHER: &[SettingSection] = &[
+            SettingSection {
+                title: SectionTitle::Tr("界面", "Interface"),
+                items: UI_ITEMS_OTHER,
+            },
+            SettingSection {
+                title: SectionTitle::Tr("主题", "Theme"),
+                items: &[K::ThemeMode],
+            },
+            SettingSection {
+                title: SectionTitle::Tr("界面字体", "UI Font"),
+                items: &[K::UiFont, K::UiSize, K::UiFontWeight],
+            },
+            SettingSection {
+                title: SectionTitle::Tr("终端字体与排版", "Terminal Typography"),
+                items: &[
+                    K::TermFont,
+                    K::TermSize,
+                    K::TermFontWeight,
+                    K::TermLineHeight,
+                    K::TermPadding,
+                ],
+            },
+            SettingSection {
+                title: SectionTitle::Tr("光标与色彩", "Cursor & Colors"),
+                items: &[
+                    K::CursorStyle,
+                    K::CursorBlinking,
+                    K::Contrast,
+                    K::BoldBright,
+                ],
             },
         ];
 
-        const BEHAVIOR_ITEMS: &[SettingKey] = if cfg!(target_os = "macos") {
-            &[
-                K::OptionAsMeta,
-                K::ShiftEnterNewline,
-                K::RightClick,
-                K::CopyOnSelect,
-                K::ClickToMoveCursor,
-                K::WheelZoom,
-                K::RestoreSession,
-                K::RestoreOutput,
-                K::ConfirmClose,
-                K::CloseOnCleanExit,
-                K::Osc52Write,
-                K::BellMode,
-            ]
-        } else {
-            &[
-                K::ShiftEnterNewline,
-                K::RightClick,
-                K::CopyOnSelect,
-                K::ClickToMoveCursor,
-                K::WheelZoom,
-                K::RestoreSession,
-                K::RestoreOutput,
-                K::ConfirmClose,
-                K::CloseOnCleanExit,
-                K::Osc52Write,
-                K::BellMode,
-            ]
-        };
-        const TERMINAL_SECTIONS: &[SettingSection] = if cfg!(target_os = "macos") {
-            &[
-                SettingSection {
-                    title: SectionTitle::Shell,
-                    items: &[K::DefaultShell, K::StartFolder],
-                },
-                SettingSection {
-                    title: SectionTitle::Tr("显示与缓冲", "Display & Buffer"),
-                    items: &[
-                        K::TermLineHeight,
-                        K::TermPadding,
-                        K::Scrollback,
-                        K::Contrast,
-                        K::BoldBright,
-                    ],
-                },
-                SettingSection {
-                    title: SectionTitle::Behavior,
-                    items: BEHAVIOR_ITEMS,
-                },
-                SettingSection {
-                    title: SectionTitle::Tr("下拉终端", "Quick Terminal"),
-                    items: &[
-                        K::QuickTerminalHotkey,
-                        K::QuickTerminalPosition,
-                        K::QuickTerminalWidth,
-                        K::QuickTerminalHeight,
-                        K::QuickTerminalAnimate,
-                        K::QuickTerminalHideOnBlur,
-                    ],
-                },
-            ]
-        } else {
-            &[
-                SettingSection {
-                    title: SectionTitle::Shell,
-                    items: &[K::DefaultShell, K::StartFolder],
-                },
-                SettingSection {
-                    title: SectionTitle::Tr("显示与缓冲", "Display & Buffer"),
-                    items: &[
-                        K::TermLineHeight,
-                        K::TermPadding,
-                        K::Scrollback,
-                        K::Contrast,
-                        K::BoldBright,
-                    ],
-                },
-                SettingSection {
-                    title: SectionTitle::Behavior,
-                    items: BEHAVIOR_ITEMS,
-                },
-            ]
-        };
+        const TERMINAL_SECTIONS: &[SettingSection] = &[
+            SettingSection {
+                title: SectionTitle::Tr("Shell 与启动", "Shell & Startup"),
+                items: &[K::DefaultShell, K::StartFolder],
+            },
+            SettingSection {
+                title: SectionTitle::Tr("会话与缓冲", "Session & Buffer"),
+                items: &[
+                    K::Scrollback,
+                    K::RestoreSession,
+                    K::RestoreOutput,
+                    K::ConfirmClose,
+                    K::CloseOnCleanExit,
+                ],
+            },
+        ];
+
+        const INTERACTION_SECTIONS_MAC: &[SettingSection] = &[
+            SettingSection {
+                title: SectionTitle::Tr("键盘输入", "Keyboard Input"),
+                items: &[K::OptionAsMeta, K::ShiftEnterNewline],
+            },
+            SettingSection {
+                title: SectionTitle::Tr("鼠标与触控", "Mouse & Trackpad"),
+                items: &[K::RightClick, K::ClickToMoveCursor, K::WheelZoom],
+            },
+            SettingSection {
+                title: SectionTitle::Tr("剪贴板与提示", "Clipboard & Alerts"),
+                items: &[K::CopyOnSelect, K::Osc52Write, K::BellMode],
+            },
+        ];
+        const INTERACTION_SECTIONS_OTHER: &[SettingSection] = &[
+            SettingSection {
+                title: SectionTitle::Tr("键盘输入", "Keyboard Input"),
+                items: &[K::ShiftEnterNewline],
+            },
+            SettingSection {
+                title: SectionTitle::Tr("鼠标与触控", "Mouse & Trackpad"),
+                items: &[K::RightClick, K::ClickToMoveCursor, K::WheelZoom],
+            },
+            SettingSection {
+                title: SectionTitle::Tr("剪贴板与提示", "Clipboard & Alerts"),
+                items: &[K::CopyOnSelect, K::Osc52Write, K::BellMode],
+            },
+        ];
+
+        const QUICK_TERMINAL_SECTIONS: &[SettingSection] = &[
+            SettingSection {
+                title: SectionTitle::Tr("呼出与隐藏", "Show & Hide"),
+                items: &[K::QuickTerminalHotkey, K::QuickTerminalHideOnBlur],
+            },
+            SettingSection {
+                title: SectionTitle::Tr("位置与尺寸", "Position & Size"),
+                items: &[
+                    K::QuickTerminalPosition,
+                    K::QuickTerminalWidth,
+                    K::QuickTerminalHeight,
+                    K::QuickTerminalAnimate,
+                ],
+            },
+        ];
 
         const INTEGRATION_SECTIONS: &[SettingSection] = &[
             SettingSection {
@@ -234,8 +291,28 @@ impl Page {
         ];
 
         match self {
-            Page::Appearance => APPEARANCE_SECTIONS,
+            Page::Appearance => {
+                if is_macos {
+                    APPEARANCE_SECTIONS_MAC
+                } else {
+                    APPEARANCE_SECTIONS_OTHER
+                }
+            }
             Page::Terminal => TERMINAL_SECTIONS,
+            Page::Interaction => {
+                if is_macos {
+                    INTERACTION_SECTIONS_MAC
+                } else {
+                    INTERACTION_SECTIONS_OTHER
+                }
+            }
+            Page::QuickTerminal => {
+                if is_macos {
+                    QUICK_TERMINAL_SECTIONS
+                } else {
+                    &[]
+                }
+            }
             Page::Integration => INTEGRATION_SECTIONS,
             Page::Shortcuts | Page::About => &[],
         }
@@ -246,9 +323,6 @@ impl Page {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum SectionTitle {
     Tr(&'static str, &'static str),
-    Cursor,
-    Shell,
-    Behavior,
     Literal(&'static str),
 }
 
@@ -256,9 +330,6 @@ impl SectionTitle {
     pub(crate) fn get(self) -> &'static str {
         match self {
             Self::Tr(zh, en) => tr(zh, en),
-            Self::Cursor => t!("settings-group-cursor"),
-            Self::Shell => t!("settings-group-shell"),
-            Self::Behavior => t!("settings-group-behavior"),
             Self::Literal(s) => s,
         }
     }
@@ -425,6 +496,30 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 43] = [
 ];
 
 impl SettingKey {
+    /// 当前设置项在当前运行平台是否可用。
+    pub(crate) fn is_available(self) -> bool {
+        self.is_available_on(cfg!(target_os = "macos"))
+    }
+
+    /// 当前设置项在指定平台（`is_macos`）是否可用。
+    pub(crate) const fn is_available_on(self, is_macos: bool) -> bool {
+        if is_macos {
+            true
+        } else {
+            !matches!(
+                self,
+                Self::WindowVibrancy
+                    | Self::OptionAsMeta
+                    | Self::QuickTerminalHotkey
+                    | Self::QuickTerminalPosition
+                    | Self::QuickTerminalWidth
+                    | Self::QuickTerminalHeight
+                    | Self::QuickTerminalAnimate
+                    | Self::QuickTerminalHideOnBlur
+            )
+        }
+    }
+
     /// 返回设置项的声明式元数据（标题、说明与搜索关键词对齐 Winc `b3fcb30`）。
     pub(crate) fn spec(self) -> SettingSpec {
         let (page, title, desc, keywords) = match self {
@@ -495,13 +590,13 @@ impl SettingKey {
                 "cursor blinking 闪烁",
             ),
             SettingKey::TermLineHeight => (
-                Page::Terminal,
+                Page::Appearance,
                 tr("终端行高", "Terminal Line Height"),
                 Some(tr("按默认行高的百分比调节行距", "Scale line height as a percentage of font default")),
                 "line height spacing terminal 行高 行距 间距",
             ),
             SettingKey::TermPadding => (
-                Page::Terminal,
+                Page::Appearance,
                 tr("窗格内边距", "Pane Padding"),
                 Some(tr("终端内容区域四周的留白像素", "Padding around the terminal grid in pixels")),
                 "padding margin inset pane 内边距 边距 留白",
@@ -513,13 +608,13 @@ impl SettingKey {
                 "scrollback history 缓冲 历史 回滚",
             ),
             SettingKey::Contrast => (
-                Page::Terminal,
+                Page::Appearance,
                 tr("最低对比度", "Minimum Contrast"),
                 Some(tr("自动提高低对比度文字可读性", "Boost low-contrast text")),
                 "contrast minimum 保护 对比度 可读性",
             ),
             SettingKey::BoldBright => (
-                Page::Terminal,
+                Page::Appearance,
                 tr("粗体显示为亮色", "Bold as Bright"),
                 Some(tr("粗体同时使用亮色", "Use bright colors for bold")),
                 "bold bright ansi 粗体 亮色",
@@ -537,13 +632,13 @@ impl SettingKey {
                 "start folder cwd directory 启动 目录 工作目录",
             ),
             SettingKey::OptionAsMeta => (
-                Page::Terminal,
+                Page::Interaction,
                 t!("settings-terminal-option-as-meta"),
                 Some(t!("settings-terminal-option-as-meta-desc")),
                 "option alt meta key esc 键 左侧 右侧",
             ),
             SettingKey::ShiftEnterNewline => (
-                Page::Terminal,
+                Page::Interaction,
                 tr("Shift+Enter 换行序列", "Shift+Enter Newline Sequence"),
                 Some(tr(
                     "在普通模式下发送 CSI 13;2u，便于 Claude Code / Codex 等多行输入",
@@ -552,13 +647,13 @@ impl SettingKey {
                 "shift enter newline kitty csi 13 2u claude codex 换行 多行",
             ),
             SettingKey::RightClick => (
-                Page::Terminal,
+                Page::Interaction,
                 t!("settings-terminal-right-click"),
                 Some(t!("settings-terminal-right-click-desc")),
                 "right click menu copy paste 右键 菜单 复制 粘贴",
             ),
             SettingKey::CopyOnSelect => (
-                Page::Terminal,
+                Page::Interaction,
                 t!("settings-terminal-copy-on-select"),
                 Some(t!("settings-terminal-copy-on-select-desc")),
                 "copy select clipboard 选中即复制 复制 剪贴板",
@@ -576,13 +671,13 @@ impl SettingKey {
                 "prompt 内置 提示符 tinc",
             ),
             SettingKey::ClickToMoveCursor => (
-                Page::Terminal,
+                Page::Interaction,
                 tr("单击移动光标", "Click to Move Cursor"),
                 Some(tr("命令行内单击移光标（关闭后可用 ⌥+单击）", "Click prompt to move cursor (⌥+Click when off)")),
                 "click cursor move prompt mouse 单击 光标 鼠标 命令行",
             ),
             SettingKey::WheelZoom => (
-                Page::Terminal,
+                Page::Interaction,
                 t!("settings-wheel-zoom"),
                 Some(if cfg!(target_os = "macos") {
                     tr("按住 ⌘ 滚轮缩放字号", "Hold ⌘ + scroll to zoom")
@@ -622,7 +717,7 @@ impl SettingKey {
                 "exit close pane keep command 退出 关闭 保留 输出 窗格",
             ),
             SettingKey::Osc52Write => (
-                Page::Terminal,
+                Page::Interaction,
                 tr("OSC 52 剪贴板写入", "OSC 52 Clipboard Write"),
                 Some(tr(
                     "允许终端程序通过控制序列写入系统剪贴板",
@@ -631,7 +726,7 @@ impl SettingKey {
                 "osc52 clipboard copy security paste 剪贴板 写入 安全",
             ),
             SettingKey::BellMode => (
-                Page::Terminal,
+                Page::Interaction,
                 tr("响铃提醒", "Terminal Bell"),
                 Some(tr(
                     "程序输出响铃字符（BEL）时的提示方式",
@@ -664,37 +759,37 @@ impl SettingKey {
                 "vibrancy blur glass frosted 毛玻璃 模糊 透明 背景 macos",
             ),
             SettingKey::QuickTerminalHotkey => (
-                Page::Terminal,
+                Page::QuickTerminal,
                 tr("全局下拉终端热键", "Quick Terminal Hotkey"),
                 Some(tr("全局呼出或隐藏下拉终端", "Toggle Quick Terminal globally")),
                 "quick terminal quake dropdown hotkey 下拉 终端 全局 热键 快捷键",
             ),
             SettingKey::QuickTerminalPosition => (
-                Page::Terminal,
+                Page::QuickTerminal,
                 tr("下拉终端位置", "Quick Terminal Position"),
                 Some(tr("选择停靠屏幕边缘或居中弹出", "Dock edge or center placement on screen")),
                 "quick terminal position dock edge top bottom left right center 下拉 终端 位置 顶部 底部 左侧 右侧 居中",
             ),
             SettingKey::QuickTerminalWidth => (
-                Page::Terminal,
+                Page::QuickTerminal,
                 tr("下拉终端宽度", "Quick Terminal Width"),
                 Some(tr("展开时占屏幕宽度的比例", "Expanded width as screen percentage")),
                 "quick terminal width size 下拉 终端 宽度 比例",
             ),
             SettingKey::QuickTerminalHeight => (
-                Page::Terminal,
+                Page::QuickTerminal,
                 tr("下拉终端高度", "Quick Terminal Height"),
                 Some(tr("展开时占屏幕高度的比例", "Expanded height as screen percentage")),
                 "quick terminal height size 下拉 终端 高度 比例",
             ),
             SettingKey::QuickTerminalAnimate => (
-                Page::Terminal,
+                Page::QuickTerminal,
                 tr("下拉终端动画", "Quick Terminal Animation"),
                 Some(tr("呼出时播放滑入或淡入过渡动画", "Play slide or fade transition when showing")),
                 "quick terminal animate animation slide fade 下拉 终端 动画 滑入 淡入",
             ),
             SettingKey::QuickTerminalHideOnBlur => (
-                Page::Terminal,
+                Page::QuickTerminal,
                 tr("失焦自动隐藏", "Hide on Blur"),
                 Some(tr("切换窗口时自动收起并保持会话", "Auto-hide on focus loss, keep sessions alive")),
                 "quick terminal blur hide focus 下拉 终端 失焦 自动 隐藏",
@@ -2592,7 +2687,65 @@ pub(crate) fn toggle_fallback_font(current: Option<&str>, name: &str) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::{BellMode, Osc52Policy, QuickTerminalPosition, TincPrefs};
+    use super::{ALL_SETTINGS, BellMode, Osc52Policy, Page, QuickTerminalPosition, SettingKey, TincPrefs};
+
+    #[test]
+    fn settings_sections_cover_all_settings_consistently_on_all_platforms() {
+        for is_macos in [true, false] {
+            let pages = Page::all_for_platform(is_macos);
+            assert_eq!(pages.len(), if is_macos { 7 } else { 6 });
+
+            let mut seen = Vec::new();
+            for &page in pages {
+                for section in page.sections_for_platform(is_macos) {
+                    assert!(
+                        !section.items.is_empty(),
+                        "empty section on page {:?} (macos={is_macos})",
+                        page
+                    );
+                    for &key in section.items {
+                        assert!(
+                            key.is_available_on(is_macos),
+                            "unavailable key {:?} listed in page {:?} (macos={is_macos})",
+                            key,
+                            page
+                        );
+                        assert_eq!(
+                            key.spec().page,
+                            page,
+                            "spec().page mismatch for {:?} (macos={is_macos})",
+                            key
+                        );
+                        assert!(
+                            !seen.contains(&key),
+                            "duplicate key {:?} across sections (macos={is_macos})",
+                            key
+                        );
+                        seen.push(key);
+                    }
+                }
+            }
+
+            // 除自定义 Agent 集成区块内的 `AgentNotify` 外，其余平台可用设置项都必须恰好出现一次。
+            let expected: Vec<SettingKey> = ALL_SETTINGS
+                .into_iter()
+                .filter(|&k| k != SettingKey::AgentNotify && k.is_available_on(is_macos))
+                .collect();
+            assert_eq!(
+                seen.len(),
+                expected.len(),
+                "section item count mismatch (macos={is_macos})"
+            );
+            for key in expected {
+                assert!(
+                    seen.contains(&key),
+                    "missing key {:?} from Page::sections (macos={is_macos})",
+                    key
+                );
+            }
+            assert_eq!(SettingKey::AgentNotify.spec().page, Page::Integration);
+        }
+    }
 
     #[test]
     fn osc52_policy_roundtrips_and_defaults_to_ask() {
