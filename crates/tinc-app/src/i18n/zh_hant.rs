@@ -7,7 +7,7 @@
 pub(super) fn translate(zh: &'static str) -> &'static str {
     match zh {
         "/usr/local/bin/tinc 已被其他程序占用" => "/usr/local/bin/tinc 已被其他程式佔用",
-        "19 种 Agent Skill 安装与 Hooks 支持" => "19 種 Agent Skill 安裝與 Hooks 支援",
+        "19 种 Agent Skill、本地与远程 Hooks" => "19 種 Agent Skill、本機與遠端 Hooks",
         "Agent 写入" => "Agent 寫入",
         "Agent 完成、出错或等待确认时提醒" => "Agent 完成、出錯或等待確認時提醒",
         "Agent 支持" => "Agent 支援",
@@ -41,7 +41,7 @@ pub(super) fn translate(zh: &'static str) -> &'static str {
         "tinc wait（any|all）与 send --wait" => "tinc wait（any|all）與 send --wait",
         "herdr-core 连接已断开，正在自动重连…" => "herdr-core 連線已斷開，正在自動重新連線…",
         "winc-pty 协议版本不匹配" => "winc-pty 通訊協定版本不符",
-        "⇧⌘A 左侧栏：筛选会话、一键批准与锁定" => "⇧⌘A 左側欄：篩選工作階段、一鍵批准與鎖定",
+        "⇧⌘A 左侧栏：活跃 Agent 监控、一键批准与锁定" => "⇧⌘A 左側欄：活躍 Agent 監控、一鍵批准與鎖定",
         "⇧⌘E / 右键发送选区或失败命令块" => "⇧⌘E / 右鍵傳送選取範圍或失敗的命令區塊",
         "⇧⌘L 阻止外部写入，边框角标高亮" => "⇧⌘L 阻止外部寫入，邊框角標醒目提示",
         "⌘ 点击打开" => "⌘ 點擊開啟",

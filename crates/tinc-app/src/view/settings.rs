@@ -1838,11 +1838,11 @@ fn draw_about_page(
     let ai_y = info.bottom() + SETTINGS_GROUP_GAP;
     let ai_y = draw_heading(app, frame, x, ai_y, w, tr("Agent 支持", "Agent Support"), clip);
     let ai_rows = [
-        (tr("Agent 面板", "Agent Panel"), tr("⇧⌘A 左侧栏：筛选会话、一键批准与锁定", "⇧⌘A sidebar: filter, approve & lock panes")),
+        (tr("Agent 面板", "Agent Panel"), tr("⇧⌘A 左侧栏：活跃 Agent 监控、一键批准与锁定", "⇧⌘A sidebar: active Agents, approve & lock")),
         (tr("一键发给 Agent", "Send to Agent"), tr("⇧⌘E / 右键发送选区或失败命令块", "⇧⌘E / right-click to send selection or block")),
         (tr("窗格锁定", "Pane Lock"), tr("⇧⌘L 阻止外部写入，边框角标高亮", "⇧⌘L blocks external writes with highlight")),
         (tr("状态与通知", "Status & Alerts"), tr("OSC 7501 状态条、通知与 ⇧⌘. 跳转", "OSC 7501 status, alerts & ⇧⌘. jump")),
-        (tr("多 Agent 集成", "Multi-Agent Setup"), tr("19 种 Agent Skill 安装与 Hooks 支持", "Skills for 19 Agents; Claude/Codex/AG Hooks")),
+        (tr("多 Agent 集成", "Multi-Agent Setup"), tr("19 种 Agent Skill、本地与远程 Hooks", "19 Agent Skills; local & remote Hooks")),
         (tr("内置 MCP", "Built-in MCP"), tr("tinc mcp（stdio），暴露 9 个终端工具", "tinc mcp (stdio) with 9 terminal tools")),
         (tr("CLI 控制", "CLI Control"), "tinc ls / new / split / send / focus / close / clear / zoom"),
         (tr("结构化捕获", "Structured Capture"), tr("tinc capture --last-command（OSC 133）", "tinc capture --last-command (OSC 133)")),

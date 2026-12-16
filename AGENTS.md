@@ -10,7 +10,7 @@
 
 ### 核心特性
 - **Agent-First 协作闭环**
-  - **可停靠/可缩放左侧 Agent 边栏（`⇧⌘A`）**：实时监控 19 种 CLI Agent（Claude、Codex、Antigravity、DeepSeek、OpenCode 等），支持状态分组、一键批准、外部写入高亮、窗格写入锁定（`⇧⌘L`，拦截外部写入但允许人工输入）以及选中内容/命令块一键发送给 Agent（`⇧⌘E`）。
+  - **可停靠/可缩放左侧 Agent 边栏（`⇧⌘A`）**：按窗格平铺展示活跃的 CLI Agent（实时识别 19 种 Agent：Claude、Codex、Antigravity、DeepSeek、OpenCode 等；远程 SSH / 容器 / `herdr-core` 窗格支持 OSC 7501、标题与屏幕特征兜底识别），支持一键批准、外部写入高亮、窗格写入锁定（`⇧⌘L`，拦截外部写入但允许人工输入）、选中内容/命令块一键发送给 Agent（`⇧⌘E`）以及 `tmux` DCS 透传与 `tinc hooks --print-remote` 远端部署；多窗格缩略小网格浮窗由顶部多窗格标签悬停触发。
   - **内置零依赖 MCP Server（`tinc mcp`）**：通过 stdio 提供标准 JSON-RPC 2.0 MCP 服务，暴露 9 个带 `readOnlyHint`/`destructiveHint` 注解的工具，直接桥接本地 Unix Socket IPC。
   - **本地 Unix Socket IPC & CLI**：GUI 启动时创建仅当前用户可读写的 Unix Domain Socket，并向每个 PTY 注入 `$TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE`、`TERM_PROGRAM=tinc`，支持 `tinc ls / new / split / send / wait / capture / focus / close / clear / zoom / tag / cat / preview`。
   - **语义协议支持**：支持 OSC 133 命令块结构化提取（命令文本、CWD、退出码、耗时、输出）以及 OSC 7501 任务状态/进度通知（关闭 / 系统通知 / 仅提示音）。

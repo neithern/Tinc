@@ -11,7 +11,7 @@ Tinc 基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 的终端与渲染
 ## 核心特性
 
 ### 1. Agent-First 协作闭环
-- **Agent 状态边栏（`⇧⌘A`）**：可停靠、可缩放的左侧边栏，实时识别并监控 19 种 CLI Agent（Claude Code、Codex、Antigravity、DeepSeek、OpenCode、Pi、Pig 等）的运行、阻塞与完成状态，支持一键批准；对 SSH / 容器 / `herdr-core` 等远程窗格同时支持 OSC 7501、OSC 0/2 标题与屏幕特征兜底识别。
+- **Agent 状态边栏（`⇧⌘A`）**：可停靠、可缩放的左侧边栏，按窗格平铺展示活跃的 CLI Agent，实时识别并监控 19 种 Agent（Claude Code、Codex、Antigravity、DeepSeek、OpenCode、Pi、Pig 等）的运行、阻塞与完成状态，支持一键批准；对 SSH / 容器 / `herdr-core` 等远程窗格同时支持 OSC 7501、OSC 0/2 标题与屏幕特征兜底识别。
 - **窗格写入保护与交互**：
   - **写入锁定（`⇧⌘L`）**：拦截外部 Agent/脚本写入，同时保留人工键盘输入。
   - **一键发送给 Agent（`⇧⌘E`）**：将选中输出或命令块直接发送至 Agent 窗格，并高亮外部写入内容。
