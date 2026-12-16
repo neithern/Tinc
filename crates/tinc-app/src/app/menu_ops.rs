@@ -240,7 +240,13 @@ impl TincApp {
                 }
             },
             MenuCommand::Find => self.open_find(),
-            MenuCommand::GlobalFind => self.open_global_find(),
+            MenuCommand::GlobalFind => {
+                if self.global_find.is_some() {
+                    self.close_global_find();
+                } else {
+                    self.open_global_find();
+                }
+            }
             MenuCommand::Clear => {
                 if let (Some(client), Some(tab)) = (&self.client, self.tabs.get(self.active)) {
                     client.send(&ToHelper::Clear { tab: tab.id });
