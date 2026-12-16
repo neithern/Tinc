@@ -2365,15 +2365,23 @@ pub(crate) fn resize_quick_window_in_place(
     }
 }
 
-/// 仅隐藏下拉终端窗口自身（不调用 `NSApp hide:`，避免连带隐藏其他正常终端窗口）。
-pub fn hide_quick_window(window: &Window) {
+/// 隐藏下拉终端窗口；仅当无其他可见普通窗口且由热键收起时传入 `hide_app = true`，
+/// 此时再调用 `NSApp hide:` 将焦点交回上一个应用（避免连带隐藏其他正常终端窗口）。
+pub fn hide_quick_window(window: &Window, hide_app: bool) {
     let Some(ns_win) = ns_window(window) else {
         return;
     };
-    // SAFETY: 主线程调用 orderOut: 温和隐藏下拉终端窗口。
+    // SAFETY: 主线程调用 orderOut: 温和隐藏下拉终端窗口；按需调用 NSApp hide: 交回前台焦点。
     unsafe {
         let nil: *const AnyObject = std::ptr::null();
         let _: () = msg_send![ns_win, orderOut: nil];
+        if hide_app {
+            let app: Option<Retained<AnyObject>> =
+                msg_send![class!(NSApplication), sharedApplication];
+            if let Some(app) = app {
+                let _: () = msg_send![&*app, hide: nil];
+            }
+        }
     }
 }
 

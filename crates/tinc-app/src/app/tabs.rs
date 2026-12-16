@@ -810,7 +810,7 @@ impl TincApp {
         if self.is_quick_terminal {
             #[cfg(target_os = "macos")]
             if let Some(window) = &self.window {
-                crate::macos::hide_quick_window(window);
+                crate::macos::hide_quick_window(window, false);
             }
             return;
         }
@@ -866,7 +866,7 @@ impl TincApp {
             if self.is_quick_terminal {
                 #[cfg(target_os = "macos")]
                 if let Some(window) = &self.window {
-                    crate::macos::hide_quick_window(window);
+                    crate::macos::hide_quick_window(window, false);
                 }
             } else {
                 self.should_close = true;
@@ -998,7 +998,7 @@ impl TincApp {
             if self.is_quick_terminal {
                 #[cfg(target_os = "macos")]
                 if let Some(window) = &self.window {
-                    crate::macos::hide_quick_window(window);
+                    crate::macos::hide_quick_window(window, false);
                 }
                 self.new_tab(Vec::new());
             } else {

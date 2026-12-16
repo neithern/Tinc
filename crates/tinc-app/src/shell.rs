@@ -330,17 +330,15 @@ impl TincShell {
         } else {
             self.quick_saved = quick.clone();
         }
-        if saved.is_empty() {
-            return;
+        if let Some(state) = build_state_for_save(
+            saved,
+            focused,
+            quick,
+            self.search_history.clone(),
+            TincState::load,
+        ) {
+            state.save();
         }
-        let state = TincState {
-            last_version: Some(winc_version::VERSION.to_owned()),
-            focused: focused.min(saved.len().saturating_sub(1)),
-            windows: saved,
-            search_history: self.search_history.clone(),
-            quick_terminal: quick,
-        };
-        state.save();
     }
 
     fn spawn_window(&mut self, event_loop: &ActiveEventLoop) -> Option<u32> {
@@ -715,7 +713,15 @@ impl TincShell {
             && let Some(window) = &slot.app.window
             && crate::macos::is_window_visible_and_active(window)
         {
-            crate::macos::hide_quick_window(window);
+            let other_visible = self.windows.iter().any(|s| {
+                s.key != qkey
+                    && !s.app.should_close
+                    && s.app
+                        .window
+                        .as_ref()
+                        .is_some_and(|w| crate::macos::is_window_visible(w))
+            });
+            crate::macos::hide_quick_window(window, !other_visible);
             if self.focused_key == Some(qkey) {
                 self.focused_key = None;
             }
@@ -1751,7 +1757,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     && let Some(window) = &app.window
                     && crate::macos::is_window_visible(window)
                 {
-                    crate::macos::hide_quick_window(window);
+                    crate::macos::hide_quick_window(window, false);
                     if self.focused_key == Some(key) {
                         self.focused_key = None;
                     }
@@ -1927,5 +1933,101 @@ pub fn run() {
         } else {
             eprintln!("tinc: 事件循环异常退出：{err}");
         }
+    }
+}
+
+/// 汇总待落盘的 `TincState`；当普通窗口列表为空且存在下拉终端快照时，保留已有磁盘状态中的
+/// `windows` 与 `focused`，仅更新 `quick_terminal` 与 `search_history`，避免清空普通窗口快照。
+fn build_state_for_save(
+    saved: Vec<crate::app::state::SavedWindow>,
+    focused: usize,
+    quick: Option<crate::app::state::SavedWindow>,
+    search_history: Vec<String>,
+    load_existing: impl FnOnce() -> TincState,
+) -> Option<TincState> {
+    if saved.is_empty() {
+        let quick = quick?;
+        let mut existing = load_existing();
+        existing.last_version = Some(winc_version::VERSION.to_owned());
+        existing.quick_terminal = Some(quick);
+        existing.search_history = search_history;
+        return Some(existing);
+    }
+    Some(TincState {
+        last_version: Some(winc_version::VERSION.to_owned()),
+        focused: focused.min(saved.len().saturating_sub(1)),
+        windows: saved,
+        search_history,
+        quick_terminal: quick,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_state_for_save;
+    use crate::app::state::{SavedPane, SavedTab, SavedWindow, TincState};
+
+    fn sample_window(cwd: &str) -> SavedWindow {
+        SavedWindow {
+            tabs: vec![SavedTab {
+                name: String::new(),
+                pinned: false,
+                broadcast: false,
+                zoomed: None,
+                panes: vec![SavedPane {
+                    cwd: cwd.to_owned(),
+                    share: 1.0,
+                    hc: None,
+                    hc_attached: false,
+                    output: None,
+                    locked: false,
+                    tag: None,
+                }],
+                pane_at: 0,
+                layout: None,
+            }],
+            ..SavedWindow::default()
+        }
+    }
+
+    #[test]
+    fn build_state_for_save_skips_when_both_normal_and_quick_are_empty() {
+        let out = build_state_for_save(Vec::new(), 0, None, vec!["foo".to_owned()], || {
+            panic!("should not load existing state when nothing to save")
+        });
+        assert!(out.is_none());
+    }
+
+    #[test]
+    fn build_state_for_save_preserves_existing_windows_when_only_quick_terminal_is_open() {
+        let existing_normal = sample_window("/tmp/normal");
+        let new_quick = sample_window("/tmp/quick");
+        let existing_state = TincState {
+            last_version: Some("0.0.1".to_owned()),
+            focused: 0,
+            windows: vec![existing_normal],
+            search_history: vec!["old".to_owned()],
+            quick_terminal: None,
+        };
+        let out = build_state_for_save(
+            Vec::new(),
+            0,
+            Some(new_quick),
+            vec!["new".to_owned()],
+            move || existing_state,
+        )
+        .expect("should produce state when quick terminal snapshot exists");
+        assert_eq!(out.windows.len(), 1);
+        assert_eq!(out.windows[0].tabs[0].panes[0].cwd, "/tmp/normal");
+        assert_eq!(out.focused, 0);
+        assert_eq!(
+            out.quick_terminal
+                .as_ref()
+                .and_then(|w| w.tabs.first())
+                .and_then(|t| t.panes.first())
+                .map(|p| p.cwd.as_str()),
+            Some("/tmp/quick")
+        );
+        assert_eq!(out.search_history, vec!["new".to_owned()]);
     }
 }
