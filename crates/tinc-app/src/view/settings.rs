@@ -1719,6 +1719,7 @@ fn draw_shortcuts_page(
             tr("查找与导航", "Find & Navigation"),
             vec![
                 (tr("在回滚缓冲中查找", "Find in Scrollback"), vec![m, "F"]),
+                (tr("全局查找（跨标签 / 窗格）", "Global Find (Across Tabs & Panes)"), vec![m, "⇧", "F"]),
                 (tr("用选中文本查找", "Use Selection for Find"), vec![m, "E"]),
                 (tr("键盘选择链接 / 路径", "Link / Path Hint Mode"), vec![m, "⇧", "U"]),
                 (tr("滚回历史顶部 / 底部", "Scroll to Top / Bottom"), vec![m, "Home", " / ", "End"]),

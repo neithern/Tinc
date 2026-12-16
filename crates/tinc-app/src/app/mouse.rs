@@ -167,7 +167,18 @@ impl TincApp {
                 None,
             ),
             HeaderHit::CancelUpload => (tr("取消上传", "Cancel Upload"), None),
-            HeaderHit::Tab(_) | HeaderHit::Restart | HeaderHit::FindBar | HeaderHit::Toast => return None,
+            HeaderHit::GlobalFindClose => (tr("关闭", "Close"), Some("Esc")),
+            HeaderHit::GlobalFindCase => (tr("区分大小写", "Match Case"), None),
+            HeaderHit::GlobalFindWord => (tr("全字匹配", "Whole Word"), None),
+            HeaderHit::GlobalFindRegex => (tr("使用正则表达式", "Use Regular Expression"), None),
+            HeaderHit::Tab(_)
+            | HeaderHit::Restart
+            | HeaderHit::FindBar
+            | HeaderHit::Toast
+            | HeaderHit::GlobalFindField
+            | HeaderHit::GlobalFindRow(_)
+            | HeaderHit::GlobalFindCard
+            | HeaderHit::GlobalFindBackdrop => return None,
         })
     }
 
@@ -353,9 +364,12 @@ impl TincApp {
             }
         } else if self.drag == Drag::Field {
             CursorIcon::Text
-        } else if matches!(self.hover, Some(HeaderHit::Toast)) {
+        } else if matches!(
+            self.hover,
+            Some(HeaderHit::Toast | HeaderHit::GlobalFindCard | HeaderHit::GlobalFindBackdrop)
+        ) {
             CursorIcon::Default
-        } else if matches!(self.hover, Some(HeaderHit::FindBar))
+        } else if matches!(self.hover, Some(HeaderHit::FindBar | HeaderHit::GlobalFindField))
             || matches!(self.hover, Some(HeaderHit::Tab(i)) if self.is_renaming_tab(i))
         {
             CursorIcon::Text
@@ -534,7 +548,10 @@ impl TincApp {
             Drag::None => {}
         }
 
-        if !self.sidebar_button_rect().contains(x, y) && self.in_agent_sidebar(x, y) {
+        if self.global_find.is_none()
+            && !self.sidebar_button_rect().contains(x, y)
+            && self.in_agent_sidebar(x, y)
+        {
             let hit = self.agent_panel.hit_at(x, y);
             let had_other = self.clear_main_hover();
             if hit != self.agent_panel.hover || had_other {
@@ -564,6 +581,14 @@ impl TincApp {
                     | HeaderHit::DismissError
                     | HeaderHit::ErrorAction
                     | HeaderHit::CancelUpload
+                    | HeaderHit::GlobalFindClose
+                    | HeaderHit::GlobalFindCase
+                    | HeaderHit::GlobalFindWord
+                    | HeaderHit::GlobalFindRegex
+                    | HeaderHit::GlobalFindField
+                    | HeaderHit::GlobalFindRow(_)
+                    | HeaderHit::GlobalFindCard
+                    | HeaderHit::GlobalFindBackdrop
             )
         );
         let pane = if split.is_none() && !over_toast {
@@ -668,6 +693,8 @@ impl TincApp {
                 | HeaderHit::FindHistory
                 | HeaderHit::FindBar
                 | HeaderHit::Toast
+                | HeaderHit::GlobalFindField
+                | HeaderHit::GlobalFindCard
         )
     }
 
@@ -764,11 +791,40 @@ impl TincApp {
             HeaderHit::CancelUpload => {
                 self.cancel_upload();
             }
+            HeaderHit::GlobalFindClose | HeaderHit::GlobalFindBackdrop => {
+                self.close_global_find();
+            }
+            HeaderHit::GlobalFindCase => {
+                if let Some(gf) = &mut self.global_find {
+                    gf.case_sensitive = !gf.case_sensitive;
+                }
+                self.recompute_global_find();
+                self.request_redraw();
+            }
+            HeaderHit::GlobalFindWord => {
+                if let Some(gf) = &mut self.global_find {
+                    gf.whole_word = !gf.whole_word;
+                }
+                self.recompute_global_find();
+                self.request_redraw();
+            }
+            HeaderHit::GlobalFindRegex => {
+                if let Some(gf) = &mut self.global_find {
+                    gf.regex = !gf.regex;
+                }
+                self.recompute_global_find();
+                self.request_redraw();
+            }
+            HeaderHit::GlobalFindRow(idx) => {
+                self.jump_to_global_find_hit(idx);
+            }
             HeaderHit::Tab(_)
             | HeaderHit::ConnectMenu
             | HeaderHit::FindHistory
             | HeaderHit::FindBar
-            | HeaderHit::Toast => {}
+            | HeaderHit::Toast
+            | HeaderHit::GlobalFindField
+            | HeaderHit::GlobalFindCard => {}
         }
     }
 
@@ -793,7 +849,8 @@ impl TincApp {
         let now = Instant::now();
         let count = self.next_click_count(x, y);
 
-        if button == MouseButton::Middle
+        if self.global_find.is_none()
+            && button == MouseButton::Middle
             && let Some(&(_, HeaderHit::Tab(i) | HeaderHit::Close(i))) =
                 self.header_hits.iter().find(|(r, _)| r.contains(x, y))
         {
@@ -803,13 +860,16 @@ impl TincApp {
             return;
         }
 
-        if !self.sidebar_button_rect().contains(x, y) && self.in_agent_sidebar(x, y) {
+        if self.global_find.is_none()
+            && !self.sidebar_button_rect().contains(x, y)
+            && self.in_agent_sidebar(x, y)
+        {
             if button == MouseButton::Left {
                 self.on_mouse_agent_panel(x, y, count, now);
             }
             return;
         }
-        if self.focus == Focus::AgentPanel {
+        if self.global_find.is_none() && self.focus == Focus::AgentPanel {
             self.set_focus(Focus::Terminal);
         }
 
@@ -1138,6 +1198,9 @@ impl TincApp {
             && !self.modifiers.super_key()
             && !self.modifiers.alt_key();
         if control_click {
+            if self.global_find.is_some() {
+                return;
+            }
             self.deferred_header_hit = None;
             if y >= HEADER_HEIGHT && !self.in_agent_sidebar(x, y) {
                 self.finish_rename(true);
@@ -1194,6 +1257,10 @@ impl TincApp {
                     }
                     HeaderHit::FindBar => {
                         self.set_focus(Focus::Find);
+                        self.click_field(x, y, count);
+                    }
+                    HeaderHit::GlobalFindField => {
+                        self.set_focus(Focus::GlobalFind);
                         self.click_field(x, y, count);
                     }
                     _ => {}
@@ -1493,6 +1560,37 @@ impl TincApp {
             };
             self.settings.scroll_by(dy);
             self.request_redraw();
+            return;
+        }
+        if self.global_find.is_some() {
+            self.dismiss_tooltip();
+            let mut redraw = false;
+            if let Some(gf) = &mut self.global_find {
+                let dy = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => -y,
+                    MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32 / scale) / 24.0,
+                };
+                let max_scroll = gf.hits.len().saturating_sub(find::GLOBAL_FIND_VISIBLE_ROWS);
+                if max_scroll > 0 {
+                    gf.scroll_acc += dy;
+                    let whole = gf.scroll_acc.trunc() as isize;
+                    if whole != 0 {
+                        gf.scroll_acc -= whole as f32;
+                        let next =
+                            (gf.scroll as isize + whole).clamp(0, max_scroll as isize) as usize;
+                        if next != gf.scroll {
+                            gf.scroll = next;
+                            redraw = true;
+                        }
+                    }
+                }
+                if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                    gf.scroll_acc = 0.0;
+                }
+            }
+            if redraw {
+                self.request_redraw();
+            }
             return;
         }
         if self.in_agent_sidebar(self.mouse.0, self.mouse.1) {

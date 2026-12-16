@@ -108,6 +108,23 @@ impl TincApp {
                         self.request_redraw();
                     }
                 }
+                Focus::GlobalFind => {
+                    let mut changed = false;
+                    if let Some(gf) = &mut self.global_find {
+                        let selected = gf.field.selected_text().to_owned();
+                        if !selected.is_empty() {
+                            if let Some(cb) = &mut self.clipboard {
+                                let _ = cb.set_text(&selected);
+                            }
+                            gf.field.insert("");
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        self.recompute_global_find();
+                        self.request_redraw();
+                    }
+                }
                 Focus::AgentPanel | Focus::Terminal => {}
             },
             MenuCommand::Copy => match self.focus {
@@ -130,6 +147,13 @@ impl TincApp {
                         && !find.field.selected_text().is_empty()
                     {
                         let _ = cb.set_text(find.field.selected_text());
+                    }
+                }
+                Focus::GlobalFind => {
+                    if let (Some(gf), Some(cb)) = (&self.global_find, &mut self.clipboard)
+                        && !gf.field.selected_text().is_empty()
+                    {
+                        let _ = cb.set_text(gf.field.selected_text());
                     }
                 }
                 Focus::AgentPanel => {}
@@ -166,6 +190,20 @@ impl TincApp {
                         self.request_redraw();
                     }
                 }
+                Focus::GlobalFind => {
+                    let mut changed = false;
+                    if let (Some(gf), Some(text)) = (
+                        &mut self.global_find,
+                        self.clipboard.as_mut().and_then(|cb| cb.get_text().ok()),
+                    ) {
+                        gf.field.insert(&text);
+                        changed = true;
+                    }
+                    if changed {
+                        self.recompute_global_find();
+                        self.request_redraw();
+                    }
+                }
                 Focus::AgentPanel => {}
                 Focus::Terminal => self.paste_clipboard(),
             },
@@ -186,6 +224,12 @@ impl TincApp {
                         self.request_redraw();
                     }
                 }
+                Focus::GlobalFind => {
+                    if let Some(gf) = &mut self.global_find {
+                        gf.field.select_all();
+                        self.request_redraw();
+                    }
+                }
                 Focus::AgentPanel => {}
                 Focus::Terminal => {
                     self.rect_select = None;
@@ -196,6 +240,7 @@ impl TincApp {
                 }
             },
             MenuCommand::Find => self.open_find(),
+            MenuCommand::GlobalFind => self.open_global_find(),
             MenuCommand::Clear => {
                 if let (Some(client), Some(tab)) = (&self.client, self.tabs.get(self.active)) {
                     client.send(&ToHelper::Clear { tab: tab.id });
@@ -640,6 +685,9 @@ impl TincApp {
     #[cfg(target_os = "macos")]
     pub(super) fn show_context_menu(&mut self, x: f32, y: f32) {
         use crate::menu::PopupEntry;
+        if self.global_find.is_some() {
+            return;
+        }
         if let Some(&(_, HeaderHit::Tab(i))) =
             self.header_hits.iter().find(|(r, _)| r.contains(x, y))
         {

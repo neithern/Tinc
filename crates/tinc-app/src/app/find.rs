@@ -490,4 +490,339 @@ impl TincApp {
             tab.set_scroll_position(pos + delta);
         }
     }
+
+    /// 打开跨标签 / 跨窗格全局查找浮层（`⇧⌘F`）。
+    pub(super) fn open_global_find(&mut self) {
+        if self.agent_panel.pending_payload.is_some() {
+            self.cancel_agent_pick();
+        }
+        let selected_query = self
+            .tabs
+            .get(self.active)
+            .and_then(|tab| self.selected_text_for(tab, false).ok().flatten())
+            .map(|s| s.trim_matches(['\r', '\n']).to_owned())
+            .filter(|s| !s.is_empty() && !s.contains('\n'));
+
+        if self.global_find.is_none() {
+            let mut field = TextField::default();
+            field.set_history(self.search_history.iter().rev().cloned());
+            if let Some(q) = &selected_query {
+                field.set_text(q);
+                field.select_all();
+                self.record_search_history(q);
+            }
+            self.global_find = Some(GlobalFindState {
+                field,
+                case_sensitive: false,
+                whole_word: false,
+                regex: false,
+                invalid: false,
+                hits: Vec::new(),
+                selected: 0,
+                scroll: 0,
+                scroll_acc: 0.0,
+            });
+        } else {
+            if let Some(gf) = &mut self.global_find {
+                if let Some(q) = &selected_query {
+                    gf.field.set_text(q);
+                }
+                gf.field.select_all();
+            }
+            if let Some(q) = &selected_query {
+                self.record_search_history(q);
+            }
+        }
+        self.preedit.clear();
+        self.preedit_cursor = None;
+        self.ime.field_preedit.clear();
+        self.set_focus(Focus::GlobalFind);
+        self.reset_blink();
+        self.recompute_global_find();
+        self.request_redraw();
+    }
+
+    /// 关闭跨标签 / 跨窗格全局查找浮层并记忆非空搜索词。
+    pub(super) fn close_global_find(&mut self) {
+        if let Some(gf) = &mut self.global_find {
+            gf.field.remember();
+            let query = gf.field.text().to_owned();
+            self.record_search_history(&query);
+        }
+        self.global_find = None;
+        self.ime.field_preedit.clear();
+        self.settle_focus();
+        self.request_redraw();
+    }
+
+    /// 重新扫描当前窗口全部标签页与全部窗格的已缓存行，刷新全局查找命中列表。
+    pub(super) fn recompute_global_find(&mut self) {
+        let Some((query, case_sensitive, whole_word, regex)) = self
+            .global_find
+            .as_ref()
+            .map(|gf| (gf.field.text().to_owned(), gf.case_sensitive, gf.whole_word, gf.regex))
+        else {
+            return;
+        };
+        let result = collect_global_find_hits(
+            &self.tabs,
+            &query,
+            case_sensitive,
+            whole_word,
+            regex,
+            GLOBAL_FIND_MAX_PER_PANE,
+            GLOBAL_FIND_MAX_TOTAL,
+        );
+        if let Some(gf) = &mut self.global_find {
+            gf.selected = 0;
+            gf.scroll = 0;
+            gf.scroll_acc = 0.0;
+            match result {
+                Ok(hits) => {
+                    gf.invalid = false;
+                    gf.hits = hits;
+                }
+                Err(()) => {
+                    gf.invalid = true;
+                    gf.hits.clear();
+                }
+            }
+        }
+        self.request_redraw();
+    }
+
+    /// 跳转到第 `idx` 条全局查找命中结果：激活标签、聚焦窗格、定位行、同步单窗格查找条并关闭浮层。
+    pub(super) fn jump_to_global_find_hit(&mut self, idx: usize) {
+        let Some((hit, query, case_sensitive, whole_word, regex)) =
+            self.global_find.as_ref().and_then(|gf| {
+                let hit = gf.hits.get(idx)?.clone();
+                Some((
+                    hit,
+                    gf.field.text().to_owned(),
+                    gf.case_sensitive,
+                    gf.whole_word,
+                    gf.regex,
+                ))
+            })
+        else {
+            return;
+        };
+        self.close_global_find();
+        if hit.tab_idx >= self.tabs.len() {
+            return;
+        }
+        self.activate_tab(hit.tab_idx);
+        if let Some(at) = self
+            .tabs
+            .get(hit.tab_idx)
+            .and_then(|t| t.split_order().iter().position(|p| p.id == hit.pane_id))
+        {
+            self.focus_pane(at);
+        }
+        let start = Point {
+            line: hit.line_no,
+            col: hit.start_col,
+        };
+        let end = Point {
+            line: hit.line_no,
+            col: hit.end_col,
+        };
+        self.rect_select = None;
+        if let Some(pane) = self.pane_by_id_mut(hit.pane_id) {
+            pane.mark_seen();
+            pane.reveal(hit.line_no);
+            pane.selection = Some(Selection {
+                anchor: start,
+                head: end,
+                unit: Unit::Char,
+            });
+        }
+        if !query.is_empty() {
+            self.open_find();
+            if let Some(find) = &mut self.find {
+                find.case_sensitive = case_sensitive;
+                find.whole_word = whole_word;
+                find.regex = regex;
+                find.field.set_text(&query);
+                find.field.set_caret(query.len(), false);
+                find.field.remember();
+            }
+            self.restart_find();
+            if let Some(find) = &mut self.find {
+                find.restore_match = Some((start, end));
+            }
+            let _ = self.continue_find(FIRST_FIND_SLICE);
+            if let Some(pane) = self.pane_by_id_mut(hit.pane_id) {
+                pane.reveal(hit.line_no);
+            }
+            self.clear_find_bar(hit.pane_id, start, end);
+            self.set_focus(Focus::Terminal);
+        }
+        self.fetch_missing_history_for(hit.pane_id);
+        self.request_redraw();
+    }
+}
+
+/// 单窗格在全局查找中保留的最大命中条数。
+pub(crate) const GLOBAL_FIND_MAX_PER_PANE: usize = 50;
+/// 全局查找汇总列表的最大命中条数。
+pub(crate) const GLOBAL_FIND_MAX_TOTAL: usize = 300;
+/// 全局查找浮层列表一次最多展示的结果行数。
+pub(crate) const GLOBAL_FIND_VISIBLE_ROWS: usize = 8;
+
+/// 扫描全部标签页与窗格的已缓存行（由新到旧），返回全局命中列表；正则非法时返回 `Err(())`。
+pub(crate) fn collect_global_find_hits(
+    tabs: &[TermTab],
+    query: &str,
+    case_sensitive: bool,
+    whole_word: bool,
+    regex: bool,
+    max_per_pane: usize,
+    max_total: usize,
+) -> Result<Vec<GlobalFindHit>, ()> {
+    if query.is_empty() || max_per_pane == 0 || max_total == 0 {
+        return Ok(Vec::new());
+    }
+    let matcher = TextSearch::new(query, case_sensitive, whole_word, regex).map_err(|_| ())?;
+    let mut hits = Vec::new();
+    for (tab_idx, root_tab) in tabs.iter().enumerate() {
+        let tab_label = root_tab.label().to_owned();
+        for pane in root_tab.split_order() {
+            let mut pane_hits = 0usize;
+            let start_line = pane.history.0;
+            let end_line = pane.history.1 + pane.rows.len() as u64;
+            for line_no in (start_line..end_line).rev() {
+                let Some(line) = pane.line(line_no) else {
+                    continue;
+                };
+                let text = logical_text(line);
+                if text.is_empty() {
+                    continue;
+                }
+                let preview = text.trim().to_owned();
+                for (a, b) in matcher.find_all(text) {
+                    hits.push(GlobalFindHit {
+                        tab_idx,
+                        pane_id: pane.id,
+                        tab_label: tab_label.clone(),
+                        line_no,
+                        start_col: col_at(text, a),
+                        end_col: col_at(text, b),
+                        preview: preview.clone(),
+                    });
+                    pane_hits += 1;
+                    if pane_hits >= max_per_pane || hits.len() >= max_total {
+                        break;
+                    }
+                }
+                if pane_hits >= max_per_pane || hits.len() >= max_total {
+                    break;
+                }
+            }
+            if hits.len() >= max_total {
+                return Ok(hits);
+            }
+        }
+    }
+    Ok(hits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::terminal::TermSplit;
+    use winc_pty::protocol::{Line, Size};
+
+    fn make_pane(id: u16, name: &str, history_lines: &[&str], screen_lines: &[&str]) -> TermTab {
+        let size = Size {
+            cols: 80,
+            rows: screen_lines.len().max(1) as u16,
+            width: 640,
+            height: 320,
+        };
+        let mut tab = TermTab::new(id, size);
+        tab.name = name.to_owned();
+        if !history_lines.is_empty() {
+            tab.history = (0, history_lines.len() as u64);
+            let hist: Vec<Line> = history_lines
+                .iter()
+                .map(|s| Line {
+                    text: (*s).to_owned(),
+                    ..Line::default()
+                })
+                .collect();
+            tab.store_history(0, hist);
+        }
+        tab.rows = screen_lines
+            .iter()
+            .map(|s| Line {
+                text: (*s).to_owned(),
+                ..Line::default()
+            })
+            .collect();
+        tab
+    }
+
+    #[test]
+    fn global_find_across_tabs_and_panes() {
+        let mut tab0 = make_pane(1, "api", &["booting server"], &["ERROR: bind failed", "ready"]);
+        let pane2 = make_pane(2, "", &[], &["error: timeout in worker"]);
+        tab0.split = Some(Box::new(TermSplit {
+            others: vec![pane2],
+            at: 0,
+        }));
+        let tab1 = make_pane(3, "web", &["compiled ok"], &["Warning: Error boundary missing"]);
+
+        let tabs = [tab0, tab1];
+        let hits = collect_global_find_hits(&tabs, "error", false, false, false, 50, 300)
+            .expect("valid query");
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[0].tab_idx, 0);
+        assert_eq!(hits[0].pane_id, 1);
+        assert_eq!(hits[0].tab_label, "api");
+        assert_eq!(hits[0].line_no, 1);
+        assert_eq!(hits[1].pane_id, 2);
+        assert_eq!(hits[2].tab_idx, 1);
+        assert_eq!(hits[2].pane_id, 3);
+        assert_eq!(hits[2].tab_label, "web");
+
+        // Case-sensitive search only hits exact lowercase match in pane 2.
+        let exact = collect_global_find_hits(&tabs, "error", true, false, false, 50, 300)
+            .expect("valid case-sensitive query");
+        assert_eq!(exact.len(), 1);
+        assert_eq!(exact[0].pane_id, 2);
+    }
+
+    #[test]
+    fn global_find_respects_per_pane_and_total_caps() {
+        let many: Vec<String> = (0..70).map(|i| format!("needle line {i}")).collect();
+        let refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        let p1 = make_pane(1, "t1", &[], &refs);
+        let tabs_one = [p1];
+        let capped_pane =
+            collect_global_find_hits(&tabs_one, "needle", false, false, false, 50, 300)
+                .expect("valid query");
+        assert_eq!(capped_pane.len(), 50);
+
+        let many_tabs: Vec<TermTab> = (1..=8)
+            .map(|id| make_pane(id, &format!("tab-{id}"), &[], &refs))
+            .collect();
+        let capped_total =
+            collect_global_find_hits(&many_tabs, "needle", false, false, false, 50, 300)
+                .expect("valid query");
+        assert_eq!(capped_total.len(), 300);
+    }
+
+    #[test]
+    fn global_find_handles_invalid_regex_and_empty_query() {
+        let tab = make_pane(1, "t", &[], &["hello"]);
+        let tabs = [tab];
+        assert!(
+            collect_global_find_hits(&tabs, "[", false, false, true, 50, 300).is_err(),
+            "unclosed regex bracket must return Err"
+        );
+        let empty = collect_global_find_hits(&tabs, "", false, false, false, 50, 300)
+            .expect("empty query succeeds");
+        assert!(empty.is_empty());
+    }
 }

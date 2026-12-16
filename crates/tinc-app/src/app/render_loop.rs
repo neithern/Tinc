@@ -604,7 +604,7 @@ impl TincApp {
                                 && self.terminal_cursor(t.cursor).1
                         })
                 }
-                Focus::Find | Focus::Rename | Focus::SettingsSearch => true,
+                Focus::Find | Focus::GlobalFind | Focus::Rename | Focus::SettingsSearch => true,
                 Focus::AgentPanel => false,
             };
         if needs_blink {

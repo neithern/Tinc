@@ -6,7 +6,7 @@ pub mod hc;
 mod perf;
 mod confirm;
 pub(crate) use confirm::{ConfirmAction, ConfirmDialog, ConfirmHit};
-mod find;
+pub(crate) mod find;
 mod geometry;
 mod render_loop;
 mod tabs;
@@ -247,6 +247,8 @@ pub(crate) enum Focus {
     Terminal,
     /// 右上角查找条输入框。
     Find,
+    /// 全局查找浮层输入框（`⇧⌘F`）。
+    GlobalFind,
     /// 顶栏标签重命名输入框。
     Rename,
     /// 设置浮层左侧搜索框。
@@ -310,6 +312,22 @@ pub(crate) enum HeaderHit {
     ErrorAction,
     /// 取消正在进行的 SSH 远端文件上传。
     CancelUpload,
+    /// 全局查找浮层：关闭按钮。
+    GlobalFindClose,
+    /// 全局查找浮层：区分大小写 `Aa`。
+    GlobalFindCase,
+    /// 全局查找浮层：全字匹配 `ab`。
+    GlobalFindWord,
+    /// 全局查找浮层：正则表达式 `.*`。
+    GlobalFindRegex,
+    /// 全局查找浮层：输入框。
+    GlobalFindField,
+    /// 全局查找浮层：第 `usize` 条命中结果行。
+    GlobalFindRow(usize),
+    /// 全局查找浮层：卡片主体（吞掉点击与悬停）。
+    GlobalFindCard,
+    /// 全局查找浮层：背景遮罩（点击关闭浮层）。
+    GlobalFindBackdrop,
 }
 
 /// 正在进行的鼠标拖动。
@@ -444,6 +462,31 @@ pub(crate) struct TermFind {
     pub restore_match: Option<(Point, Point)>,
 }
 
+/// 全局查找单条命中记录（跨标签页 / 跨窗格）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GlobalFindHit {
+    pub tab_idx: usize,
+    pub pane_id: u16,
+    pub tab_label: String,
+    pub line_no: u64,
+    pub start_col: usize,
+    pub end_col: usize,
+    pub preview: String,
+}
+
+/// 全局查找浮层状态（`⇧⌘F`）。
+pub(crate) struct GlobalFindState {
+    pub field: TextField,
+    pub case_sensitive: bool,
+    pub whole_word: bool,
+    pub regex: bool,
+    pub invalid: bool,
+    pub hits: Vec<GlobalFindHit>,
+    pub selected: usize,
+    pub scroll: usize,
+    pub scroll_acc: f32,
+}
+
 /// 字体度量缓存。
 pub(crate) struct TextMetrics {
     /// 界面字体度量。
@@ -494,7 +537,7 @@ pub(crate) enum ToastActionKind {
     OpenIntegrationSettings,
     /// 用户确认后将 OSC 52 请求的文本写入系统剪贴板。
     WriteClipboard(String),
-    /// 一键切换为 `herdr-core` 后端以保活终端。
+    /// 一次性引导：将终端后端切换为 `herdr-core` 以便关窗/升级后保活。
     EnableHcBackend,
 }
 
@@ -649,6 +692,8 @@ pub struct TincApp {
     pub(crate) rename: Option<(u16, TextField)>,
     /// 查找条状态。
     pub(crate) find: Option<TermFind>,
+    /// 跨标签/跨窗格全局查找浮层状态（`⇧⌘F`）。
+    pub(crate) global_find: Option<GlobalFindState>,
     /// 键盘 URL/路径 Hint 模式状态（`⇧⌘U`）。
     pub(crate) link_hints: Option<LinkHintState>,
     /// 跨窗口共享的最近搜索词列表（最新的在前）。
@@ -941,6 +986,7 @@ impl TincApp {
             welcome_replay: None,
             rename: None,
             find: None,
+            global_find: None,
             link_hints: None,
             search_history,
             next_id: 0,
@@ -1223,6 +1269,7 @@ impl TincApp {
             Focus::Terminal => false,
             Focus::Rename => self.rename.is_none(),
             Focus::Find => self.find.is_none(),
+            Focus::GlobalFind => self.global_find.is_none(),
             Focus::SettingsSearch => !self.settings.open,
             Focus::AgentPanel => !self.agent_panel.open,
         };
@@ -1328,6 +1375,7 @@ impl TincApp {
         }
         match self.focus {
             Focus::Find => self.find.is_some(),
+            Focus::GlobalFind => self.global_find.is_some(),
             Focus::Rename => self.rename.is_some(),
             Focus::SettingsSearch | Focus::AgentPanel => false,
             Focus::Terminal => self
@@ -1341,6 +1389,7 @@ impl TincApp {
     pub(super) fn focused_field_mut(&mut self) -> Option<&mut TextField> {
         match self.focus {
             Focus::Find => self.find.as_mut().map(|f| &mut f.field),
+            Focus::GlobalFind => self.global_find.as_mut().map(|g| &mut g.field),
             Focus::Rename => self.rename.as_mut().map(|(_, f)| f),
             Focus::SettingsSearch => self.settings.open.then_some(&mut self.settings.search),
             Focus::Terminal | Focus::AgentPanel => None,
@@ -1678,6 +1727,7 @@ impl TincApp {
     fn active_text_field(&self) -> Option<&TextField> {
         match self.focus {
             Focus::Find => self.find.as_ref().map(|f| &f.field),
+            Focus::GlobalFind => self.global_find.as_ref().map(|g| &g.field),
             Focus::Rename => self.rename.as_ref().map(|(_, f)| f),
             Focus::SettingsSearch => self.settings.open.then_some(&self.settings.search),
             Focus::Terminal | Focus::AgentPanel => None,
@@ -1694,7 +1744,7 @@ impl TincApp {
                     None => PublishedSelection::Nothing,
                 }
             }
-            Focus::Find | Focus::Rename | Focus::SettingsSearch => {
+            Focus::Find | Focus::GlobalFind | Focus::Rename | Focus::SettingsSearch => {
                 let Some(field) = self.active_text_field() else {
                     return PublishedSelection::Nothing;
                 };

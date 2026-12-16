@@ -28,8 +28,8 @@ use crate::app::{App, Focus, HEADER_HEIGHT, HeaderHit, TAB_PILL_HEIGHT, TermFind
 use crate::field::TextField;
 use crate::icons;
 use crate::theme::{
-    BUTTON, BUTTON_GAP, BUTTON_SMALL, ISLAND_MARGIN, Palette, RADIUS_BAR, RADIUS_ISLAND,
-    RADIUS_ROW, RADIUS_TAB, TOGGLE_W, TOP_BAR,
+    BUTTON, BUTTON_GAP, BUTTON_SMALL, ISLAND_MARGIN, Palette, RADIUS_BAR, RADIUS_CARD,
+    RADIUS_ISLAND, RADIUS_ROW, RADIUS_TAB, TOGGLE_W, TOP_BAR,
 };
 use grid::{Colors, draw_cursor, draw_images, draw_line, draw_preedit, preedit_x, width_at};
 
@@ -52,6 +52,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     with_terminal_palette(app, |app| {
         draw_panes(app, frame, frame_bg);
         draw_find(app, frame);
+        draw_global_find(app, frame);
     });
     let upload_rect = draw_upload_toast(app, frame);
     draw_error_toast(app, frame, upload_rect);
@@ -1501,6 +1502,243 @@ fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
         (close, HeaderHit::FindClose),
         (bar, HeaderHit::FindBar),
     ]);
+    app.header_hits.splice(0..0, hits);
+}
+
+/// 跨标签 / 跨窗格全局查找居中浮层卡片（`⇧⌘F`）。
+fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
+    if app.global_find.is_none() {
+        return;
+    }
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let full = Rect::new(0.0, 0.0, app.window_size.0, app.window_size.1);
+    frame.rect(full, p.scrim);
+
+    let body = app.body_rect();
+    let Some(mut gf) = app.global_find.take() else {
+        return;
+    };
+
+    let max_w = (body.w - 32.0).max(240.0);
+    let card_w = max_w.min(560.0).round();
+    let pad = 10.0_f32;
+    let top_h = 44.0_f32;
+    let row_h = 30.0_f32;
+    let visible_max = crate::app::find::GLOBAL_FIND_VISIBLE_ROWS;
+    let total_hits = gf.hits.len();
+    let show_rows = if gf.field.text().is_empty() || gf.invalid {
+        0
+    } else if total_hits == 0 {
+        1
+    } else {
+        total_hits.min(visible_max)
+    };
+    let list_pad_v = if show_rows > 0 { 6.0 } else { 0.0 };
+    let list_h = show_rows as f32 * row_h + list_pad_v * 2.0;
+    let card_h = (top_h + if show_rows > 0 { 1.0 + list_h } else { 0.0 }).round();
+    let card_x = (body.x + (body.w - card_w) * 0.5).round();
+    let card_y = (body.y + 18.0)
+        .min((full.bottom() - card_h - 16.0).max(body.y + 8.0))
+        .round();
+    let card = Rect::new(card_x, card_y, card_w, card_h);
+
+    draw_card_frame(frame, p, card, RADIUS_CARD);
+    frame.rounded(card, RADIUS_CARD, p.popup_bg);
+
+    let focused = app.focused && app.focus == Focus::GlobalFind;
+    let hovered = |hit: HeaderHit| app.hover == Some(hit);
+
+    let btn_y = card.y + (top_h - BUTTON_SMALL) * 0.5;
+    let close = Rect::new(
+        card.right() - pad - BUTTON_SMALL,
+        btn_y,
+        BUTTON_SMALL,
+        BUTTON_SMALL,
+    );
+    draw_button(
+        frame,
+        p,
+        close,
+        card,
+        hovered(HeaderHit::GlobalFindClose),
+        false,
+    );
+    icons::close(frame, center(close), 7.0, p.text_muted, card);
+
+    let opt = |i: f32| {
+        let x = close.x - 6.0 - (3.0 - i) * (TOGGLE_W + BUTTON_GAP) + BUTTON_GAP;
+        Rect::new(x, btn_y, TOGGLE_W, BUTTON_SMALL)
+    };
+    let options = [
+        (opt(0.0), gf.case_sensitive, HeaderHit::GlobalFindCase),
+        (opt(1.0), gf.whole_word, HeaderHit::GlobalFindWord),
+        (opt(2.0), gf.regex, HeaderHit::GlobalFindRegex),
+    ];
+    draw_search_options(
+        app,
+        frame,
+        options.map(|(rect, on, hit)| (rect, on, hovered(hit))),
+        card,
+    );
+
+    let query_empty = gf.field.text().is_empty();
+    let count = if query_empty {
+        String::new()
+    } else if gf.invalid {
+        tr("正则无效", "Invalid regex").to_owned()
+    } else if total_hits == 0 {
+        tr("无结果", "No results").to_owned()
+    } else {
+        crate::i18n::pick3(
+            format!("{total_hits} 处命中"),
+            format!("{total_hits} 處命中"),
+            if total_hits == 1 {
+                "1 match".to_owned()
+            } else {
+                format!("{total_hits} matches")
+            },
+        )
+    };
+    let count_color = if gf.invalid || (!query_empty && total_hits == 0) {
+        p.error
+    } else {
+        p.text_dim
+    };
+    let count_right = options[0].0.x - 8.0;
+    let count_w = if count.is_empty() {
+        0.0
+    } else {
+        frame.measure(Font::ui(app.fonts.ui_small), &count)
+    };
+    let count_x = count_right - count_w;
+    let top_row = Rect::new(card.x, card.y, card.w, top_h);
+    if !count.is_empty() {
+        ui_text_small(frame, app, count_x, top_row, &count, count_color, card);
+    }
+    let field_right = if count.is_empty() {
+        count_right
+    } else {
+        count_x - 8.0
+    };
+    let field_box_rect = Rect::new(
+        card.x + pad,
+        card.y + 8.0,
+        (field_right - (card.x + pad)).max(80.0),
+        top_h - 16.0,
+    );
+    field_box(app, frame, field_box_rect, p.popup_bg, focused, gf.invalid);
+    let inner_field = field_box_rect.inset(8.0, 0.0);
+    let caret = draw_bar_field(
+        app,
+        frame,
+        inner_field,
+        &mut gf.field,
+        tr("全局查找（跨标签 / 窗格）", "Global find (all tabs & panes)"),
+        focused,
+    );
+    if focused && caret.is_some() {
+        app.ime_cursor = caret;
+    }
+
+    let mut row_hits = Vec::new();
+    if show_rows > 0 {
+        frame.rect_clipped(
+            Rect::new(card.x + 1.0, card.y + top_h, (card.w - 2.0).max(0.0), 1.0),
+            0.0,
+            p.separator,
+            card,
+        );
+        let list_top = card.y + top_h + 1.0 + list_pad_v;
+        if total_hits == 0 {
+            let empty_row = Rect::new(card.x + pad, list_top, card.w - pad * 2.0, row_h);
+            let msg = tr(
+                "未在任何标签或窗格中找到匹配",
+                "No matches found across tabs or panes",
+            );
+            let shown = truncate_end(frame, msg, app.fonts.ui_small, empty_row.w);
+            ui_text_small(
+                frame,
+                app,
+                empty_row.x + 4.0,
+                empty_row,
+                &shown,
+                p.text_dim,
+                card,
+            );
+        } else {
+            let max_scroll = total_hits.saturating_sub(visible_max);
+            gf.scroll = gf.scroll.min(max_scroll);
+            gf.selected = gf.selected.min(total_hits - 1);
+            let end = (gf.scroll + visible_max).min(total_hits);
+            let scrollbar_reserve = if total_hits > visible_max { 8.0 } else { 0.0 };
+            for (slot, idx) in (gf.scroll..end).enumerate() {
+                let hit = &gf.hits[idx];
+                let row = Rect::new(
+                    card.x + 6.0,
+                    list_top + slot as f32 * row_h,
+                    (card.w - 12.0 - scrollbar_reserve).max(40.0),
+                    row_h,
+                );
+                let is_sel = idx == gf.selected;
+                let is_hov = hovered(HeaderHit::GlobalFindRow(idx));
+                if is_sel {
+                    frame.rect_clipped(row, RADIUS_ROW, p.selected, card);
+                } else if is_hov {
+                    frame.rect_clipped(row, RADIUS_ROW, p.hover, card);
+                }
+                let badge = format!("[{} · #{}]", hit.tab_label, hit.pane_id);
+                let max_badge_w = (row.w * 0.36).max(60.0);
+                let badge_shown = truncate_end(frame, &badge, app.fonts.ui_small, max_badge_w);
+                let badge_w = frame.measure(Font::ui(app.fonts.ui_small), &badge_shown);
+                let badge_x = row.x + 8.0;
+                let badge_color = if is_sel { p.accent } else { p.text_muted };
+                ui_text_small(frame, app, badge_x, row, &badge_shown, badge_color, row);
+
+                let text_x = badge_x + badge_w + 8.0;
+                let text_w = (row.right() - 8.0 - text_x).max(0.0);
+                if text_w > 4.0 {
+                    let preview = truncate_end(frame, &hit.preview, app.fonts.ui_small, text_w);
+                    ui_text_small(frame, app, text_x, row, &preview, p.text, row);
+                }
+                row_hits.push((row, HeaderHit::GlobalFindRow(idx)));
+            }
+            if total_hits > visible_max {
+                let track_h = visible_max as f32 * row_h;
+                let track = Rect::new(
+                    card.right() - 7.0,
+                    list_top + 2.0,
+                    3.0,
+                    (track_h - 4.0).max(4.0),
+                );
+                let thumb_h = ((visible_max as f32 / total_hits as f32) * track.h)
+                    .max(16.0)
+                    .min(track.h);
+                let ratio = if max_scroll == 0 {
+                    0.0
+                } else {
+                    gf.scroll as f32 / max_scroll as f32
+                };
+                let thumb_y = track.y + (track.h - thumb_h) * ratio;
+                frame.rect_clipped(
+                    Rect::new(track.x, thumb_y, track.w, thumb_h),
+                    1.5,
+                    p.text_dim,
+                    card,
+                );
+            }
+        }
+    }
+
+    app.global_find = Some(gf);
+
+    let mut hits = Vec::with_capacity(7 + row_hits.len());
+    hits.push((close, HeaderHit::GlobalFindClose));
+    hits.extend(options.into_iter().map(|(rect, _, hit)| (rect, hit)));
+    hits.push((field_box_rect, HeaderHit::GlobalFindField));
+    hits.extend(row_hits);
+    hits.push((card, HeaderHit::GlobalFindCard));
+    hits.push((full, HeaderHit::GlobalFindBackdrop));
     app.header_hits.splice(0..0, hits);
 }
 

@@ -1010,6 +1010,7 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         MenuCommand::Paste => ("v", MOD_COMMAND),
         MenuCommand::SelectAll => ("a", MOD_COMMAND),
         MenuCommand::Find => ("f", MOD_COMMAND),
+        MenuCommand::GlobalFind => ("f", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::Clear => ("k", MOD_COMMAND),
         MenuCommand::ZoomIn => ("=", MOD_COMMAND),
         MenuCommand::ZoomOut => ("-", MOD_COMMAND),
@@ -1215,6 +1216,14 @@ unsafe fn build_main_menu() {
             add_cmd_item(&menu, tr("全选", "Select All"), MenuCommand::SelectAll, "a", MOD_COMMAND, delegate);
             add_separator(&menu);
             add_cmd_item(&menu, tr("查找…", "Find…"), MenuCommand::Find, "f", MOD_COMMAND, delegate);
+            add_cmd_item(
+                &menu,
+                tr("全局查找…", "Global Find…"),
+                MenuCommand::GlobalFind,
+                "f",
+                MOD_COMMAND | MOD_SHIFT,
+                delegate,
+            );
             add_cmd_item(&menu, tr("清屏", "Clear"), MenuCommand::Clear, "k", MOD_COMMAND, delegate);
             add_separator(&menu);
             add_responder_item(&menu, tr("开始听写…", "Start Dictation…"), sel!(startDictation:), "", 0);

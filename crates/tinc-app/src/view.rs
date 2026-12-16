@@ -311,7 +311,7 @@ pub(in crate::view) enum PillButtonRole {
     Primary,
     /// 危险操作按钮（错误红色填充 + 白色文字）。
     Destructive,
-    /// 次要操作按钮（中性浅底，悬停加深，与 Winc ButtonRole::Normal 一致）。
+    /// 次要操作按钮（中性浅底，悬停加深，与 Winc `ButtonRole::Normal` 一致）。
     Secondary,
 }
 

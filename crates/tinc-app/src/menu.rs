@@ -55,6 +55,8 @@ pub enum MenuCommand {
     SelectAll,
     /// 打开查找条（`⌘F`）。
     Find,
+    /// 打开跨标签/跨窗格全局查找浮层（`⇧⌘F`）。
+    GlobalFind,
     /// 清屏与回滚（`⌘K`）。
     Clear,
     /// 放大窗口缩放（`⌘+`）。
@@ -202,6 +204,7 @@ impl MenuCommand {
             Self::Paste => 10,
             Self::SelectAll => 11,
             Self::Find => 12,
+            Self::GlobalFind => 52,
             Self::Clear => 13,
             Self::ZoomIn => 14,
             Self::ZoomOut => 15,
@@ -371,6 +374,7 @@ impl MenuCommand {
             49 => Self::SwapPaneNext,
             50 => Self::ReopenClosedTab,
             51 => Self::DetachPane,
+            52 => Self::GlobalFind,
             _ => return None,
         })
     }
