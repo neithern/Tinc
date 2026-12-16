@@ -1,6 +1,9 @@
 //! 界面绘制（镜像 `winc-app/src/view.rs` 结构，共用基础绘制原语）。
 
 use std::borrow::Cow;
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 use cpui_render::{Color, Font, Frame, Rect, Stroke};
 use unicode_segmentation::UnicodeSegmentation;
@@ -181,16 +184,17 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         agent_panel::draw(app, frame);
         terminal::draw(app, frame);
         frame.rect(full, app.palette.scrim_strong);
-        app.settings.backdrop = if bg_animating {
-            None
+        if bg_animating {
+            app.settings.invalidate_backdrop();
         } else {
-            Some(frame.capture(frame.bounds()))
-        };
+            app.settings.backdrop = Some(frame.capture(frame.bounds()));
+            app.settings.backdrop_at = Some(std::time::Instant::now());
+        }
         settings::draw(app, frame, false);
         tooltip::draw(app, frame);
         return;
     }
-    app.settings.backdrop = None;
+    app.settings.invalidate_backdrop();
     frame.surface(full, app.palette.frame_bg);
     agent_panel::draw(app, frame);
     terminal::draw(app, frame);
@@ -586,6 +590,135 @@ pub(in crate::view) fn segment_colors(p: &Palette, track: Color) -> (Color, Colo
     }
 }
 
+/// 文本测量与截断缓存容量上限（超出后整表清空重建，保证 O(1) 有界内存）。
+const MAX_TEXT_FIT_CACHE: usize = 256;
+
+/// 顶栏与侧边栏高频文本测量与截断结果缓存（字号/缩放变更时清空）。
+#[derive(Default)]
+pub(crate) struct TextLayoutCache {
+    measure_cache: HashMap<u64, (u32, String, f32)>,
+    fit_cache: HashMap<u64, (u32, i32, bool, String, String)>,
+}
+
+impl TextLayoutCache {
+    /// 清空全部缓存条目（字体、字号或屏幕缩放变化时调用）。
+    pub(crate) fn clear(&mut self) {
+        self.measure_cache.clear();
+        self.fit_cache.clear();
+    }
+
+    fn quantize_max(max: f32) -> i32 {
+        (max * 4.0).round() as i32
+    }
+
+    fn hash_measure(bits: u32, text: &str) -> u64 {
+        let mut h = DefaultHasher::new();
+        bits.hash(&mut h);
+        text.hash(&mut h);
+        h.finish()
+    }
+
+    fn hash_fit(bits: u32, q_max: i32, middle: bool, text: &str) -> u64 {
+        let mut h = DefaultHasher::new();
+        bits.hash(&mut h);
+        q_max.hash(&mut h);
+        middle.hash(&mut h);
+        text.hash(&mut h);
+        h.finish()
+    }
+
+    pub(crate) fn measure_with(&mut self, size: f32, text: &str, measure: impl FnOnce() -> f32) -> f32 {
+        if text.is_empty() {
+            return 0.0;
+        }
+        let bits = size.to_bits();
+        let key = Self::hash_measure(bits, text);
+        if let Some((k_bits, k_text, w)) = self.measure_cache.get(&key)
+            && *k_bits == bits
+            && k_text == text
+        {
+            return *w;
+        }
+        let w = measure();
+        if self.measure_cache.len() >= MAX_TEXT_FIT_CACHE && !self.measure_cache.contains_key(&key) {
+            self.measure_cache.clear();
+        }
+        self.measure_cache.insert(key, (bits, text.to_owned(), w));
+        w
+    }
+
+    pub(crate) fn fit_with<'a>(
+        &mut self,
+        size: f32,
+        max: f32,
+        middle: bool,
+        text: &'a str,
+        compute: impl FnOnce() -> Cow<'a, str>,
+    ) -> Cow<'a, str> {
+        if text.is_empty() {
+            return Cow::Borrowed(text);
+        }
+        let bits = size.to_bits();
+        let q_max = Self::quantize_max(max);
+        let key = Self::hash_fit(bits, q_max, middle, text);
+        if let Some((k_bits, k_max, k_mid, k_text, v)) = self.fit_cache.get(&key)
+            && *k_bits == bits
+            && *k_max == q_max
+            && *k_mid == middle
+            && k_text == text
+        {
+            return Cow::Owned(v.clone());
+        }
+        let out = compute();
+        if self.fit_cache.len() >= MAX_TEXT_FIT_CACHE && !self.fit_cache.contains_key(&key) {
+            self.fit_cache.clear();
+        }
+        self.fit_cache.insert(
+            key,
+            (bits, q_max, middle, text.to_owned(), out.as_ref().to_owned()),
+        );
+        out
+    }
+}
+
+/// 缓存测量界面字体宽度（相同字号与文案复用结果，避免每帧 `harfrust` 整形）。
+pub(in crate::view) fn measure_cached(
+    app: &App,
+    frame: &mut Frame<'_>,
+    size: f32,
+    text: &str,
+) -> f32 {
+    app.text_cache
+        .borrow_mut()
+        .measure_with(size, text, || frame.measure(Font::ui(size), text))
+}
+
+/// 缓存版末尾截断：超出 `max` 时截断末尾并接「…」。
+pub(in crate::view) fn truncate_end_cached<'a>(
+    app: &App,
+    frame: &mut Frame<'_>,
+    text: &'a str,
+    size: f32,
+    max: f32,
+) -> Cow<'a, str> {
+    app.text_cache
+        .borrow_mut()
+        .fit_with(size, max, false, text, || truncate_end(frame, text, size, max))
+}
+
+/// 缓存版中间省略：超出 `max` 时从中间省略并保留首尾。
+pub(in crate::view) fn ellipsize_cached<'a>(
+    app: &App,
+    frame: &mut Frame<'_>,
+    text: &'a str,
+    size: f32,
+    max: f32,
+) -> Cow<'a, str> {
+    app.text_cache
+        .borrow_mut()
+        .fit_with(size, max, true, text, || ellipsize(frame, text, size, max))
+}
+
 /// 把字号为 `size` 的界面文本截短到 `max`（逻辑像素）以内，超出时从末尾截断并接上「…」。
 pub(in crate::view) fn truncate_end<'a>(
     frame: &mut Frame<'_>,
@@ -686,6 +819,55 @@ pub(in crate::view) fn draw_curly_underline(
         })
         .collect();
     frame.stroke(&wave, TEXT_LINE_WIDTH, color, clip);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_TEXT_FIT_CACHE, TextLayoutCache};
+    use std::borrow::Cow;
+
+    #[test]
+    fn text_layout_cache_hits_evicts_at_capacity_and_clears() {
+        let mut cache = TextLayoutCache::default();
+        let mut measure_calls = 0usize;
+        let w1 = cache.measure_with(13.0, "tab-title", || {
+            measure_calls += 1;
+            42.5
+        });
+        let w2 = cache.measure_with(13.0, "tab-title", || {
+            measure_calls += 1;
+            99.0
+        });
+        assert_eq!(w1, 42.5);
+        assert_eq!(w2, 42.5);
+        assert_eq!(measure_calls, 1);
+
+        let mut fit_calls = 0usize;
+        let f1 = cache.fit_with(13.0, 80.2, false, "very-long-tab-name", || {
+            fit_calls += 1;
+            Cow::Owned("very-lon…".to_owned())
+        });
+        let f2 = cache.fit_with(13.0, 80.24, false, "very-long-tab-name", || {
+            fit_calls += 1;
+            Cow::Owned("other".to_owned())
+        });
+        assert_eq!(f1, "very-lon…");
+        assert_eq!(f2, "very-lon…");
+        assert_eq!(fit_calls, 1);
+
+        // 加上先前的 "tab-title" 共占满 MAX_TEXT_FIT_CACHE，再插入新键触发清空重建，保持有界容量。
+        for i in 0..(MAX_TEXT_FIT_CACHE - 1) {
+            let key = format!("k-{i}");
+            let _ = cache.measure_with(13.0, &key, || i as f32);
+        }
+        assert_eq!(cache.measure_cache.len(), MAX_TEXT_FIT_CACHE);
+        let _ = cache.measure_with(13.0, "overflow-key", || 1.0);
+        assert_eq!(cache.measure_cache.len(), 1);
+
+        cache.clear();
+        assert!(cache.measure_cache.is_empty());
+        assert!(cache.fit_cache.is_empty());
+    }
 }
 
 

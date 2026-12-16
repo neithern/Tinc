@@ -811,6 +811,16 @@ pub struct TincApp {
     /// 通知外壳命令行入口授权安装/卸载已完成。
     #[cfg(target_os = "macos")]
     notify_shell_command: Arc<dyn Fn(crate::shell_command::Done) + Send + Sync>,
+    /// 按当前显示器刷新率缓存的帧间隔（默认 60Hz），避免高频 PTY 期间重复查询 `AppKit`。
+    cached_frame_interval: Duration,
+    /// 顶栏与侧边栏文本测量/截断的帧间缓存（字号/缩放变化时清空）。
+    pub(crate) text_cache: std::cell::RefCell<crate::view::TextLayoutCache>,
+    /// 绘制 `draw_panes` 时复用的窗格 ID 临时缓冲。
+    pub(crate) scratch_pane_ids: Vec<u16>,
+    /// 绘制 `draw_header_tabs` 时复用的标签宽度临时缓冲。
+    pub(crate) scratch_tab_names: Vec<f32>,
+    /// 绘制 `draw_pane` 时复用的行内选区/查找标记临时缓冲。
+    pub(crate) scratch_marks: Vec<(usize, usize, cpui_render::Color)>,
     /// 上一次执行 `redraw` 的时刻（用于按显示器刷新率合并连续 PTY 输出帧）。
     last_draw: Option<Instant>,
     /// 延迟到下一个刷新周期触发的 PTY 重绘时刻（无 `DisplayLink` 时的退回路径）。
@@ -1046,6 +1056,11 @@ impl TincApp {
             relaunch_cb,
             #[cfg(target_os = "macos")]
             notify_shell_command,
+            cached_frame_interval: Duration::from_micros(16_667),
+            text_cache: std::cell::RefCell::new(crate::view::TextLayoutCache::default()),
+            scratch_pane_ids: Vec::new(),
+            scratch_tab_names: Vec::new(),
+            scratch_marks: Vec::new(),
             last_draw: None,
             pty_redraw_at: None,
             perf: perf::PerfStats::from_env(window_key),
@@ -1121,6 +1136,7 @@ impl TincApp {
         }
         self.place_traffic_lights();
         self.sync_window_corners();
+        self.refresh_frame_interval();
         self.note_window_frame();
         if !self.is_settings_window {
             self.start_helper();
@@ -1165,6 +1181,7 @@ impl TincApp {
     /// 窗口位置变化处理。
     pub fn on_moved(&mut self) {
         self.title_click = None;
+        self.refresh_frame_interval();
         self.window_frame_changed();
     }
 
@@ -1586,6 +1603,7 @@ impl TincApp {
     fn measure_fonts(&mut self) {
         let scale = self.renderer.as_ref().map_or(1.0, |renderer| renderer.scale());
         self.metrics = TextMetrics::of(&self.font_system, &self.fonts, scale);
+        self.text_cache.borrow_mut().clear();
     }
 
     /// 窗口尺寸变化处理。
@@ -1593,6 +1611,7 @@ impl TincApp {
         if self.is_minimized() {
             self.set_display_link_running(false);
         }
+        self.refresh_frame_interval();
         self.window_frame_changed();
         self.place_traffic_lights();
         let rescaled = self.renderer.as_mut().is_some_and(|renderer| {

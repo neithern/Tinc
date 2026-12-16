@@ -1023,6 +1023,8 @@ pub(crate) struct SettingsUi {
     pub update_state: crate::app::update::UpdateUiState,
     /// 设置浮层打开时缓存的背景画面快照（含半透明遮罩），避免交互与动画期间重复绘制底层终端。
     pub backdrop: Option<cpui_render::Capture>,
+    /// 最近一次捕获或因 PTY 刷新设置浮层背景快照的时刻（用于 300ms 节流）。
+    pub backdrop_at: Option<Instant>,
     /// Tinc 当前是否为 macOS 系统默认终端。
     #[cfg(target_os = "macos")]
     pub default_terminal: bool,
@@ -1081,6 +1083,7 @@ impl Default for SettingsUi {
             hits: Vec::new(),
             about_logo_at: None,
             backdrop: None,
+            backdrop_at: None,
             #[cfg(target_os = "macos")]
             default_terminal: false,
             #[cfg(target_os = "macos")]
@@ -1110,10 +1113,40 @@ impl Default for SettingsUi {
     }
 }
 
+/// 后台 PTY 输出触发设置浮层背景快照重捕的最小间隔。
+const BACKDROP_PTY_THROTTLE: Duration = Duration::from_millis(300);
+
 impl SettingsUi {
-    /// 使已缓存的设置背景快照失效（底层终端输出、主题或窗口尺寸变化时调用）。
+    /// 使已缓存的设置背景快照失效（主题、窗口尺寸或非 PTY 状态变化时调用）。
     pub(crate) fn invalidate_backdrop(&mut self) {
         self.backdrop = None;
+        self.backdrop_at = None;
+    }
+
+    /// 后台 PTY 输出时节流失效设置背景快照：浮层已打开且快照存在时至少间隔 300ms 才重捕，
+    /// 避免每次终端刷新都触发底层整屏重绘与全屏截图拷贝。
+    pub(crate) fn invalidate_backdrop_pty(&mut self, now: Instant) {
+        if !self.open || self.backdrop.is_none() {
+            self.backdrop = None;
+            self.backdrop_at = None;
+            return;
+        }
+        if self
+            .backdrop_at
+            .is_none_or(|at| now.duration_since(at) >= BACKDROP_PTY_THROTTLE)
+        {
+            self.backdrop = None;
+            self.backdrop_at = Some(now);
+        }
+    }
+
+    /// 测试辅助：判断是否处于 PTY 背景快照节流窗口内。
+    #[cfg(test)]
+    pub(crate) fn should_throttle_backdrop_pty(&self, now: Instant) -> bool {
+        self.open
+            && self
+                .backdrop_at
+                .is_some_and(|at| now.duration_since(at) < BACKDROP_PTY_THROTTLE)
     }
 
     /// 打开设置浮层（不阻塞 UI 线程，系统集成与 Agent 探测按需在后台执行）。
@@ -2687,7 +2720,31 @@ pub(crate) fn toggle_fallback_font(current: Option<&str>, name: &str) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use super::{ALL_SETTINGS, BellMode, Osc52Policy, Page, QuickTerminalPosition, SettingKey, TincPrefs};
+    use super::{
+        ALL_SETTINGS, BellMode, Osc52Policy, Page, QuickTerminalPosition, SettingKey, SettingsUi,
+        TincPrefs,
+    };
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn invalidate_backdrop_pty_throttles_when_open_with_backdrop() {
+        let mut ui = SettingsUi::default();
+        let t0 = Instant::now();
+        // 未打开或无 backdrop 时直接清零且不记录节流时刻。
+        ui.invalidate_backdrop_pty(t0);
+        assert!(ui.backdrop_at.is_none());
+
+        // 模拟设置浮层打开且已有背景快照时的 300ms 节流边界。
+        ui.open = true;
+        ui.backdrop_at = Some(t0);
+        assert!(ui.should_throttle_backdrop_pty(t0 + Duration::from_millis(150)));
+        assert!(!ui.should_throttle_backdrop_pty(t0 + Duration::from_millis(300)));
+
+        // 非 PTY 强制失效必须立即清除节流时刻。
+        ui.invalidate_backdrop();
+        assert!(ui.backdrop.is_none());
+        assert!(ui.backdrop_at.is_none());
+    }
 
     #[test]
     fn settings_sections_cover_all_settings_consistently_on_all_platforms() {

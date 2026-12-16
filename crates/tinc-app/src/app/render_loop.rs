@@ -17,7 +17,7 @@ impl TincApp {
             perf.record_request(was_dirty, cause);
         }
         if matches!(cause, perf::RedrawCause::Pty) {
-            self.settings.invalidate_backdrop();
+            self.settings.invalidate_backdrop_pty(Instant::now());
         } else {
             self.pty_redraw_at = None;
         }
@@ -28,18 +28,23 @@ impl TincApp {
         window.request_redraw();
     }
 
-    /// 按当前显示器刷新率计算目标帧间隔（30–120Hz，未检测到时默认 60Hz）。
-    fn frame_interval(&self) -> Duration {
+    /// 按当前显示器刷新率刷新缓存帧间隔（30–120Hz，未检测到时默认 60Hz）。
+    pub(crate) fn refresh_frame_interval(&mut self) {
         let mhz = self
             .window
             .as_ref()
             .and_then(|w| w.current_monitor())
             .and_then(|m| m.refresh_rate_millihertz())
             .map(|v| v.clamp(30_000, 120_000));
-        match mhz {
+        self.cached_frame_interval = match mhz {
             Some(rate) => Duration::from_nanos(1_000_000_000_000 / u64::from(rate)),
             None => Duration::from_micros(16_667),
-        }
+        };
+    }
+
+    /// 返回已缓存的显示器目标帧间隔。
+    fn frame_interval(&self) -> Duration {
+        self.cached_frame_interval
     }
 
     /// 是否启用界面动画（同时尊重应用配置与 macOS 系统「减弱动态效果」）。
@@ -170,11 +175,11 @@ impl TincApp {
 
     /// 按刷新率合并高频 PTY 输出重绘；空闲首帧立即绘制以保持输入零延迟。
     pub(super) fn schedule_pty_redraw(&mut self) {
-        self.settings.invalidate_backdrop();
+        let now = Instant::now();
+        self.settings.invalidate_backdrop_pty(now);
         if self.dirty {
             return;
         }
-        let now = Instant::now();
         if let Some(last) = self.last_draw {
             let next = last + self.frame_interval();
             if now < next {

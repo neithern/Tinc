@@ -101,7 +101,8 @@ fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let area = Rect::new(left, header.y, room, header.h).intersect(header);
     app.tab_area = area;
 
-    let mut hits = Vec::new();
+    let mut hits = std::mem::take(&mut app.header_hits);
+    hits.clear();
     let new_x = draw_header_tabs(app, frame, area, y, &mut hits);
 
     if let Some((pill, text)) = broadcast_pill {
@@ -183,28 +184,27 @@ fn draw_header_tabs(
 
     app.ensure_tab_header_cache();
     let inner_room = (area.w - 2.0 * TRACK_PAD).max(0.0);
-    let font = Font::ui(app.fonts.ui);
+    let ui_size = app.fonts.ui;
     // 每个标签按名字宽度 + 左右留白/关闭按钮（46px）算期望宽度；命中单个或双叠放 Agent 图标时额外预留空间。
-    let names: Vec<f32> = app
-        .tabs
-        .iter()
-        .map(|tab| {
-            let icon_extra = match app
-                .tab_header_meta(tab.id)
-                .map_or((None, None), |m| m.agent_icons)
-            {
-                (Some(_), Some(_)) => 25.0,
-                (Some(_), None) => 18.0,
-                _ => 0.0,
-            };
-            let label = match &app.rename {
-                Some((id, field)) if *id == tab.id => field.text(),
-                _ => tab.label(),
-            };
-            (frame.measure(font, label) + 46.0 + icon_extra).ceil()
-        })
-        .collect();
+    let mut names = std::mem::take(&mut app.scratch_tab_names);
+    names.clear();
+    names.extend(app.tabs.iter().map(|tab| {
+        let icon_extra = match app
+            .tab_header_meta(tab.id)
+            .map_or((None, None), |m| m.agent_icons)
+        {
+            (Some(_), Some(_)) => 25.0,
+            (Some(_), None) => 18.0,
+            _ => 0.0,
+        };
+        let label = match &app.rename {
+            Some((id, field)) if *id == tab.id => field.text(),
+            _ => tab.label(),
+        };
+        (measure_cached(app, frame, ui_size, label) + 46.0 + icon_extra).ceil()
+    }));
     let widths = fit_named_tabs(&names, inner_room);
+    app.scratch_tab_names = names;
     let total: f32 =
         widths.iter().sum::<f32>() + TAB_GAP * n.saturating_sub(1) as f32;
     let max_scroll = (total - inner_room).max(0.0);
@@ -482,9 +482,9 @@ fn draw_tab_label(
         TAB_PILL_HEIGHT,
     );
     let label = if label.contains(['/', '\\']) {
-        ellipsize(frame, label, app.fonts.ui, text.w)
+        ellipsize_cached(app, frame, label, app.fonts.ui, text.w)
     } else {
-        truncate_end(frame, label, app.fonts.ui, text.w)
+        truncate_end_cached(app, frame, label, app.fonts.ui, text.w)
     };
     ui_text(frame, app, text.x, text, &label, color, text.intersect(clip));
 }
@@ -509,11 +509,14 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color) {
     };
     let (rects, _) = app.active_pane_layout();
     let focused_at = tab.pane_at();
-    let pane_ids: Vec<u16> = tab.split_order().into_iter().map(|p| p.id).collect();
+    let mut pane_ids = std::mem::take(&mut app.scratch_pane_ids);
+    pane_ids.clear();
+    pane_ids.extend(tab.split_order().into_iter().map(|p| p.id));
     let pane_count = pane_ids.len();
     let zoomed = app.active_tab_zoomed();
     let broadcasting = app.active_tab_broadcast().is_some();
     let find_bar = app.find_bar_rect();
+    let mut marks = std::mem::take(&mut app.scratch_marks);
 
     for (i, &pane_id) in pane_ids.iter().enumerate() {
         let Some(rect) = rects.get(i).copied().flatten() else {
@@ -524,7 +527,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color) {
         // 每个终端窗格（含拆分后的子窗格）独立成一张岛屿卡片。
         frame.surface_clipped(rect, 0.0, p.editor_bg, rect);
         let (ime_cursor, restart_hit) =
-            draw_pane(app, frame, pane_id, rect, is_active_pane, pane_focused);
+            draw_pane(app, frame, pane_id, rect, is_active_pane, pane_focused, &mut marks);
         if is_active_pane && ime_cursor.is_some() {
             app.ime_cursor = ime_cursor;
         }
@@ -625,6 +628,10 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color) {
         }
         frame.round_surface_corners(rect, app.island_corners(rect), frame_bg);
     }
+    marks.clear();
+    app.scratch_marks = marks;
+    pane_ids.clear();
+    app.scratch_pane_ids = pane_ids;
 }
 
 /// 在窗格右上角绘制与终端同底色同圆角的浮动工具栏（避免与底层终端文字重叠）：
@@ -765,6 +772,7 @@ fn draw_pane(
     card: Rect,
     is_active_pane: bool,
     focused: bool,
+    marks: &mut Vec<(usize, usize, Color)>,
 ) -> (Option<Rect>, Option<Rect>) {
     let p = &*app.palette;
     let Some(group) = app.tabs.get(app.active) else {
@@ -814,7 +822,7 @@ fn draw_pane(
     };
     let count = tab.grid_rows() as u64 + 2;
     let mut cursor_y = None;
-    let mut marks = Vec::new();
+    marks.clear();
 
     if !tab.images.is_empty() {
         draw_images(frame, tab, view, view, (cell, lh), (first, origin), true);
@@ -826,14 +834,15 @@ fn draw_pane(
             break;
         }
         let row = Rect::new(view.x, y, view.w, lh);
-        draw_band(app, frame, tab, view_row, row, band_clip, hover_band);
-        let number = match view_row {
-            ViewRow::Line(number) => number,
+        let (number, block_index) = match view_row {
+            ViewRow::Line(number) => (number, tab.block_at(number)),
             ViewRow::Fold(block, hidden) => {
+                draw_band(app, frame, tab, view_row, Some(block), row, band_clip, hover_band);
                 draw_fold(app, frame, row, (block, hidden), hover_band, view);
                 continue;
             }
         };
+        draw_band(app, frame, tab, view_row, block_index, row, band_clip, hover_band);
         if number == tab.history.1 + u64::from(tab.cursor.row) {
             cursor_y = Some(y);
         }
@@ -885,7 +894,7 @@ fn draw_pane(
         }
 
         let baseline = baseline_in(row, ascent, descent);
-        draw_line(app, frame, &colors, line, row, baseline, &marks, view);
+        draw_line(app, frame, &colors, line, row, baseline, marks, view);
 
         // 按住 ⌘ 悬停在 OSC 8 或纯文本网址链接上时画强调色下划线（支持折行多段）。
         if let Some(link) = app.hover_link.as_ref().filter(|l| l.tab == tab.id) {
@@ -902,7 +911,7 @@ fn draw_pane(
             }
         }
 
-        if let Some(block) = tab.block_at(number).map(|i| &tab.blocks[i])
+        if let Some(block) = block_index.and_then(|i| tab.blocks.get(i))
             && block.command == number
         {
             draw_outcome(app, frame, block, line, row, view);
@@ -1059,18 +1068,20 @@ fn draw_link_hint_pill(
 }
 
 /// 命令块左侧色带。
+#[allow(clippy::too_many_arguments)]
 fn draw_band(
     app: &App,
     frame: &mut Frame<'_>,
     tab: &TermTab,
     row: ViewRow,
+    block_index: Option<usize>,
     at: Rect,
     card: Rect,
     hover_band: Option<usize>,
 ) {
     let index = match row {
         ViewRow::Fold(block, _) => Some(block),
-        ViewRow::Line(line) => tab.block_at(line),
+        ViewRow::Line(_) => block_index,
     };
     let Some(block) = index.and_then(|i| tab.blocks.get(i)) else {
         return;

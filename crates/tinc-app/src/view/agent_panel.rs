@@ -263,7 +263,7 @@ fn draw_entry_row(
 
     let top_w = (top_right - text_x - 2.0).max(24.0);
     let top_row = Rect::new(text_x, top_y, top_w, top_h);
-    let shown_heading = truncate_end(frame, &entry.heading, app.fonts.ui, top_row.w);
+    let shown_heading = truncate_end_cached(app, frame, &entry.heading, app.fonts.ui, top_row.w);
     ui_text(
         frame,
         app,
@@ -324,7 +324,7 @@ fn draw_entry_row(
         Some(StatusState::Error) => p.error,
         _ => p.text_muted,
     };
-    let shown_sub = truncate_end(frame, &entry.subtitle, app.fonts.ui_small, sub_row.w);
+    let shown_sub = truncate_end_cached(app, frame, &entry.subtitle, app.fonts.ui_small, sub_row.w);
     ui_text_small(
         frame,
         app,
