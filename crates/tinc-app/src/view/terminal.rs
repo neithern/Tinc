@@ -516,6 +516,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color) {
         }
 
         let flash_alpha = app.external_write_alpha(pane_id);
+        let bell_alpha = app.bell_flash_alpha(pane_id);
         let locked = app.is_pane_locked(pane_id);
         let show_toolbar = app.hover_pane == Some(pane_id)
             && !app.settings.open
@@ -528,6 +529,9 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color) {
                 && bar.y < rect.y + 44.0
                 && bar.bottom() > rect.y
         });
+        if bell_alpha > 0.01 {
+            frame.rect_clipped(rect, 0.0, p.accent.alpha(bell_alpha * 0.14), rect);
+        }
         if flash_alpha > 0.01 {
             let edge = p.accent.alpha(flash_alpha);
             frame.rect_clipped(Rect::new(rect.x, rect.y, rect.w, 2.0), 0.0, edge, rect);

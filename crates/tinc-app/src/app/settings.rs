@@ -147,6 +147,9 @@ impl Page {
                 K::RestoreSession,
                 K::RestoreOutput,
                 K::ConfirmClose,
+                K::CloseOnCleanExit,
+                K::Osc52Write,
+                K::BellMode,
             ]
         } else {
             &[
@@ -157,6 +160,9 @@ impl Page {
                 K::RestoreSession,
                 K::RestoreOutput,
                 K::ConfirmClose,
+                K::CloseOnCleanExit,
+                K::Osc52Write,
+                K::BellMode,
             ]
         };
         const TERMINAL_SECTIONS: &[SettingSection] = if cfg!(target_os = "macos") {
@@ -318,6 +324,12 @@ pub(crate) enum SettingKey {
     RestoreOutput,
     /// 关闭忙碌终端前确认。
     ConfirmClose,
+    /// 命令正常退出（退出码 0）后自动关闭窗格。
+    CloseOnCleanExit,
+    /// OSC 52 控制序列写入剪贴板的权限策略。
+    Osc52Write,
+    /// 终端响铃（BEL）提醒方式。
+    BellMode,
     /// 终端后端（内置 PTY 或 herdr-core）。
     TerminalBackend,
     /// 是否将 herdr-core 终端同步显示在 Herdr App 中。
@@ -337,7 +349,7 @@ pub(crate) enum SettingKey {
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 34] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 37] = [
     SettingKey::Language,
     SettingKey::ThemeMode,
     SettingKey::Zoom,
@@ -368,6 +380,9 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 34] = [
     SettingKey::RestoreSession,
     SettingKey::RestoreOutput,
     SettingKey::ConfirmClose,
+    SettingKey::CloseOnCleanExit,
+    SettingKey::Osc52Write,
+    SettingKey::BellMode,
     SettingKey::QuickTerminalHotkey,
     SettingKey::QuickTerminalHeight,
     SettingKey::QuickTerminalHideOnBlur,
@@ -541,6 +556,33 @@ impl SettingKey {
                 Some(t!("settings-terminal-confirm-close-desc")),
                 "confirm close 关闭 确认",
             ),
+            SettingKey::CloseOnCleanExit => (
+                Page::Terminal,
+                tr("正常退出后关闭窗格", "Close on Clean Exit"),
+                Some(tr(
+                    "退出码为 0 时自动关闭（关闭后保留输出，按回车重开）",
+                    "Auto-close on exit code 0 (turn off to keep output)",
+                )),
+                "exit close pane keep command 退出 关闭 保留 输出 窗格",
+            ),
+            SettingKey::Osc52Write => (
+                Page::Terminal,
+                tr("OSC 52 剪贴板写入", "OSC 52 Clipboard Write"),
+                Some(tr(
+                    "允许终端程序通过控制序列写入系统剪贴板",
+                    "Allow programs to write system clipboard via OSC 52",
+                )),
+                "osc52 clipboard copy security paste 剪贴板 写入 安全",
+            ),
+            SettingKey::BellMode => (
+                Page::Terminal,
+                tr("响铃提醒", "Terminal Bell"),
+                Some(tr(
+                    "程序输出响铃字符（BEL）时的提示方式",
+                    "Feedback when a program sends a BEL character",
+                )),
+                "bell alert sound flash visual 响铃 铃声 闪烁 提示音",
+            ),
             SettingKey::TerminalBackend => (
                 Page::Integration,
                 tr("终端后端", "Terminal Backend"),
@@ -658,6 +700,8 @@ pub(crate) enum Hit {
     RestoreOutput,
     /// 关闭忙碌终端确认开关。
     ConfirmClose,
+    /// 正常退出后自动关闭窗格开关。
+    CloseOnCleanExit,
     /// 切换终端后端（内置 PTY 或 herdr-core）。
     TerminalBackend(TerminalBackend),
     /// 切换是否在 Herdr App 中显示。
@@ -1230,6 +1274,72 @@ impl AgentNotifyMode {
     }
 }
 
+/// OSC 52 控制序列写入剪贴板的权限策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Osc52Policy {
+    /// 直接允许可见窗格写入剪贴板。
+    Allow,
+    /// 弹出确认提示由用户点击允许（默认，防止不可信远端覆盖剪贴板）。
+    Ask,
+    /// 完全拒绝 OSC 52 写入。
+    Deny,
+}
+
+impl Osc52Policy {
+    /// 序列化键值。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Ask => "ask",
+            Self::Deny => "deny",
+        }
+    }
+
+    /// 从字符串反序列化。
+    pub(crate) fn parse(s: &str) -> Self {
+        match s {
+            "allow" => Self::Allow,
+            "deny" => Self::Deny,
+            _ => Self::Ask,
+        }
+    }
+}
+
+/// 终端响铃（BEL / `\x07`）提示方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BellMode {
+    /// 仅失焦时跳动 Dock，不做窗口内提醒。
+    Off,
+    /// 窗格边缘短暂闪烁（默认）。
+    Visual,
+    /// 播放系统提示音。
+    Sound,
+    /// 闪烁并播放提示音。
+    Both,
+}
+
+impl BellMode {
+    /// 序列化键值。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Visual => "visual",
+            Self::Sound => "sound",
+            Self::Both => "both",
+        }
+    }
+
+    /// 从字符串反序列化。
+    pub(crate) fn parse(s: &str) -> Self {
+        match s {
+            "off" => Self::Off,
+            "sound" => Self::Sound,
+            "both" => Self::Both,
+            _ => Self::Visual,
+        }
+    }
+}
+
 /// Tinc 独立交互与窗口偏好（持久化在 `prefs.json`，不侵入 `winc-config`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TincPrefs {
@@ -1247,6 +1357,12 @@ pub(crate) struct TincPrefs {
     pub quick_terminal_hide_on_blur: bool,
     /// Agent 任务完成或需要关注时的通知方式（默认仅提示音）。
     pub agent_notify: AgentNotifyMode,
+    /// OSC 52 写入系统剪贴板权限策略（默认询问）。
+    pub osc52_write: Osc52Policy,
+    /// 终端响铃（BEL）提醒方式（默认视觉闪烁）。
+    pub bell_mode: BellMode,
+    /// 进程以退出码 0 正常退出后是否自动关闭窗格（默认开启）。
+    pub close_on_clean_exit: bool,
     /// 是否每日自动检查一次新版本（默认开启）。
     pub auto_check_updates: bool,
     /// 最近一次成功检查更新的 Unix 时间戳（秒，0 表示尚未检查）。
@@ -1263,6 +1379,9 @@ impl Default for TincPrefs {
             quick_terminal_height: 45,
             quick_terminal_hide_on_blur: true,
             agent_notify: AgentNotifyMode::Sound,
+            osc52_write: Osc52Policy::Ask,
+            bell_mode: BellMode::Visual,
+            close_on_clean_exit: true,
             auto_check_updates: true,
             last_update_check_secs: 0,
         }
@@ -1314,6 +1433,20 @@ impl TincPrefs {
             .and_then(winc_config::Json::as_str)
             .map(AgentNotifyMode::parse)
             .unwrap_or(AgentNotifyMode::Sound);
+        let osc52_write = obj
+            .get("osc52Write")
+            .and_then(winc_config::Json::as_str)
+            .map(Osc52Policy::parse)
+            .unwrap_or(Osc52Policy::Ask);
+        let bell_mode = obj
+            .get("bellMode")
+            .and_then(winc_config::Json::as_str)
+            .map(BellMode::parse)
+            .unwrap_or(BellMode::Visual);
+        let close_on_clean_exit = obj
+            .get("closeOnCleanExit")
+            .and_then(winc_config::Json::as_bool)
+            .unwrap_or(true);
         let auto_check_updates = obj
             .get("autoCheckUpdates")
             .and_then(winc_config::Json::as_bool)
@@ -1330,6 +1463,9 @@ impl TincPrefs {
             quick_terminal_height,
             quick_terminal_hide_on_blur,
             agent_notify,
+            osc52_write,
+            bell_mode,
+            close_on_clean_exit,
             auto_check_updates,
             last_update_check_secs,
         }
@@ -1341,7 +1477,7 @@ impl TincPrefs {
             return;
         };
         let out = format!(
-            "{{\n  \"clickToMoveCursor\": {},\n  \"windowOpacity\": {},\n  \"windowVibrancy\": {},\n  \"quickTerminalHotkey\": \"{}\",\n  \"quickTerminalHeight\": {},\n  \"quickTerminalHideOnBlur\": {},\n  \"agentNotify\": \"{}\",\n  \"autoCheckUpdates\": {},\n  \"lastUpdateCheck\": {}\n}}\n",
+            "{{\n  \"clickToMoveCursor\": {},\n  \"windowOpacity\": {},\n  \"windowVibrancy\": {},\n  \"quickTerminalHotkey\": \"{}\",\n  \"quickTerminalHeight\": {},\n  \"quickTerminalHideOnBlur\": {},\n  \"agentNotify\": \"{}\",\n  \"osc52Write\": \"{}\",\n  \"bellMode\": \"{}\",\n  \"closeOnCleanExit\": {},\n  \"autoCheckUpdates\": {},\n  \"lastUpdateCheck\": {}\n}}\n",
             self.click_to_move_cursor,
             self.window_opacity,
             self.window_vibrancy,
@@ -1349,6 +1485,9 @@ impl TincPrefs {
             self.quick_terminal_height,
             self.quick_terminal_hide_on_blur,
             self.agent_notify.as_str(),
+            self.osc52_write.as_str(),
+            self.bell_mode.as_str(),
+            self.close_on_clean_exit,
             self.auto_check_updates,
             self.last_update_check_secs,
         );
@@ -1412,6 +1551,9 @@ pub(crate) fn is_changed(
         SettingKey::RestoreSession => config.terminal_restore_session == Some(false),
         SettingKey::RestoreOutput => config.terminal_restore_output == Some(false),
         SettingKey::ConfirmClose => config.terminal_confirm_close == Some(false),
+        SettingKey::CloseOnCleanExit => !prefs.close_on_clean_exit,
+        SettingKey::Osc52Write => prefs.osc52_write != Osc52Policy::Ask,
+        SettingKey::BellMode => prefs.bell_mode != BellMode::Visual,
         SettingKey::TerminalBackend => hc.backend != TerminalBackend::Local,
         SettingKey::HcShowInHerdr => !hc.show_in_herdr,
         SettingKey::WindowOpacity => prefs.window_opacity != 75,
@@ -1602,6 +1744,10 @@ pub(crate) fn apply_hit(
             config.terminal_confirm_close = Some(!on);
             HitEffect::ConfigChanged
         }
+        Hit::CloseOnCleanExit => {
+            prefs.close_on_clean_exit = !prefs.close_on_clean_exit;
+            HitEffect::PrefsChanged
+        }
         Hit::TerminalBackend(choice) => {
             hc.backend = choice;
             HitEffect::HcConfigChanged
@@ -1667,6 +1813,18 @@ pub(crate) fn apply_hit(
                 SettingKey::RestoreSession => config.terminal_restore_session = None,
                 SettingKey::RestoreOutput => config.terminal_restore_output = None,
                 SettingKey::ConfirmClose => config.terminal_confirm_close = None,
+                SettingKey::CloseOnCleanExit => {
+                    prefs.close_on_clean_exit = true;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::Osc52Write => {
+                    prefs.osc52_write = Osc52Policy::Ask;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::BellMode => {
+                    prefs.bell_mode = BellMode::Visual;
+                    return HitEffect::PrefsChanged;
+                }
                 SettingKey::TerminalBackend => {
                     hc.backend = TerminalBackend::Local;
                     return HitEffect::HcConfigChanged;
@@ -1938,6 +2096,23 @@ fn setting_choices(key: SettingKey, config: &Config, prefs: &TincPrefs) -> Vec<(
                 (tr("提示音", "Sound"), cur == AgentNotifyMode::Sound),
             ]
         }
+        SettingKey::Osc52Write => {
+            let cur = prefs.osc52_write;
+            vec![
+                (tr("允许", "Allow"), cur == Osc52Policy::Allow),
+                (tr("每次询问", "Ask"), cur == Osc52Policy::Ask),
+                (tr("禁止", "Deny"), cur == Osc52Policy::Deny),
+            ]
+        }
+        SettingKey::BellMode => {
+            let cur = prefs.bell_mode;
+            vec![
+                (tr("关闭", "Off"), cur == BellMode::Off),
+                (tr("视觉闪烁", "Visual"), cur == BellMode::Visual),
+                (tr("提示音", "Sound"), cur == BellMode::Sound),
+                (tr("闪烁并响铃", "Visual & Sound"), cur == BellMode::Both),
+            ]
+        }
         _ => Vec::new(),
     }
 }
@@ -2038,6 +2213,27 @@ pub(crate) fn apply_setting_choice(
             prefs.agent_notify = mode;
             HitEffect::PrefsChanged
         }
+        SettingKey::Osc52Write => {
+            let policy = match index {
+                0 => Osc52Policy::Allow,
+                1 => Osc52Policy::Ask,
+                2 => Osc52Policy::Deny,
+                _ => return HitEffect::None,
+            };
+            prefs.osc52_write = policy;
+            HitEffect::PrefsChanged
+        }
+        SettingKey::BellMode => {
+            let mode = match index {
+                0 => BellMode::Off,
+                1 => BellMode::Visual,
+                2 => BellMode::Sound,
+                3 => BellMode::Both,
+                _ => return HitEffect::None,
+            };
+            prefs.bell_mode = mode;
+            HitEffect::PrefsChanged
+        }
         _ => HitEffect::None,
     }
 }
@@ -2082,4 +2278,30 @@ pub(crate) fn toggle_fallback_font(current: Option<&str>, name: &str) -> Option<
         None => list.push(name),
     }
     Some(list.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BellMode, Osc52Policy};
+
+    #[test]
+    fn osc52_policy_roundtrips_and_defaults_to_ask() {
+        for policy in [Osc52Policy::Allow, Osc52Policy::Ask, Osc52Policy::Deny] {
+            assert_eq!(Osc52Policy::parse(policy.as_str()), policy);
+        }
+        assert_eq!(Osc52Policy::parse("unexpected"), Osc52Policy::Ask);
+    }
+
+    #[test]
+    fn bell_mode_roundtrips_and_defaults_to_visual() {
+        for mode in [
+            BellMode::Off,
+            BellMode::Visual,
+            BellMode::Sound,
+            BellMode::Both,
+        ] {
+            assert_eq!(BellMode::parse(mode.as_str()), mode);
+        }
+        assert_eq!(BellMode::parse("unexpected"), BellMode::Visual);
+    }
 }

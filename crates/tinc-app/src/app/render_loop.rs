@@ -148,6 +148,10 @@ impl TincApp {
             .external_writes
             .values()
             .any(|at| at.elapsed() < EXTERNAL_WRITE_FLASH)
+            || self
+                .bell_flashes
+                .values()
+                .any(|at| at.elapsed() < BELL_FLASH)
         {
             return true;
         }
@@ -525,30 +529,16 @@ impl TincApp {
                 }
             }
         }
-        if !self.external_writes.is_empty() {
-            let before = self.external_writes.len();
-            self.external_writes
-                .retain(|_, at| now.duration_since(*at) < EXTERNAL_WRITE_FLASH);
-            if self.external_writes.len() != before {
-                redraw = true;
-            }
-            if !self.external_writes.is_empty() {
-                if !animations {
-                    if let Some(expire) = self
-                        .external_writes
-                        .values()
-                        .map(|&at| at + EXTERNAL_WRITE_FLASH)
-                        .min()
-                    {
-                        due = Some(due.map_or(expire, |d| d.min(expire)));
-                    }
-                } else if use_display_link {
-                    run_display_link = true;
-                } else {
-                    let next = now + Duration::from_millis(16);
-                    due = Some(due.map_or(next, |d| d.min(next)));
-                    redraw = true;
-                }
+        for (map, duration) in [
+            (&mut self.external_writes, EXTERNAL_WRITE_FLASH),
+            (&mut self.bell_flashes, BELL_FLASH),
+        ] {
+            let (r, dl, exp) =
+                tick_flash_map(map, duration, now, animations, use_display_link);
+            redraw |= r;
+            run_display_link |= dl;
+            if let Some(t) = exp {
+                due = Some(due.map_or(t, |d| d.min(t)));
             }
         }
 
@@ -639,4 +629,33 @@ impl TincApp {
         }
         due
     }
+}
+
+/// 清理过期高亮记录并计算下一帧刷新调度。
+fn tick_flash_map(
+    map: &mut std::collections::HashMap<u16, Instant>,
+    duration: Duration,
+    now: Instant,
+    animations: bool,
+    use_display_link: bool,
+) -> (bool, bool, Option<Instant>) {
+    if map.is_empty() {
+        return (false, false, None);
+    }
+    let before = map.len();
+    map.retain(|_, at| now.duration_since(*at) < duration);
+    let mut redraw = map.len() != before;
+    let mut run_display_link = false;
+    let mut expire = None;
+    if !map.is_empty() {
+        if !animations {
+            expire = map.values().map(|&at| at + duration).min();
+        } else if use_display_link {
+            run_display_link = true;
+        } else {
+            expire = Some(now + Duration::from_millis(16));
+            redraw = true;
+        }
+    }
+    (redraw, run_display_link, expire)
 }

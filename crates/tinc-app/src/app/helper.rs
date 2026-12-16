@@ -313,14 +313,43 @@ impl TincApp {
                     }
                     redraw_tab
                 }
-                // 仅允许当前可见窗格通过 OSC 52 写入系统剪贴板，避免后台标签静默覆盖剪贴板（对齐 Winc）。
+                // 按 OSC 52 权限策略处理可见窗格的剪贴板写入请求，后台标签始终忽略。
                 Event::Clipboard(text) => {
-                    if self.is_pane_viewed(id)
-                        && let Some(cb) = &mut self.clipboard
-                    {
-                        let _ = cb.set_text(text);
+                    if self.is_pane_viewed(id) {
+                        match self.prefs.osc52_write {
+                            settings::Osc52Policy::Allow => {
+                                if let Some(cb) = &mut self.clipboard {
+                                    let _ = cb.set_text(text);
+                                }
+                                false
+                            }
+                            settings::Osc52Policy::Ask if !text.is_empty() => {
+                                let chars = text.chars().count();
+                                let msg = if is_en() {
+                                    format!(
+                                        "Program requested to write {chars} chars to clipboard"
+                                    )
+                                } else if is_zh_hant() {
+                                    format!("程式請求寫入系統剪貼簿（{chars} 字元）")
+                                } else {
+                                    format!("程序请求写入系统剪贴板（{chars} 字符）")
+                                };
+                                self.show_notice_with_action(
+                                    NoticeLevel::Info,
+                                    msg,
+                                    ToastAction {
+                                        label: tr("允许写入", "Allow").to_owned(),
+                                        kind: ToastActionKind::WriteClipboard(text),
+                                    },
+                                    Duration::from_secs(10),
+                                );
+                                true
+                            }
+                            settings::Osc52Policy::Ask | settings::Osc52Policy::Deny => false,
+                        }
+                    } else {
+                        false
                     }
-                    false
                 }
                 Event::Link(link, uri) => {
                     if let Some(tab) = self.pane_by_id_mut(id) {
@@ -392,7 +421,23 @@ impl TincApp {
                     if !self.focused {
                         self.request_attention();
                     }
-                    false
+                    let mut redraw_bell = false;
+                    if matches!(
+                        self.prefs.bell_mode,
+                        settings::BellMode::Visual | settings::BellMode::Both
+                    ) && self.is_pane_viewed(id)
+                    {
+                        self.bell_flashes.insert(id, Instant::now());
+                        redraw_bell = true;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if matches!(
+                        self.prefs.bell_mode,
+                        settings::BellMode::Sound | settings::BellMode::Both
+                    ) {
+                        crate::macos::play_notification_sound();
+                    }
+                    redraw_bell
                 }
                 Event::Notify { title, body } => {
                     if !self.focused {
@@ -510,7 +555,7 @@ impl TincApp {
                     tab.ended = Some(TabEnd::Exited(code));
                 }
                 self.notify_ipc_waiters(id, WaitEvent::Exited);
-                if code == 0 {
+                if code == 0 && self.prefs.close_on_clean_exit {
                     self.close_pane_by_id(id);
                 }
                 true

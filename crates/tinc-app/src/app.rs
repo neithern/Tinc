@@ -219,6 +219,8 @@ const CONFIG_SAVE_DELAY: Duration = Duration::from_millis(400);
 pub(crate) const TOOLTIP_FADE: Duration = Duration::from_millis(120);
 /// 外部 Agent 写入窗格后的边框与角标高亮持续时长。
 pub(crate) const EXTERNAL_WRITE_FLASH: Duration = Duration::from_millis(1400);
+/// 终端响铃（BEL）视觉闪烁持续时长。
+pub(crate) const BELL_FLASH: Duration = Duration::from_millis(220);
 
 /// 悬停工具提示状态（延迟显示、淡入与离开淡出，与 Winc 一致）。
 #[derive(Debug, Default)]
@@ -467,6 +469,8 @@ pub(crate) enum ToastActionKind {
     RelaunchApp(PathBuf),
     /// 打开「设置 → 集成」页面（用于升级后提示更新 `/usr/local/bin/tinc`）。
     OpenIntegrationSettings,
+    /// 用户确认后将 OSC 52 请求的文本写入系统剪贴板。
+    WriteClipboard(String),
 }
 
 /// 右上角 Toast 附带的可选操作按钮。
@@ -638,6 +642,8 @@ pub struct TincApp {
     pub(crate) locked_panes: HashSet<u16>,
     /// 外部写入高亮记录（`pane_id -> 写入时刻`，用于边框与角标淡出提示）。
     pub(crate) external_writes: HashMap<u16, Instant>,
+    /// 终端响铃视觉闪烁记录（`pane_id -> 响铃时刻`，用于短暂边缘闪烁提示）。
+    pub(crate) bell_flashes: HashMap<u16, Instant>,
     /// Agent 状态总览面板状态。
     pub(crate) agent_panel: agent_panel::AgentPanelUi,
     /// Tinc 独立 `herdr-core` 后端配置（`hc.json`）。
@@ -913,6 +919,7 @@ impl TincApp {
             pane_command_titles: HashMap::new(),
             locked_panes: HashSet::new(),
             external_writes: HashMap::new(),
+            bell_flashes: HashMap::new(),
             agent_panel: agent_panel::AgentPanelUi::default(),
             hc_config,
             prefs,

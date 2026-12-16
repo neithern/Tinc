@@ -199,6 +199,7 @@ impl TincApp {
         self.pane_command_titles.remove(&id);
         self.locked_panes.remove(&id);
         self.external_writes.remove(&id);
+        self.bell_flashes.remove(&id);
         self.requests.retain(|_, &mut (tab_id, _)| tab_id != id);
         self.notify_ipc_waiters(id, WaitEvent::Closed);
         if self.find.as_ref().is_some_and(|f| f.tab == id) {
@@ -319,6 +320,7 @@ impl TincApp {
         self.hc_panes.remove(&old_id);
         self.pane_ssh.remove(&old_id);
         self.external_writes.remove(&old_id);
+        self.bell_flashes.remove(&old_id);
         self.requests.retain(|_, &mut (tid, _)| tid != old_id);
         self.notify_ipc_waiters(old_id, WaitEvent::Closed);
         self.invalidate_agent_panel_cache();
@@ -629,16 +631,26 @@ impl TincApp {
         }
     }
 
-    /// 返回指定窗格外部写入高亮的当前不透明度（0.0–1.0）。
-    pub(crate) fn external_write_alpha(&self, id: u16) -> f32 {
-        let Some(at) = self.external_writes.get(&id) else {
+    /// 计算指定窗格临时高亮的线性淡出透明度（0.0–1.0）。
+    fn flash_alpha(map: &std::collections::HashMap<u16, Instant>, id: u16, duration: std::time::Duration) -> f32 {
+        let Some(at) = map.get(&id) else {
             return 0.0;
         };
         let elapsed = at.elapsed();
-        if elapsed >= EXTERNAL_WRITE_FLASH {
+        if elapsed >= duration {
             return 0.0;
         }
-        (1.0 - elapsed.as_secs_f32() / EXTERNAL_WRITE_FLASH.as_secs_f32()).clamp(0.0, 1.0)
+        (1.0 - elapsed.as_secs_f32() / duration.as_secs_f32()).clamp(0.0, 1.0)
+    }
+
+    /// 返回指定窗格外部写入高亮的当前不透明度（0.0–1.0）。
+    pub(crate) fn external_write_alpha(&self, id: u16) -> f32 {
+        Self::flash_alpha(&self.external_writes, id, EXTERNAL_WRITE_FLASH)
+    }
+
+    /// 返回指定窗格终端响铃视觉闪烁的当前不透明度（0.0–1.0）。
+    pub(crate) fn bell_flash_alpha(&self, id: u16) -> f32 {
+        Self::flash_alpha(&self.bell_flashes, id, BELL_FLASH)
     }
 
 

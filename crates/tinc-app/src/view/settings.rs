@@ -415,7 +415,9 @@ fn draw_setting_row(
         | SettingKey::CursorStyle
         | SettingKey::OptionAsMeta
         | SettingKey::QuickTerminalHotkey
-        | SettingKey::AgentNotify => {
+        | SettingKey::AgentNotify
+        | SettingKey::Osc52Write
+        | SettingKey::BellMode => {
             let current = crate::app::settings::setting_choice_label(key, &app.config, &app.prefs);
             draw_popup_row(app, frame, row, label, key, current, "", Hit::SettingMenu(key), clip);
         }
@@ -706,6 +708,16 @@ fn draw_setting_row(
             Some(key),
             app.config.terminal_confirm_close != Some(false),
             Hit::ConfirmClose,
+            clip,
+        ),
+        SettingKey::CloseOnCleanExit => draw_switch_row(
+            app,
+            frame,
+            row,
+            label,
+            Some(key),
+            app.prefs.close_on_clean_exit,
+            Hit::CloseOnCleanExit,
             clip,
         ),
         SettingKey::QuickTerminalHeight => {

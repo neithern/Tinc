@@ -96,6 +96,9 @@ impl TincApp {
                     Some(ToastActionKind::OpenIntegrationSettings) => {
                         tr("打开设置中的集成页", "Open Integration settings")
                     }
+                    Some(ToastActionKind::WriteClipboard(_)) => {
+                        tr("将文本写入系统剪贴板", "Copy text to system clipboard")
+                    }
                     Some(ToastActionKind::OpenUrl(_)) | None => {
                         tr("在浏览器中打开", "Open in Browser")
                     }
@@ -673,6 +676,11 @@ impl TincApp {
                         }
                         ToastActionKind::OpenIntegrationSettings => {
                             (self.open_settings_cb)(Some(settings::Page::Integration));
+                        }
+                        ToastActionKind::WriteClipboard(text) => {
+                            if let Some(cb) = &mut self.clipboard {
+                                let _ = cb.set_text(text);
+                            }
                         }
                     }
                 }

@@ -164,6 +164,7 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     }
     let bg_animating = app.agent_panel.motion.is_some()
         || !app.external_writes.is_empty()
+        || !app.bell_flashes.is_empty()
         || app.upload_progress.is_some();
     if app.settings.open && app.confirm.is_none() {
         if !bg_animating
