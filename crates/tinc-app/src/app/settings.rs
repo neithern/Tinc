@@ -730,6 +730,8 @@ pub(crate) enum Hit {
     RefreshAgents,
     /// 复制内置 MCP Server JSON 配置到剪贴板。
     CopyMcpConfig,
+    /// 复制远程 SSH/tmux Hooks 一键安装脚本到剪贴板。
+    CopyRemoteHooks,
     /// 打开全局配置文件（`config.json`）。
     OpenConfig,
     /// 「关于」页点击版本号触发检查更新。
@@ -777,6 +779,8 @@ pub(crate) enum HitEffect {
     InstallAgent(crate::agent_setup::AgentKind),
     /// 点击了「复制配置」复制 MCP Server JSON 配置。
     CopyMcpConfig,
+    /// 点击了「复制脚本」复制远程 Hooks 安装脚本。
+    CopyRemoteHooks,
     /// 点击了「打开」打开全局配置文件 `config.json`。
     OpenConfig,
     /// 点击了版本号，需要在主窗口触发检查更新。
@@ -864,6 +868,8 @@ pub(crate) struct SettingsUi {
     pub agent_notice: Option<(crate::agent_setup::AgentKind, String, bool)>,
     /// MCP Server JSON 配置刚被复制的反馈提示。
     pub mcp_copied: bool,
+    /// 远程 Agent Hooks 安装脚本刚被复制的反馈提示。
+    pub remote_hooks_copied: bool,
     /// 后台异步探测结果通道（仅在进入「集成」页或显式刷新时触发）。
     probe_rx: Option<mpsc::Receiver<SettingsProbeResult>>,
     /// 后台设置操作（安装 Agent、切换默认终端）持久化结果发送端（避免并发点击互相覆盖）。
@@ -910,6 +916,7 @@ impl Default for SettingsUi {
             installed_agents: Vec::new(),
             agent_notice: None,
             mcp_copied: false,
+            remote_hooks_copied: false,
             probe_rx: None,
             update_state: crate::app::update::UpdateUiState::default(),
             action_tx,
@@ -936,6 +943,7 @@ impl SettingsUi {
         self.scroll = 0.0;
         self.hover = None;
         self.mcp_copied = false;
+        self.remote_hooks_copied = false;
         self.agent_notice = None;
         self.backdrop = None;
         self.about_logo_at = (self.page == Page::About).then(Instant::now);
@@ -1144,6 +1152,7 @@ impl SettingsUi {
         self.search.set_text("");
         self.about_logo_at = None;
         self.backdrop = None;
+        self.remote_hooks_copied = false;
     }
 
     /// 返回「关于」页图标循环变形动画已播放的毫秒数；未在关于页、正在搜索或未启动时返回 `None`。
@@ -1607,6 +1616,7 @@ pub(crate) fn apply_hit(
                 if page == Page::Integration {
                     ui.agent_notice = None;
                     ui.mcp_copied = false;
+                    ui.remote_hooks_copied = false;
                     return HitEffect::RefreshIntegration { force: false };
                 }
             }
@@ -1873,6 +1883,10 @@ pub(crate) fn apply_hit(
         Hit::CopyMcpConfig => {
             ui.mcp_copied = true;
             HitEffect::CopyMcpConfig
+        }
+        Hit::CopyRemoteHooks => {
+            ui.remote_hooks_copied = true;
+            HitEffect::CopyRemoteHooks
         }
         Hit::OpenConfig => HitEffect::OpenConfig,
         Hit::CheckUpdates => HitEffect::CheckUpdates,

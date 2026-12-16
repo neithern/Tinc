@@ -10,13 +10,10 @@ use cpui_render::{Color, Frame, Rect, Stroke};
 use winc_pty::protocol::{StatusKind, StatusState};
 
 use super::*;
-use crate::app::agent_panel::{AgentPanelEntry, AgentPanelHit, PopoverAnchor};
+use crate::app::agent_panel::{AgentPanelEntry, AgentPanelHit};
 use crate::app::{App, Drag, Focus, HEADER_HEIGHT, HeaderHit};
 use crate::icons;
-use crate::theme::{
-    BUTTON, BUTTON_SMALL, ISLAND_MARGIN, Palette, RADIUS_BAR, RADIUS_ISLAND, SIDEBAR_HEADER,
-    TOP_BAR,
-};
+use crate::theme::{BUTTON_SMALL, RADIUS_BAR, RADIUS_ISLAND, SIDEBAR_HEADER};
 
 const PAD_X: f32 = 10.0;
 const ROW_H: f32 = 50.0;
@@ -32,7 +29,6 @@ const PANE_CELL_RADIUS: f32 = 5.0;
 /// 绘制左侧 Agent 面板边栏，并更新边栏命中列表。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     app.agent_panel.hits.clear();
-    app.agent_panel.sidebar_popover_anchor = None;
     let visible_w = app.agent_sidebar_visible_w();
     if visible_w <= 0.0 {
         return;
@@ -62,54 +58,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 
     let picking_target = app.agent_panel.pending_payload.is_some();
     let mut list_hits = Vec::new();
-    let mut sidebar_popover_anchor: Option<PopoverAnchor> = None;
 
     frame.within(clip, |frame| {
-        // 面板顶栏：普通模式下将「全部 / 仅 Agent」切换按钮放在边栏开关按钮左侧，避开红绿灯区域。
-        if !picking_target {
-            let lights_end = app.traffic_lights_right();
-            let min_x = if lights_end > 0.0 {
-                lights_end + crate::theme::LEFT_BUTTONS_GAP
-            } else {
-                PAD_X
-            };
-            let btn_left = app.sidebar_button_rect().x;
-            let gap = crate::theme::TAB_GAP;
-            let top_safe = Rect::new(
-                min_x,
-                ISLAND_MARGIN,
-                (btn_left - gap - min_x).max(0.0),
-                TOP_BAR,
-            )
-            .intersect(clip);
-            if top_safe.w > 1.0 {
-                let filter_btn = Rect::new(
-                    btn_left - gap - BUTTON,
-                    ISLAND_MARGIN + (TOP_BAR - BUTTON) / 2.0,
-                    BUTTON,
-                    BUTTON,
-                );
-                let hovered = app.agent_panel.hover == Some(AgentPanelHit::FilterAgents);
-                let on = app.agent_panel.agents_only;
-                draw_toggle(frame, p, filter_btn, top_safe, hovered, on);
-                let fg = if on {
-                    p.accent
-                } else if hovered {
-                    p.text
-                } else {
-                    p.text_muted
-                };
-                icons::sparkle(frame, center(filter_btn), fg, top_safe);
-                let hit = filter_btn.intersect(top_safe);
-                if hit.w > 0.0 && hit.h > 0.0 {
-                    app.agent_panel
-                        .hits
-                        .push((hit, AgentPanelHit::FilterAgents));
-                }
-            }
-        }
-
-        // 仅在「选择目标发送」模式下保留紧凑提示头与关闭按钮；普通模式直接展示窗格列表。
+        // 仅在「选择目标发送」模式下保留紧凑提示头与关闭按钮；普通模式直接展示运行中的 Agent 窗格。
         let list_top = if picking_target {
             let header = Rect::new(panel.x, HEADER_HEIGHT, panel.w, SIDEBAR_HEADER);
             let close = Rect::new(
@@ -180,48 +131,15 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         app.agent_panel.max_scroll = (total_h - list_rect.h).max(0.0);
         app.agent_panel.scroll = app.agent_panel.scroll.clamp(0.0, app.agent_panel.max_scroll);
 
-        // 仅当鼠标悬停在右上角窗格数角标、或来自侧栏的浮层本体的格子时，交由工具提示层展开小网格。
-        let from_sidebar_popover = app
-            .agent_panel
-            .popover_anchor
-            .is_some_and(|a| !a.from_tab_bar);
-        let popover_tab = if picking_target {
-            None
-        } else {
-            match app.agent_panel.hover {
-                Some(AgentPanelHit::PaneBadge(tab_idx)) => entries
-                    .iter()
-                    .any(|e| e.tab_idx == tab_idx && e.pane_count >= 2)
-                    .then_some(tab_idx),
-                Some(AgentPanelHit::Popover(tab_idx)) if from_sidebar_popover => entries
-                    .iter()
-                    .any(|e| e.tab_idx == tab_idx && e.pane_count >= 2)
-                    .then_some(tab_idx),
-                Some(AgentPanelHit::PaneCell(pane_id) | AgentPanelHit::PaneCellApprove(pane_id))
-                    if from_sidebar_popover =>
-                {
-                    app.tabs
-                        .iter()
-                        .position(|t| t.panes().any(|pane| pane.id == pane_id))
-                        .filter(|&tab_idx| {
-                            entries
-                                .iter()
-                                .any(|e| e.tab_idx == tab_idx && e.pane_count >= 2)
-                        })
-                }
-                _ => None,
-            }
-        };
-
         // 列表正文（裁剪在 list_rect 与 clip 的交集内）。
         let list_clip = list_rect.intersect(clip);
         frame.within(list_clip, |frame| {
             if entries.is_empty() {
                 let empty_row = Rect::new(list_rect.x + 4.0, list_rect.y, list_rect.w - 8.0, 32.0);
-                let msg = if app.agent_panel.agents_only {
-                    tr("暂无运行中的 Agent", "No running Agents")
+                let msg = if picking_target {
+                    tr("暂无可用终端窗格", "No terminal panes")
                 } else {
-                    tr("暂无终端窗格", "No terminal panes")
+                    tr("暂无运行中的 Agent", "No running Agents")
                 };
                 ui_text_small(frame, app, empty_row.x, empty_row, msg, p.text_muted, list_clip);
                 return;
@@ -230,26 +148,16 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             for (idx, entry) in entries.iter().enumerate() {
                 let row = Rect::new(list_rect.x, y, list_rect.w, ROW_H);
                 if row.bottom() > list_rect.y && row.y < list_rect.bottom() {
-                    let badge = draw_entry_row(
+                    draw_entry_row(
                         app,
                         frame,
                         entry,
                         idx == app.agent_panel.selected,
                         picking_target,
-                        popover_tab == Some(entry.tab_idx),
                         row,
                         list_clip,
                         &mut list_hits,
                     );
-                    if popover_tab == Some(entry.tab_idx)
-                        && let Some(badge) = badge
-                    {
-                        sidebar_popover_anchor = Some(PopoverAnchor {
-                            tab_idx: entry.tab_idx,
-                            anchor: badge,
-                            from_tab_bar: false,
-                        });
-                    }
                 }
                 y += ROW_H + ROW_GAP;
             }
@@ -266,7 +174,6 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 
     });
 
-    app.agent_panel.sidebar_popover_anchor = sidebar_popover_anchor;
     app.agent_panel.hits.extend(list_hits);
 
     // 边栏主体兜底命中（阻止点击穿透到终端）。
@@ -281,22 +188,19 @@ fn draw_entry_row(
     entry: &AgentPanelEntry,
     selected: bool,
     picking_target: bool,
-    popover_open: bool,
     row: Rect,
     clip: Rect,
     hits: &mut Vec<(Rect, AgentPanelHit)>,
-) -> Option<Rect> {
+) {
     let p = &*app.palette;
-    let row_hovered = popover_open
-        || matches!(
-            app.agent_panel.hover,
-            Some(
-                AgentPanelHit::Row(id)
-                    | AgentPanelHit::SendTarget(id)
-                    | AgentPanelHit::Approve(id)
-            ) if id == entry.pane_id
-        )
-        || app.agent_panel.hover == Some(AgentPanelHit::PaneBadge(entry.tab_idx));
+    let row_hovered = matches!(
+        app.agent_panel.hover,
+        Some(
+            AgentPanelHit::Row(id)
+                | AgentPanelHit::SendTarget(id)
+                | AgentPanelHit::Approve(id)
+        ) if id == entry.pane_id
+    );
     let bg = if picking_target && selected {
         if app.focused && app.focus == Focus::AgentPanel {
             Some(p.selected)
@@ -344,53 +248,8 @@ fn draw_entry_row(
         row.x + 10.0
     };
 
-    // 第一行标题：多窗格标签右上角固定放置正圆窗格数角标（距上/右外边界统一 3px），作为小网格浮窗触发器。
+    // 第一行标题右侧仅保留锁定图标（多窗格预览统一由顶栏悬浮窗承担）。
     let mut top_right = row.right() - 8.0;
-    let mut badge_rect = None;
-    if !picking_target && entry.pane_count >= 2 {
-        let count_text = format!("{}", entry.pane_count);
-        let cw = frame.measure(Font::ui(app.fonts.ui_small), &count_text);
-        let bh = 16.0;
-        let bw = (cw + 8.0).ceil().max(bh);
-        let badge_radius = bh / 2.0;
-        let badge_x = row.right() - 3.0 - bw;
-        let badge = Rect::new(badge_x, row.y + 3.0, bw, bh);
-        let badge_hot =
-            popover_open || app.agent_panel.hover == Some(AgentPanelHit::PaneBadge(entry.tab_idx));
-        let (badge_bg, badge_fg) = match entry.badge_state {
-            Some(StatusState::Blocked) => (
-                p.warning.alpha(if badge_hot { 0.24 } else { 0.16 }),
-                p.warning,
-            ),
-            Some(StatusState::Error) => (
-                p.error.alpha(if badge_hot { 0.24 } else { 0.16 }),
-                p.error,
-            ),
-            Some(StatusState::Working) => (
-                p.accent.alpha(if badge_hot { 0.22 } else { 0.14 }),
-                p.accent,
-            ),
-            _ if badge_hot => (p.accent.alpha(0.16), p.accent),
-            _ => (p.hover, p.text_muted),
-        };
-        frame.rect_clipped(badge, badge_radius, badge_bg, clip);
-        let count_x = badge.x + ((badge.w - cw) / 2.0).round();
-        caps_label(
-            frame,
-            app,
-            app.fonts.ui_small,
-            (count_x, badge),
-            &count_text,
-            badge_fg,
-            clip,
-        );
-        let hit_rect = badge.intersect(clip);
-        if hit_rect.w > 0.0 && hit_rect.h > 0.0 {
-            hits.push((hit_rect, AgentPanelHit::PaneBadge(entry.tab_idx)));
-        }
-        badge_rect = Some(badge);
-        top_right = badge.x - 4.0;
-    }
     if entry.locked {
         draw_lock_icon(
             frame,
@@ -480,7 +339,6 @@ fn draw_entry_row(
     if row_hit.w > 0.0 && row_hit.h > 0.0 {
         hits.push((row_hit, AgentPanelHit::Row(entry.pane_id)));
     }
-    badge_rect
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -511,14 +369,14 @@ fn draw_row_action_btn(
 }
 
 /// 计算顶部标签栏悬停时对应的左底对齐浮窗锚点（单标签仅 1 个窗格时不弹出）。
-fn tab_bar_popover_anchor(app: &App, prev_anchor: Option<PopoverAnchor>) -> Option<PopoverAnchor> {
+fn tab_bar_popover_anchor(app: &App, prev_open: bool) -> Option<(usize, Rect)> {
     let tab_idx = match app.hover {
         Some(HeaderHit::Tab(i) | HeaderHit::Close(i) | HeaderHit::Unpin(i))
             if !app.is_renaming_tab(i) =>
         {
             Some(i)
         }
-        _ if prev_anchor.is_some_and(|a| a.from_tab_bar) => match app.agent_panel.hover {
+        _ if prev_open => match app.agent_panel.hover {
             Some(AgentPanelHit::Popover(tab_idx)) => Some(tab_idx),
             Some(AgentPanelHit::PaneCell(pane_id) | AgentPanelHit::PaneCellApprove(pane_id)) => {
                 app.tabs
@@ -538,45 +396,30 @@ fn tab_bar_popover_anchor(app: &App, prev_anchor: Option<PopoverAnchor>) -> Opti
     if vis.w <= 4.0 || vis.h <= 4.0 {
         return None;
     }
-    Some(PopoverAnchor {
-        tab_idx,
-        anchor: Rect::new(vis.x, rect.y, vis.w, rect.h),
-        from_tab_bar: true,
-    })
+    Some((tab_idx, Rect::new(vis.x, rect.y, vis.w, rect.h)))
 }
 
-/// 在主终端绘制之后、以与 Toast 一致的浮层卡片样式与滑入/淡出动效绘制多窗格小网格
-/// （由 Agent 边栏窗格数角标或顶部多窗格标签左底对齐悬停触发）。
+/// 在主终端绘制之后、以与 Toast 一致的浮层卡片样式与滑入/淡出动效绘制顶部多窗格标签左底对齐的悬浮小网格。
 pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
     let prev_anchor = app.agent_panel.popover_anchor;
     let next_anchor =
         if !matches!(app.drag, Drag::None) || app.settings.open || app.confirm.is_some() {
             None
-        } else if let Some(anchor) = app.agent_panel.sidebar_popover_anchor {
-            Some(anchor)
         } else {
-            tab_bar_popover_anchor(app, prev_anchor)
+            tab_bar_popover_anchor(app, prev_anchor.is_some())
         };
 
-    if let Some(next) = next_anchor {
-        if app.agent_panel.popover_entered.map(|(t, f, _)| (t, f))
-            != Some((next.tab_idx, next.from_tab_bar))
-        {
-            app.agent_panel.popover_entered =
-                Some((next.tab_idx, next.from_tab_bar, std::time::Instant::now()));
+    if let Some((tab_idx, _)) = next_anchor {
+        if app.agent_panel.popover_entered.map(|(t, _)| t) != Some(tab_idx) {
+            app.agent_panel.popover_entered = Some((tab_idx, std::time::Instant::now()));
         }
         app.agent_panel.popover_leaving = None;
     } else {
-        if let Some(prev) = prev_anchor
+        if let Some((tab_idx, rect)) = prev_anchor
             && app.animations_enabled()
-            && let Some(tab) = app.tabs.get(prev.tab_idx)
+            && let Some(tab) = app.tabs.get(tab_idx)
         {
-            app.agent_panel.popover_leaving = Some((
-                tab.id,
-                prev.anchor,
-                prev.from_tab_bar,
-                std::time::Instant::now(),
-            ));
+            app.agent_panel.popover_leaving = Some((tab.id, rect, std::time::Instant::now()));
         }
         app.agent_panel.popover_entered = None;
     }
@@ -585,22 +428,21 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
     if !matches!(app.drag, Drag::None) {
         return;
     }
-    let (tab_idx, badge, from_tab_bar, leaving_at) =
-        if let Some(anchor) = app.agent_panel.popover_anchor {
-            (anchor.tab_idx, anchor.anchor, anchor.from_tab_bar, None)
-        } else if let Some((pane_id, b, from_tab, at)) = app.agent_panel.popover_leaving {
-            let Some(t) = app
-                .tabs
-                .iter()
-                .position(|tab| tab.panes().any(|p| p.id == pane_id))
-            else {
-                app.agent_panel.popover_leaving = None;
-                return;
-            };
-            (t, b, from_tab, Some(at))
-        } else {
+    let (tab_idx, badge, leaving_at) = if let Some((t, rect)) = app.agent_panel.popover_anchor {
+        (t, rect, None)
+    } else if let Some((pane_id, rect, at)) = app.agent_panel.popover_leaving {
+        let Some(t) = app
+            .tabs
+            .iter()
+            .position(|tab| tab.panes().any(|p| p.id == pane_id))
+        else {
+            app.agent_panel.popover_leaving = None;
             return;
         };
+        (t, rect, Some(at))
+    } else {
+        return;
+    };
     let Some(tab) = app.tabs.get(tab_idx) else {
         return;
     };
@@ -620,30 +462,25 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
     };
     let pop_h = (width * ratio).clamp(PANE_GRID_MIN_H, PANE_GRID_MAX_H).round();
     let x = badge.x.round().clamp(4.0, (win_w - width - 4.0).max(4.0));
-    let down = badge.bottom() + PANE_GRID_GAP_Y;
-    let max_bottom = (win_h - 4.0).max(HEADER_HEIGHT);
-    let (base_y, place_below) = if from_tab_bar || down + pop_h <= max_bottom {
-        (down.round(), true)
-    } else {
-        ((badge.y - PANE_GRID_GAP_Y - pop_h).max(HEADER_HEIGHT).round(), false)
-    };
+    let base_y = (badge.bottom() + PANE_GRID_GAP_Y).round();
     let (opacity, dy) = if let Some(at) = leaving_at {
         let op = popup_leave_opacity(at.elapsed(), app.animations_enabled());
         if op <= 0.01 {
             return;
         }
         (op, 0.0)
-    } else if let Some((_, _, at)) = app.agent_panel.popover_entered {
-        popup_enter_motion(at.elapsed(), app.animations_enabled(), place_below)
+    } else if let Some((_, at)) = app.agent_panel.popover_entered {
+        popup_enter_motion(at.elapsed(), app.animations_enabled(), true)
     } else {
         (1.0, 0.0)
     };
     let pop = Rect::new(x, (base_y + dy).round(), width, pop_h);
-    let bridge = if place_below {
-        Rect::new(pop.x, badge.bottom(), pop.w, (base_y - badge.bottom()).max(0.0))
-    } else {
-        Rect::new(pop.x, base_y + pop_h, pop.w, (badge.y - (base_y + pop_h)).max(0.0))
-    };
+    let bridge = Rect::new(
+        pop.x,
+        badge.bottom(),
+        pop.w,
+        (base_y - badge.bottom()).max(0.0),
+    );
 
     let mut hits = Vec::new();
     frame.with_opacity(opacity, |frame| {
@@ -675,7 +512,6 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
                 cell,
                 clip,
                 leaving_at.is_none(),
-                from_tab_bar,
                 is_active_cell,
                 is_hovered,
                 is_broadcast,
@@ -828,7 +664,6 @@ fn draw_popover_cell(
     cell: Rect,
     clip: Rect,
     interactive: bool,
-    from_tab_bar: bool,
     is_active_cell: bool,
     is_hovered: bool,
     is_broadcast: bool,
@@ -836,15 +671,8 @@ fn draw_popover_cell(
 ) -> Option<Rect> {
     let is_locked = app.locked_panes.contains(&pane.id);
     let agent_info = crate::app::ipc_ops::pane_agent_info(pane);
-    let dimmed = !from_tab_bar && app.agent_panel.agents_only && agent_info.is_none();
     let active_fill = over(p.frame_bg, p.current_file);
-    let fill_color = if dimmed {
-        if is_hovered {
-            over(p.frame_bg, p.hover)
-        } else {
-            p.frame_bg.alpha(0.45)
-        }
-    } else if is_active_cell {
+    let fill_color = if is_active_cell {
         if is_hovered {
             over(active_fill, p.hover)
         } else {
@@ -857,9 +685,9 @@ fn draw_popover_cell(
     };
     frame.rect_clipped(cell, PANE_CELL_RADIUS, fill_color, clip);
 
-    let border_color = if is_active_cell && !dimmed {
+    let border_color = if is_active_cell {
         Some(p.accent.alpha(0.75))
-    } else if is_broadcast && !dimmed {
+    } else if is_broadcast {
         Some(p.warning.alpha(0.45))
     } else {
         None
@@ -881,7 +709,6 @@ fn draw_popover_cell(
     let progress = status_ref.and_then(|s| s.progress);
     let has_progress = progress.is_some() && pane.ended.is_none() && cell.w >= 24.0 && cell.h >= 20.0;
     let show_approve = interactive
-        && !dimmed
         && pane.ended.is_none()
         && state == Some(StatusState::Blocked)
         && matches!(kind, None | Some(StatusKind::Permission))
@@ -903,21 +730,9 @@ fn draw_popover_cell(
         None
     };
 
-    let dot_color = popover_cell_dot_color(p, pane, state).map(|c| {
-        if dimmed {
-            c.alpha(0.45)
-        } else {
-            c
-        }
-    });
+    let dot_color = popover_cell_dot_color(p, pane, state);
 
-    let fg = if dimmed {
-        if is_hovered {
-            p.text_muted
-        } else {
-            p.text_dim.alpha(0.65)
-        }
-    } else if pane.ended.is_some() {
+    let fg = if pane.ended.is_some() {
         p.text_dim
     } else if is_active_cell || is_hovered {
         p.text
@@ -937,16 +752,11 @@ fn draw_popover_cell(
         cell.right() - 6.0
     };
     if is_locked && cell.w >= 26.0 && cell.h >= 18.0 {
-        let lock_color = if dimmed {
-            p.warning.alpha(0.55)
-        } else {
-            p.warning
-        };
         draw_lock_icon(
             frame,
             (right_limit - 3.0, top_row.y + top_row.h / 2.0),
             true,
-            lock_color,
+            p.warning,
             cell_clip,
         );
         right_limit -= 12.0;
@@ -987,7 +797,7 @@ fn draw_popover_cell(
     }
 
     if two_line {
-        let (sub_text, raw_sub_color) = popover_cell_subtitle(
+        let (sub_text, sub_color) = popover_cell_subtitle(
             app,
             p,
             pane,
@@ -997,11 +807,6 @@ fn draw_popover_cell(
             status_ref,
         );
         if !sub_text.is_empty() {
-            let sub_color = if dimmed {
-                raw_sub_color.alpha(0.55)
-            } else {
-                raw_sub_color
-            };
             let sub_y = cell.y + 20.0;
             let sub_h = (cell.bottom() - sub_y - if has_progress { 5.0 } else { 3.0 }).max(12.0);
             let sub_right = approve_btn.map_or(cell.right() - 7.0, |b| b.x - 4.0);

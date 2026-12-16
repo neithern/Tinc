@@ -955,18 +955,26 @@ const CLAUDE_OSC7501_SH: &str = r#"#!/bin/sh
 [ "${TERM_PROGRAM:-}" = "tinc" ] || exit 0
 [ -w /dev/tty ] || exit 0
 
+emit_osc7501() {
+  if [ -n "${TMUX:-}" ]; then
+    printf '\033Ptmux;\033\033]7501;%s\033\033\\\033\\' "$1" > /dev/tty
+  else
+    printf '\033]7501;%s\033\\' "$1" > /dev/tty
+  fi
+}
+
 case "${1:-}" in
   working)
-    printf '\033]7501;state=working:app=Claude\033\\' > /dev/tty
+    emit_osc7501 'state=working:app=Claude'
     ;;
   blocked)
-    printf '\033]7501;state=blocked:kind=permission:app=Claude\033\\' > /dev/tty
+    emit_osc7501 'state=blocked:kind=permission:app=Claude'
     ;;
   done)
-    printf '\033]7501;state=done:app=Claude\033\\' > /dev/tty
+    emit_osc7501 'state=done:app=Claude'
     ;;
   clear)
-    printf '\033]7501;state=clear\033\\' > /dev/tty
+    emit_osc7501 'state=clear'
     ;;
 esac
 "#;
@@ -976,18 +984,26 @@ const AGY_OSC7501_SH: &str = r#"#!/bin/sh
 [ "${TERM_PROGRAM:-}" = "tinc" ] || exit 0
 [ -w /dev/tty ] || exit 0
 
+emit_osc7501() {
+  if [ -n "${TMUX:-}" ]; then
+    printf '\033Ptmux;\033\033]7501;%s\033\033\\\033\\' "$1" > /dev/tty
+  else
+    printf '\033]7501;%s\033\\' "$1" > /dev/tty
+  fi
+}
+
 case "${1:-}" in
   working)
-    printf '\033]7501;state=working:app=Antigravity\033\\' > /dev/tty
+    emit_osc7501 'state=working:app=Antigravity'
     ;;
   blocked)
-    printf '\033]7501;state=blocked:kind=permission:app=Antigravity\033\\' > /dev/tty
+    emit_osc7501 'state=blocked:kind=permission:app=Antigravity'
     ;;
   done)
-    printf '\033]7501;state=done:app=Antigravity\033\\' > /dev/tty
+    emit_osc7501 'state=done:app=Antigravity'
     ;;
   clear)
-    printf '\033]7501;state=clear\033\\' > /dev/tty
+    emit_osc7501 'state=clear'
     ;;
 esac
 "#;
@@ -997,19 +1013,286 @@ const CODEX_OSC7501_SH: &str = r#"#!/bin/sh
 [ "${TERM_PROGRAM:-}" = "tinc" ] || exit 0
 [ -w /dev/tty ] || exit 0
 
+emit_osc7501() {
+  if [ -n "${TMUX:-}" ]; then
+    printf '\033Ptmux;\033\033]7501;%s\033\033\\\033\\' "$1" > /dev/tty
+  else
+    printf '\033]7501;%s\033\\' "$1" > /dev/tty
+  fi
+}
+
 payload="${1:-}"
 case "$payload" in
   *approval*|*permission*|*input-required*)
-    printf '\033]7501;state=blocked:kind=permission:app=Codex\033\\' > /dev/tty
+    emit_osc7501 'state=blocked:kind=permission:app=Codex'
     ;;
   *error*|*failed*)
-    printf '\033]7501;state=error:app=Codex\033\\' > /dev/tty
+    emit_osc7501 'state=error:app=Codex'
     ;;
   *)
-    printf '\033]7501;state=done:app=Codex\033\\' > /dev/tty
+    emit_osc7501 'state=done:app=Codex'
     ;;
 esac
 "#;
+
+/// 返回可在远程 SSH / 容器主机上直接执行的精简 OSC 7501 Hooks 安装脚本（无需远端安装 Tinc，支持 `tmux` DCS 透传）。
+pub fn remote_hooks_script() -> &'static str {
+    REMOTE_OSC7501_INSTALL_SH
+}
+
+const REMOTE_OSC7501_INSTALL_SH: &str = r##"#!/bin/sh
+# Install lightweight Tinc OSC 7501 agent hooks on a remote host (no Tinc binary needed).
+# Usage: tinc hooks --print-remote | ssh <host> sh
+set -eu
+
+HOOK_DIR="${HOME}/.config/tinc/hooks"
+mkdir -p "$HOOK_DIR"
+
+CLAUDE_SH="${HOOK_DIR}/claude-osc7501.sh"
+CODEX_SH="${HOOK_DIR}/codex-osc7501.sh"
+AGY_SH="${HOOK_DIR}/agy-osc7501.sh"
+
+cat <<'EOF' > "$CLAUDE_SH"
+#!/bin/sh
+# Bridge remote Claude Code hooks to Tinc OSC 7501 program status.
+[ "${TINC_OSC7501:-1}" = "0" ] && exit 0
+[ -w /dev/tty ] || exit 0
+
+emit_osc7501() {
+  if [ -n "${TMUX:-}" ]; then
+    printf '\033Ptmux;\033\033]7501;%s\033\033\\\033\\' "$1" > /dev/tty
+  else
+    printf '\033]7501;%s\033\\' "$1" > /dev/tty
+  fi
+}
+
+case "${1:-}" in
+  working) emit_osc7501 'state=working:app=Claude' ;;
+  blocked) emit_osc7501 'state=blocked:kind=permission:app=Claude' ;;
+  done)    emit_osc7501 'state=done:app=Claude' ;;
+  clear)   emit_osc7501 'state=clear' ;;
+esac
+EOF
+
+cat <<'EOF' > "$AGY_SH"
+#!/bin/sh
+# Bridge remote Antigravity / Gemini hooks to Tinc OSC 7501 program status.
+[ "${TINC_OSC7501:-1}" = "0" ] && exit 0
+[ -w /dev/tty ] || exit 0
+
+emit_osc7501() {
+  if [ -n "${TMUX:-}" ]; then
+    printf '\033Ptmux;\033\033]7501;%s\033\033\\\033\\' "$1" > /dev/tty
+  else
+    printf '\033]7501;%s\033\\' "$1" > /dev/tty
+  fi
+}
+
+case "${1:-}" in
+  working) emit_osc7501 'state=working:app=Antigravity' ;;
+  blocked) emit_osc7501 'state=blocked:kind=permission:app=Antigravity' ;;
+  done)    emit_osc7501 'state=done:app=Antigravity' ;;
+  clear)   emit_osc7501 'state=clear' ;;
+esac
+EOF
+
+cat <<'EOF' > "$CODEX_SH"
+#!/bin/sh
+# Bridge remote Codex CLI notify callback to Tinc OSC 7501 program status.
+[ "${TINC_OSC7501:-1}" = "0" ] && exit 0
+[ -w /dev/tty ] || exit 0
+
+emit_osc7501() {
+  if [ -n "${TMUX:-}" ]; then
+    printf '\033Ptmux;\033\033]7501;%s\033\033\\\033\\' "$1" > /dev/tty
+  else
+    printf '\033]7501;%s\033\\' "$1" > /dev/tty
+  fi
+}
+
+payload="${1:-}"
+case "$payload" in
+  *approval*|*permission*|*input-required*)
+    emit_osc7501 'state=blocked:kind=permission:app=Codex'
+    ;;
+  *error*|*failed*)
+    emit_osc7501 'state=error:app=Codex'
+    ;;
+  *)
+    emit_osc7501 'state=done:app=Codex'
+    ;;
+esac
+EOF
+
+chmod +x "$CLAUDE_SH" "$AGY_SH" "$CODEX_SH"
+echo "[tinc] Wrote remote OSC 7501 hook scripts to $HOOK_DIR"
+
+install_json_hooks() {
+  agent="$1"
+  cfg="$2"
+  script="$3"
+  marker="$4"
+  mkdir -p "$(dirname "$cfg")"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$agent" "$cfg" "$script" "$marker" <<'PY'
+import json, os, shlex, sys, tempfile
+
+agent, cfg, script, marker = sys.argv[1:5]
+q = shlex.quote(script)
+if agent == "claude":
+    hooks_obj = {
+        "UserPromptSubmit": [{"hooks": [{"type": "command", "command": f"{q} working"}]}],
+        "PreToolUse": [{"hooks": [{"type": "command", "command": f"{q} working"}]}],
+        "Notification": [{"hooks": [{"type": "command", "command": f"{q} blocked"}]}],
+        "PermissionRequest": [{"hooks": [{"type": "command", "command": f"{q} blocked"}]}],
+        "Stop": [{"hooks": [{"type": "command", "command": f"{q} done"}]}],
+    }
+else:
+    hooks_obj = {
+        "BeforeAgent": [{"hooks": [{"type": "command", "command": f"{q} working"}]}],
+        "BeforeTool": [{"hooks": [{"type": "command", "command": f"{q} working"}]}],
+        "Notification": [{"hooks": [{"type": "command", "command": f"{q} blocked"}]}],
+        "AfterAgent": [{"hooks": [{"type": "command", "command": f"{q} done"}]}],
+    }
+
+data = {}
+if os.path.exists(cfg):
+    with open(cfg, "r", encoding="utf-8") as f:
+        raw = f.read()
+    if marker in raw:
+        print(f"[tinc] {agent}: hooks already present in {cfg}")
+        sys.exit(0)
+    if raw.strip():
+        try:
+            data = json.loads(raw)
+        except Exception:
+            print(f"[tinc] {agent}: {cfg} is not plain JSON (JSONC?); please add {script} hooks manually")
+            sys.exit(0)
+    if not isinstance(data, dict):
+        print(f"[tinc] {agent}: unexpected JSON root in {cfg}; please add {script} hooks manually")
+        sys.exit(0)
+    existing_hooks = data.get("hooks")
+    if isinstance(existing_hooks, dict) and existing_hooks:
+        print(f"[tinc] {agent}: custom hooks already present in {cfg}; skipped overwrite")
+        sys.exit(0)
+
+data["hooks"] = hooks_obj
+parent = os.path.dirname(cfg) or "."
+fd, tmp = tempfile.mkstemp(prefix=".tinc-hooks-", dir=parent)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    os.replace(tmp, cfg)
+    print(f"[tinc] {agent}: configured hooks in {cfg}")
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+PY
+  elif [ ! -e "$cfg" ]; then
+    if [ "$agent" = "claude" ]; then
+      cat <<EOF > "$cfg"
+{
+  "hooks": {
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "'$script' working"}]}],
+    "PreToolUse": [{"hooks": [{"type": "command", "command": "'$script' working"}]}],
+    "Notification": [{"hooks": [{"type": "command", "command": "'$script' blocked"}]}],
+    "PermissionRequest": [{"hooks": [{"type": "command", "command": "'$script' blocked"}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "'$script' done"}]}]
+  }
+}
+EOF
+    else
+      cat <<EOF > "$cfg"
+{
+  "hooks": {
+    "BeforeAgent": [{"hooks": [{"type": "command", "command": "'$script' working"}]}],
+    "BeforeTool": [{"hooks": [{"type": "command", "command": "'$script' working"}]}],
+    "Notification": [{"hooks": [{"type": "command", "command": "'$script' blocked"}]}],
+    "AfterAgent": [{"hooks": [{"type": "command", "command": "'$script' done"}]}]
+  }
+}
+EOF
+    fi
+    echo "[tinc] ${agent}: created ${cfg}"
+  else
+    echo "[tinc] ${agent}: python3 not found and ${cfg} already exists; please merge ${script} manually"
+  fi
+}
+
+install_codex_notify() {
+  cfg="$1"
+  script="$2"
+  marker="$3"
+  mkdir -p "$(dirname "$cfg")"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$cfg" "$script" "$marker" <<'PY'
+import json, os, re, sys, tempfile
+
+cfg, script, marker = sys.argv[1:4]
+snippet = f"notify = [{json.dumps(script)}]"
+existing = ""
+if os.path.exists(cfg):
+    with open(cfg, "r", encoding="utf-8") as f:
+        existing = f.read()
+    if marker in existing:
+        print(f"[tinc] codex: notify already present in {cfg}")
+        sys.exit(0)
+    for line in existing.splitlines():
+        t = line.lstrip()
+        if not t.startswith("#") and (t.startswith("notify ") or t.startswith("notify=")):
+            print(f"[tinc] codex: existing notify found in {cfg}; skipped overwrite")
+            sys.exit(0)
+
+sec_match = re.search(r"\n\[", existing)
+if sec_match:
+    i = sec_match.start()
+    merged = existing[:i] + f"\n{snippet}\n" + existing[i:]
+elif existing.lstrip().startswith("["):
+    merged = f"{snippet}\n\n{existing}"
+else:
+    sep = "" if (not existing or existing.endswith("\n")) else "\n"
+    merged = f"{existing}{sep}{snippet}\n"
+
+parent = os.path.dirname(cfg) or "."
+fd, tmp = tempfile.mkstemp(prefix=".tinc-notify-", dir=parent)
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(merged)
+    os.replace(tmp, cfg)
+    print(f"[tinc] codex: configured notify in {cfg}")
+except Exception:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+PY
+  elif [ ! -e "$cfg" ]; then
+    printf 'notify = ["%s"]\n' "$script" > "$cfg"
+    echo "[tinc] codex: created ${cfg}"
+  else
+    echo "[tinc] codex: python3 not found and ${cfg} already exists; please add notify = [\"${script}\"] manually"
+  fi
+}
+
+if [ -d "${HOME}/.claude" ] || command -v claude >/dev/null 2>&1; then
+  install_json_hooks "claude" "${HOME}/.claude/settings.json" "$CLAUDE_SH" "claude-osc7501.sh"
+fi
+
+if [ -d "${HOME}/.gemini" ] || command -v agy >/dev/null 2>&1 || command -v gemini >/dev/null 2>&1; then
+  install_json_hooks "agy" "${HOME}/.gemini/settings.json" "$AGY_SH" "agy-osc7501.sh"
+fi
+
+if [ -d "${HOME}/.codex" ] || command -v codex >/dev/null 2>&1; then
+  install_codex_notify "${HOME}/.codex/config.toml" "$CODEX_SH" "codex-osc7501.sh"
+fi
+
+echo "[tinc] Done. If running inside tmux, ensure ~/.tmux.conf has: set -g allow-passthrough on"
+"##;
 
 /// 内嵌的 Tinc Agent Skill 文档（供 `tinc skill` 输出及一键安装到各 Agent）。
 pub const SKILL_MD: &str = r#"---
@@ -1036,7 +1319,7 @@ When running inside Tinc (`TERM_PROGRAM=tinc`, `$TINC_SOCKET`, `$TINC_WINDOW`, `
 - `tinc cat [-n] [-l <lang>] [--color auto|always|never] [file...]` — Print files or stdin with syntax highlighting matching Tinc's active theme (auto-disables color when piped; supports `--list-languages`).
 - `tinc preview [--close] <file...>` — Preview one or more local files (images, PDFs, media, documents) via macOS Quick Look (`QLPreviewPanel`, supports `-` from stdin and `--close`).
 - `tinc mcp [--print-config]` — Start the built-in stdio MCP server or print client MCP configuration snippets.
-- `tinc hooks [--install-claude | --install-codex | --install-agy | --install-all]` — Install OSC 7501 status bridges for supported agents.
+- `tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-remote]` — Install OSC 7501 status bridges for supported agents, or print a standalone remote SSH/tmux installer script (`tinc hooks --print-remote | ssh <host> sh`).
 - `tinc skill [--install-claude | --install-codex | --install-agy | --install-opencode | --install-all]` — Install this Skill into supported agents.
 
 ## Reporting Program Status (OSC 7501)
@@ -1118,5 +1401,23 @@ mod tests {
         assert!(notify_pos < section_pos);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remote_hooks_script_supports_tmux_and_valid_sh_syntax() {
+        let script = remote_hooks_script();
+        assert!(script.contains("7501"));
+        assert!(script.contains(r"\033Ptmux;"));
+        assert!(!script.contains("TERM_PROGRAM"));
+
+        let path = std::env::temp_dir().join(format!("tinc-remote-hooks-{}.sh", std::process::id()));
+        std::fs::write(&path, script).unwrap();
+        let status = std::process::Command::new("sh")
+            .arg("-n")
+            .arg(&path)
+            .status()
+            .expect("invoke sh -n");
+        let _ = std::fs::remove_file(&path);
+        assert!(status.success(), "remote_hooks_script must pass `sh -n`");
     }
 }

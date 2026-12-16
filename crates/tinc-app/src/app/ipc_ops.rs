@@ -555,7 +555,221 @@ pub(super) fn is_idle_shell_prompt(tab: &TermTab) -> bool {
     tab.busy().is_none()
 }
 
-/// 根据前台进程名或窗口标题轻量识别当前运行中的常见 AI Agent CLI（按词边界匹配，避免 `pi`/`amp` 等短名误判）。
+/// 零分配 ASCII 大小写无关子串匹配，避免在高频终端刷新时反复分配小写 `String`。
+fn contains_ci(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+/// 判断进程名是否属于远程连接、容器或终端复用器（用于启用远端屏幕指纹兜底识别）。
+pub(super) fn is_remote_or_container_process(process: &str) -> bool {
+    let base = process.trim().rsplit('/').next().unwrap_or("");
+    [
+        "ssh",
+        "mosh",
+        "mosh-client",
+        "docker",
+        "podman",
+        "kubectl",
+        "hc",
+        "herdr",
+        "tmux",
+        "screen",
+        "vagrant",
+        "limactl",
+        "orb",
+        "orbctl",
+        "ssm-session-manager-plugin",
+    ]
+    .iter()
+    .any(|cand| base.eq_ignore_ascii_case(cand))
+}
+
+/// 判断窗格是否运行在 SSH / 容器 / `herdr-core` 等远程或套壳环境中。
+pub(super) fn is_remote_or_container_pane(tab: &TermTab) -> bool {
+    tab.remote_target.is_some() || is_remote_or_container_process(&tab.process)
+}
+
+/// 根据可见终端首尾行文本中的 TUI 特征组合识别主流 Agent（要求界面横幅/底栏共现，避免普通文本误判）。
+pub(super) fn detect_agent_from_screen_lines(lines: &[&str]) -> Option<&'static str> {
+    if lines.is_empty() {
+        return None;
+    }
+    let has_any = |needles: &[&str]| {
+        lines
+            .iter()
+            .any(|line| needles.iter().any(|needle| contains_ci(line, needle)))
+    };
+
+    if (has_any(&["claude code"])
+        && has_any(&[
+            "bypass permissions",
+            "shift+tab",
+            "auto-accept",
+            "? for shortcuts",
+            "welcome to claude code",
+            "claude code v",
+            "esc to interrupt",
+            "ctrl+o to expand",
+            "accept edits on",
+            "plan mode on",
+        ]))
+        || (has_any(&["? for shortcuts"])
+            && has_any(&[
+                "claude",
+                "sonnet",
+                "opus",
+                "haiku",
+                "permissions",
+                "shift+tab",
+            ]))
+        || has_any(&[
+            "bypass permissions on",
+            "accept edits on (shift+tab",
+            "plan mode on (shift+tab",
+        ])
+    {
+        return Some("claude");
+    }
+
+    if has_any(&[">_ openai codex", "openai codex (v"])
+        || (has_any(&["codex"])
+            && has_any(&[
+                "/model",
+                "for shortcuts",
+                "context left",
+                "gpt-",
+                "o3",
+                "o4",
+                "approval",
+            ]))
+        || (has_any(&["? for shortcuts"]) && has_any(&["context left"]))
+    {
+        return Some("codex");
+    }
+
+    if has_any(&["opencode v"])
+        || (has_any(&["opencode"])
+            && has_any(&[
+                "ctrl+p",
+                "ctrl+x",
+                "tab to switch",
+                "commands",
+                "agents",
+                "model",
+            ]))
+    {
+        return Some("opencode");
+    }
+
+    if has_any(&["type your message or @path/to/file"])
+        || (has_any(&["gemini cli", "antigravity"])
+            && has_any(&[
+                "shift+tab",
+                "ctrl+",
+                "sandbox",
+                "gemini-2",
+                "gemini-3",
+                "type your message",
+            ]))
+    {
+        return Some("agy");
+    }
+
+    if has_any(&["aider v"])
+        || (has_any(&["aider>", "architect>", "ask>"])
+            && has_any(&["tokens:", "repo-map:", "model:"]))
+    {
+        return Some("aider");
+    }
+
+    if has_any(&["github copilot"]) && has_any(&["shift+tab", "/help", "esc to", "ctrl+"]) {
+        return Some("copilot");
+    }
+
+    if has_any(&["cursor agent"]) && has_any(&["ctrl+", "shift+tab", "/help", "model"]) {
+        return Some("cursor-agent");
+    }
+
+    if has_any(&["qwen code"])
+        && has_any(&["type your message", "shift+tab", "ctrl+", "sandbox"])
+    {
+        return Some("qwen");
+    }
+
+    if has_any(&["kimi cli"])
+        || (has_any(&["kimi"]) && has_any(&["ctrl+x"]) && has_any(&["shell"]))
+    {
+        return Some("kimi");
+    }
+
+    if has_any(&["starting session | provider:"])
+        || (has_any(&["goose"])
+            && has_any(&["working directory:"])
+            && has_any(&["provider:"]))
+    {
+        return Some("goose");
+    }
+
+    if has_any(&["factory droid"]) && has_any(&["shift+tab", "ctrl+", "/help"]) {
+        return Some("droid");
+    }
+
+    if has_any(&["cline cli"]) && has_any(&["ctrl+", "/help", "plan", "act"]) {
+        return Some("cline");
+    }
+
+    if has_any(&["kiro cli"]) && has_any(&["ctrl+", "/help", "trust"]) {
+        return Some("kiro");
+    }
+
+    None
+}
+
+/// 当窗格处于 SSH / 容器 / `hc` 等远程或套壳环境时，抽取屏幕首尾非空行进行零分配特征识别兜底。
+fn detect_agent_from_screen(tab: &TermTab) -> Option<&'static str> {
+    if !is_remote_or_container_pane(tab) {
+        return None;
+    }
+    let mut lines: Vec<&str> = Vec::with_capacity(18);
+    let mut last_head_idx = None;
+    for (idx, text) in tab
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(idx, row)| (idx, logical_text(row).trim()))
+        .filter(|(_, s)| !s.is_empty())
+        .take(8)
+    {
+        last_head_idx = Some(idx);
+        lines.push(text);
+    }
+    let mut tail_count = 0usize;
+    for (idx, text) in tab
+        .rows
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(idx, row)| (idx, logical_text(row).trim()))
+        .filter(|(_, s)| !s.is_empty())
+    {
+        if last_head_idx.is_some_and(|head_end| idx <= head_end) {
+            break;
+        }
+        lines.push(text);
+        tail_count += 1;
+        if tail_count >= 10 {
+            break;
+        }
+    }
+    detect_agent_from_screen_lines(&lines)
+}
+
+/// 根据前台进程名、窗口标题或远程屏幕特征轻量识别当前运行中的常见 AI Agent CLI（按词边界匹配，避免 `pi`/`amp` 等短名误判）。
 pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
     if is_idle_shell_prompt(tab) {
         return None;
@@ -585,15 +799,6 @@ pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
         "pig",
         "pi",
     ];
-    // 零分配 ASCII 大小写无关匹配，避免在高频终端刷新时反复分配小写 `String`。
-    let contains_ci = |haystack: &str, needle: &str| -> bool {
-        let h = haystack.as_bytes();
-        let n = needle.as_bytes();
-        if n.is_empty() {
-            return true;
-        }
-        h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
-    };
     let match_text = |text: &str| -> Option<&'static str> {
         for &agent in AGENTS {
             if agent.contains('-') {
@@ -621,6 +826,7 @@ pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
                 })
                 .map(|_| "pi")
         })
+        .or_else(|| detect_agent_from_screen(tab))
 }
 
 /// 返回窗格当前运行中的 Agent 名称（优先 OSC 7501 `app`，其次进程名与窗口标题；
@@ -692,11 +898,6 @@ pub(crate) fn tab_agent_icons(
     (Some(primary), secondary)
 }
 
-/// 解析标签组对应的内置代表 `AgentKind`（按紧急度优先选取）。
-pub(crate) fn tab_agent_kind(tab: &TermTab) -> Option<crate::agent_setup::AgentKind> {
-    tab_agent_icons(tab).0
-}
-
 /// 返回窗格当前有效状态 `(status, inferred)`：优先原生 OSC 7501，缺失时对已识别 Agent 做轻量屏幕启发式回退。
 /// 若窗格已回到空闲 Shell 提示符，则过滤残留的 `Working`/`Blocked` 状态。
 pub(crate) fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {
@@ -709,11 +910,6 @@ pub(crate) fn effective_status(tab: &TermTab) -> Option<(ProgramStatus, bool)> {
         return Some((status.clone(), false));
     }
     let agent = detect_agent_name(tab)?;
-    let contains_ci = |haystack: &str, needle: &str| -> bool {
-        let h = haystack.as_bytes();
-        let n = needle.as_bytes();
-        h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
-    };
     let mut is_blocked = false;
     let mut is_working = false;
     for line in tab
@@ -790,11 +986,6 @@ pub(super) fn heuristic_press_enter_only(tab: &TermTab) -> bool {
     if tab.status.is_some() || detect_agent_name(tab).is_none() {
         return false;
     }
-    let contains_ci = |haystack: &str, needle: &str| -> bool {
-        let h = haystack.as_bytes();
-        let n = needle.as_bytes();
-        h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
-    };
     let mut saw_press_enter = false;
     for line in tab
         .rows
@@ -958,4 +1149,85 @@ fn wait_response_json(tab: &TermTab, event: &str) -> String {
     }
     out.push('}');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{detect_agent_from_screen_lines, is_remote_or_container_process};
+
+    #[test]
+    fn detects_remote_or_container_processes() {
+        for proc_name in ["ssh", "/usr/bin/ssh", "docker", "podman", "hc", "tmux", "MOSH-CLIENT"] {
+            assert!(
+                is_remote_or_container_process(proc_name),
+                "expected `{proc_name}` to be treated as remote/container process"
+            );
+        }
+        for local_proc in ["zsh", "/bin/bash", "vim", "cargo", "fish", ""] {
+            assert!(
+                !is_remote_or_container_process(local_proc),
+                "expected `{local_proc}` not to be treated as remote/container process"
+            );
+        }
+    }
+
+    #[test]
+    fn detects_agents_from_screen_fingerprints() {
+        assert_eq!(
+            detect_agent_from_screen_lines(&[
+                "Claude Code v2.1.0",
+                "Working on crates/tinc-app",
+                "? for shortcuts",
+            ]),
+            Some("claude")
+        );
+        assert_eq!(
+            detect_agent_from_screen_lines(&[
+                ">_ OpenAI Codex (v0.42.0)",
+                "/model to change · gpt-5",
+            ]),
+            Some("codex")
+        );
+        assert_eq!(
+            detect_agent_from_screen_lines(&[
+                "OpenCode v0.5.3",
+                "tab to switch · ctrl+p commands",
+            ]),
+            Some("opencode")
+        );
+        assert_eq!(
+            detect_agent_from_screen_lines(&[
+                "Gemini CLI",
+                "Type your message or @path/to/file",
+            ]),
+            Some("agy")
+        );
+        assert_eq!(
+            detect_agent_from_screen_lines(&[
+                "Aider v0.82.0",
+                "Model: claude-3-7-sonnet",
+            ]),
+            Some("aider")
+        );
+    }
+
+    #[test]
+    fn ignores_plain_prose_mentioning_agent_names() {
+        assert_eq!(
+            detect_agent_from_screen_lines(&[
+                "$ cat README.md",
+                "Tinc supports Claude Code, OpenAI Codex? Wait no, plain docs about claude and codex.",
+                "Just reading logs without any interactive chrome.",
+            ]),
+            None
+        );
+        assert_eq!(
+            detect_agent_from_screen_lines(&[
+                "git log -n 3",
+                "feat: improve claude and codex docs",
+                "fix: opencode parser",
+            ]),
+            None
+        );
+    }
 }

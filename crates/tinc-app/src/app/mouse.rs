@@ -189,17 +189,9 @@ impl TincApp {
                 (tr("一键允许（发送 y）", "Approve (send y)"), None)
             }
             H::SendTarget(_) => (tr("粘贴到此 Agent（不自动回车）", "Paste to this Agent (no Enter)"), None),
-            H::FilterAgents => {
-                if self.agent_panel.agents_only {
-                    (tr("显示全部终端窗格", "Show all terminal panes"), None)
-                } else {
-                    (tr("仅显示运行中的 Agent", "Show running Agents only"), None)
-                }
-            }
             H::Close => (tr("取消发送", "Cancel"), Some("Esc")),
             H::Resize
             | H::Row(_)
-            | H::PaneBadge(_)
             | H::PaneCell(_)
             | H::Popover(_)
             | H::Sidebar => return None,
@@ -933,6 +925,12 @@ impl TincApp {
                 }
                 self.request_redraw();
             }
+            settings::HitEffect::CopyRemoteHooks => {
+                if let Some(cb) = &mut self.clipboard {
+                    let _ = cb.set_text(crate::agent_setup::remote_hooks_script());
+                }
+                self.request_redraw();
+            }
             settings::HitEffect::OpenConfig => self.open_config_file(),
             settings::HitEffect::CheckUpdates => {
                 if !matches!(
@@ -1050,12 +1048,6 @@ impl TincApp {
                     self.update_cursor_icon();
                 }
             }
-            Some(agent_panel::AgentPanelHit::FilterAgents) => {
-                self.agent_panel.agents_only = !self.agent_panel.agents_only;
-                self.agent_panel.scroll = 0.0;
-                self.agent_panel.selected = 0;
-                self.request_redraw();
-            }
             Some(agent_panel::AgentPanelHit::Close) => {
                 self.cancel_agent_pick();
             }
@@ -1087,17 +1079,6 @@ impl TincApp {
                     .pane_by_id(pane_id)
                     .is_some_and(ipc_ops::heuristic_press_enter_only);
                 self.send_quick_reply(pane_id, if enter_only { "" } else { "y" });
-            }
-            Some(agent_panel::AgentPanelHit::PaneBadge(tab_idx)) => {
-                let target_id = self
-                    .ensure_agent_panel_entries()
-                    .iter()
-                    .find(|e| e.tab_idx == tab_idx)
-                    .map(|e| e.pane_id)
-                    .or_else(|| self.tabs.get(tab_idx).map(|t| t.id));
-                if let Some(pane_id) = target_id {
-                    self.jump_to_pane(pane_id);
-                }
             }
             Some(agent_panel::AgentPanelHit::PaneCell(pane_id)) => {
                 self.jump_to_pane(pane_id);

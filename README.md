@@ -11,7 +11,7 @@ Tinc 基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 的终端与渲染
 ## 核心特性
 
 ### 1. Agent-First 协作闭环
-- **Agent 状态边栏（`⇧⌘A`）**：可停靠、可缩放的左侧边栏，实时识别并监控 19 种 CLI Agent（Claude Code、Codex、Antigravity、DeepSeek、OpenCode、Pi、Pig 等）的运行、阻塞与完成状态，支持一键批准。
+- **Agent 状态边栏（`⇧⌘A`）**：可停靠、可缩放的左侧边栏，实时识别并监控 19 种 CLI Agent（Claude Code、Codex、Antigravity、DeepSeek、OpenCode、Pi、Pig 等）的运行、阻塞与完成状态，支持一键批准；对 SSH / 容器 / `herdr-core` 等远程窗格同时支持 OSC 7501、OSC 0/2 标题与屏幕特征兜底识别。
 - **窗格写入保护与交互**：
   - **写入锁定（`⇧⌘L`）**：拦截外部 Agent/脚本写入，同时保留人工键盘输入。
   - **一键发送给 Agent（`⇧⌘E`）**：将选中输出或命令块直接发送至 Agent 窗格，并高亮外部写入内容。
@@ -22,7 +22,7 @@ Tinc 基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 的终端与渲染
 ### 2. 内置 MCP Server 与自动化 CLI
 GUI 启动时会自动创建仅当前用户可读写的本地 Unix Domain Socket，并向终端内注入 `TERM_PROGRAM=tinc`、`TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE` 环境变量：
 - **内置零依赖 MCP Server**：通过 `tinc mcp` 启动标准 stdio JSON-RPC 2.0 服务（可用 `tinc mcp --print-config` 打印客户端配置）。
-- **多 Agent Hooks 与 Skill 安装**：内置 `tinc hooks`（一键安装 Claude / Codex / Antigravity → OSC 7501 桥接）与 `tinc skill`（支持 19 种常见 Agent 的 Skill 安装）。
+- **多 Agent Hooks 与 Skill 安装**：内置 `tinc hooks`（一键安装本地 Claude / Codex / Antigravity → OSC 7501 桥接，并支持 `tmux` DCS 透传与 `tinc hooks --print-remote | ssh <host> sh` 远端零依赖部署）与 `tinc skill`（支持 19 种常见 Agent 的 Skill 安装）。
 - **完整的 CLI 控制命令**：
   - `tinc ls [--json]`：列出所有窗口、标签与窗格状态
   - `tinc new` / `tinc split`：新建标签或水平/垂直拆分窗格，支持绑定语义 `--tag`

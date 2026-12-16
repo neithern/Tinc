@@ -93,11 +93,11 @@ impl TincApp {
         let settle = Duration::from_millis(20);
         self.agent_panel
             .popover_entered
-            .is_some_and(|(_, _, at)| at.elapsed() < agent_panel::POPUP_IN + settle)
+            .is_some_and(|(_, at)| at.elapsed() < agent_panel::POPUP_IN + settle)
             || self
                 .agent_panel
                 .popover_leaving
-                .is_some_and(|(_, _, _, at)| at.elapsed() < agent_panel::POPUP_OUT + settle)
+                .is_some_and(|(_, _, at)| at.elapsed() < agent_panel::POPUP_OUT + settle)
             || (self.error.is_some()
                 && self
                     .error_entered
@@ -451,7 +451,7 @@ impl TincApp {
             }
         }
 
-        if let Some((_, _, _, at)) = self.agent_panel.popover_leaving
+        if let Some((_, _, at)) = self.agent_panel.popover_leaving
             && (!animations || now.duration_since(at) >= agent_panel::POPUP_OUT)
         {
             self.agent_panel.popover_leaving = None;

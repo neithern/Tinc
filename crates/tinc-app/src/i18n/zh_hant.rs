@@ -443,6 +443,12 @@ pub(super) fn translate(zh: &'static str) -> &'static str {
         "广播中" => "廣播中",
         "已锁定" => "已鎖定",
         "还原分屏" => "還原分割",
+        "远程 Agent Hooks" => "遠端 Agent Hooks",
+        "已复制远端 Hooks 安装脚本到剪贴板" => "已複製遠端 Hooks 安裝指令碼至剪貼簿",
+        "无需远端安装 Tinc，粘贴到 SSH 主机执行（支持 tmux）" => {
+            "無需遠端安裝 Tinc，貼至 SSH 主機執行（支援 tmux）"
+        }
+        "复制脚本" => "複製指令碼",
         _ => zh,
     }
 }

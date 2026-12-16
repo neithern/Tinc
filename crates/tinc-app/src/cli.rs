@@ -77,8 +77,8 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
                                       语法高亮查看源码文件（复用 Tinc 主题，管道自动退回纯文本，支持 --list-languages）
   tinc preview [--close] <file...>    调起 macOS Quick Look 速览本地文件/图片/PDF（支持 - 从 stdin 读取，--close 关闭）
   tinc status [--pane <id>] [--json]  查看窗格的 OSC 7501 程序状态
-  tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy]
-                                      生成或安装多 Agent Hooks/Notify → OSC 7501 桥接脚本
+  tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote]
+                                      生成或安装多 Agent Hooks/Notify → OSC 7501 桥接脚本（`--print-remote` 输出 SSH/tmux 远端一键安装脚本）
   tinc skill [--install-<agent> | --install-all]
                                       输出或安装 Agent Skill 文档（支持 claude/codex/agy/opencode/copilot/cursor/qwen/kimi/aider/goose/amp/crush/droid/cline/kiro/openhands/dsh/pi/pig）
 
@@ -117,8 +117,8 @@ Usage:
                                       Syntax-highlighted file viewer using Tinc themes (auto-plain on pipes; --list-languages)
   tinc preview [--close] <file...>    Preview local files, images, or PDFs via macOS Quick Look (supports - from stdin, --close)
   tinc status [--pane <id>] [--json]  Inspect OSC 7501 program status of panes
-  tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy]
-                                      Generate or install Agent Hooks/Notify -> OSC 7501 bridge scripts
+  tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote]
+                                      Generate or install Agent Hooks/Notify -> OSC 7501 bridge scripts (`--print-remote` prints SSH/tmux installer)
   tinc skill [--install-<agent> | --install-all]
                                       Print or install Agent Skill docs (claude/codex/agy/opencode/copilot/cursor/qwen/kimi/aider/goose/amp/crush/droid/cline/kiro/openhands/dsh/pi/pig)
 
@@ -1167,6 +1167,7 @@ fn cmd_hooks(args: &[String]) -> ExitCode {
 
     let mut install_targets: Vec<AgentKind> = Vec::new();
     let mut print_targets: Vec<AgentKind> = Vec::new();
+    let mut print_remote = false;
 
     for arg in args {
         match arg.as_str() {
@@ -1187,23 +1188,29 @@ fn cmd_hooks(args: &[String]) -> ExitCode {
             "--print-agy" | "--print-antigravity" | "--print-gemini" => {
                 print_targets.push(AgentKind::Agy)
             }
+            "--print-remote" | "--remote" => print_remote = true,
             other => {
                 if crate::i18n::is_en() {
                     eprintln!(
-                        "tinc hooks: unknown argument `{other}` (supported: --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy)"
+                        "tinc hooks: unknown argument `{other}` (supported: --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote)"
                     );
                 } else if crate::i18n::is_zh_hant() {
                     eprintln!(
-                        "tinc hooks: 未知參數 `{other}`（支援 --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy）"
+                        "tinc hooks: 未知參數 `{other}`（支援 --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote）"
                     );
                 } else {
                     eprintln!(
-                        "tinc hooks: 未知参数 `{other}`（支持 --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy）"
+                        "tinc hooks: 未知参数 `{other}`（支持 --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote）"
                     );
                 }
                 return ExitCode::FAILURE;
             }
         }
+    }
+
+    if print_remote {
+        print!("{}", agent_setup::remote_hooks_script());
+        return ExitCode::SUCCESS;
     }
 
     if !install_targets.is_empty() {

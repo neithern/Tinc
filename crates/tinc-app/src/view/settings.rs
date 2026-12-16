@@ -1091,7 +1091,7 @@ fn draw_integration_page(
 
     let installed = std::mem::take(&mut app.settings.installed_agents);
     let notify_h = setting_row_height(SettingKey::AgentNotify);
-    let total_rows = installed.len().max(1) + 1;
+    let total_rows = installed.len().max(1) + 2;
     let ag = Rect::new(x, y, w, notify_h + SETTINGS_ROW * total_rows as f32);
     frame.rect_clipped(ag, RADIUS_CARD, p.group_bg, clip);
     let mut ry = y;
@@ -1101,6 +1101,10 @@ fn draw_integration_page(
     draw_separator(frame, p, x, ry, w, clip);
     let mcp_row = Rect::new(x, ry, w, SETTINGS_ROW);
     draw_mcp_server_row(app, frame, mcp_row, clip);
+    ry += SETTINGS_ROW;
+    draw_separator(frame, p, x, ry, w, clip);
+    let remote_row = Rect::new(x, ry, w, SETTINGS_ROW);
+    draw_remote_hooks_row(app, frame, remote_row, clip);
     ry += SETTINGS_ROW;
     draw_separator(frame, p, x, ry, w, clip);
     if installed.is_empty() {
@@ -1281,6 +1285,55 @@ fn draw_mcp_server_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Re
             hint_color,
             btn_label,
             hit: Hit::CopyMcpConfig,
+            primary: false,
+            clickable: true,
+        },
+        clip,
+    );
+}
+
+/// 绘制远程 Agent Hooks 行（一键复制可在 SSH / tmux 主机执行的 OSC 7501 安装脚本）。
+fn draw_remote_hooks_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let end = ui_text(
+        frame,
+        app,
+        row.x + SETTINGS_INSET,
+        row,
+        tr("远程 Agent Hooks", "Remote Agent Hooks"),
+        p.text,
+        clip,
+    );
+    let (hint, hint_color) = if app.settings.remote_hooks_copied {
+        (
+            tr("已复制远端 Hooks 安装脚本到剪贴板", "Copied remote Hooks setup script to clipboard"),
+            p.accent,
+        )
+    } else {
+        (
+            tr(
+                "无需远端安装 Tinc，粘贴到 SSH 主机执行（支持 tmux）",
+                "No remote Tinc needed; run on SSH host (tmux supported)",
+            ),
+            p.text_dim,
+        )
+    };
+    let btn_label = if app.settings.remote_hooks_copied {
+        tr("已复制", "Copied")
+    } else {
+        tr("复制脚本", "Copy Script")
+    };
+    draw_action_row_tail(
+        app,
+        frame,
+        row,
+        end,
+        ActionRowTail {
+            hint,
+            hint_color,
+            btn_label,
+            hit: Hit::CopyRemoteHooks,
             primary: false,
             clickable: true,
         },
