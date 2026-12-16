@@ -55,8 +55,8 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
                                       新建终端标签（可选绑定语义标签）
   tinc split [--pane <id> | --target-tag <t>] [--direction h|v] [--cwd <dir>] [--cmd <c>] [--tag <name>]
                                       拆分指定或当前窗格（默认左右拆分 h，可选上下拆分 v 与绑定标签）
-  tinc send [--pane <id> | --tag <t>] [--enter] [--wait [done|blocked|error|idle|any]] [--timeout <ms>] <text>
-                                      向指定或当前窗格发送输入（可选原子化等待完成，阻塞时拒绝发送）
+  tinc send [--pane <id> | --tag <t>] [--paste] [--enter] [--wait [done|blocked|error|idle|any]] [--timeout <ms>] <text>
+                                      向指定或当前窗格发送输入（可选括号粘贴与原子化等待完成）
   tinc wait [--pane <id> | --panes <id,id> | --tag <t> | --tags <t,t>] [--mode any|all] [--until done|blocked|error|idle|any] [--timeout <ms>]
                                       事件驱动等待单个或多个窗格达到指定状态或命令结束
   tinc capture [--pane <id> | --tag <t>] [--lines <n>] [--last-command] [--json]
@@ -92,8 +92,8 @@ Usage:
                                       Open a new terminal tab (with optional semantic tag)
   tinc split [--pane <id> | --target-tag <t>] [--direction h|v] [--cwd <dir>] [--cmd <c>] [--tag <name>]
                                       Split the target or active pane (default h side-by-side, optional v top-bottom & tag)
-  tinc send [--pane <id> | --tag <t>] [--enter] [--wait [done|blocked|error|idle|any]] [--timeout <ms>] <text>
-                                      Send input to a pane (optional atomic wait; refuses if pane is blocked)
+  tinc send [--pane <id> | --tag <t>] [--paste] [--enter] [--wait [done|blocked|error|idle|any]] [--timeout <ms>] <text>
+                                      Send input to a pane (optional bracketed paste & atomic wait)
   tinc wait [--pane <id> | --panes <id,id> | --tag <t> | --tags <t,t>] [--mode any|all] [--until done|blocked|error|idle|any] [--timeout <ms>]
                                       Event-driven wait for one or more panes to reach a status or finish a command
   tinc capture [--pane <id> | --tag <t>] [--lines <n>] [--last-command] [--json]
@@ -446,6 +446,7 @@ fn cmd_split(args: &[String]) -> ExitCode {
 fn cmd_send(args: &[String]) -> ExitCode {
     let mut pane: Option<u16> = None;
     let mut tag: Option<String> = None;
+    let mut paste = false;
     let mut enter = false;
     let mut wait: Option<WaitCondition> = None;
     let mut timeout_ms: Option<u64> = None;
@@ -466,6 +467,10 @@ fn cmd_send(args: &[String]) -> ExitCode {
                     Err(code) => return code,
                 }
                 i += 2;
+            }
+            "--paste" | "-p" => {
+                paste = true;
+                i += 1;
             }
             "--enter" | "-e" => {
                 enter = true;
@@ -505,8 +510,9 @@ fn cmd_send(args: &[String]) -> ExitCode {
     }
     let text = parts.join(" ");
     let mut payload = format!(
-        r#"{{"op":"send","text":{},"enter":{}"#,
+        r#"{{"op":"send","text":{},"paste":{},"enter":{}"#,
         json_string(&text),
+        if paste { "true" } else { "false" },
         if enter { "true" } else { "false" }
     );
     if let Some(pane) = pane {

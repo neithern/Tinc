@@ -148,7 +148,7 @@ pub enum IpcRequest {
         /// 可选给新拆分窗格绑定的语义标签。
         tag: Option<String>,
     },
-    /// 向指定或活动窗格发送输入文本，可选原子化等待目标状态。
+    /// 向指定或活动窗格发送输入文本，可选括号粘贴与原子化等待目标状态。
     Send {
         /// 目标窗格编号（缺省时按 `tag` 或活动窗格定位）。
         pane: Option<u16>,
@@ -156,6 +156,8 @@ pub enum IpcRequest {
         tag: Option<String>,
         /// 要写入 PTY 的原始文本。
         text: String,
+        /// 是否按括号粘贴模式编码（规范化换行并过滤提前结束标记）。
+        paste: bool,
         /// 是否在末尾追加回车（`\r`）。
         enter: bool,
         /// 发送后原子化等待的目标条件（若目标当前已 `blocked` 则拒绝发送）。
@@ -612,6 +614,10 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
                 .and_then(winc_config::Json::as_str)
                 .ok_or_else(|| "missing field 'text'".to_owned())?
                 .to_owned();
+            let paste = map
+                .get("paste")
+                .and_then(winc_config::Json::as_bool)
+                .unwrap_or(false);
             let enter = map
                 .get("enter")
                 .and_then(winc_config::Json::as_bool)
@@ -628,6 +634,7 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
                 pane: parse_pane("pane"),
                 tag: parse_str("tag"),
                 text,
+                paste,
                 enter,
                 wait,
                 timeout_ms,
@@ -773,5 +780,11 @@ mod tests {
         assert!(parse_request(r#"{"op":"unknown"}"#).is_err());
         assert!(parse_request(r#"{"op":"send"}"#).is_err());
         assert!(parse_request(r#"{"op":"focus"}"#).is_err());
+
+        let send_default = parse_request(r#"{"op":"send","text":"hi"}"#).unwrap();
+        assert!(matches!(send_default, IpcRequest::Send { paste: false, enter: false, .. }));
+        let send_paste =
+            parse_request(r#"{"op":"send","text":"a\nb","paste":true,"enter":true}"#).unwrap();
+        assert!(matches!(send_paste, IpcRequest::Send { paste: true, enter: true, .. }));
     }
 }

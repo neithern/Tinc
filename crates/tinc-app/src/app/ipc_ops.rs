@@ -208,6 +208,7 @@ impl TincApp {
         &mut self,
         pane: Option<u16>,
         text: &str,
+        paste: bool,
         enter: bool,
     ) -> Result<u16, String> {
         let target_id = self.resolve_target_pane_id(pane)?;
@@ -224,15 +225,12 @@ impl TincApp {
             );
             return Err(pane_locked_err(target_id));
         }
-        let mut bytes = text.as_bytes().to_vec();
-        if enter {
-            bytes.push(b'\r');
-        }
-        let ended = self
-            .pane_by_id_mut(target_id)
-            .ok_or_else(|| pane_not_found_err(target_id))?
-            .ended
-            .is_some();
+        let (modes, ended) = {
+            let tab = self
+                .pane_by_id_mut(target_id)
+                .ok_or_else(|| pane_not_found_err(target_id))?;
+            (tab.modes, tab.ended.is_some())
+        };
         if ended {
             return Err(if is_en() {
                 format!("Pane {target_id} process has exited")
@@ -241,6 +239,16 @@ impl TincApp {
             } else {
                 format!("窗格 {target_id} 进程已退出")
             });
+        }
+        let mut bytes = if paste {
+            let mut buf = Vec::with_capacity(text.len() + 16);
+            winc_pty::input::paste(text, modes, &mut buf);
+            buf
+        } else {
+            text.as_bytes().to_vec()
+        };
+        if enter {
+            bytes.push(b'\r');
         }
         let Some(client) = &self.client else {
             return Err(tr("终端辅助进程未连接", "Terminal helper not connected").to_owned());
@@ -414,10 +422,12 @@ impl TincApp {
     }
 
     /// 原子化发送输入并等待窗格完成/阻塞/出错（若目标已处于 `blocked` 则拒绝发送）。
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn ipc_send_and_wait(
         &mut self,
         pane: Option<u16>,
         text: &str,
+        paste: bool,
         enter: bool,
         until: crate::ipc::WaitCondition,
         timeout_ms: Option<u64>,
@@ -455,7 +465,7 @@ impl TincApp {
             return;
         }
         let baseline_block_id = last_finished_block_id(target);
-        if let Err(err) = self.ipc_send_input(Some(target_id), text, enter) {
+        if let Err(err) = self.ipc_send_input(Some(target_id), text, paste, enter) {
             let _ = reply.send(crate::ipc::json_error(&err));
             return;
         }

@@ -197,6 +197,7 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
             if pane.is_none() && tag.is_none() {
                 pane = default_pane();
             }
+            let paste = get_bool("paste").unwrap_or(false);
             let enter = get_bool("enter").unwrap_or(false);
             let timeout_ms = get_u64("timeout_ms");
             let wait = if let Some(raw_w) = get_str("wait") {
@@ -215,8 +216,9 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
                 None
             };
             let mut p = format!(
-                r#"{{"op":"send","text":{},"enter":{}"#,
+                r#"{{"op":"send","text":{},"paste":{},"enter":{}"#,
                 json_string(text),
+                if paste { "true" } else { "false" },
                 if enter { "true" } else { "false" }
             );
             if let Some(id) = pane {
@@ -594,6 +596,10 @@ const TOOLS_LIST_RESULT: &str = r#"{
           "text": {
             "type": "string",
             "description": "Text or command to send."
+          },
+          "paste": {
+            "type": "boolean",
+            "description": "Encode using bracketed paste (recommended for multi-line prompts)."
           },
           "enter": {
             "type": "boolean",

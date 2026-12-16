@@ -961,6 +961,7 @@ impl TincShell {
                 pane,
                 tag,
                 text,
+                paste,
                 enter,
                 wait,
                 timeout_ms,
@@ -985,9 +986,9 @@ impl TincShell {
                     return;
                 };
                 if let Some(cond) = wait {
-                    app.ipc_send_and_wait(resolved, &text, enter, cond, timeout_ms, reply);
+                    app.ipc_send_and_wait(resolved, &text, paste, enter, cond, timeout_ms, reply);
                 } else {
-                    let resp = match app.ipc_send_input(resolved, &text, enter) {
+                    let resp = match app.ipc_send_input(resolved, &text, paste, enter) {
                         Ok(id) => format!(r#"{{"ok":true,"pane":{id}}}"#),
                         Err(err) => crate::ipc::json_error(&err),
                     };
