@@ -1026,6 +1026,7 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
         MenuCommand::FoldOutput => ("[", MOD_COMMAND | MOD_OPTION),
         MenuCommand::UnfoldOutput => ("]", MOD_COMMAND | MOD_OPTION),
         MenuCommand::NextAttention => (".", MOD_COMMAND | MOD_SHIFT),
+        MenuCommand::ReopenClosedTab => ("t", MOD_COMMAND | MOD_SHIFT),
         MenuCommand::Shortcuts
         | MenuCommand::About
         | MenuCommand::OpenGitHub

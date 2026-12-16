@@ -34,6 +34,7 @@ impl TincApp {
             MenuCommand::OpenGitHub => links::open_url(&update::repo_url()),
             MenuCommand::CheckForUpdates => self.start_update_check(true),
             MenuCommand::NewTab => self.new_tab(self.active_cwd()),
+            MenuCommand::ReopenClosedTab => self.reopen_closed_tab(),
             MenuCommand::NewTabWithShell(idx) => {
                 if let Some(choice) = self.shells.get(idx).cloned() {
                     let cwd = self.active_cwd();
@@ -418,6 +419,8 @@ impl TincApp {
         min_width: f32,
         entries: &[crate::menu::PopupEntry],
     ) {
+        self.dismiss_tooltip();
+        self.dismiss_popover(false);
         if self.dirty {
             self.redraw();
         }
@@ -499,7 +502,10 @@ impl TincApp {
     pub(super) fn show_setting_menu(&mut self, _key: settings::SettingKey) {}
 
     #[cfg(target_os = "macos")]
-    pub(super) fn show_connect_menu(&mut self, x: f32, y: f32) {
+    fn build_connect_menu_entries(
+        &mut self,
+        include_empty_placeholder: bool,
+    ) -> Vec<crate::menu::PopupEntry> {
         use crate::menu::PopupEntry;
         self.ssh_hosts_cache = local_ssh_hosts_cached();
         let mut entries: Vec<PopupEntry> = self
@@ -508,7 +514,7 @@ impl TincApp {
             .enumerate()
             .map(|(i, host)| PopupEntry::item(host.clone(), MenuCommand::ConnectSshHost(i), true))
             .collect();
-        if entries.is_empty() {
+        if entries.is_empty() && include_empty_placeholder {
             entries.push(PopupEntry::item(
                 tr("未在 ~/.ssh/config 中找到 SSH 主机", "No SSH hosts found in ~/.ssh/config"),
                 MenuCommand::NewTab,
@@ -516,7 +522,9 @@ impl TincApp {
             ));
         }
         if self.hc_available {
-            entries.push(PopupEntry::Separator);
+            if !entries.is_empty() {
+                entries.push(PopupEntry::Separator);
+            }
             entries.push(PopupEntry::item(
                 tr("附加 herdr-core 终端…", "Attach herdr-core Terminal…"),
                 MenuCommand::AttachHcMenu,
@@ -528,6 +536,12 @@ impl TincApp {
                 true,
             ));
         }
+        entries
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn show_connect_menu(&mut self, x: f32, y: f32) {
+        let entries = self.build_connect_menu_entries(true);
         self.popup_menu_right(x, y, &entries);
     }
 
@@ -574,6 +588,48 @@ impl TincApp {
     pub(super) fn show_search_history_menu(&mut self, _x: f32, _y: f32) {}
 
     #[cfg(target_os = "macos")]
+    fn show_tab_bar_context_menu(&mut self, x: f32, y: f32) {
+        use crate::menu::PopupEntry;
+        let can_reopen = !self.closed_tabs.is_empty();
+
+        let mut entries = vec![PopupEntry::item(
+            tr("新建标签", "New Tab"),
+            MenuCommand::NewTab,
+            true,
+        )];
+        if self.shells.len() > 1 {
+            let shell_items = self
+                .shells
+                .iter()
+                .enumerate()
+                .map(|(i, choice)| {
+                    PopupEntry::item(choice.name.clone(), MenuCommand::NewTabWithShell(i), true)
+                })
+                .collect();
+            entries.push(PopupEntry::Submenu {
+                title: tr("使用指定 Shell 新建", "New Tab with Shell").into(),
+                items: shell_items,
+            });
+        }
+        entries.push(PopupEntry::item(
+            tr("恢复标签", "Reopen Closed Tab"),
+            MenuCommand::ReopenClosedTab,
+            can_reopen,
+        ));
+
+        let connect_items = self.build_connect_menu_entries(false);
+        if !connect_items.is_empty() {
+            entries.push(PopupEntry::Separator);
+            entries.push(PopupEntry::Submenu {
+                title: tr("连接到…", "Connect to…").into(),
+                items: connect_items,
+            });
+        }
+
+        self.popup_menu_at(x, y, &entries);
+    }
+
+    #[cfg(target_os = "macos")]
     pub(super) fn show_context_menu(&mut self, x: f32, y: f32) {
         use crate::menu::PopupEntry;
         if let Some(&(_, HeaderHit::Tab(i))) =
@@ -583,6 +639,10 @@ impl TincApp {
             let pinned = self.is_tab_pinned(i);
             let has_other_unpinned = (0..self.tabs.len())
                 .any(|j| j != i && !self.is_tab_pinned(j));
+            let has_splits = self
+                .tabs
+                .get(i)
+                .is_some_and(|t| t.pane_count() > 1);
             let has_hc_addr = self
                 .tabs
                 .get(i)
@@ -600,6 +660,11 @@ impl TincApp {
                 PopupEntry::Separator,
                 PopupEntry::item(tr("向右拆分", "Split Right"), MenuCommand::SplitRight, true),
                 PopupEntry::item(tr("向下拆分", "Split Down"), MenuCommand::SplitDown, true),
+                PopupEntry::item(
+                    tr("均分窗格", "Equalize Panes"),
+                    MenuCommand::EqualizeSplits,
+                    has_splits,
+                ),
             ];
             if has_hc_addr {
                 entries.push(PopupEntry::Separator);
@@ -624,7 +689,17 @@ impl TincApp {
             self.popup_menu_at(x, y, &entries);
             return;
         }
-        if y < HEADER_HEIGHT || self.in_agent_sidebar(x, y) {
+        if y < HEADER_HEIGHT {
+            if x >= self.tab_area.x
+                && x < self.tab_area.right()
+                && !self.header_hits.iter().any(|(r, _)| r.contains(x, y))
+            {
+                self.finish_rename(true);
+                self.show_tab_bar_context_menu(x, y);
+            }
+            return;
+        }
+        if self.in_agent_sidebar(x, y) {
             return;
         }
         self.finish_rename(true);
@@ -705,11 +780,6 @@ impl TincApp {
             entries.push(PopupEntry::item(
                 if zoomed { tr("还原窗格", "Restore Pane") } else { tr("放大窗格", "Zoom Pane") },
                 MenuCommand::ToggleZoomPane,
-                true,
-            ));
-            entries.push(PopupEntry::item(
-                tr("均分所有分屏", "Equalize Splits"),
-                MenuCommand::EqualizeSplits,
                 true,
             ));
             entries.push(PopupEntry::item(

@@ -15,6 +15,8 @@ pub enum MenuCommand {
     CheckForUpdates,
     /// 新建终端标签（`⌘T`）。
     NewTab,
+    /// 恢复最近关闭的终端标签（`⇧⌘T`）。
+    ReopenClosedTab,
     /// 新建独立终端窗口（`⌘N`）。
     NewWindow,
     /// 向右拆分当前终端（`⌘D`）。
@@ -178,6 +180,7 @@ impl MenuCommand {
             Self::ToggleZoomPane => 34,
             Self::EqualizeSplits => 48,
             Self::SwapPaneNext => 49,
+            Self::ReopenClosedTab => 50,
             Self::ToggleBroadcastInput => 39,
             Self::ToggleQuickTerminal => 40,
             Self::ToggleAgentPanel => 41,
@@ -356,6 +359,7 @@ impl MenuCommand {
             47 => Self::Cut,
             48 => Self::EqualizeSplits,
             49 => Self::SwapPaneNext,
+            50 => Self::ReopenClosedTab,
             _ => return None,
         })
     }
