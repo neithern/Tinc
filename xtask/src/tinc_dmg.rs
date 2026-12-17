@@ -411,7 +411,11 @@ const SHELL_EXTENSIONS: &[&str] = &[
 
 /// 写入各语言的服务名（`<语言>.lproj/ServicesMenu.strings`），系统按用户的首选语言显示。
 fn write_services_menu(resources: &Path) -> Result<(), String> {
-    for (language, title) in [("en", SERVICE_TITLE), ("zh-Hans", "在 Tinc 中打开")] {
+    for (language, title) in [
+        ("en", SERVICE_TITLE),
+        ("zh-Hans", "在 Tinc 中打开"),
+        ("zh-Hant", "在 Tinc 中開啟"),
+    ] {
         let dir = resources.join(format!("{language}.lproj"));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}：{e}", dir.display()))?;
         let file = dir.join("ServicesMenu.strings");
@@ -515,12 +519,15 @@ fn info_plist(version: &str) -> String {
 		</dict>
 	</array>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>zh_CN</string>
+	<string>en</string>
 	<key>CFBundleLocalizations</key>
 	<array>
 		<string>en</string>
-		<string>zh_CN</string>
+		<string>zh-Hans</string>
+		<string>zh-Hant</string>
 	</array>
+	<key>CFBundleAllowMixedLocalizations</key>
+	<false/>
 	<key>CFBundleDisplayName</key>
 	<string>{APP_NAME}</string>
 	<key>CFBundleExecutable</key>
@@ -630,6 +637,26 @@ mod tests {
     }
 
     #[test]
+    fn info_plist_declares_bundle_localizations() {
+        let plist = info_plist("1.2.3");
+        assert!(
+            plist.contains("<key>CFBundleDevelopmentRegion</key>\n\t<string>en</string>"),
+            "{plist}"
+        );
+        assert!(
+            plist.contains(
+                "<key>CFBundleLocalizations</key>\n\t<array>\n\t\t<string>en</string>\n\t\t<string>zh-Hans</string>\n\t\t<string>zh-Hant</string>\n\t</array>"
+            ),
+            "{plist}"
+        );
+        assert!(
+            plist.contains("<key>CFBundleAllowMixedLocalizations</key>\n\t<false/>"),
+            "{plist}"
+        );
+        assert!(!plist.contains("zh_CN"), "{plist}");
+    }
+
+    #[test]
     fn services_menu_titles_are_written_for_each_language() {
         let dir =
             std::env::temp_dir().join(format!("tinc-services-menu-{}", std::process::id()));
@@ -640,6 +667,7 @@ mod tests {
         };
         assert_eq!(read("en"), "\"Open in Tinc\" = \"Open in Tinc\";\n");
         assert_eq!(read("zh-Hans"), "\"Open in Tinc\" = \"在 Tinc 中打开\";\n");
+        assert_eq!(read("zh-Hant"), "\"Open in Tinc\" = \"在 Tinc 中開啟\";\n");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
