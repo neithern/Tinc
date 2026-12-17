@@ -244,16 +244,34 @@ impl SplitNode {
         }
     }
 
-    /// 递归将整棵拆分树的所有分屏比例恢复为均分（`0.5`）。
+    /// 统计子树在指定轴向上连续同轴拆分的槽位数（叶子计 1，异轴嵌套整体计 1）。
+    fn axis_weight(&self, target_axis: SplitAxis) -> usize {
+        match self {
+            Self::Pane(_) => 1,
+            Self::Split {
+                axis,
+                first,
+                second,
+                ..
+            } if *axis == target_axis => {
+                first.axis_weight(target_axis) + second.axis_weight(target_axis)
+            }
+            Self::Split { .. } => 1,
+        }
+    }
+
+    /// 递归按同轴槽位权重均分整棵拆分树的所有分屏比例（3 个及以上同向窗格亦可真正等宽/等高）。
     pub(crate) fn equalize(&mut self) {
         if let Self::Split {
+            axis,
             ratio,
             first,
             second,
-            ..
         } = self
         {
-            *ratio = 0.5;
+            let w1 = first.axis_weight(*axis);
+            let w2 = second.axis_weight(*axis);
+            *ratio = (w1 as f32 / (w1 + w2) as f32).clamp(0.05, 0.95);
             first.equalize();
             second.equalize();
         }
@@ -782,6 +800,46 @@ mod tests {
         assert!(!layout.swap_panes(1, 999));
         let (swapped, _) = layout.compute(body, &[1, 2, 3]);
         assert!(swapped[2].unwrap().x < swapped[0].unwrap().x);
+    }
+
+    #[test]
+    fn equalize_balances_three_and_four_same_axis_panes() {
+        let mut h3 = TabLayout::single(1);
+        h3.split_pane(1, 2, SplitAxis::Horizontal);
+        h3.split_pane(2, 3, SplitAxis::Horizontal);
+        h3.equalize();
+        let (rects, _) = h3.compute(Rect::new(0.0, 0.0, 900.0, 600.0), &[1, 2, 3]);
+        let w0 = rects[0].unwrap().w;
+        let w1 = rects[1].unwrap().w;
+        let w2 = rects[2].unwrap().w;
+        assert!(
+            (w0 - w1).abs() <= DIVIDER && (w1 - w2).abs() <= DIVIDER,
+            "w=({w0}, {w1}, {w2})"
+        );
+
+        let mut h4 = TabLayout::single(1);
+        h4.split_pane(1, 2, SplitAxis::Horizontal);
+        h4.split_pane(2, 3, SplitAxis::Horizontal);
+        h4.split_pane(3, 4, SplitAxis::Horizontal);
+        h4.equalize();
+        let (rects4, _) = h4.compute(Rect::new(0.0, 0.0, 1000.0, 600.0), &[1, 2, 3, 4]);
+        let ws: Vec<f32> = rects4.iter().map(|r| r.unwrap().w).collect();
+        for pair in ws.windows(2) {
+            assert!((pair[0] - pair[1]).abs() <= DIVIDER, "ws={ws:?}");
+        }
+
+        let mut v3 = TabLayout::single(1);
+        v3.split_pane(1, 2, SplitAxis::Vertical);
+        v3.split_pane(2, 3, SplitAxis::Vertical);
+        v3.equalize();
+        let (vrects, _) = v3.compute(Rect::new(0.0, 0.0, 900.0, 600.0), &[1, 2, 3]);
+        let h0 = vrects[0].unwrap().h;
+        let h1 = vrects[1].unwrap().h;
+        let h2 = vrects[2].unwrap().h;
+        assert!(
+            (h0 - h1).abs() <= DIVIDER && (h1 - h2).abs() <= DIVIDER,
+            "h=({h0}, {h1}, {h2})"
+        );
     }
 
     #[test]
