@@ -1,0 +1,883 @@
+//! 设置项变更判定、交互动作分发、字体/Shell/目录菜单构建与配置应用。
+
+use super::*;
+
+/// 判断某项设置是否偏离默认值（用于显示「恢复默认」链接）。
+pub(crate) fn is_changed(
+    config: &Config,
+    hc: &HcConfig,
+    prefs: &TincPrefs,
+    key: SettingKey,
+) -> bool {
+    match key {
+        SettingKey::Language => config.language.is_some_and(|v| v != LocaleChoice::Auto),
+        SettingKey::ThemeMode => config.theme.is_some_and(|v| v != ThemeChoice::Auto),
+        SettingKey::Zoom => config.ui_zoom.is_some_and(|v| v != 100),
+        SettingKey::UiFont => config.ui_font.is_some(),
+        SettingKey::UiSize => config
+            .ui_size
+            .is_some_and(|v| (v - UI_FONT).abs() > 0.01),
+        SettingKey::UiFontWeight => config
+            .ui_font_weight
+            .is_some_and(|v| v != DEFAULT_FONT_WEIGHT),
+        SettingKey::TermFont => config.terminal_font.is_some(),
+        SettingKey::TermSize => config
+            .terminal_size
+            .is_some_and(|v| (v - CODE_FONT).abs() > 0.01),
+        SettingKey::TermFontWeight => config
+            .terminal_font_weight
+            .is_some_and(|v| v != DEFAULT_FONT_WEIGHT),
+        SettingKey::CursorStyle => config
+            .terminal_cursor_style
+            .is_some_and(|v| v != CursorStyle::Block),
+        SettingKey::CursorBlinking => config.terminal_cursor_blinking == Some(false),
+        SettingKey::TermLineHeight => prefs.terminal_line_height != 100,
+        SettingKey::TermPadding => prefs.terminal_padding != 8,
+        SettingKey::Scrollback => config.terminal_scrollback.is_some_and(|v| v != 10_000),
+        SettingKey::Contrast => config
+            .terminal_minimum_contrast
+            .is_some_and(|v| (v - 3.0).abs() > 0.01),
+        SettingKey::DefaultShell => config
+            .terminal_shell
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty()),
+        SettingKey::StartFolder => config
+            .terminal_start_folder
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty()),
+        SettingKey::OptionAsMeta => config
+            .option_as_meta
+            .is_some_and(|v| v != OptionAsMeta::Left),
+        SettingKey::ShiftEnterNewline => prefs.shift_enter_newline,
+        SettingKey::RightClick => config
+            .terminal_right_click
+            .is_some_and(|v| v != TerminalRightClick::Menu),
+        SettingKey::CopyOnSelect => config.terminal_copy_on_select == Some(true),
+        SettingKey::ClickToMoveCursor => !prefs.click_to_move_cursor,
+        SettingKey::WheelZoom => config.wheel_zoom == Some(false),
+        SettingKey::BoldBright => config.terminal_bold_is_bright == Some(true),
+        SettingKey::ShellIntegration => config.terminal_shell_integration == Some(false),
+        SettingKey::Prompt => config.terminal_prompt == Some(false),
+        SettingKey::RestoreSession => config.terminal_restore_session == Some(false),
+        SettingKey::RestoreOutput => config.terminal_restore_output == Some(false),
+        SettingKey::ConfirmClose => config.terminal_confirm_close == Some(false),
+        SettingKey::CloseOnCleanExit => !prefs.close_on_clean_exit,
+        SettingKey::Osc52Write => prefs.osc52_write != Osc52Policy::Ask,
+        SettingKey::BellMode => prefs.bell_mode != BellMode::Visual,
+        SettingKey::TerminalBackend => hc.backend != TerminalBackend::Local,
+        SettingKey::HcShowInHerdr => !hc.show_in_herdr,
+        SettingKey::WindowOpacity => prefs.window_opacity != 75,
+        SettingKey::WindowVibrancy => !prefs.window_vibrancy,
+        SettingKey::QuickTerminalHotkey => {
+            prefs.quick_terminal_hotkey != QuickTerminalHotkey::platform_default()
+        }
+        SettingKey::QuickTerminalPosition => {
+            prefs.quick_terminal_position != QuickTerminalPosition::Top
+        }
+        SettingKey::QuickTerminalWidth => prefs.quick_terminal_width != 100,
+        SettingKey::QuickTerminalHeight => prefs.quick_terminal_height != 45,
+        SettingKey::QuickTerminalAnimate => !prefs.quick_terminal_animate,
+        SettingKey::QuickTerminalHideOnBlur => !prefs.quick_terminal_hide_on_blur,
+        SettingKey::AgentNotify => prefs.agent_notify != AgentNotifyMode::Sound,
+    }
+}
+
+/// 按 [`FONT_WEIGHT_STEP`]（50）步进字重并限制在 [`Config::FONT_WEIGHT_RANGE`] 内。
+fn step_weight(current: u16, up: bool) -> u16 {
+    let min = *Config::FONT_WEIGHT_RANGE.start() as u16;
+    let max = *Config::FONT_WEIGHT_RANGE.end() as u16;
+    let rem = current % FONT_WEIGHT_STEP;
+    let next = if up {
+        current.saturating_add(FONT_WEIGHT_STEP - rem)
+    } else if rem == 0 {
+        current.saturating_sub(FONT_WEIGHT_STEP)
+    } else {
+        current - rem
+    };
+    next.clamp(min, max)
+}
+
+/// 应用设置点击动作，返回结果供 `TincApp` 同步配置或焦点。
+pub(crate) fn apply_hit(
+    ui: &mut SettingsUi,
+    hit: Hit,
+    config: &mut Config,
+    hc: &mut HcConfig,
+    prefs: &mut TincPrefs,
+    themes: &Themes,
+) -> HitEffect {
+    match hit {
+        Hit::Close | Hit::Backdrop => {
+            ui.close();
+            HitEffect::None
+        }
+        Hit::Search => HitEffect::FocusSearch,
+        Hit::Page(page) => {
+            let was_searching = ui.searching();
+            ui.search.set_text("");
+            if ui.page != page || was_searching {
+                ui.page = page;
+                ui.scroll = 0.0;
+                ui.about_logo_at = (page == Page::About).then(Instant::now);
+                if page == Page::Integration {
+                    ui.agent_notice = None;
+                    ui.mcp_copied = false;
+                    ui.remote_hooks_copied = false;
+                    return HitEffect::RefreshIntegration { force: false };
+                }
+            }
+            HitEffect::None
+        }
+        Hit::SettingMenu(key) => HitEffect::OpenSettingMenu(key),
+        Hit::NamedTheme(dark, idx) => {
+            if let Some(entry) = themes.list(dark).get(idx) {
+                if dark {
+                    config.dark_theme = Some(entry.id.to_string());
+                } else {
+                    config.light_theme = Some(entry.id.to_string());
+                }
+                HitEffect::ConfigChanged
+            } else {
+                HitEffect::None
+            }
+        }
+        Hit::Zoom(inc) => {
+            let cur = config.ui_zoom.unwrap_or(100);
+            let idx = ZOOM_STEPS
+                .iter()
+                .position(|&z| z >= cur)
+                .unwrap_or(ZOOM_STEPS.len() - 1);
+            let next = if inc {
+                (idx + 1).min(ZOOM_STEPS.len() - 1)
+            } else {
+                idx.saturating_sub(1)
+            };
+            let zoom = ZOOM_STEPS[next];
+            config.ui_zoom = (zoom != 100).then_some(zoom);
+            HitEffect::ConfigChanged
+        }
+        Hit::UiFontMenu => HitEffect::OpenUiFontMenu,
+        Hit::UiSize(inc) => {
+            let cur = config.ui_size.unwrap_or(UI_FONT);
+            let range = Config::UI_SIZE_RANGE;
+            let next = (if inc { cur + 1.0 } else { cur - 1.0 }).clamp(*range.start(), *range.end());
+            config.ui_size = Some(next);
+            HitEffect::ConfigChanged
+        }
+        Hit::UiFontWeight(inc) => {
+            let cur = config.ui_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT);
+            let next = step_weight(cur, inc);
+            config.ui_font_weight = (next != DEFAULT_FONT_WEIGHT).then_some(next);
+            HitEffect::ConfigChanged
+        }
+        Hit::TermFontMenu => HitEffect::OpenTermFontMenu,
+        Hit::TermSize(inc) => {
+            let cur = config.terminal_size.unwrap_or(CODE_FONT);
+            let next = if inc {
+                (cur + 1.0).min(32.0)
+            } else {
+                (cur - 1.0).max(8.0)
+            };
+            config.terminal_size = Some(next);
+            HitEffect::ConfigChanged
+        }
+        Hit::TermFontWeight(inc) => {
+            let cur = config.terminal_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT);
+            let next = step_weight(cur, inc);
+            config.terminal_font_weight = (next != DEFAULT_FONT_WEIGHT).then_some(next);
+            HitEffect::ConfigChanged
+        }
+        Hit::CursorBlinking => {
+            let on = config.terminal_cursor_blinking != Some(false);
+            config.terminal_cursor_blinking = Some(!on);
+            HitEffect::ConfigChanged
+        }
+        Hit::TermLineHeight(inc) => {
+            let cur = prefs.terminal_line_height;
+            prefs.terminal_line_height = if inc {
+                cur.saturating_add(5).min(160)
+            } else {
+                cur.saturating_sub(5).max(90)
+            };
+            HitEffect::PrefsChanged
+        }
+        Hit::TermPadding(inc) => {
+            let cur = prefs.terminal_padding;
+            prefs.terminal_padding = if inc {
+                cur.saturating_add(2).min(32)
+            } else {
+                cur.saturating_sub(2)
+            };
+            HitEffect::PrefsChanged
+        }
+        Hit::Scrollback(inc) => {
+            let cur = config.terminal_scrollback.unwrap_or(10_000);
+            let next = if inc {
+                cur.saturating_add(5_000).min(100_000)
+            } else {
+                cur.saturating_sub(5_000).max(1_000)
+            };
+            config.terminal_scrollback = Some(next);
+            HitEffect::ConfigChanged
+        }
+        Hit::Contrast(inc) => {
+            let cur = config.terminal_minimum_contrast.unwrap_or(3.0);
+            let next = if inc {
+                (cur + 0.5).min(7.0)
+            } else {
+                (cur - 0.5).max(0.0)
+            };
+            config.terminal_minimum_contrast = Some((next * 10.0).round() / 10.0);
+            HitEffect::ConfigChanged
+        }
+        Hit::DefaultShellMenu => HitEffect::OpenDefaultShellMenu,
+        Hit::StartFolderMenu => HitEffect::OpenStartFolderMenu,
+        Hit::RightClick(choice) => {
+            config.terminal_right_click = (choice != TerminalRightClick::Menu).then_some(choice);
+            HitEffect::ConfigChanged
+        }
+        Hit::CopyOnSelect => {
+            config.terminal_copy_on_select = Some(config.terminal_copy_on_select != Some(true));
+            HitEffect::ConfigChanged
+        }
+        Hit::ClickToMoveCursor => {
+            prefs.click_to_move_cursor = !prefs.click_to_move_cursor;
+            HitEffect::PrefsChanged
+        }
+        Hit::WheelZoom => {
+            let on = config.wheel_zoom != Some(false);
+            config.wheel_zoom = Some(!on);
+            HitEffect::ConfigChanged
+        }
+        Hit::BoldBright => {
+            config.terminal_bold_is_bright = Some(config.terminal_bold_is_bright != Some(true));
+            HitEffect::ConfigChanged
+        }
+        Hit::ShellIntegration => {
+            let on = config.terminal_shell_integration != Some(false);
+            config.terminal_shell_integration = Some(!on);
+            HitEffect::ConfigChanged
+        }
+        Hit::Prompt => {
+            let on = config.terminal_prompt != Some(false);
+            config.terminal_prompt = Some(!on);
+            HitEffect::ConfigChanged
+        }
+        Hit::RestoreSession => {
+            let on = config.terminal_restore_session != Some(false);
+            config.terminal_restore_session = Some(!on);
+            HitEffect::ConfigChanged
+        }
+        Hit::RestoreOutput => {
+            let on = config.terminal_restore_output != Some(false);
+            config.terminal_restore_output = Some(!on);
+            HitEffect::ConfigChanged
+        }
+        Hit::ConfirmClose => {
+            let on = config.terminal_confirm_close != Some(false);
+            config.terminal_confirm_close = Some(!on);
+            HitEffect::ConfigChanged
+        }
+        Hit::CloseOnCleanExit => {
+            prefs.close_on_clean_exit = !prefs.close_on_clean_exit;
+            HitEffect::PrefsChanged
+        }
+        Hit::TerminalBackend(choice) => {
+            hc.backend = choice;
+            HitEffect::HcConfigChanged
+        }
+        Hit::HcShowInHerdr => {
+            hc.show_in_herdr = !hc.show_in_herdr;
+            HitEffect::HcConfigChanged
+        }
+        Hit::WindowOpacity(inc) => {
+            let cur = prefs.window_opacity;
+            prefs.window_opacity = if inc {
+                cur.saturating_add(5).min(100)
+            } else {
+                cur.saturating_sub(5).max(40)
+            };
+            HitEffect::PrefsChanged
+        }
+        Hit::WindowVibrancy => {
+            prefs.window_vibrancy = !prefs.window_vibrancy;
+            HitEffect::PrefsChanged
+        }
+        Hit::QuickTerminalWidth(inc) => {
+            let cur = prefs.quick_terminal_width;
+            prefs.quick_terminal_width = if inc {
+                cur.saturating_add(5).min(100)
+            } else {
+                cur.saturating_sub(5).max(30)
+            };
+            HitEffect::PrefsChanged
+        }
+        Hit::QuickTerminalHeight(inc) => {
+            let cur = prefs.quick_terminal_height;
+            prefs.quick_terminal_height = if inc {
+                cur.saturating_add(5).min(80)
+            } else {
+                cur.saturating_sub(5).max(30)
+            };
+            HitEffect::PrefsChanged
+        }
+        Hit::QuickTerminalAnimate => {
+            prefs.quick_terminal_animate = !prefs.quick_terminal_animate;
+            HitEffect::PrefsChanged
+        }
+        Hit::QuickTerminalHideOnBlur => {
+            prefs.quick_terminal_hide_on_blur = !prefs.quick_terminal_hide_on_blur;
+            HitEffect::PrefsChanged
+        }
+        Hit::Reset(key) => {
+            match key {
+                SettingKey::Language => config.language = None,
+                SettingKey::ThemeMode => config.theme = None,
+                SettingKey::Zoom => config.ui_zoom = None,
+                SettingKey::UiFont => config.ui_font = None,
+                SettingKey::UiSize => config.ui_size = None,
+                SettingKey::UiFontWeight => config.ui_font_weight = None,
+                SettingKey::TermFont => config.terminal_font = None,
+                SettingKey::TermSize => config.terminal_size = None,
+                SettingKey::TermFontWeight => config.terminal_font_weight = None,
+                SettingKey::CursorStyle => config.terminal_cursor_style = None,
+                SettingKey::CursorBlinking => config.terminal_cursor_blinking = None,
+                SettingKey::TermLineHeight => {
+                    prefs.terminal_line_height = 100;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::TermPadding => {
+                    prefs.terminal_padding = 8;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::Scrollback => config.terminal_scrollback = None,
+                SettingKey::Contrast => config.terminal_minimum_contrast = None,
+                SettingKey::DefaultShell => config.terminal_shell = None,
+                SettingKey::StartFolder => config.terminal_start_folder = None,
+                SettingKey::OptionAsMeta => config.option_as_meta = None,
+                SettingKey::ShiftEnterNewline => {
+                    prefs.shift_enter_newline = false;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::RightClick => config.terminal_right_click = None,
+                SettingKey::CopyOnSelect => config.terminal_copy_on_select = None,
+                SettingKey::ClickToMoveCursor => {
+                    prefs.click_to_move_cursor = true;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::WheelZoom => config.wheel_zoom = None,
+                SettingKey::BoldBright => config.terminal_bold_is_bright = None,
+                SettingKey::ShellIntegration => config.terminal_shell_integration = None,
+                SettingKey::Prompt => config.terminal_prompt = None,
+                SettingKey::RestoreSession => config.terminal_restore_session = None,
+                SettingKey::RestoreOutput => config.terminal_restore_output = None,
+                SettingKey::ConfirmClose => config.terminal_confirm_close = None,
+                SettingKey::CloseOnCleanExit => {
+                    prefs.close_on_clean_exit = true;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::Osc52Write => {
+                    prefs.osc52_write = Osc52Policy::Ask;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::BellMode => {
+                    prefs.bell_mode = BellMode::Visual;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::TerminalBackend => {
+                    hc.backend = TerminalBackend::Local;
+                    return HitEffect::HcConfigChanged;
+                }
+                SettingKey::HcShowInHerdr => {
+                    hc.show_in_herdr = true;
+                    return HitEffect::HcConfigChanged;
+                }
+                SettingKey::WindowOpacity => {
+                    prefs.window_opacity = 75;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::WindowVibrancy => {
+                    prefs.window_vibrancy = true;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::QuickTerminalHotkey => {
+                    prefs.quick_terminal_hotkey = QuickTerminalHotkey::platform_default();
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::QuickTerminalPosition => {
+                    prefs.quick_terminal_position = QuickTerminalPosition::Top;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::QuickTerminalWidth => {
+                    prefs.quick_terminal_width = 100;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::QuickTerminalHeight => {
+                    prefs.quick_terminal_height = 45;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::QuickTerminalAnimate => {
+                    prefs.quick_terminal_animate = true;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::QuickTerminalHideOnBlur => {
+                    prefs.quick_terminal_hide_on_blur = true;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::AgentNotify => {
+                    prefs.agent_notify = AgentNotifyMode::Sound;
+                    return HitEffect::PrefsChanged;
+                }
+            }
+            HitEffect::ConfigChanged
+        }
+        #[cfg(target_os = "macos")]
+        Hit::ToggleDefaultTerminal => HitEffect::ToggleDefaultTerminal,
+        #[cfg(target_os = "macos")]
+        Hit::ToggleShellCommand => HitEffect::ToggleShellCommand,
+        Hit::InstallHerdrCore => HitEffect::InstallHerdrCore,
+        Hit::InstallAgent(kind) => HitEffect::InstallAgent(kind),
+        Hit::RefreshAgents => {
+            ui.agent_notice = None;
+            HitEffect::RefreshIntegration { force: true }
+        }
+        Hit::CopyMcpConfig => {
+            ui.mcp_copied = true;
+            HitEffect::CopyMcpConfig
+        }
+        Hit::CopyRemoteHooks => {
+            ui.remote_hooks_copied = true;
+            HitEffect::CopyRemoteHooks
+        }
+        Hit::ShiftEnterNewline => {
+            prefs.shift_enter_newline = !prefs.shift_enter_newline;
+            HitEffect::PrefsChanged
+        }
+        Hit::OpenConfig => HitEffect::OpenConfig,
+        Hit::CheckUpdates => HitEffect::CheckUpdates,
+        Hit::UpdateAction => HitEffect::UpdateAction,
+        Hit::AutoCheckUpdates => {
+            prefs.auto_check_updates = !prefs.auto_check_updates;
+            HitEffect::PrefsChanged
+        }
+        Hit::Card => HitEffect::None,
+    }
+}
+
+/// 构造「界面字体」原生弹出菜单（对齐 Winc `font_menu(Setting::UiFont, current)`）。
+#[cfg(target_os = "macos")]
+pub(crate) fn ui_font_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
+    font_menu_entries(
+        current,
+        COMMON_UI_FONTS,
+        false,
+        MenuCommand::UiFontDefault,
+        MenuCommand::UiFont,
+        MenuCommand::UiFallbackFont,
+    )
+}
+
+/// 构造「终端字体」原生弹出菜单（对齐 Winc `font_menu(Setting::TerminalFont, current)`）。
+#[cfg(target_os = "macos")]
+pub(crate) fn term_font_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
+    font_menu_entries(
+        current,
+        COMMON_MONO_FONTS,
+        true,
+        MenuCommand::TermFontDefault,
+        MenuCommand::TermFont,
+        MenuCommand::TermFallbackFont,
+    )
+}
+
+/// 构造界面或终端字体弹出菜单；`mono_first` 为真时在「其他字体」子菜单中先列其余等宽字体。
+#[cfg(target_os = "macos")]
+fn font_menu_entries(
+    current: Option<&str>,
+    common_list: &[&str],
+    mono_first: bool,
+    default_cmd: MenuCommand,
+    font_cmd: fn(usize) -> MenuCommand,
+    fallback_cmd: fn(usize) -> MenuCommand,
+) -> Vec<PopupEntry> {
+    let fonts = cpui_render::installed_fonts();
+    let list = winc_config::font_list(current);
+    let (primary, fallbacks) = list
+        .split_first()
+        .map_or((None, &[][..]), |(first, rest)| (Some(*first), rest));
+
+    let (common, rest): (Vec<_>, Vec<_>) = fonts.iter().enumerate().partition(|(_, family)| {
+        common_list.contains(&family.name.as_str()) || primary == Some(family.name.as_str())
+    });
+    let (mono, other): (Vec<_>, Vec<_>) = rest
+        .into_iter()
+        .partition(|(_, family)| mono_first && family.monospaced);
+
+    let mut menu = vec![PopupEntry::checked(
+        t!("settings-font-default"),
+        default_cmd,
+        true,
+        primary.is_none(),
+    )];
+
+    if !common.is_empty() {
+        menu.push(PopupEntry::Separator);
+        menu.extend(common.into_iter().map(|(i, family)| {
+            PopupEntry::checked(
+                family.name.clone(),
+                font_cmd(i),
+                true,
+                primary == Some(family.name.as_str()),
+            )
+        }));
+    }
+
+    menu.push(PopupEntry::Separator);
+    if !mono.is_empty() || !other.is_empty() {
+        let mut items: Vec<PopupEntry> = mono
+            .into_iter()
+            .map(|(i, family)| PopupEntry::item(family.name.clone(), font_cmd(i), true))
+            .collect();
+        if !items.is_empty() && !other.is_empty() {
+            items.push(PopupEntry::Separator);
+        }
+        items.extend(
+            other
+                .into_iter()
+                .map(|(i, family)| PopupEntry::item(family.name.clone(), font_cmd(i), true)),
+        );
+        menu.push(PopupEntry::Submenu {
+            title: Cow::Borrowed(t!("settings-font-others")),
+            items,
+        });
+    }
+
+    let index_of = |name: &str| fonts.iter().position(|family| family.name == name);
+    let chosen: Vec<usize> = fallbacks.iter().filter_map(|&name| index_of(name)).collect();
+    let primary_idx = primary.and_then(index_of);
+    let mut fallback_items: Vec<PopupEntry> = chosen
+        .iter()
+        .map(|&i| PopupEntry::checked(fonts[i].name.clone(), fallback_cmd(i), primary.is_some(), true))
+        .collect();
+    if !fallback_items.is_empty() {
+        fallback_items.push(PopupEntry::Separator);
+    }
+    fallback_items.extend(
+        (0..fonts.len())
+            .filter(|&i| !chosen.contains(&i) && Some(i) != primary_idx)
+            .map(|i| PopupEntry::item(fonts[i].name.clone(), fallback_cmd(i), primary.is_some())),
+    );
+    menu.push(PopupEntry::Submenu {
+        title: Cow::Borrowed(t!("settings-font-fallbacks")),
+        items: fallback_items,
+    });
+    menu
+}
+
+/// 构造「默认 Shell」原生弹出菜单。
+#[cfg(target_os = "macos")]
+pub(crate) fn default_shell_menu_entries(
+    shells: &[ShellChoice],
+    current: Option<&str>,
+) -> Vec<PopupEntry> {
+    let configured = current.map(str::trim).filter(|s| !s.is_empty());
+    let parsed = configured.and_then(command_words);
+    let mut menu = vec![PopupEntry::checked(
+        t!("settings-terminal-shell-default"),
+        MenuCommand::DefaultShellSystem,
+        true,
+        configured.is_none(),
+    )];
+    if !shells.is_empty() {
+        menu.push(PopupEntry::Separator);
+        menu.extend(shells.iter().enumerate().map(|(i, choice)| {
+            let checked = parsed
+                .as_ref()
+                .is_some_and(|(prog, args)| prog == &choice.program && args == &choice.args);
+            PopupEntry::checked(choice.name.clone(), MenuCommand::DefaultShell(i), true, checked)
+        }));
+    }
+    menu
+}
+
+/// 构造「启动目录」原生弹出菜单。
+#[cfg(target_os = "macos")]
+pub(crate) fn start_folder_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
+    let custom = current.map(str::trim).filter(|s| !s.is_empty());
+    vec![
+        PopupEntry::checked(
+            t!("settings-terminal-start-folder-default"),
+            MenuCommand::StartFolderDefault,
+            true,
+            custom.is_none(),
+        ),
+        PopupEntry::Separator,
+        PopupEntry::checked(
+            tr("选择目录…", "Choose Folder…"),
+            MenuCommand::StartFolderChoose,
+            true,
+            custom.is_some(),
+        ),
+    ]
+}
+
+/// 返回多选下拉设置项当前的选项列表 `(展示文案, 是否为当前选中)`。
+fn setting_choices(key: SettingKey, config: &Config, prefs: &TincPrefs) -> Vec<(&'static str, bool)> {
+    match key {
+        SettingKey::Language => {
+            let cur = config.language.unwrap_or_default();
+            vec![
+                (tr("跟随系统", "Auto"), cur == LocaleChoice::Auto),
+                (Locale::ZhCn.native_name(), cur == LocaleChoice::Fixed(Locale::ZhCn)),
+                (Locale::ZhHant.native_name(), cur == LocaleChoice::Fixed(Locale::ZhHant)),
+                (Locale::EnUs.native_name(), cur == LocaleChoice::Fixed(Locale::EnUs)),
+            ]
+        }
+        SettingKey::ThemeMode => {
+            let cur = config.theme.unwrap_or(ThemeChoice::Auto);
+            vec![
+                (tr("跟随系统", "Auto"), cur == ThemeChoice::Auto),
+                (tr("浅色", "Light"), cur == ThemeChoice::Light),
+                (tr("深色", "Dark"), cur == ThemeChoice::Dark),
+            ]
+        }
+        SettingKey::CursorStyle => {
+            let cur = config.terminal_cursor_style.unwrap_or(CursorStyle::Block);
+            vec![
+                (t!("settings-cursor-style-block"), cur == CursorStyle::Block),
+                (t!("settings-cursor-style-line"), cur == CursorStyle::Line),
+                (t!("settings-cursor-style-underline"), cur == CursorStyle::Underline),
+            ]
+        }
+        SettingKey::OptionAsMeta => {
+            let cur = config.option_as_meta.unwrap_or(OptionAsMeta::Left);
+            vec![
+                (t!("settings-terminal-option-as-meta-left"), cur == OptionAsMeta::Left),
+                (t!("settings-terminal-option-as-meta-right"), cur == OptionAsMeta::Right),
+                (t!("settings-terminal-option-as-meta-both"), cur == OptionAsMeta::Both),
+                (t!("settings-terminal-option-as-meta-none"), cur == OptionAsMeta::None),
+            ]
+        }
+        SettingKey::QuickTerminalHotkey => {
+            let cur = prefs.quick_terminal_hotkey;
+            vec![
+                (tr("关闭", "Off"), cur == QuickTerminalHotkey::Off),
+                ("⌃`", cur == QuickTerminalHotkey::CtrlGrave),
+                ("⌥Space", cur == QuickTerminalHotkey::OptionSpace),
+                ("⌃Space", cur == QuickTerminalHotkey::CtrlSpace),
+            ]
+        }
+        SettingKey::QuickTerminalPosition => {
+            let cur = prefs.quick_terminal_position;
+            vec![
+                (QuickTerminalPosition::Top.label(), cur == QuickTerminalPosition::Top),
+                (QuickTerminalPosition::Bottom.label(), cur == QuickTerminalPosition::Bottom),
+                (QuickTerminalPosition::Left.label(), cur == QuickTerminalPosition::Left),
+                (QuickTerminalPosition::Right.label(), cur == QuickTerminalPosition::Right),
+                (QuickTerminalPosition::Center.label(), cur == QuickTerminalPosition::Center),
+            ]
+        }
+        SettingKey::AgentNotify => {
+            let cur = prefs.agent_notify;
+            vec![
+                (tr("不通知", "Off"), cur == AgentNotifyMode::Off),
+                (tr("系统通知", "System"), cur == AgentNotifyMode::System),
+                (tr("提示音", "Sound"), cur == AgentNotifyMode::Sound),
+            ]
+        }
+        SettingKey::Osc52Write => {
+            let cur = prefs.osc52_write;
+            vec![
+                (tr("允许", "Allow"), cur == Osc52Policy::Allow),
+                (tr("每次询问", "Ask"), cur == Osc52Policy::Ask),
+                (tr("禁止", "Deny"), cur == Osc52Policy::Deny),
+            ]
+        }
+        SettingKey::BellMode => {
+            let cur = prefs.bell_mode;
+            vec![
+                (tr("关闭", "Off"), cur == BellMode::Off),
+                (tr("视觉闪烁", "Visual"), cur == BellMode::Visual),
+                (tr("提示音", "Sound"), cur == BellMode::Sound),
+                (tr("闪烁并响铃", "Visual & Sound"), cur == BellMode::Both),
+            ]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// 返回多选下拉设置项当前选中的展示文案。
+pub(crate) fn setting_choice_label(key: SettingKey, config: &Config, prefs: &TincPrefs) -> &'static str {
+    let list = setting_choices(key, config, prefs);
+    list.iter()
+        .find(|(_, selected)| *selected)
+        .or_else(|| list.first())
+        .map_or("", |(label, _)| *label)
+}
+
+/// 构造多选设置项的原生弹出菜单。
+#[cfg(target_os = "macos")]
+pub(crate) fn setting_menu_entries(
+    key: SettingKey,
+    config: &Config,
+    prefs: &TincPrefs,
+) -> Vec<PopupEntry> {
+    setting_choices(key, config, prefs)
+        .into_iter()
+        .enumerate()
+        .map(|(i, (label, checked))| {
+            PopupEntry::checked(label, MenuCommand::SettingChoice(i), true, checked)
+        })
+        .collect()
+}
+
+/// 应用从多选设置下拉菜单选中的下标。
+pub(crate) fn apply_setting_choice(
+    key: SettingKey,
+    index: usize,
+    config: &mut Config,
+    prefs: &mut TincPrefs,
+) -> HitEffect {
+    match key {
+        SettingKey::Language => {
+            let choice = match index {
+                0 => LocaleChoice::Auto,
+                1 => LocaleChoice::Fixed(Locale::ZhCn),
+                2 => LocaleChoice::Fixed(Locale::ZhHant),
+                3 => LocaleChoice::Fixed(Locale::EnUs),
+                _ => return HitEffect::None,
+            };
+            config.language = (choice != LocaleChoice::Auto).then_some(choice);
+            HitEffect::ConfigChanged
+        }
+        SettingKey::ThemeMode => {
+            let choice = match index {
+                0 => ThemeChoice::Auto,
+                1 => ThemeChoice::Light,
+                2 => ThemeChoice::Dark,
+                _ => return HitEffect::None,
+            };
+            config.theme = Some(choice);
+            HitEffect::ConfigChanged
+        }
+        SettingKey::CursorStyle => {
+            let style = match index {
+                0 => CursorStyle::Block,
+                1 => CursorStyle::Line,
+                2 => CursorStyle::Underline,
+                _ => return HitEffect::None,
+            };
+            config.terminal_cursor_style = Some(style);
+            HitEffect::ConfigChanged
+        }
+        SettingKey::OptionAsMeta => {
+            let choice = match index {
+                0 => OptionAsMeta::Left,
+                1 => OptionAsMeta::Right,
+                2 => OptionAsMeta::Both,
+                3 => OptionAsMeta::None,
+                _ => return HitEffect::None,
+            };
+            config.option_as_meta = (choice != OptionAsMeta::Left).then_some(choice);
+            HitEffect::ConfigChanged
+        }
+        SettingKey::QuickTerminalHotkey => {
+            let choice = match index {
+                0 => QuickTerminalHotkey::Off,
+                1 => QuickTerminalHotkey::CtrlGrave,
+                2 => QuickTerminalHotkey::OptionSpace,
+                3 => QuickTerminalHotkey::CtrlSpace,
+                _ => return HitEffect::None,
+            };
+            prefs.quick_terminal_hotkey = choice;
+            HitEffect::PrefsChanged
+        }
+        SettingKey::QuickTerminalPosition => {
+            let choice = match index {
+                0 => QuickTerminalPosition::Top,
+                1 => QuickTerminalPosition::Bottom,
+                2 => QuickTerminalPosition::Left,
+                3 => QuickTerminalPosition::Right,
+                4 => QuickTerminalPosition::Center,
+                _ => return HitEffect::None,
+            };
+            prefs.quick_terminal_position = choice;
+            HitEffect::PrefsChanged
+        }
+        SettingKey::AgentNotify => {
+            let mode = match index {
+                0 => AgentNotifyMode::Off,
+                1 => AgentNotifyMode::System,
+                2 => AgentNotifyMode::Sound,
+                _ => return HitEffect::None,
+            };
+            prefs.agent_notify = mode;
+            HitEffect::PrefsChanged
+        }
+        SettingKey::Osc52Write => {
+            let policy = match index {
+                0 => Osc52Policy::Allow,
+                1 => Osc52Policy::Ask,
+                2 => Osc52Policy::Deny,
+                _ => return HitEffect::None,
+            };
+            prefs.osc52_write = policy;
+            HitEffect::PrefsChanged
+        }
+        SettingKey::BellMode => {
+            let mode = match index {
+                0 => BellMode::Off,
+                1 => BellMode::Visual,
+                2 => BellMode::Sound,
+                3 => BellMode::Both,
+                _ => return HitEffect::None,
+            };
+            prefs.bell_mode = mode;
+            HitEffect::PrefsChanged
+        }
+        _ => HitEffect::None,
+    }
+}
+
+/// 将 [`ShellChoice`] 格式化为 `terminal.shell` 配置字符串（与 `command_words` 互逆）。
+pub(crate) fn format_shell_command(choice: &ShellChoice) -> String {
+    let quote = |s: &str| {
+        if s.is_empty()
+            || s.chars()
+                .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | '\\'))
+        {
+            let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("\"{escaped}\"")
+        } else {
+            s.to_owned()
+        }
+    };
+    std::iter::once(quote(&choice.program))
+        .chain(choice.args.iter().map(|a| quote(a)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 选中主字体：替换列表首位，保留原有后备字体（若新主字体原本在后备中则移去）。
+pub(crate) fn choose_primary_font(current: Option<&str>, name: &str) -> String {
+    let list = winc_config::font_list(current);
+    let rest = list.into_iter().skip(1).filter(|&n| n != name);
+    let combined: Vec<&str> = std::iter::once(name).chain(rest).collect();
+    combined.join(", ")
+}
+
+/// 切换后备字体：不在列表中时追加到末尾，已在其中时移去；未设置主字体或点中主字体时返回 `None`。
+pub(crate) fn toggle_fallback_font(current: Option<&str>, name: &str) -> Option<String> {
+    let mut list = winc_config::font_list(current);
+    if list.first().is_none_or(|&first| first == name) {
+        return None;
+    }
+    match list.iter().position(|&n| n == name) {
+        Some(at) => {
+            list.remove(at);
+        }
+        None => list.push(name),
+    }
+    Some(list.join(", "))
+}
+
