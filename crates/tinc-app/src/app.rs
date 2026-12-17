@@ -7,7 +7,7 @@ mod perf;
 mod confirm;
 pub(crate) use confirm::{ConfirmAction, ConfirmDialog, ConfirmHit};
 pub(crate) mod find;
-mod geometry;
+pub(crate) mod geometry;
 mod render_loop;
 pub(crate) mod tabs;
 mod hc_ops;

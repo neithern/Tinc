@@ -429,6 +429,110 @@ pub(in crate::view) fn draw_search_options(
     }
 }
 
+/// 绘制带圆角背景（可选）的居中紧凑文字按钮（供「打开设置文件…」「全部恢复默认」「取消/替换」等共用），
+/// 返回裁剪后非空的命中矩形。
+#[allow(clippy::too_many_arguments)]
+pub(in crate::view) fn draw_text_button(
+    app: &App,
+    frame: &mut Frame<'_>,
+    rect: Rect,
+    text: &str,
+    radius: f32,
+    bg: Option<Color>,
+    fg: Color,
+    clip: Rect,
+) -> Option<Rect> {
+    if let Some(fill) = bg {
+        frame.rect_clipped(rect, radius, fill, clip);
+    }
+    let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
+    let tx = (rect.x + (rect.w - tw) / 2.0).round();
+    ui_text_small(frame, app, tx, rect, text, fg, clip);
+    let hit = rect.intersect(clip);
+    (hit.w > 0.0 && hit.h > 0.0).then_some(hit)
+}
+
+/// 绘制细垂直滚动条滑块（供设置正文、Agent 侧边栏与全局查找列表共用）。
+#[allow(clippy::too_many_arguments)]
+pub(in crate::view) fn draw_thin_scrollbar(
+    frame: &mut Frame<'_>,
+    track: Rect,
+    scroll: f32,
+    max_scroll: f32,
+    content_h: f32,
+    min_thumb: f32,
+    color: Color,
+    clip: Rect,
+) {
+    if max_scroll <= 0.5 || content_h <= 0.0 || track.h <= 0.0 {
+        return;
+    }
+    let thumb = crate::app::geometry::scrollbar_thumb_rect(
+        track,
+        scroll / max_scroll,
+        track.h / content_h,
+        min_thumb,
+    );
+    frame.rect_clipped(thumb, track.w * 0.5, color, clip);
+}
+
+/// 绘制紧凑锁形图标（10×11 逻辑像素，线宽 1.25px，供窗格浮动工具栏与 Agent 面板/浮窗共用）。
+pub(in crate::view) fn draw_lock_icon(
+    frame: &mut Frame<'_>,
+    (cx, cy): (f32, f32),
+    locked: bool,
+    color: Color,
+    clip: Rect,
+) {
+    use std::f32::consts::PI;
+
+    let cx = cx.round();
+    let cy = cy.round();
+    let body = Rect::new(cx - 4.0, cy - 0.5, 8.0, 5.5);
+    let body_strokes = Stroke::rounded_rect(body, 1.4);
+    frame.stroke(&body_strokes, 1.25, color, clip);
+
+    if locked {
+        let shackle = [
+            Stroke::Line(cx - 2.2, cy - 0.5, cx - 2.2, cy - 2.5),
+            Stroke::Arc(cx, cy - 2.5, 2.2, PI, 2.0 * PI),
+            Stroke::Line(cx + 2.2, cy - 2.5, cx + 2.2, cy - 0.5),
+        ];
+        frame.stroke(&shackle, 1.25, color, clip);
+    } else {
+        let shackle = [
+            Stroke::Line(cx - 2.2, cy - 0.5, cx - 2.2, cy - 3.0),
+            Stroke::Arc(cx, cy - 3.0, 2.2, PI, 1.82 * PI),
+        ];
+        frame.stroke(&shackle, 1.25, color, clip);
+    }
+}
+
+/// 绘制带锁定态琥珀高亮与悬停反馈的锁形图标按钮（窗格工具栏与 Agent 面板共用）。
+pub(in crate::view) fn draw_lock_button(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    rect: Rect,
+    locked: bool,
+    hovered: bool,
+    clip: Rect,
+) {
+    if locked {
+        let fill = p.warning.alpha(if hovered { 0.28 } else { 0.16 });
+        frame.rect_clipped(rect, RADIUS_ROW, fill, clip);
+    } else {
+        draw_button(frame, p, rect, clip, hovered, false);
+    }
+    let color = if locked {
+        p.warning
+    } else if hovered {
+        p.text
+    } else {
+        p.text_muted
+    };
+    draw_lock_icon(frame, center(rect), locked, color, clip);
+}
+
 /// 绘制卡片外侧的阴影与细边框（`rect` 内部不绘制）。
 pub(in crate::view) fn draw_card_frame(frame: &mut Frame<'_>, p: &Palette, rect: Rect, radius: f32) {
     let covered = frame.covered(rect, radius);
@@ -436,6 +540,18 @@ pub(in crate::view) fn draw_card_frame(frame: &mut Frame<'_>, p: &Palette, rect:
     let edge = rect.inset(-1.0, -1.0);
     frame.rect_except(edge, radius + 1.0, p.popup_bg, covered);
     frame.rect_except(edge, radius + 1.0, p.popup_border, covered);
+}
+
+/// 绘制带外阴影、细边框与指定背景色的浮层/弹窗卡片底板。
+pub(in crate::view) fn draw_card_surface(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    rect: Rect,
+    radius: f32,
+    bg: Color,
+) {
+    draw_card_frame(frame, p, rect, radius);
+    frame.rounded(rect, radius, bg);
 }
 
 /// 浮层（Toast 与窗格小网格）出现时的滑入距离（逻辑像素，对齐 Winc `NOTICE_SLIDE`）。
@@ -448,8 +564,7 @@ pub(in crate::view) fn draw_popup_surface(
     rect: Rect,
     radius: f32,
 ) {
-    draw_card_frame(frame, p, rect, radius);
-    frame.rounded(rect, radius, p.popup_bg);
+    draw_card_surface(frame, p, rect, radius, p.popup_bg);
 }
 
 /// 计算与 Winc Toast 一致的出现动效 `(opacity, dy)`：三次缓出滑入 `6px` + 二次缓出淡入。

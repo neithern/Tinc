@@ -106,8 +106,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         card_h,
     );
 
-    draw_card_frame(frame, p, card, RADIUS_CARD);
-    frame.rounded(card, RADIUS_CARD, p.editor_bg);
+    draw_card_surface(frame, p, card, RADIUS_CARD, p.editor_bg);
 
     let mut y = card.y + PAD;
     for line in &title_lines {

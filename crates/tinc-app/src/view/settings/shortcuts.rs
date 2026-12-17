@@ -114,14 +114,17 @@ fn draw_reset_all_button(
         bh,
     );
     let hovered = app.settings.hover == Some(Hit::ResetAllShortcuts);
-    if hovered {
-        frame.rect_clipped(btn, RADIUS_ROW, p.hover, clip);
-    }
     let fg = if hovered { p.accent } else { p.text_muted };
-    let tx = (btn.x + (btn.w - tw) / 2.0).round();
-    ui_text_small(frame, app, tx, btn, label, fg, clip);
-    let hit = btn.intersect(clip);
-    if hit.h > 0.0 && hit.w > 0.0 {
+    if let Some(hit) = draw_text_button(
+        app,
+        frame,
+        btn,
+        label,
+        RADIUS_ROW,
+        hovered.then_some(p.hover),
+        fg,
+        clip,
+    ) {
         app.settings.hits.push((hit, Hit::ResetAllShortcuts));
     }
 }
@@ -138,8 +141,6 @@ pub(super) fn draw_shortcut_row(
     clip: Rect,
 ) {
     let is_macos = cfg!(target_os = "macos");
-    let palette = std::sync::Arc::clone(&app.palette);
-    let p = &*palette;
 
     let recording = app
         .settings
@@ -166,47 +167,12 @@ pub(super) fn draw_shortcut_row(
     );
 
     // 2. 左侧标题、偏离默认时的「恢复默认」小链接与可选说明行
-    let (title_rect, desc_rect) = if desc.is_some() {
-        let (top, bottom) = two_lines(row);
-        (top, Some(bottom))
-    } else {
-        (row, None)
-    };
-    let x = row.x + SETTINGS_INSET;
-    let customized = app.shortcuts.is_customized(action, is_macos);
-    let reset_label = tr("恢复默认", "Reset");
-    let reset_reserve = if customized {
-        frame.measure(Font::ui(app.fonts.ui), reset_label) + 18.0
-    } else {
-        8.0
-    };
     let title = override_title.unwrap_or_else(|| action.spec().title);
-    let label_max_w = (pill_left - reset_reserve - x).max(24.0);
-    let shown = truncate_end(frame, title, app.fonts.ui, label_max_w);
-    let end = ui_text(frame, app, x, title_rect, &shown, p.text, clip);
-
-    if customized {
-        let reset_hit = Hit::ResetShortcut(action);
-        let hovered = app.settings.hover == Some(reset_hit);
-        let color = if hovered { p.accent } else { p.text_dim };
-        let rx = end + 10.0;
-        if rx + 16.0 < pill_left {
-            let last = ui_text(frame, app, rx, title_rect, reset_label, color, clip);
-            let hit = Rect::new(rx - 4.0, title_rect.y, last - rx + 8.0, title_rect.h)
-                .intersect(clip);
-            if hit.h > 0.0 && hit.w > 0.0 {
-                app.settings.hits.push((hit, reset_hit));
-            }
-        }
-    }
-
-    if let (Some(desc), Some(bottom)) = (desc, desc_rect) {
-        let room = (pill_left - 12.0 - x).max(0.0);
-        if room > 8.0 {
-            let shown_desc = truncate_end(frame, desc, app.fonts.ui_small, room);
-            ui_text_small(frame, app, x, bottom, &shown_desc, p.text_muted, clip);
-        }
-    }
+    let reset_hit = app
+        .shortcuts
+        .is_customized(action, is_macos)
+        .then_some(Hit::ResetShortcut(action));
+    draw_row_label(app, frame, row, title, desc, reset_hit, pill_left, clip);
 
     // 3. 若处于录制态且存在冲突/警告/拒绝提示，在行底绘制内联提示条与操作按钮
     if let Some(pending) = recording.and_then(|r| r.pending) {
@@ -347,14 +313,19 @@ fn draw_shortcut_pill(
     pill.x
 }
 
+const KEYCAP_GAP: f32 = 4.0;
+
+fn keycap_metrics(frame: &mut Frame<'_>, font: Font, part: &str) -> (f32, f32) {
+    let tw = frame.measure(font, part);
+    (tw, (tw + 12.0).max(CHIP_H))
+}
+
 fn measure_keycaps(frame: &mut Frame<'_>, font: Font, keys: &[&str]) -> f32 {
     let mut total = 0.0f32;
     for (i, &part) in keys.iter().enumerate() {
-        let tw = frame.measure(font, part);
-        let cw = (tw + 12.0).max(CHIP_H);
-        total += cw;
+        total += keycap_metrics(frame, font, part).1;
         if i + 1 < keys.len() {
-            total += 4.0;
+            total += KEYCAP_GAP;
         }
     }
     total
@@ -372,14 +343,13 @@ fn draw_keycaps_in_rect(
     let mut right = pill.right() - 6.0;
     let cy = pill.y + (pill.h - CHIP_H) / 2.0;
     for &part in keys.iter().rev() {
-        let tw = frame.measure(font, part);
-        let cw = (tw + 12.0).max(CHIP_H);
+        let (tw, cw) = keycap_metrics(frame, font, part);
         right -= cw;
         let chip = Rect::new(right, cy, cw, CHIP_H);
         frame.rect_clipped(chip, RADIUS_ROW, p.selected_inactive, clip);
         let tx = (chip.x + (chip.w - tw) / 2.0).round();
         caps_label(frame, app, app.fonts.ui_small, (tx, chip), part, p.text, clip);
-        right -= 4.0;
+        right -= KEYCAP_GAP;
     }
 }
 
@@ -411,20 +381,16 @@ fn draw_pending_banner(
     right -= cancel_w;
     let cancel_rect = Rect::new(right, btn_y, cancel_w, btn_h);
     let cancel_hover = app.settings.hover == Some(Hit::CancelShortcutRecord);
-    if cancel_hover {
-        frame.rect_clipped(cancel_rect, RADIUS_ROW, p.hover, clip);
-    }
-    ui_text_small(
-        frame,
+    if let Some(hit_c) = draw_text_button(
         app,
-        (cancel_rect.x + (cancel_rect.w - cancel_tw) / 2.0).round(),
+        frame,
         cancel_rect,
         cancel_label,
+        RADIUS_ROW,
+        cancel_hover.then_some(p.hover),
         if cancel_hover { p.text } else { p.text_muted },
         clip,
-    );
-    let hit_c = cancel_rect.intersect(clip);
-    if hit_c.h > 0.0 && hit_c.w > 0.0 {
+    ) {
         app.settings.hits.push((hit_c, Hit::CancelShortcutRecord));
     }
 
@@ -440,23 +406,10 @@ fn draw_pending_banner(
         right -= bw;
         let btn = Rect::new(right, btn_y, bw, btn_h);
         let hovered = app.settings.hover == Some(Hit::ConfirmShortcutPending);
-        let bg = if hovered {
-            accent.alpha(0.28)
-        } else {
-            accent.alpha(0.18)
-        };
-        frame.rect_clipped(btn, RADIUS_ROW, bg, clip);
-        ui_text_small(
-            frame,
-            app,
-            (btn.x + (btn.w - tw) / 2.0).round(),
-            btn,
-            lbl,
-            accent,
-            clip,
-        );
-        let hit_ok = btn.intersect(clip);
-        if hit_ok.h > 0.0 && hit_ok.w > 0.0 {
+        let bg = accent.alpha(if hovered { 0.28 } else { 0.18 });
+        if let Some(hit_ok) =
+            draw_text_button(app, frame, btn, lbl, RADIUS_ROW, Some(bg), accent, clip)
+        {
             app.settings.hits.push((hit_ok, Hit::ConfirmShortcutPending));
         }
     }

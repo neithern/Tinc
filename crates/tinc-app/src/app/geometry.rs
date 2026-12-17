@@ -2,6 +2,18 @@
 
 use super::*;
 
+/// 根据轨道矩形、当前滚动比例 `frac`（`0.0..=1.0`）与可视占比 `visible_ratio` 计算滚动条滑块矩形。
+pub(crate) fn scrollbar_thumb_rect(
+    track: Rect,
+    frac: f32,
+    visible_ratio: f32,
+    min_thumb: f32,
+) -> Rect {
+    let thumb_h = (visible_ratio * track.h).clamp(min_thumb.min(track.h), track.h);
+    let thumb_y = track.y + frac.clamp(0.0, 1.0) * (track.h - thumb_h);
+    Rect::new(track.x, thumb_y, track.w, thumb_h)
+}
+
 impl TincApp {
     /// 若指定窗格当前处于矩形（列）选择状态，返回 `(起始行, 结束行, 起始列, 结束列)`。
     pub(crate) fn rect_selection_bounds(&self, tab: &TermTab) -> Option<(u64, u64, usize, usize)> {
@@ -275,32 +287,11 @@ impl TincApp {
         )
     }
 
-    /// 计算第 `index` 个标签各窗格的可选矩形（放大模式下隐藏窗格为 `None`）。
-    pub(crate) fn pane_rects_opt(&self, index: usize, tab: &TermTab) -> Vec<Option<Rect>> {
+    /// 计算指定标签各窗格的可选矩形与所有可交互分隔线（放大模式下隐藏窗格为 `None`）。
+    fn pane_layout_for(&self, index: usize, tab: &TermTab) -> (Vec<Option<Rect>>, Vec<SplitDivider>) {
         let body = self.body_rect();
         let pane_order: Vec<u16> = tab.split_order().into_iter().map(|p| p.id).collect();
         if let Some(layout) = self.split_layouts.get(index) {
-            layout.compute(body, &pane_order).0
-        } else {
-            let shares: Vec<(u16, f32)> = tab
-                .split_order()
-                .into_iter()
-                .map(|p| (p.id, p.share))
-                .collect();
-            TabLayout::from_horizontal_panes(&shares)
-                .compute(body, &pane_order)
-                .0
-        }
-    }
-
-    /// 计算当前活动标签各窗格的可选矩形与所有可交互分隔线。
-    pub(crate) fn active_pane_layout(&self) -> (Vec<Option<Rect>>, Vec<SplitDivider>) {
-        let body = self.body_rect();
-        let Some(tab) = self.tabs.get(self.active) else {
-            return (Vec::new(), Vec::new());
-        };
-        let pane_order: Vec<u16> = tab.split_order().into_iter().map(|p| p.id).collect();
-        if let Some(layout) = self.split_layouts.get(self.active) {
             layout.compute(body, &pane_order)
         } else {
             let shares: Vec<(u16, f32)> = tab
@@ -310,6 +301,19 @@ impl TincApp {
                 .collect();
             TabLayout::from_horizontal_panes(&shares).compute(body, &pane_order)
         }
+    }
+
+    /// 计算第 `index` 个标签各窗格的可选矩形（放大模式下隐藏窗格为 `None`）。
+    pub(crate) fn pane_rects_opt(&self, index: usize, tab: &TermTab) -> Vec<Option<Rect>> {
+        self.pane_layout_for(index, tab).0
+    }
+
+    /// 计算当前活动标签各窗格的可选矩形与所有可交互分隔线。
+    pub(crate) fn active_pane_layout(&self) -> (Vec<Option<Rect>>, Vec<SplitDivider>) {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return (Vec::new(), Vec::new());
+        };
+        self.pane_layout_for(self.active, tab)
     }
 
     /// 吸顶命令行条的位置（紧贴窗格顶部，与 Winc `terminal_sticky_band` 一致）。
@@ -349,10 +353,14 @@ impl TincApp {
         }
         let view = self.grid_rect_for(card);
         let total = (max_scroll + tab.grid_rows()) as f32;
-        let thumb_h = ((tab.grid_rows() as f32 / total) * view.h).clamp(24.0, view.h);
+        let track = Rect::new(card.right() - 6.0, view.y, 4.0, view.h);
         let frac = 1.0 - (tab.scroll as f32 / max_scroll as f32).clamp(0.0, 1.0);
-        let thumb_y = view.y + frac * (view.h - thumb_h);
-        Some(Rect::new(card.right() - 6.0, thumb_y, 4.0, thumb_h))
+        Some(scrollbar_thumb_rect(
+            track,
+            frac,
+            tab.grid_rows() as f32 / total,
+            24.0,
+        ))
     }
 
     pub(super) fn split_dividers(&self) -> Vec<SplitDivider> {

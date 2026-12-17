@@ -278,8 +278,7 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
         .round();
     let card = Rect::new(card_x, card_y, card_w, card_h);
 
-    draw_card_frame(frame, p, card, RADIUS_CARD);
-    frame.rounded(card, RADIUS_CARD, p.popup_bg);
+    draw_popup_surface(frame, p, card, RADIUS_CARD);
 
     let focused = app.focused && app.focus == Focus::GlobalFind;
     let hovered = |hit: HeaderHit| app.hover == Some(hit);
@@ -455,25 +454,15 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
                 row_hits.push((row, HeaderHit::GlobalFindRow(idx)));
             }
             if total_hits > visible_max {
-                let track_h = visible_max as f32 * row_h;
-                let track = Rect::new(
-                    card.right() - 7.0,
-                    list_top + 2.0,
-                    3.0,
-                    (track_h - 4.0).max(4.0),
-                );
-                let thumb_h = ((visible_max as f32 / total_hits as f32) * track.h)
-                    .max(16.0)
-                    .min(track.h);
-                let ratio = if max_scroll == 0 {
-                    0.0
-                } else {
-                    gf.scroll as f32 / max_scroll as f32
-                };
-                let thumb_y = track.y + (track.h - thumb_h) * ratio;
-                frame.rect_clipped(
-                    Rect::new(track.x, thumb_y, track.w, thumb_h),
-                    1.5,
+                let track_h = (visible_max as f32 * row_h - 4.0).max(4.0);
+                let track = Rect::new(card.right() - 7.0, list_top + 2.0, 3.0, track_h);
+                draw_thin_scrollbar(
+                    frame,
+                    track,
+                    gf.scroll as f32,
+                    max_scroll as f32,
+                    total_hits as f32 / visible_max as f32 * track.h,
+                    16.0,
                     p.text_dim,
                     card,
                 );

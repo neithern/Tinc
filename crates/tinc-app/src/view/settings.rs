@@ -75,8 +75,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
             p.separator,
         );
     } else {
-        draw_card_frame(frame, p, card, RADIUS_CARD);
-        frame.rounded(card, RADIUS_CARD, p.editor_bg);
+        draw_card_surface(frame, p, card, RADIUS_CARD, p.editor_bg);
         let r = RADIUS_CARD;
         frame.rect_clipped(nav, [r, 0.0, 0.0, r], p.group_bg, card);
     }
@@ -185,13 +184,19 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
             BUTTON,
         );
         let hovered = app.settings.hover == Some(Hit::OpenConfig);
-        if hovered {
-            frame.rect_clipped(open_btn, RADIUS_TAB, p.hover, header);
-        }
         let fg = if hovered { p.text } else { p.text_muted };
-        let tx = (open_btn.x + (open_btn.w - open_tw) / 2.0).round();
-        ui_text_small(frame, app, tx, open_btn, open_label, fg, header);
-        app.settings.hits.push((open_btn, Hit::OpenConfig));
+        if let Some(hit) = draw_text_button(
+            app,
+            frame,
+            open_btn,
+            open_label,
+            RADIUS_TAB,
+            hovered.then_some(p.hover),
+            fg,
+            header,
+        ) {
+            app.settings.hits.push((hit, Hit::OpenConfig));
+        }
     }
 
     if standalone && app.settings.scroll > 0.5 {
@@ -240,13 +245,16 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     }
 
     // 右侧细滚动条。
-    if app.settings.max_scroll > 0.5 && content_h > 0.0 {
-        let thumb_h = ((body.h / content_h) * body.h).clamp(24.0, body.h);
-        let frac = (app.settings.scroll / app.settings.max_scroll).clamp(0.0, 1.0);
-        let thumb_y = body.y + frac * (body.h - thumb_h);
-        let thumb = Rect::new(body.right() - 6.0, thumb_y, 4.0, thumb_h);
-        frame.rounded(thumb, 2.0, p.scrollbar);
-    }
+    draw_thin_scrollbar(
+        frame,
+        Rect::new(body.right() - 6.0, body.y, 4.0, body.h),
+        app.settings.scroll,
+        app.settings.max_scroll,
+        content_h,
+        24.0,
+        p.scrollbar,
+        card,
+    );
 
     // 卡片本体与（浮层模式下的）遮罩兜底命中。
     app.settings.hits.push((card, Hit::Card));
@@ -331,6 +339,57 @@ fn two_lines(row: Rect) -> (Rect, Rect) {
     (top, bottom)
 }
 
+/// 绘制设置项左侧标题、可选「恢复默认」链接与可选副标题说明（常规设置行与快捷键行共用）。
+#[allow(clippy::too_many_arguments)]
+fn draw_row_label(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    title: &str,
+    desc: Option<&str>,
+    reset_hit: Option<Hit>,
+    control_x: f32,
+    clip: Rect,
+) {
+    let p = &*app.palette;
+    let (title_rect, desc_rect) = if desc.is_some() {
+        let (top, bottom) = two_lines(row);
+        (top, Some(bottom))
+    } else {
+        (row, None)
+    };
+    let x = row.x + SETTINGS_INSET;
+    let reset_label = tr("恢复默认", "Reset");
+    let reset_reserve = if reset_hit.is_some() {
+        frame.measure(Font::ui(app.fonts.ui), reset_label) + 18.0
+    } else {
+        8.0
+    };
+    let label_max_w = (control_x - reset_reserve - x).max(24.0);
+    let shown_label = truncate_end(frame, title, app.fonts.ui, label_max_w);
+    let end = ui_text(frame, app, x, title_rect, &shown_label, p.text, clip);
+    if let Some(hit_kind) = reset_hit {
+        let hovered = app.settings.hover == Some(hit_kind);
+        let color = if hovered { p.accent } else { p.text_dim };
+        let rx = end + 10.0;
+        if rx + 16.0 < control_x {
+            let last = ui_text(frame, app, rx, title_rect, reset_label, color, clip);
+            let hit =
+                Rect::new(rx - 4.0, title_rect.y, last - rx + 8.0, title_rect.h).intersect(clip);
+            if hit.h > 0.0 && hit.w > 0.0 {
+                app.settings.hits.push((hit, hit_kind));
+            }
+        }
+    }
+    if let (Some(desc), Some(bottom)) = (desc, desc_rect) {
+        let room = (control_x - 12.0 - x).max(0.0);
+        if room > 8.0 {
+            let shown = truncate_end(frame, desc, app.fonts.ui_small, room);
+            ui_text_small(frame, app, x, bottom, &shown, p.text_muted, clip);
+        }
+    }
+}
+
 /// 绘制一行左侧标题、偏离默认时的「恢复默认」链接，以及可选的下方说明文字。
 fn draw_label_with_reset(
     app: &mut App,
@@ -342,45 +401,10 @@ fn draw_label_with_reset(
     clip: Rect,
 ) {
     let desc = key.and_then(|k| setting_desc_for(app, k));
-    let p = &*app.palette;
-    let (title_rect, desc_rect) = if desc.is_some() {
-        let (top, bottom) = two_lines(row);
-        (top, Some(bottom))
-    } else {
-        (row, None)
-    };
-    let x = row.x + SETTINGS_INSET;
-    let has_reset = key.is_some_and(|k| is_changed(&app.config, &app.hc_config, &app.prefs, k));
-    let reset_label = tr("恢复默认", "Reset");
-    let reset_reserve = if has_reset {
-        frame.measure(Font::ui(app.fonts.ui), reset_label) + 18.0
-    } else {
-        8.0
-    };
-    let label_max_w = (control_x - reset_reserve - x).max(24.0);
-    let shown_label = truncate_end(frame, label, app.fonts.ui, label_max_w);
-    let end = ui_text(frame, app, x, title_rect, &shown_label, p.text, clip);
-    if let Some(key) = key
-        && has_reset
-    {
-        let hovered = app.settings.hover == Some(Hit::Reset(key));
-        let color = if hovered { p.accent } else { p.text_dim };
-        let rx = end + 10.0;
-        if rx + 16.0 < control_x {
-            let last = ui_text(frame, app, rx, title_rect, reset_label, color, clip);
-            let hit = Rect::new(rx - 4.0, title_rect.y, last - rx + 8.0, title_rect.h).intersect(clip);
-            if hit.h > 0.0 && hit.w > 0.0 {
-                app.settings.hits.push((hit, Hit::Reset(key)));
-            }
-        }
-    }
-    if let (Some(desc), Some(bottom)) = (desc, desc_rect) {
-        let room = (control_x - 12.0 - x).max(0.0);
-        if room > 8.0 {
-            let shown = truncate_end(frame, desc, app.fonts.ui_small, room);
-            ui_text_small(frame, app, x, bottom, &shown, p.text_muted, clip);
-        }
-    }
+    let reset_hit = key
+        .filter(|&k| is_changed(&app.config, &app.hc_config, &app.prefs, k))
+        .map(Hit::Reset);
+    draw_row_label(app, frame, row, label, desc, reset_hit, control_x, clip);
 }
 
 /// 绘制一组设置项：组标题 + 圆角卡片 + 行间分隔线。

@@ -274,43 +274,39 @@ fn draw_pane_toolbar(
             hit_kind,
             HeaderHit::PaneSplitRight(_) | HeaderHit::PaneSplitDown(_)
         ) && !can_split;
-        if matches!(hit_kind, HeaderHit::LockPane(_)) && locked {
-            let fill = p.warning.alpha(if hovered { 0.28 } else { 0.16 });
-            frame.rect_clipped(btn_rect, RADIUS_ROW, fill, pane_rect);
-        } else if !disabled {
-            draw_button(frame, p, btn_rect, pane_rect, hovered, active);
-        }
-        let color = if disabled {
-            p.text_dim
-        } else if matches!(hit_kind, HeaderHit::LockPane(_)) && locked {
-            p.warning
-        } else if active {
-            p.accent
-        } else if hovered && matches!(hit_kind, HeaderHit::PaneClose(_)) {
-            p.error
-        } else if hovered {
-            p.text
+        if matches!(hit_kind, HeaderHit::LockPane(_)) {
+            draw_lock_button(frame, p, btn_rect, locked, hovered, pane_rect);
         } else {
-            p.text_muted
-        };
-        let c = center(btn_rect);
-        match hit_kind {
-            HeaderHit::LockPane(_) => {
-                super::agent_panel::draw_lock_icon(frame, c, locked, color, pane_rect);
+            if !disabled {
+                draw_button(frame, p, btn_rect, pane_rect, hovered, active);
             }
-            HeaderHit::PaneSplitRight(_) => {
-                icons::split_scaled(frame, c, 0.86, false, color, pane_rect);
+            let color = if disabled {
+                p.text_dim
+            } else if active {
+                p.accent
+            } else if hovered && matches!(hit_kind, HeaderHit::PaneClose(_)) {
+                p.error
+            } else if hovered {
+                p.text
+            } else {
+                p.text_muted
+            };
+            let c = center(btn_rect);
+            match hit_kind {
+                HeaderHit::PaneSplitRight(_) => {
+                    icons::split_scaled(frame, c, 0.86, false, color, pane_rect);
+                }
+                HeaderHit::PaneSplitDown(_) => {
+                    icons::split_scaled(frame, c, 0.86, true, color, pane_rect);
+                }
+                HeaderHit::PaneZoom(_) => {
+                    draw_zoom_icon(frame, c, is_zoomed, color, pane_rect);
+                }
+                HeaderHit::PaneClose(_) => {
+                    icons::close(frame, c, 7.5, color, pane_rect);
+                }
+                _ => {}
             }
-            HeaderHit::PaneSplitDown(_) => {
-                icons::split_scaled(frame, c, 0.86, true, color, pane_rect);
-            }
-            HeaderHit::PaneZoom(_) => {
-                draw_zoom_icon(frame, c, is_zoomed, color, pane_rect);
-            }
-            HeaderHit::PaneClose(_) => {
-                icons::close(frame, c, 7.5, color, pane_rect);
-            }
-            _ => {}
         }
         if !disabled {
             let hit_rect = btn_rect.intersect(pane_rect);

@@ -4,16 +4,15 @@
 //! 显示紧凑提示头，行内浮动动作以图标按钮 + 工具提示呈现）。
 
 use crate::i18n::tr;
-use std::f32::consts::PI;
 
-use cpui_render::{Color, Frame, Rect, Stroke};
+use cpui_render::{Color, Frame, Rect};
 use winc_pty::protocol::StatusKind;
 
 use super::*;
 use crate::app::agent_panel::{AgentPanelEntry, AgentPanelHit};
 use crate::app::{App, Drag, Focus, HEADER_HEIGHT, HeaderHit};
 use crate::icons;
-use crate::theme::{BUTTON_SMALL, RADIUS_BAR, RADIUS_ISLAND, RADIUS_ROW, SIDEBAR_HEADER};
+use crate::theme::{BUTTON_SMALL, RADIUS_BAR, RADIUS_ISLAND, SIDEBAR_HEADER};
 
 const PAD_X: f32 = 10.0;
 const ROW_H: f32 = 60.0;
@@ -164,13 +163,16 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         });
 
         // 列表右侧细滚动条。
-        if app.agent_panel.max_scroll > 0.5 && total_h > 0.0 {
-            let thumb_h = ((list_rect.h / total_h) * list_rect.h).clamp(24.0, list_rect.h);
-            let frac = (app.agent_panel.scroll / app.agent_panel.max_scroll).clamp(0.0, 1.0);
-            let thumb_y = list_rect.y + frac * (list_rect.h - thumb_h);
-            let thumb = Rect::new(panel.right() - 5.0, thumb_y, 3.0, thumb_h);
-            frame.rect_clipped(thumb, 1.5, p.scrollbar, clip);
-        }
+        draw_thin_scrollbar(
+            frame,
+            Rect::new(panel.right() - 5.0, list_rect.y, 3.0, list_rect.h),
+            app.agent_panel.scroll,
+            app.agent_panel.max_scroll,
+            total_h,
+            24.0,
+            p.scrollbar,
+            clip,
+        );
 
     });
 
@@ -233,10 +235,10 @@ fn draw_entry_row(
         } else {
             p.text_muted
         };
-        super::terminal::draw_agent_icon_with_status(
+        draw_pane_agent_badge(
+            app,
             frame,
-            p,
-            kind,
+            Some(kind),
             (row.x + 16.0, top_y + top_h / 2.0),
             14.0,
             2.0,
@@ -244,25 +246,28 @@ fn draw_entry_row(
             entry.progress,
             base_icon_color,
             row_surface_bg,
-            app.agent_status_anim_phase(),
-            app.animations_enabled(),
+            (row.x + 7.5, row.y + 7.5),
+            None,
             clip,
         );
         row.x + 28.0
     } else {
         // 无 Agent 图标的普通终端窗格保留左上角状态指示器。
-        if let Some(color) = crate::app::agent_panel::agent_state_dot_color(p, entry.visual_state) {
-            super::terminal::draw_agent_status_indicator(
-                frame,
-                (row.x + 7.5, row.y + 7.5),
-                color,
-                entry.visual_state,
-                app.agent_status_anim_phase(),
-                app.animations_enabled(),
-                1.0,
-                clip,
-            );
-        } else if entry.visual_state == crate::app::agent_panel::AgentVisualState::Idle
+        if !draw_pane_agent_badge(
+            app,
+            frame,
+            None,
+            (0.0, 0.0),
+            0.0,
+            0.0,
+            entry.visual_state,
+            None,
+            p.text_muted,
+            row_surface_bg,
+            (row.x + 7.5, row.y + 7.5),
+            None,
+            clip,
+        ) && entry.visual_state == crate::app::agent_panel::AgentVisualState::Idle
             && let Some(mark) = entry.mark
         {
             super::terminal::draw_status_dot(frame, row, super::terminal::mark_color(p, mark), clip);
@@ -281,20 +286,7 @@ fn draw_entry_row(
             BUTTON_SMALL,
         );
         let lock_hovered = app.agent_panel.hover == Some(lock_hit_kind);
-        if entry.locked {
-            let fill = p.warning.alpha(if lock_hovered { 0.28 } else { 0.16 });
-            frame.rect_clipped(lock_btn, RADIUS_ROW, fill, clip);
-        } else {
-            draw_button(frame, p, lock_btn, clip, lock_hovered, false);
-        }
-        let color = if entry.locked {
-            p.warning
-        } else if lock_hovered {
-            p.text
-        } else {
-            p.text_muted
-        };
-        draw_lock_icon(frame, center(lock_btn), entry.locked, color, clip);
+        draw_lock_button(frame, p, lock_btn, entry.locked, lock_hovered, clip);
         let hit_rect = lock_btn.intersect(clip);
         if hit_rect.w > 0.0 && hit_rect.h > 0.0 {
             hits.push((hit_rect, lock_hit_kind));
@@ -854,10 +846,10 @@ fn draw_popover_cell(
             tx + icon_size / 2.0
         };
         let cy = top_row.y + top_row.h / 2.0;
-        super::terminal::draw_agent_icon_with_status(
+        draw_pane_agent_badge(
+            app,
             frame,
-            p,
-            kind,
+            Some(kind),
             (cx, cy),
             icon_size,
             1.6,
@@ -865,8 +857,8 @@ fn draw_popover_cell(
             if pane.ended.is_none() { progress } else { None },
             fg,
             fill_color,
-            app.agent_status_anim_phase(),
-            app.animations_enabled(),
+            (tx + 2.5, cy),
+            None,
             cell_clip,
         );
         if cell.w >= 46.0 {
@@ -874,25 +866,23 @@ fn draw_popover_cell(
         }
         true
     } else {
-        if let Some(dc) = crate::app::agent_panel::agent_state_dot_color(p, visual_state)
-            && cell.w >= 26.0
-        {
-            super::terminal::draw_agent_status_indicator(
+        if cell.w >= 26.0
+            && draw_pane_agent_badge(
+                app,
                 frame,
-                (tx + 2.5, top_row.y + top_row.h / 2.0),
-                dc,
+                None,
+                (0.0, 0.0),
+                0.0,
+                0.0,
                 visual_state,
-                app.agent_status_anim_phase(),
-                app.animations_enabled(),
-                1.0,
+                None,
+                fg,
+                fill_color,
+                (tx + 2.5, top_row.y + top_row.h / 2.0),
+                dot_color,
                 cell_clip,
-            );
-            tx += 9.0;
-        } else if let Some(dc) = dot_color
-            && cell.w >= 26.0
+            )
         {
-            let dot = Rect::new(tx, top_row.y + (top_row.h - 5.0) / 2.0, 5.0, 5.0);
-            frame.rect_clipped(dot, 2.5, dc, cell_clip);
             tx += 9.0;
         }
         false
@@ -964,32 +954,60 @@ fn draw_popover_cell(
     None
 }
 
-/// 绘制紧凑锁形图标（10×11 逻辑像素，线宽 1.25px，与 `icons.rs` 风格一致，供 Agent 面板与窗格工具栏共用）。
-pub(super) fn draw_lock_icon(
+/// 统一绘制窗格的 Agent 图标或回退状态点（供侧边栏行与标签悬停 Popover 单元格共用）；
+/// 返回是否实际绘制了图标或状态点。
+#[allow(clippy::too_many_arguments)]
+fn draw_pane_agent_badge(
+    app: &App,
     frame: &mut Frame<'_>,
-    (cx, cy): (f32, f32),
-    locked: bool,
-    color: Color,
+    agent_kind: Option<crate::agent_setup::AgentKind>,
+    icon_center: (f32, f32),
+    icon_size: f32,
+    bar_h: f32,
+    visual_state: crate::app::agent_panel::AgentVisualState,
+    progress: Option<u8>,
+    base_icon_color: Color,
+    surface_bg: Color,
+    dot_center: (f32, f32),
+    fallback_dot: Option<Color>,
     clip: Rect,
-) {
-    let cx = cx.round();
-    let cy = cy.round();
-    let body = Rect::new(cx - 4.0, cy - 0.5, 8.0, 5.5);
-    let body_strokes = Stroke::rounded_rect(body, 1.4);
-    frame.stroke(&body_strokes, 1.25, color, clip);
-
-    if locked {
-        let shackle = [
-            Stroke::Line(cx - 2.2, cy - 0.5, cx - 2.2, cy - 2.5),
-            Stroke::Arc(cx, cy - 2.5, 2.2, PI, 2.0 * PI),
-            Stroke::Line(cx + 2.2, cy - 2.5, cx + 2.2, cy - 0.5),
-        ];
-        frame.stroke(&shackle, 1.25, color, clip);
-    } else {
-        let shackle = [
-            Stroke::Line(cx - 2.2, cy - 0.5, cx - 2.2, cy - 3.0),
-            Stroke::Arc(cx, cy - 3.0, 2.2, PI, 1.82 * PI),
-        ];
-        frame.stroke(&shackle, 1.25, color, clip);
+) -> bool {
+    let p = &*app.palette;
+    if let Some(kind) = agent_kind {
+        super::terminal::draw_agent_icon_with_status(
+            frame,
+            p,
+            kind,
+            icon_center,
+            icon_size,
+            bar_h,
+            visual_state,
+            progress,
+            base_icon_color,
+            surface_bg,
+            app.agent_status_anim_phase(),
+            app.animations_enabled(),
+            clip,
+        );
+        return true;
     }
+    if let Some(dc) = crate::app::agent_panel::agent_state_dot_color(p, visual_state) {
+        super::terminal::draw_agent_status_indicator(
+            frame,
+            dot_center,
+            dc,
+            visual_state,
+            app.agent_status_anim_phase(),
+            app.animations_enabled(),
+            1.0,
+            clip,
+        );
+        return true;
+    }
+    if let Some(dc) = fallback_dot {
+        let dot = Rect::new(dot_center.0 - 2.5, dot_center.1 - 2.5, 5.0, 5.0);
+        frame.rect_clipped(dot, 2.5, dc, clip);
+        return true;
+    }
+    false
 }
