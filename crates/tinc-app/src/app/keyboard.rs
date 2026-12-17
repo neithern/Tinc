@@ -1,6 +1,10 @@
 //! 键盘快捷键、IME 输入法、剪贴板、文件拖入与命令块操作。
 
 use super::*;
+use super::shortcuts::{
+    BindingCheck, KeyChord, ShortcutAction, ShortcutPending, ShortcutRecorder, ShortcutScope,
+    apply_shortcut_override, key_base_char, reset_all_shortcuts, validate_binding,
+};
 
 impl TincApp {
     /// 处理从 Finder 拖入的文件或目录路径：本地粘贴转义路径，SSH 终端自动上传远端并粘贴远端路径。
@@ -11,11 +15,15 @@ impl TincApp {
         self.handle_dropped_file(path);
     }
 
-    /// 处理修饰键状态变化：更新 `hover_link` 与 `option_side`。
+    /// 处理修饰键状态变化：更新 `hover_link` 与 `option_side`；录制快捷键时刷新实时修饰键预览。
     pub fn on_modifiers_changed(&mut self, state: ModifiersState) {
         self.modifiers = state;
         if !state.alt_key() {
             self.option_side = (false, false);
+        }
+        if self.focus == Focus::ShortcutRecord {
+            self.request_redraw();
+            return;
         }
         if !self.settings.open
             && self.confirm.is_none()
@@ -325,7 +333,12 @@ impl TincApp {
             }
             return;
         }
-        if cmd && key_base_char(event, m) == Some(',') {
+        if self.focus == Focus::ShortcutRecord {
+            self.on_key_shortcut_record(event);
+            return;
+        }
+        let chord = KeyChord::from_winit(event, m);
+        if chord.is_some_and(|c| self.shortcuts.matches(ShortcutAction::OpenSettings, c)) {
             if self.is_settings_window || self.settings.open {
                 self.close_settings();
             } else {
@@ -335,25 +348,29 @@ impl TincApp {
             return;
         }
         if self.settings.open {
-            if cmd && let Some(ch) = key_base_char(event, m) {
-                match ch {
-                    'w' if self.is_settings_window => {
-                        self.close_settings();
-                        return;
-                    }
-                    '=' | '+' => {
-                        self.step_zoom(Some(true));
-                        return;
-                    }
-                    '-' => {
-                        self.step_zoom(Some(false));
-                        return;
-                    }
-                    '0' => {
-                        self.step_zoom(None);
-                        return;
-                    }
-                    _ => {}
+            if let Some(c) = chord {
+                if self.is_settings_window
+                    && (self.shortcuts.matches(ShortcutAction::ClosePane, c)
+                        || self.shortcuts.matches(ShortcutAction::CloseWindow, c))
+                {
+                    self.close_settings();
+                    return;
+                }
+                if self.shortcuts.matches(ShortcutAction::Find, c) {
+                    self.set_focus(Focus::SettingsSearch);
+                    self.request_redraw();
+                    return;
+                }
+                if let Some(action) = self.shortcuts.lookup(c, ShortcutScope::Window)
+                    && matches!(
+                        action,
+                        ShortcutAction::ZoomIn
+                            | ShortcutAction::ZoomOut
+                            | ShortcutAction::ZoomReset
+                    )
+                {
+                    self.execute_shortcut_action(action);
+                    return;
                 }
             }
             if event.logical_key == Key::Named(NamedKey::Escape) {
@@ -390,6 +407,10 @@ impl TincApp {
             return;
         }
         if self.focus == Focus::AgentPanel {
+            if chord.is_some_and(|c| self.shortcuts.matches(ShortcutAction::ToggleAgentPanel, c)) {
+                self.toggle_agent_panel();
+                return;
+            }
             if cmd {
                 if self.agent_panel.pending_payload.is_some() {
                     self.cancel_agent_pick();
@@ -433,257 +454,56 @@ impl TincApp {
             return;
         }
 
-        // 滚回历史快捷键：Shift+PgUp/PgDn（整页）、⌥+PgUp/PgDn（半页）、Shift/⌘+Home/End（到顶/到底）。
-        if !m.control_key()
-            && let Some(tab) = self.tabs.get_mut(self.active)
-        {
-            let (pos, limit) = tab.scroll_position();
-            let not_alt = !tab.modes.has(Modes::ALT_SCREEN);
-            let handled = match &event.logical_key {
-                Key::Named(NamedKey::PageUp) | Key::Named(NamedKey::PageDown)
-                    if !cmd
-                        && ((m.shift_key() && !m.alt_key())
-                            || (m.alt_key() && !m.shift_key() && not_alt && limit > 0.0)) =>
-                {
-                    let dir = if matches!(&event.logical_key, Key::Named(NamedKey::PageUp)) {
-                        1.0
-                    } else {
-                        -1.0
-                    };
-                    let step = if m.alt_key() {
-                        f64::from((tab.grid_rows() / 2).max(1) as u32)
-                    } else {
-                        f64::from(tab.grid_rows().saturating_sub(1).max(1) as u32)
-                    };
-                    tab.set_scroll_position(pos + dir * step);
-                    true
-                }
-                Key::Named(NamedKey::Home) | Key::Named(NamedKey::End)
-                    if limit > 0.0
-                        && !m.alt_key()
-                        && ((cmd && !m.shift_key()) || (m.shift_key() && !cmd && not_alt)) =>
-                {
+        // IME 组字期间仅放行带 `⌘`（非 macOS 带 `Ctrl`）的快捷键，避免吞掉输入法选词或拼写。
+        let allow_shortcut = self.preedit.is_empty()
+            || m.super_key()
+            || (!cfg!(target_os = "macos") && m.control_key());
+        if allow_shortcut {
+            if let Some(c) = chord
+                && let Some(action) = self.shortcuts.lookup(c, ShortcutScope::Terminal)
+                && self.execute_shortcut_action(action)
+            {
+                return;
+            }
+            // macOS 上保留 `Shift+Home/End` 滚回顶部/底部兼容（前提是未被自定义为其他动作且不在替代屏幕）。
+            if !cmd
+                && !m.alt_key()
+                && !m.control_key()
+                && m.shift_key()
+                && matches!(
+                    &event.logical_key,
+                    Key::Named(NamedKey::Home | NamedKey::End)
+                )
+                && let Some(tab) = self.tabs.get_mut(self.active)
+            {
+                let (_, limit) = tab.scroll_position();
+                if limit > 0.0 && !tab.modes.has(Modes::ALT_SCREEN) {
                     let target = if matches!(&event.logical_key, Key::Named(NamedKey::Home)) {
                         limit
                     } else {
                         0.0
                     };
                     tab.set_scroll_position(target);
-                    true
+                    self.fetch_missing_history();
+                    self.request_redraw();
+                    return;
                 }
-                _ => false,
-            };
-            if handled {
-                self.fetch_missing_history();
-                self.request_redraw();
-                return;
             }
-        }
-
-        if cmd {
-            match &event.logical_key {
-                Key::Named(NamedKey::ArrowLeft) if m.alt_key() && m.control_key() => {
-                    self.resize_active_pane(layout::SplitAxis::Horizontal, -0.05);
-                    return;
+            // `⌘1..9` 快速切换标签（自定义绑定优先；未命中自定义表时保留原生数字键切标签）。
+            if cmd
+                && !m.alt_key()
+                && let Some(ch @ '1'..='9') = key_base_char(event, m)
+            {
+                let digit = (ch as u8 - b'0') as usize;
+                if !self.tabs.is_empty() {
+                    let idx = if digit == 9 && self.tabs.len() >= 9 {
+                        self.tabs.len() - 1
+                    } else {
+                        digit - 1
+                    };
+                    self.activate_tab(idx);
                 }
-                Key::Named(NamedKey::ArrowRight) if m.alt_key() && m.control_key() => {
-                    self.resize_active_pane(layout::SplitAxis::Horizontal, 0.05);
-                    return;
-                }
-                Key::Named(NamedKey::ArrowUp) if m.alt_key() && m.control_key() => {
-                    self.resize_active_pane(layout::SplitAxis::Vertical, -0.05);
-                    return;
-                }
-                Key::Named(NamedKey::ArrowDown) if m.alt_key() && m.control_key() => {
-                    self.resize_active_pane(layout::SplitAxis::Vertical, 0.05);
-                    return;
-                }
-                Key::Named(NamedKey::ArrowLeft) if m.alt_key() => {
-                    self.focus_pane_dir(PaneDir::Left);
-                    return;
-                }
-                Key::Named(NamedKey::ArrowRight) if m.alt_key() => {
-                    self.focus_pane_dir(PaneDir::Right);
-                    return;
-                }
-                Key::Named(NamedKey::ArrowUp) if m.alt_key() => {
-                    self.focus_pane_dir(PaneDir::Up);
-                    return;
-                }
-                Key::Named(NamedKey::ArrowDown) if m.alt_key() => {
-                    self.focus_pane_dir(PaneDir::Down);
-                    return;
-                }
-                Key::Named(NamedKey::Enter) if m.shift_key() => {
-                    self.toggle_zoom_pane();
-                    return;
-                }
-                Key::Named(NamedKey::ArrowUp) => {
-                    self.jump_block(true);
-                    return;
-                }
-                Key::Named(NamedKey::ArrowDown) => {
-                    self.jump_block(false);
-                    return;
-                }
-                _ => {
-                    if let Some(ch) = key_base_char(event, m) {
-                        match ch {
-                            'n' => {
-                                (self.open_window)();
-                                return;
-                            }
-                            't' if m.shift_key() => {
-                                self.reopen_closed_tab();
-                                return;
-                            }
-                            't' => {
-                                self.new_tab(self.active_cwd());
-                                return;
-                            }
-                            'w' if m.shift_key() => {
-                                self.request_close_window();
-                                return;
-                            }
-                            'w' => {
-                                self.close_active_pane();
-                                return;
-                            }
-                            'd' if m.shift_key() && m.control_key() => {
-                                if let Some(tab) = self.tabs.get(self.active) {
-                                    let pane_id = tab.id;
-                                    self.detach_pane_to_tab(self.active, pane_id);
-                                }
-                                return;
-                            }
-                            'd' if m.shift_key() => {
-                                self.split_active_tab_down();
-                                return;
-                            }
-                            'd' => {
-                                self.split_active_tab();
-                                return;
-                            }
-                            'i' if m.alt_key() => {
-                                self.toggle_broadcast_input();
-                                return;
-                            }
-                            'f' if m.shift_key() => {
-                                self.open_global_find();
-                                return;
-                            }
-                            'f' => {
-                                self.open_find();
-                                return;
-                            }
-                            'u' if m.shift_key() => {
-                                self.enter_link_hint_mode();
-                                return;
-                            }
-                            'a' if m.shift_key() => {
-                                self.toggle_agent_panel();
-                                return;
-                            }
-                            'l' if m.shift_key() => {
-                                self.toggle_lock_active_pane();
-                                return;
-                            }
-                            'e' if m.shift_key() => {
-                                self.send_to_agent_auto();
-                                return;
-                            }
-                            'e' => {
-                                self.open_find_with_selection();
-                                return;
-                            }
-                            'a' => {
-                                self.rect_select = None;
-                                if let Some(tab) = self.tabs.get_mut(self.active) {
-                                    tab.select_all();
-                                    self.request_redraw();
-                                }
-                                return;
-                            }
-                            'v' => {
-                                self.paste_clipboard();
-                                return;
-                            }
-                            'c' => {
-                                self.copy_selection(false);
-                                return;
-                            }
-                            'k' => {
-                                if let (Some(client), Some(tab)) =
-                                    (&self.client, self.tabs.get(self.active))
-                                {
-                                    client.send(&ToHelper::Clear { tab: tab.id });
-                                }
-                                return;
-                            }
-                            'o' if m.alt_key() => {
-                                self.swap_pane_next();
-                                return;
-                            }
-                            '=' if m.alt_key() => {
-                                self.equalize_splits();
-                                return;
-                            }
-                            '=' | '+' => {
-                                self.step_zoom(Some(true));
-                                return;
-                            }
-                            '-' => {
-                                self.step_zoom(Some(false));
-                                return;
-                            }
-                            '0' => {
-                                self.step_zoom(None);
-                                return;
-                            }
-                            '1'..='9' if !m.alt_key() => {
-                                let digit = (ch as u8 - b'0') as usize;
-                                if !self.tabs.is_empty() {
-                                    let idx = if digit == 9 && self.tabs.len() >= 9 {
-                                        self.tabs.len() - 1
-                                    } else {
-                                        digit - 1
-                                    };
-                                    self.activate_tab(idx);
-                                }
-                                return;
-                            }
-                            '[' if m.alt_key() => {
-                                self.fold_active_block(true);
-                                return;
-                            }
-                            ']' if m.alt_key() => {
-                                self.fold_active_block(false);
-                                return;
-                            }
-                            '[' if m.shift_key() => {
-                                self.cycle_tab(false);
-                                return;
-                            }
-                            ']' if m.shift_key() => {
-                                self.cycle_tab(true);
-                                return;
-                            }
-                            '.' if m.shift_key() => {
-                                let _ = self.jump_next_attention();
-                                return;
-                            }
-                            '[' => {
-                                self.cycle_pane(false);
-                                return;
-                            }
-                            ']' => {
-                                self.cycle_pane(true);
-                                return;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
+                return;
             }
         }
 
@@ -740,6 +560,140 @@ impl TincApp {
         }
     }
 
+    /// 执行由 `ShortcutMap` 命中的快捷键动作；返回 `false` 表示当前终端状态不消费该键（透传 PTY）。
+    pub(super) fn execute_shortcut_action(&mut self, action: ShortcutAction) -> bool {
+        match action {
+            ShortcutAction::OpenSettings => {
+                if self.is_settings_window || self.settings.open {
+                    self.close_settings();
+                } else {
+                    (self.open_settings_cb)(None);
+                }
+                self.request_redraw();
+            }
+            ShortcutAction::NewWindow => (self.open_window)(),
+            ShortcutAction::CloseWindow => self.request_close_window(),
+            ShortcutAction::NewTab => self.new_tab(self.active_cwd()),
+            ShortcutAction::ReopenClosedTab => self.reopen_closed_tab(),
+            ShortcutAction::ClosePane => self.close_active_pane(),
+            ShortcutAction::SplitRight => self.split_active_tab(),
+            ShortcutAction::SplitDown => self.split_active_tab_down(),
+            ShortcutAction::ToggleZoomPane => self.toggle_zoom_pane(),
+            ShortcutAction::EqualizeSplits => self.equalize_splits(),
+            ShortcutAction::SwapPaneNext => self.swap_pane_next(),
+            ShortcutAction::DetachPane => {
+                if let Some(tab) = self.tabs.get(self.active) {
+                    let pane_id = tab.id;
+                    self.detach_pane_to_tab(self.active, pane_id);
+                }
+            }
+            ShortcutAction::PrevTab => self.cycle_tab(false),
+            ShortcutAction::NextTab => self.cycle_tab(true),
+            ShortcutAction::PrevPane => self.cycle_pane(false),
+            ShortcutAction::NextPane => self.cycle_pane(true),
+            ShortcutAction::FocusPaneLeft => self.focus_pane_dir(PaneDir::Left),
+            ShortcutAction::FocusPaneRight => self.focus_pane_dir(PaneDir::Right),
+            ShortcutAction::FocusPaneUp => self.focus_pane_dir(PaneDir::Up),
+            ShortcutAction::FocusPaneDown => self.focus_pane_dir(PaneDir::Down),
+            ShortcutAction::ResizePaneLeft => {
+                self.resize_active_pane(layout::SplitAxis::Horizontal, -0.05);
+            }
+            ShortcutAction::ResizePaneRight => {
+                self.resize_active_pane(layout::SplitAxis::Horizontal, 0.05);
+            }
+            ShortcutAction::ResizePaneUp => {
+                self.resize_active_pane(layout::SplitAxis::Vertical, -0.05);
+            }
+            ShortcutAction::ResizePaneDown => {
+                self.resize_active_pane(layout::SplitAxis::Vertical, 0.05);
+            }
+            ShortcutAction::ToggleBroadcastInput => self.toggle_broadcast_input(),
+            ShortcutAction::ToggleLockPane => self.toggle_lock_active_pane(),
+            ShortcutAction::ToggleAgentPanel => self.toggle_agent_panel(),
+            ShortcutAction::SendToAgent => self.send_to_agent_auto(),
+            ShortcutAction::NextAttention => {
+                let _ = self.jump_next_attention();
+            }
+            ShortcutAction::LinkHintMode => self.enter_link_hint_mode(),
+            ShortcutAction::Copy => self.copy_selection(false),
+            ShortcutAction::Paste => self.paste_clipboard(),
+            ShortcutAction::SelectAll => {
+                self.rect_select = None;
+                if let Some(tab) = self.tabs.get_mut(self.active) {
+                    tab.select_all();
+                    self.request_redraw();
+                }
+            }
+            ShortcutAction::Clear => {
+                if let (Some(client), Some(tab)) = (&self.client, self.tabs.get(self.active)) {
+                    client.send(&ToHelper::Clear { tab: tab.id });
+                }
+            }
+            ShortcutAction::Find => self.open_find(),
+            ShortcutAction::GlobalFind => self.open_global_find(),
+            ShortcutAction::UseSelectionForFind => self.open_find_with_selection(),
+            ShortcutAction::PrevBlock => self.jump_block(true),
+            ShortcutAction::NextBlock => self.jump_block(false),
+            ShortcutAction::FoldOutput => self.fold_active_block(true),
+            ShortcutAction::UnfoldOutput => self.fold_active_block(false),
+            ShortcutAction::ScrollPageUp | ShortcutAction::ScrollPageDown => {
+                let Some(tab) = self.tabs.get_mut(self.active) else {
+                    return false;
+                };
+                let (pos, _) = tab.scroll_position();
+                let dir = if action == ShortcutAction::ScrollPageUp {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let step = f64::from(tab.grid_rows().saturating_sub(1).max(1) as u32);
+                tab.set_scroll_position(pos + dir * step);
+                self.fetch_missing_history();
+                self.request_redraw();
+            }
+            ShortcutAction::ScrollHalfPageUp | ShortcutAction::ScrollHalfPageDown => {
+                let Some(tab) = self.tabs.get_mut(self.active) else {
+                    return false;
+                };
+                let (pos, limit) = tab.scroll_position();
+                if tab.modes.has(Modes::ALT_SCREEN) || limit <= 0.0 {
+                    return false;
+                }
+                let dir = if action == ShortcutAction::ScrollHalfPageUp {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let step = f64::from((tab.grid_rows() / 2).max(1) as u32);
+                tab.set_scroll_position(pos + dir * step);
+                self.fetch_missing_history();
+                self.request_redraw();
+            }
+            ShortcutAction::ScrollToTop | ShortcutAction::ScrollToBottom => {
+                let Some(tab) = self.tabs.get_mut(self.active) else {
+                    return false;
+                };
+                let (_, limit) = tab.scroll_position();
+                if limit <= 0.0 {
+                    return false;
+                }
+                let target = if action == ShortcutAction::ScrollToTop {
+                    limit
+                } else {
+                    0.0
+                };
+                tab.set_scroll_position(target);
+                self.fetch_missing_history();
+                self.request_redraw();
+            }
+            ShortcutAction::ZoomIn => self.step_zoom(Some(true)),
+            ShortcutAction::ZoomOut => self.step_zoom(Some(false)),
+            ShortcutAction::ZoomReset => self.step_zoom(None),
+            ShortcutAction::ToggleQuickTerminal => return false,
+        }
+        true
+    }
+
     /// 打开设置界面：主窗口委托外壳聚焦单例设置窗口，独立设置窗口则直接激活并按需探测「集成」页。
     pub(super) fn open_settings(&mut self) {
         if !self.is_settings_window {
@@ -755,6 +709,7 @@ impl TincApp {
 
     /// 切换独立设置窗口的目标页面并刷新视图（用于快捷键/关于入口聚焦单例设置窗口）。
     pub(crate) fn open_settings_page(&mut self, page: Option<settings::Page>) {
+        self.cancel_shortcut_recording();
         let open_search = page.is_none();
         if let Some(page) = page {
             if page == settings::Page::About {
@@ -780,7 +735,191 @@ impl TincApp {
         );
     }
 
+    /// 进入快捷键录制态：关闭输入法并暂停 macOS 顶部菜单加速键与 Carbon 全局热键。
+    pub(super) fn start_shortcut_recording(&mut self, action: ShortcutAction) {
+        if self.settings.recorder.is_some() {
+            self.cancel_shortcut_recording();
+        }
+        self.settings.recorder = Some(ShortcutRecorder {
+            action,
+            pending: None,
+        });
+        self.focus = Focus::ShortcutRecord;
+        self.ime.field_preedit.clear();
+        self.ime_allowed = Some(false);
+        if let Some(window) = &self.window {
+            window.set_ime_allowed(false);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos::suspend_menu_shortcuts(true);
+            let _ = crate::macos::suspend_quick_hotkey(true);
+        }
+        self.request_redraw();
+    }
+
+    /// 无条件幂等退出快捷键录制态，恢复焦点、IME 状态、macOS 菜单加速键与 Carbon 全局热键。
+    pub(crate) fn cancel_shortcut_recording(&mut self) {
+        let had_recorder = self.settings.recorder.take().is_some();
+        let was_focus = self.focus == Focus::ShortcutRecord;
+        if !had_recorder && !was_focus {
+            return;
+        }
+        if was_focus {
+            self.focus = Focus::Terminal;
+        }
+        self.ime_allowed = None;
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos::suspend_menu_shortcuts(false);
+            if let Err(status) = crate::macos::suspend_quick_hotkey(false) {
+                self.show_notice_level(
+                    NoticeLevel::Warning,
+                    crate::i18n::tr_fmt!(
+                        "全局快捷键注册失败（错误码 {status}），可能已被系统或其他应用占用",
+                        "全域快捷鍵註冊失敗（錯誤碼 {status}），可能已被系統或其他應用程式佔用",
+                        "Failed to register global shortcut (code {status}); it may already be in use by the system or another app"
+                    ),
+                );
+            }
+        }
+        self.request_redraw();
+    }
+
+    fn on_key_shortcut_record(&mut self, event: &KeyEvent) {
+        if event.repeat {
+            return;
+        }
+        let Some(mut recorder) = self.settings.recorder else {
+            self.cancel_shortcut_recording();
+            return;
+        };
+        let m = self.modifiers;
+        let no_mods = !m.control_key() && !m.alt_key() && !m.shift_key() && !m.super_key();
+        if no_mods && event.logical_key == Key::Named(NamedKey::Escape) {
+            self.cancel_shortcut_recording();
+            return;
+        }
+        if no_mods
+            && matches!(
+                event.logical_key,
+                Key::Named(NamedKey::Backspace | NamedKey::Delete)
+            )
+        {
+            self.commit_shortcut_binding(recorder.action, None, None);
+            return;
+        }
+        let Some(chord) = KeyChord::from_winit(event, m) else {
+            // 纯修饰键按下仅刷新实时预览
+            self.request_redraw();
+            return;
+        };
+        // 冲突或高危预警态下再次按下同一组合键即确认提交
+        match recorder.pending {
+            Some(ShortcutPending::Conflict { chord: prev, other }) if prev == chord => {
+                self.commit_shortcut_binding(recorder.action, Some(chord), Some(other));
+                return;
+            }
+            Some(ShortcutPending::Warning { chord: prev, .. }) if prev == chord => {
+                self.commit_shortcut_binding(recorder.action, Some(chord), None);
+                return;
+            }
+            _ => {}
+        }
+        let opt_meta = self.config.option_as_meta.unwrap_or(OptionAsMeta::Left);
+        match validate_binding(&self.shortcuts, recorder.action, chord, opt_meta) {
+            BindingCheck::Ok => {
+                self.commit_shortcut_binding(recorder.action, Some(chord), None);
+            }
+            BindingCheck::Forbidden(reason) => {
+                recorder.pending = Some(ShortcutPending::Forbidden(reason));
+                self.settings.recorder = Some(recorder);
+                self.request_redraw();
+            }
+            BindingCheck::Conflict(other) => {
+                recorder.pending = Some(ShortcutPending::Conflict { chord, other });
+                self.settings.recorder = Some(recorder);
+                self.request_redraw();
+            }
+            BindingCheck::Warning(reason) => {
+                recorder.pending = Some(ShortcutPending::Warning { chord, reason });
+                self.settings.recorder = Some(recorder);
+                self.request_redraw();
+            }
+        }
+    }
+
+    pub(super) fn confirm_shortcut_pending(&mut self) {
+        let Some(recorder) = self.settings.recorder else {
+            return;
+        };
+        match recorder.pending {
+            Some(ShortcutPending::Conflict { chord, other }) => {
+                self.commit_shortcut_binding(recorder.action, Some(chord), Some(other));
+            }
+            Some(ShortcutPending::Warning { chord, .. }) => {
+                self.commit_shortcut_binding(recorder.action, Some(chord), None);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn commit_shortcut_binding(
+        &mut self,
+        action: ShortcutAction,
+        chord: Option<KeyChord>,
+        clear_conflict: Option<ShortcutAction>,
+    ) {
+        let is_macos = cfg!(target_os = "macos");
+        if let Some(other) = clear_conflict {
+            apply_shortcut_override(&mut self.prefs, other, None, is_macos);
+        }
+        apply_shortcut_override(&mut self.prefs, action, chord, is_macos);
+        self.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs));
+        #[cfg(target_os = "macos")]
+        {
+            // 先刷新暂停态下的菜单与 Carbon 热键缓存，确保解除暂停时一步切到新绑定，不闪回旧值。
+            crate::macos::update_menu_shortcuts(Arc::clone(&self.shortcuts));
+            if action == ShortcutAction::ToggleQuickTerminal
+                || clear_conflict == Some(ShortcutAction::ToggleQuickTerminal)
+            {
+                let _ = crate::macos::update_quick_hotkey(
+                    self.shortcuts.chord(ShortcutAction::ToggleQuickTerminal),
+                );
+            }
+        }
+        self.cancel_shortcut_recording();
+        self.schedule_prefs_save();
+        (self.notify_config)();
+        self.request_redraw();
+    }
+
+    pub(super) fn reset_shortcut(&mut self, action: ShortcutAction) {
+        self.cancel_shortcut_recording();
+        let is_macos = cfg!(target_os = "macos");
+        apply_shortcut_override(
+            &mut self.prefs,
+            action,
+            action.default_chord_for(is_macos),
+            is_macos,
+        );
+        self.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs));
+        self.schedule_prefs_save();
+        (self.notify_config)();
+        self.request_redraw();
+    }
+
+    pub(super) fn reset_all_shortcuts_action(&mut self) {
+        self.cancel_shortcut_recording();
+        reset_all_shortcuts(&mut self.prefs);
+        self.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs));
+        self.schedule_prefs_save();
+        (self.notify_config)();
+        self.request_redraw();
+    }
+
     pub(crate) fn close_settings(&mut self) {
+        self.cancel_shortcut_recording();
         self.flush_pending_config_saves();
         if self.is_settings_window {
             self.should_close = true;
@@ -1053,7 +1192,9 @@ impl TincApp {
         {
             return;
         }
-        if cmd && self.modifiers.shift_key() && key_base_char(event, self.modifiers) == Some('f') {
+        if KeyChord::from_winit(event, self.modifiers)
+            .is_some_and(|c| self.shortcuts.matches(ShortcutAction::GlobalFind, c))
+        {
             self.close_global_find();
             return;
         }
@@ -1194,7 +1335,7 @@ impl TincApp {
                 self.ime.field_preedit.clear();
                 self.ime.field_preedit.push_str(text);
             }
-            Focus::AgentPanel => {}
+            Focus::AgentPanel | Focus::ShortcutRecord => {}
         }
         self.reset_blink();
         self.request_redraw();
@@ -1238,7 +1379,7 @@ impl TincApp {
                     self.request_redraw();
                 }
             }
-            Focus::AgentPanel => {}
+            Focus::AgentPanel | Focus::ShortcutRecord => {}
             Focus::Terminal => {
                 if !self.settings.open {
                     self.rect_select = None;
@@ -1441,91 +1582,6 @@ fn encode_key(
     };
     let mut bytes = Vec::new();
     input::encode(key, mods, modes, keyboard, &mut bytes).then_some(bytes)
-}
-
-/// 提取快捷键/控制键的基准 ASCII 字符；非拉丁布局或输入法拦截（`NamedKey::Process`）时回退物理键位（对齐 Winc `c570efdf`）。
-fn key_base_char(event: &KeyEvent, m: ModifiersState) -> Option<char> {
-    if let Some(ch) = latin_char(&event.key_without_modifiers()) {
-        return Some(ch);
-    }
-    let alt_gr = cfg!(windows) && m.control_key() && m.alt_key();
-    if matches!(event.logical_key, Key::Named(NamedKey::Process)) {
-        let ime_shortcut = m.control_key()
-            || m.super_key()
-            || (cfg!(not(target_os = "macos")) && m.alt_key() && !alt_gr);
-        if !ime_shortcut {
-            return None;
-        }
-        return us_char(&event.physical_key);
-    }
-    if (m.control_key() || m.alt_key() || m.super_key()) && !alt_gr {
-        return us_char(&event.physical_key);
-    }
-    None
-}
-
-fn latin_char(key: &Key) -> Option<char> {
-    let Key::Character(c) = key else {
-        return None;
-    };
-    let ch = c.chars().next()?;
-    (ch.is_ascii() && c.chars().count() == 1).then(|| ch.to_ascii_lowercase())
-}
-
-fn us_char(code: &PhysicalKey) -> Option<char> {
-    let PhysicalKey::Code(code) = code else {
-        return None;
-    };
-    Some(match code {
-        KeyCode::KeyA => 'a',
-        KeyCode::KeyB => 'b',
-        KeyCode::KeyC => 'c',
-        KeyCode::KeyD => 'd',
-        KeyCode::KeyE => 'e',
-        KeyCode::KeyF => 'f',
-        KeyCode::KeyG => 'g',
-        KeyCode::KeyH => 'h',
-        KeyCode::KeyI => 'i',
-        KeyCode::KeyJ => 'j',
-        KeyCode::KeyK => 'k',
-        KeyCode::KeyL => 'l',
-        KeyCode::KeyM => 'm',
-        KeyCode::KeyN => 'n',
-        KeyCode::KeyO => 'o',
-        KeyCode::KeyP => 'p',
-        KeyCode::KeyQ => 'q',
-        KeyCode::KeyR => 'r',
-        KeyCode::KeyS => 's',
-        KeyCode::KeyT => 't',
-        KeyCode::KeyU => 'u',
-        KeyCode::KeyV => 'v',
-        KeyCode::KeyW => 'w',
-        KeyCode::KeyX => 'x',
-        KeyCode::KeyY => 'y',
-        KeyCode::KeyZ => 'z',
-        KeyCode::Digit1 => '1',
-        KeyCode::Digit2 => '2',
-        KeyCode::Digit3 => '3',
-        KeyCode::Digit4 => '4',
-        KeyCode::Digit5 => '5',
-        KeyCode::Digit6 => '6',
-        KeyCode::Digit7 => '7',
-        KeyCode::Digit8 => '8',
-        KeyCode::Digit9 => '9',
-        KeyCode::Digit0 => '0',
-        KeyCode::Minus => '-',
-        KeyCode::Equal => '=',
-        KeyCode::BracketLeft => '[',
-        KeyCode::BracketRight => ']',
-        KeyCode::Backslash => '\\',
-        KeyCode::Semicolon => ';',
-        KeyCode::Quote => '\'',
-        KeyCode::Comma => ',',
-        KeyCode::Period => '.',
-        KeyCode::Slash => '/',
-        KeyCode::Backquote => '`',
-        _ => return None,
-    })
 }
 
 fn shifted(c: char) -> char {

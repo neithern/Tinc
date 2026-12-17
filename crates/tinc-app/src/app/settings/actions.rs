@@ -69,7 +69,10 @@ pub(crate) fn is_changed(
         SettingKey::WindowOpacity => prefs.window_opacity != 75,
         SettingKey::WindowVibrancy => !prefs.window_vibrancy,
         SettingKey::QuickTerminalHotkey => {
-            prefs.quick_terminal_hotkey != QuickTerminalHotkey::platform_default()
+            prefs
+                .shortcuts
+                .contains_key(crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal.id())
+                || prefs.quick_terminal_hotkey != QuickTerminalHotkey::platform_default()
         }
         SettingKey::QuickTerminalPosition => {
             prefs.quick_terminal_position != QuickTerminalPosition::Top
@@ -401,7 +404,12 @@ pub(crate) fn apply_hit(
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::QuickTerminalHotkey => {
-                    prefs.quick_terminal_hotkey = QuickTerminalHotkey::platform_default();
+                    crate::app::shortcuts::apply_shortcut_override(
+                        prefs,
+                        crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal,
+                        crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal.default_chord(),
+                        cfg!(target_os = "macos"),
+                    );
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::QuickTerminalPosition => {
@@ -460,6 +468,11 @@ pub(crate) fn apply_hit(
             prefs.auto_check_updates = !prefs.auto_check_updates;
             HitEffect::PrefsChanged
         }
+        Hit::RecordShortcut(action) => HitEffect::StartShortcutRecord(action),
+        Hit::ResetShortcut(action) => HitEffect::ResetShortcut(action),
+        Hit::ResetAllShortcuts => HitEffect::ResetAllShortcuts,
+        Hit::ConfirmShortcutPending => HitEffect::ConfirmShortcutPending,
+        Hit::CancelShortcutRecord => HitEffect::CancelShortcutRecord,
         Hit::Card => HitEffect::None,
     }
 }
@@ -658,15 +671,6 @@ fn setting_choices(key: SettingKey, config: &Config, prefs: &TincPrefs) -> Vec<(
                 (t!("settings-terminal-option-as-meta-none"), cur == OptionAsMeta::None),
             ]
         }
-        SettingKey::QuickTerminalHotkey => {
-            let cur = prefs.quick_terminal_hotkey;
-            vec![
-                (tr("关闭", "Off"), cur == QuickTerminalHotkey::Off),
-                ("⌃`", cur == QuickTerminalHotkey::CtrlGrave),
-                ("⌥Space", cur == QuickTerminalHotkey::OptionSpace),
-                ("⌃Space", cur == QuickTerminalHotkey::CtrlSpace),
-            ]
-        }
         SettingKey::QuickTerminalPosition => {
             let cur = prefs.quick_terminal_position;
             vec![
@@ -780,17 +784,6 @@ pub(crate) fn apply_setting_choice(
             };
             config.option_as_meta = (choice != OptionAsMeta::Left).then_some(choice);
             HitEffect::ConfigChanged
-        }
-        SettingKey::QuickTerminalHotkey => {
-            let choice = match index {
-                0 => QuickTerminalHotkey::Off,
-                1 => QuickTerminalHotkey::CtrlGrave,
-                2 => QuickTerminalHotkey::OptionSpace,
-                3 => QuickTerminalHotkey::CtrlSpace,
-                _ => return HitEffect::None,
-            };
-            prefs.quick_terminal_hotkey = choice;
-            HitEffect::PrefsChanged
         }
         SettingKey::QuickTerminalPosition => {
             let choice = match index {

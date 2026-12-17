@@ -739,7 +739,7 @@ impl TincApp {
                         })
                 }
                 Focus::Find | Focus::GlobalFind | Focus::Rename | Focus::SettingsSearch => true,
-                Focus::AgentPanel => false,
+                Focus::AgentPanel | Focus::ShortcutRecord => false,
             };
         if needs_blink {
             if now >= self.blink_at {

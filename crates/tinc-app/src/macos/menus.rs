@@ -1,19 +1,38 @@
 //! macOS 原生顶部菜单栏、程序坞（Dock）菜单、右键菜单与文件夹选择器。
 
+use std::cell::RefCell;
+
 use super::*;
+use crate::app::shortcuts::{
+    APPKIT_MOD_COMMAND as MOD_COMMAND, APPKIT_MOD_CONTROL as MOD_CONTROL, ShortcutMap,
+};
 
 /// 统一菜单动作名，挂在 `winit` 应用委托上。
 const MENU_ACTION: &CStr = c"tincMenuCommand:";
-
-const MOD_SHIFT: usize = 1 << 17;
-const MOD_CONTROL: usize = 1 << 18;
-const MOD_OPTION: usize = 1 << 19;
-const MOD_COMMAND: usize = 1 << 20;
 
 /// 菜单命令回调（主线程调用）。
 type CommandHandler = Box<dyn Fn(MenuCommand) + Send + Sync>;
 
 static COMMAND_HANDLER: OnceLock<CommandHandler> = OnceLock::new();
+
+/// 当前生效的快捷键映射（主线程菜单构建、原地更新与右键菜单共用）。
+static CURRENT_SHORTCUTS: Mutex<Option<Arc<ShortcutMap>>> = Mutex::new(None);
+
+/// 录制暂停期间暂存的菜单项加速键：`(item, keyEquivalent, modifierMask)`。
+type SuspendedShortcuts = Vec<(Retained<AnyObject>, Retained<AnyObject>, usize)>;
+
+thread_local! {
+    /// 录制快捷键期间被临时清空的菜单项列表（主线程独占，非空即表示处于暂停态）。
+    static SUSPENDED_SHORTCUTS: RefCell<SuspendedShortcuts> = const { RefCell::new(Vec::new()) };
+}
+
+fn current_shortcuts() -> Option<Arc<ShortcutMap>> {
+    CURRENT_SHORTCUTS.lock().ok().and_then(|g| g.clone())
+}
+
+fn current_menu_key_equivalent(command: MenuCommand) -> (&'static str, usize) {
+    current_shortcuts().map_or(("", 0), |map| map.menu_key_equivalent(command))
+}
 
 /// 持有构建好的 Dock 菜单对象，保证 `applicationDockMenu:` 返回指针在进程生命周期内有效。
 struct DockMenu(Retained<AnyObject>);
@@ -65,7 +84,13 @@ fn dispatch_system_edit_action(cmd: MenuCommand) -> bool {
 /// 安装 macOS 原生菜单栏、程序坞菜单及无窗口点击 Dock 重开处理。
 ///
 /// 应在事件循环启动后（`resumed` 内）调用一次；重复调用会被忽略。
-pub fn install_menus(on_command: impl Fn(MenuCommand) + Send + Sync + 'static) {
+pub(crate) fn install_menus(
+    shortcuts: Arc<ShortcutMap>,
+    on_command: impl Fn(MenuCommand) + Send + Sync + 'static,
+) {
+    if let Ok(mut guard) = CURRENT_SHORTCUTS.lock() {
+        *guard = Some(Arc::clone(&shortcuts));
+    }
     if COMMAND_HANDLER.set(Box::new(on_command)).is_err() {
         return;
     }
@@ -160,14 +185,22 @@ pub fn install_menus(on_command: impl Fn(MenuCommand) + Send + Sync + 'static) {
             c"@@:@",
         );
 
-        build_main_menu();
+        build_main_menu(&shortcuts);
     }
 }
 
-/// 界面语言切换后原地重建 macOS 原生顶部菜单栏与程序坞菜单。
+/// 界面语言切换后原地重建 macOS 原生顶部菜单栏与程序坞菜单（沿用当前自定义快捷键）。
 pub fn rebuild_menus() {
     if COMMAND_HANDLER.get().is_none() {
         return;
+    }
+    let Some(shortcuts) = current_shortcuts() else {
+        return;
+    };
+    let was_suspended = SUSPENDED_SHORTCUTS.with_borrow(|s| !s.is_empty());
+    if was_suspended {
+        // 先还原应用菜单中的 `⌘Q`/`⌘H`/`⌥⌘H`，避免清空暂存后系统菜单加速键永久丢失。
+        suspend_menu_shortcuts(false);
     }
     // SAFETY: 仅在主线程事件循环中调用，且 `install_menus` 已完成委托方法注册。
     unsafe {
@@ -182,7 +215,176 @@ pub fn rebuild_menus() {
                 let () = msg_send![main_menu, removeItemAtIndex: i];
             }
         }
-        build_main_menu();
+        build_main_menu(&shortcuts);
+    }
+    if was_suspended {
+        suspend_menu_shortcuts(true);
+    }
+}
+
+/// 快捷键变更后原地遍历 `NSApp.mainMenu` 更新全部 `tincMenuCommand:` 菜单项加速键（无需重建菜单）。
+///
+/// 若当前正处于录制暂停态，仅更新缓存与暂存还原记录，不提前暴露加速键；恢复暂停时自动应用最新表。
+pub(crate) fn update_menu_shortcuts(shortcuts: Arc<ShortcutMap>) {
+    if let Ok(mut guard) = CURRENT_SHORTCUTS.lock() {
+        *guard = Some(Arc::clone(&shortcuts));
+    }
+    if COMMAND_HANDLER.get().is_none() {
+        return;
+    }
+    let is_suspended = SUSPENDED_SHORTCUTS.with_borrow_mut(|saved| {
+        if saved.is_empty() {
+            return false;
+        }
+        let action_sel = Sel::register(MENU_ACTION);
+        for (item, key_slot, mask_slot) in saved.iter_mut() {
+            // SAFETY: 主线程读取暂存的 `NSMenuItem` 属性。
+            unsafe {
+                let act: Option<Sel> = msg_send![&**item, action];
+                if act != Some(action_sel) {
+                    continue;
+                }
+                let tag: isize = msg_send![&**item, tag];
+                if let Some(cmd) = MenuCommand::from_tag(tag) {
+                    let (key, mask) = shortcuts.menu_key_equivalent(cmd);
+                    if let Some(ns_key) = ns_string(key) {
+                        *key_slot = ns_key;
+                        *mask_slot = mask;
+                    }
+                }
+            }
+        }
+        true
+    });
+    if is_suspended {
+        return;
+    }
+    // SAFETY: 主线程遍历 `mainMenu` 原地更新 `keyEquivalent` 与 `keyEquivalentModifierMask`。
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let Some(app) = app.as_ref() else {
+            return;
+        };
+        let main_menu: *mut AnyObject = msg_send![app, mainMenu];
+        if let Some(main_menu) = main_menu.as_ref() {
+            apply_menu_shortcuts(main_menu, &shortcuts);
+        }
+    }
+}
+
+/// 暂停（`true`）或恢复（`false`）顶部菜单栏全部菜单项的快捷键（供设置页录制快捷键期间防抢占）。
+///
+/// 幂等：重复暂停不会覆盖已保存记录，重复恢复为空操作；恢复后自动同步最新 `CURRENT_SHORTCUTS`。
+pub(crate) fn suspend_menu_shortcuts(suspend: bool) {
+    let resumed = SUSPENDED_SHORTCUTS.with_borrow_mut(|saved| {
+        if !suspend {
+            if saved.is_empty() {
+                return false;
+            }
+            for (item, key, mask) in saved.drain(..) {
+                // SAFETY: `item` 与 `key` 均为暂停时 retain 的有效 AppKit 对象，在主线程还原。
+                unsafe {
+                    let () = msg_send![&*item, setKeyEquivalent: &*key];
+                    let () = msg_send![&*item, setKeyEquivalentModifierMask: mask];
+                }
+            }
+            return true;
+        }
+        if !saved.is_empty() {
+            return false;
+        }
+        // SAFETY: 主线程递归清空 `mainMenu`（含应用菜单 `⌘Q`/`⌘H`/`⌘,` 与窗口菜单 `⌘M`/`⌃⌘F`）加速键。
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            let Some(app) = app.as_ref() else {
+                return false;
+            };
+            let main_menu: *mut AnyObject = msg_send![app, mainMenu];
+            let Some(empty) = ns_string("") else {
+                return false;
+            };
+            if let Some(main_menu) = main_menu.as_ref() {
+                clear_menu_shortcuts_recursive(main_menu, &empty, saved);
+            }
+        }
+        false
+    });
+    if resumed && let Some(shortcuts) = current_shortcuts() {
+        // 恢复后补刷一遍所有 `tincMenuCommand:` 项，确保录制期间从空变为非空的绑定也立即生效。
+        // SAFETY: 主线程调用公开 AppKit setter。
+        unsafe {
+            let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+            if let Some(app) = app.as_ref() {
+                let main_menu: *mut AnyObject = msg_send![app, mainMenu];
+                if let Some(main_menu) = main_menu.as_ref() {
+                    apply_menu_shortcuts(main_menu, &shortcuts);
+                }
+            }
+        }
+    }
+}
+
+unsafe fn clear_menu_shortcuts_recursive(
+    menu: &AnyObject,
+    empty: &AnyObject,
+    saved: &mut SuspendedShortcuts,
+) {
+    // SAFETY: 调用方保证在主线程且 `menu` / `empty` 有效。
+    unsafe {
+        let count: isize = msg_send![menu, numberOfItems];
+        for i in 0..count {
+            let item: *mut AnyObject = msg_send![menu, itemAtIndex: i];
+            let Some(item) = Retained::retain(item) else {
+                continue;
+            };
+            let submenu: *mut AnyObject = msg_send![&*item, submenu];
+            if let Some(submenu) = submenu.as_ref() {
+                clear_menu_shortcuts_recursive(submenu, empty, saved);
+            }
+            let key: *mut AnyObject = msg_send![&*item, keyEquivalent];
+            let Some(key) = Retained::retain(key) else {
+                continue;
+            };
+            let len: usize = msg_send![&*key, length];
+            if len == 0 {
+                continue;
+            }
+            let mask: usize = msg_send![&*item, keyEquivalentModifierMask];
+            let () = msg_send![&*item, setKeyEquivalent: empty];
+            let () = msg_send![&*item, setKeyEquivalentModifierMask: 0usize];
+            saved.push((item, key, mask));
+        }
+    }
+}
+
+unsafe fn apply_menu_shortcuts(menu: &AnyObject, shortcuts: &ShortcutMap) {
+    let action_sel = Sel::register(MENU_ACTION);
+    // SAFETY: 调用方保证在主线程且 `menu` 有效。
+    unsafe {
+        let count: isize = msg_send![menu, numberOfItems];
+        for i in 0..count {
+            let item: *mut AnyObject = msg_send![menu, itemAtIndex: i];
+            let Some(item) = item.as_ref() else {
+                continue;
+            };
+            let submenu: *mut AnyObject = msg_send![item, submenu];
+            if let Some(submenu) = submenu.as_ref() {
+                apply_menu_shortcuts(submenu, shortcuts);
+            }
+            let act: Option<Sel> = msg_send![item, action];
+            if act != Some(action_sel) {
+                continue;
+            }
+            let tag: isize = msg_send![item, tag];
+            let Some(cmd) = MenuCommand::from_tag(tag) else {
+                continue;
+            };
+            let (key, mask) = shortcuts.menu_key_equivalent(cmd);
+            if let Some(ns_key) = ns_string(key) {
+                let () = msg_send![item, setKeyEquivalent: &*ns_key];
+                let () = msg_send![item, setKeyEquivalentModifierMask: mask];
+            }
+        }
     }
 }
 
@@ -276,7 +478,7 @@ unsafe fn populate_popup_menu(
                     enabled,
                     checked,
                 } => {
-                    let (key, mask) = shortcut_for(*command);
+                    let (key, mask) = current_menu_key_equivalent(*command);
                     if let Some(mi) =
                         add_cmd_item(menu, title, *command, key, mask, delegate)
                     {
@@ -328,82 +530,17 @@ pub fn pick_folder(initial: Option<&Path>) -> Option<PathBuf> {
     }
 }
 
-/// 返回命令对应的标准菜单快捷键 `(keyEquivalent, modifierMask)`。
-fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
-    match command {
-        MenuCommand::Settings => (",", MOD_COMMAND),
-        MenuCommand::NewTab => ("t", MOD_COMMAND),
-        MenuCommand::NewWindow => ("n", MOD_COMMAND),
-        MenuCommand::SplitRight => ("d", MOD_COMMAND),
-        MenuCommand::SplitDown => ("d", MOD_COMMAND | MOD_SHIFT),
-        MenuCommand::ToggleZoomPane => ("\r", MOD_COMMAND | MOD_SHIFT),
-        MenuCommand::EqualizeSplits => ("=", MOD_COMMAND | MOD_OPTION),
-        MenuCommand::SwapPaneNext => ("o", MOD_COMMAND | MOD_OPTION),
-        MenuCommand::DetachPane => ("d", MOD_COMMAND | MOD_CONTROL | MOD_SHIFT),
-        MenuCommand::ToggleBroadcastInput => ("i", MOD_COMMAND | MOD_OPTION),
-        MenuCommand::ToggleQuickTerminal => ("", 0),
-        MenuCommand::ToggleAgentPanel => ("a", MOD_COMMAND | MOD_SHIFT),
-        MenuCommand::ToggleLockPane => ("l", MOD_COMMAND | MOD_SHIFT),
-        MenuCommand::SendToAgent => ("e", MOD_COMMAND | MOD_SHIFT),
-        MenuCommand::ClosePane | MenuCommand::CloseTab(_) => ("w", MOD_COMMAND),
-        MenuCommand::CloseWindow => ("w", MOD_COMMAND | MOD_SHIFT),
-        MenuCommand::Copy => ("c", MOD_COMMAND),
-        MenuCommand::Cut => ("x", MOD_COMMAND),
-        MenuCommand::Paste => ("v", MOD_COMMAND),
-        MenuCommand::SelectAll => ("a", MOD_COMMAND),
-        MenuCommand::Find => ("f", MOD_COMMAND),
-        MenuCommand::GlobalFind => ("f", MOD_COMMAND | MOD_SHIFT),
-        MenuCommand::Clear => ("k", MOD_COMMAND),
-        MenuCommand::ZoomIn => ("=", MOD_COMMAND),
-        MenuCommand::ZoomOut => ("-", MOD_COMMAND),
-        MenuCommand::ZoomReset => ("0", MOD_COMMAND),
-        MenuCommand::PrevTab => ("[", MOD_COMMAND | MOD_SHIFT),
-        MenuCommand::NextTab => ("]", MOD_COMMAND | MOD_SHIFT),
-        MenuCommand::PrevPane => ("[", MOD_COMMAND),
-        MenuCommand::NextPane => ("]", MOD_COMMAND),
-        MenuCommand::FocusPaneLeft => ("\u{F702}", MOD_COMMAND | MOD_OPTION),
-        MenuCommand::FocusPaneRight => ("\u{F703}", MOD_COMMAND | MOD_OPTION),
-        MenuCommand::FocusPaneUp => ("\u{F700}", MOD_COMMAND | MOD_OPTION),
-        MenuCommand::FocusPaneDown => ("\u{F701}", MOD_COMMAND | MOD_OPTION),
-        MenuCommand::PrevBlock => ("\u{F700}", MOD_COMMAND),
-        MenuCommand::NextBlock => ("\u{F701}", MOD_COMMAND),
-        MenuCommand::FoldOutput => ("[", MOD_COMMAND | MOD_OPTION),
-        MenuCommand::UnfoldOutput => ("]", MOD_COMMAND | MOD_OPTION),
-        MenuCommand::NextAttention => (".", MOD_COMMAND | MOD_SHIFT),
-        MenuCommand::ReopenClosedTab => ("t", MOD_COMMAND | MOD_SHIFT),
-        MenuCommand::Shortcuts
-        | MenuCommand::About
-        | MenuCommand::OpenGitHub
-        | MenuCommand::CheckForUpdates
-        | MenuCommand::RenameTab(_)
-        | MenuCommand::NewTabWithShell(_)
-        | MenuCommand::CopyCommand(_)
-        | MenuCommand::CopyOutput(_)
-        | MenuCommand::RerunCommand(_)
-        | MenuCommand::SendBlockToAgent(_)
-        | MenuCommand::UiFontDefault
-        | MenuCommand::UiFont(_)
-        | MenuCommand::UiFallbackFont(_)
-        | MenuCommand::TermFontDefault
-        | MenuCommand::TermFont(_)
-        | MenuCommand::TermFallbackFont(_)
-        | MenuCommand::DefaultShellSystem
-        | MenuCommand::DefaultShell(_)
-        | MenuCommand::StartFolderDefault
-        | MenuCommand::StartFolderChoose
-        | MenuCommand::AttachHcMenu
-        | MenuCommand::AttachHcTerminal(_)
-        | MenuCommand::CopyHcAddress(_)
-        | MenuCommand::RemoteHcMachinesMenu
-        | MenuCommand::NewHcTabOnMachine(_)
-        | MenuCommand::ConnectSshHost(_)
-        | MenuCommand::PickSearchHistory(_)
-        | MenuCommand::ClearSearchHistory
-        | MenuCommand::TogglePinTab(_)
-        | MenuCommand::DuplicateTab(_)
-        | MenuCommand::CloseOtherTabs(_)
-        | MenuCommand::SettingChoice(_) => ("", 0),
-    }
+/// 按 `ShortcutMap` 查表向菜单添加命令项（统一单一数据源，消除菜单内硬编码加速键）。
+unsafe fn add_mapped_cmd_item(
+    menu: &AnyObject,
+    title: &str,
+    command: MenuCommand,
+    shortcuts: &ShortcutMap,
+    target: &AnyObject,
+) -> Option<Retained<AnyObject>> {
+    let (key, mask) = shortcuts.menu_key_equivalent(command);
+    // SAFETY: 调用方保证 `menu` 和 `target` 在主线程有效。
+    unsafe { add_cmd_item(menu, title, command, key, mask, target) }
 }
 
 /// 构建完整顶部菜单栏与程序坞菜单。
@@ -411,7 +548,7 @@ fn shortcut_for(command: MenuCommand) -> (&'static str, usize) {
 /// # Safety
 ///
 /// 只能在主线程调用，且 `MENU_ACTION` 已注册在应用委托类上。
-unsafe fn build_main_menu() {
+unsafe fn build_main_menu(shortcuts: &ShortcutMap) {
     use crate::i18n::tr;
 
     // SAFETY: 全部为 AppKit 主线程公开 API，指针均判空后使用。
@@ -426,7 +563,7 @@ unsafe fn build_main_menu() {
             return;
         };
 
-        // 1. 本地化「Tinc」应用菜单（并将「关于」改绑到设置关于页），首次安装时插入「设置… ⌘,」，重建时原地更新标题。
+        // 1. 本地化「Tinc」应用菜单（并将「关于」改绑到设置关于页），首次安装时插入「设置…」，重建时原地更新标题与加速键。
         let app_item: *mut AnyObject = msg_send![main_menu, itemAtIndex: 0isize];
         if let Some(app_item) = app_item.as_ref() {
             let app_menu: *mut AnyObject = msg_send![app_item, submenu];
@@ -445,22 +582,25 @@ unsafe fn build_main_menu() {
                     let index = count.min(1);
                     let () = msg_send![app_menu, insertItem: &*check, atIndex: index];
                 }
-                if !has_settings
-                    && let Some(settings) = make_cmd_item(
+                if !has_settings {
+                    let (key, mask) = shortcuts.menu_key_equivalent(MenuCommand::Settings);
+                    if let Some(settings) = make_cmd_item(
                         tr("设置…", "Settings…"),
                         MenuCommand::Settings,
-                        ",",
-                        MOD_COMMAND,
+                        key,
+                        mask,
                         delegate,
-                    )
-                {
-                    let count: isize = msg_send![app_menu, numberOfItems];
-                    let index = count.min(3);
-                    let () = msg_send![app_menu, insertItem: &*settings, atIndex: index];
-                    let sep: *mut AnyObject = msg_send![class!(NSMenuItem), separatorItem];
-                    if let Some(sep) = sep.as_ref() {
-                        let () = msg_send![app_menu, insertItem: sep, atIndex: index + 1];
+                    ) {
+                        let count: isize = msg_send![app_menu, numberOfItems];
+                        let index = count.min(3);
+                        let () = msg_send![app_menu, insertItem: &*settings, atIndex: index];
+                        let sep: *mut AnyObject = msg_send![class!(NSMenuItem), separatorItem];
+                        if let Some(sep) = sep.as_ref() {
+                            let () = msg_send![app_menu, insertItem: sep, atIndex: index + 1];
+                        }
                     }
+                } else {
+                    apply_menu_shortcuts(app_menu, shortcuts);
                 }
             }
         }
@@ -468,68 +608,56 @@ unsafe fn build_main_menu() {
         // 2. 「Shell」菜单：按「新建 / 分屏 / 输入与 Agent / herdr-core / 关闭」分组整理。
         if let Some(menu) = new_menu("Shell") {
             // 新建
-            add_cmd_item(&menu, tr("新建标签", "New Tab"), MenuCommand::NewTab, "t", MOD_COMMAND, delegate);
-            add_cmd_item(&menu, tr("新建窗口", "New Window"), MenuCommand::NewWindow, "n", MOD_COMMAND, delegate);
+            add_mapped_cmd_item(&menu, tr("新建标签", "New Tab"), MenuCommand::NewTab, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("新建窗口", "New Window"), MenuCommand::NewWindow, shortcuts, delegate);
 
             // 分屏
             add_separator(&menu);
-            add_cmd_item(&menu, tr("向右拆分终端", "Split Right"), MenuCommand::SplitRight, "d", MOD_COMMAND, delegate);
-            add_cmd_item(
-                &menu,
-                tr("向下拆分终端", "Split Down"),
-                MenuCommand::SplitDown,
-                "d",
-                MOD_COMMAND | MOD_SHIFT,
-                delegate,
-            );
+            add_mapped_cmd_item(&menu, tr("向右拆分终端", "Split Right"), MenuCommand::SplitRight, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("向下拆分终端", "Split Down"), MenuCommand::SplitDown, shortcuts, delegate);
 
             // 输入与 Agent
             add_separator(&menu);
-            add_cmd_item(
+            add_mapped_cmd_item(
                 &menu,
                 tr("广播输入到所有窗格", "Broadcast Input to All Panes"),
                 MenuCommand::ToggleBroadcastInput,
-                "i",
-                MOD_COMMAND | MOD_OPTION,
+                shortcuts,
                 delegate,
             );
             let lock_title = tr("锁定 / 解锁当前窗格", "Lock / Unlock Current Pane");
-            if let Some(mi) = add_cmd_item(
+            if let Some(mi) = add_mapped_cmd_item(
                 &menu,
                 lock_title,
                 MenuCommand::ToggleLockPane,
-                "l",
-                MOD_COMMAND | MOD_SHIFT,
+                shortcuts,
                 delegate,
             ) {
                 set_item_subtitle(&mi, lock_title, tr("防止外部写入", "Prevent external writes"));
             }
-            add_cmd_item(
+            add_mapped_cmd_item(
                 &menu,
                 tr("发送选区 / 命令给 Agent", "Send Selection / Command to Agent"),
                 MenuCommand::SendToAgent,
-                "e",
-                MOD_COMMAND | MOD_SHIFT,
+                shortcuts,
                 delegate,
             );
 
             // herdr-core
             add_separator(&menu);
             if let Some(hc_menu) = new_menu("herdr-core") {
-                add_cmd_item(
+                add_mapped_cmd_item(
                     &hc_menu,
                     tr("附加到运行中终端…", "Attach to Running Terminal…"),
                     MenuCommand::AttachHcMenu,
-                    "",
-                    0,
+                    shortcuts,
                     delegate,
                 );
-                add_cmd_item(
+                add_mapped_cmd_item(
                     &hc_menu,
                     tr("在远程机器新建终端…", "New Terminal on Remote Machine…"),
                     MenuCommand::RemoteHcMachinesMenu,
-                    "",
-                    0,
+                    shortcuts,
                     delegate,
                 );
                 append_submenu(&menu, "herdr-core", &hc_menu);
@@ -537,36 +665,22 @@ unsafe fn build_main_menu() {
 
             // 关闭
             add_separator(&menu);
-            add_cmd_item(&menu, tr("关闭窗格", "Close Pane"), MenuCommand::ClosePane, "w", MOD_COMMAND, delegate);
-            add_cmd_item(
-                &menu,
-                tr("关闭窗口", "Close Window"),
-                MenuCommand::CloseWindow,
-                "w",
-                MOD_COMMAND | MOD_SHIFT,
-                delegate,
-            );
+            add_mapped_cmd_item(&menu, tr("关闭窗格", "Close Pane"), MenuCommand::ClosePane, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("关闭窗口", "Close Window"), MenuCommand::CloseWindow, shortcuts, delegate);
             append_submenu(main_menu, "Shell", &menu);
         }
 
         // 3. 「编辑」菜单。
         let edit_title = tr("编辑", "Edit");
         if let Some(menu) = new_menu(edit_title) {
-            add_cmd_item(&menu, tr("剪切", "Cut"), MenuCommand::Cut, "x", MOD_COMMAND, delegate);
-            add_cmd_item(&menu, tr("复制", "Copy"), MenuCommand::Copy, "c", MOD_COMMAND, delegate);
-            add_cmd_item(&menu, tr("粘贴", "Paste"), MenuCommand::Paste, "v", MOD_COMMAND, delegate);
-            add_cmd_item(&menu, tr("全选", "Select All"), MenuCommand::SelectAll, "a", MOD_COMMAND, delegate);
+            add_mapped_cmd_item(&menu, tr("剪切", "Cut"), MenuCommand::Cut, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("复制", "Copy"), MenuCommand::Copy, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("粘贴", "Paste"), MenuCommand::Paste, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("全选", "Select All"), MenuCommand::SelectAll, shortcuts, delegate);
             add_separator(&menu);
-            add_cmd_item(&menu, tr("查找…", "Find…"), MenuCommand::Find, "f", MOD_COMMAND, delegate);
-            add_cmd_item(
-                &menu,
-                tr("全局查找…", "Global Find…"),
-                MenuCommand::GlobalFind,
-                "f",
-                MOD_COMMAND | MOD_SHIFT,
-                delegate,
-            );
-            add_cmd_item(&menu, tr("清屏", "Clear"), MenuCommand::Clear, "k", MOD_COMMAND, delegate);
+            add_mapped_cmd_item(&menu, tr("查找…", "Find…"), MenuCommand::Find, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("全局查找…", "Global Find…"), MenuCommand::GlobalFind, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("清屏", "Clear"), MenuCommand::Clear, shortcuts, delegate);
             add_separator(&menu);
             add_responder_item(&menu, tr("开始听写…", "Start Dictation…"), sel!(startDictation:), "", 0);
             add_responder_item(
@@ -583,175 +697,54 @@ unsafe fn build_main_menu() {
         let view_title = tr("视图", "View");
         if let Some(menu) = new_menu(view_title) {
             // 面板与关注
-            add_cmd_item(
-                &menu,
-                tr("Agent 面板", "Agent Panel"),
-                MenuCommand::ToggleAgentPanel,
-                "a",
-                MOD_COMMAND | MOD_SHIFT,
-                delegate,
-            );
-            add_cmd_item(
+            add_mapped_cmd_item(&menu, tr("Agent 面板", "Agent Panel"), MenuCommand::ToggleAgentPanel, shortcuts, delegate);
+            add_mapped_cmd_item(
                 &menu,
                 tr("跳到需要关注的终端", "Jump to Terminal Needing Attention"),
                 MenuCommand::NextAttention,
-                ".",
-                MOD_COMMAND | MOD_SHIFT,
+                shortcuts,
                 delegate,
             );
-            add_cmd_item(
+            add_mapped_cmd_item(
                 &menu,
                 tr("显示 / 隐藏下拉终端", "Show / Hide Quick Terminal"),
                 MenuCommand::ToggleQuickTerminal,
-                "",
-                0,
+                shortcuts,
                 delegate,
             );
 
             // 标签与窗格
             add_separator(&menu);
-            add_cmd_item(
-                &menu,
-                tr("上一个标签", "Previous Tab"),
-                MenuCommand::PrevTab,
-                "[",
-                MOD_COMMAND | MOD_SHIFT,
-                delegate,
-            );
-            add_cmd_item(
-                &menu,
-                tr("下一个标签", "Next Tab"),
-                MenuCommand::NextTab,
-                "]",
-                MOD_COMMAND | MOD_SHIFT,
-                delegate,
-            );
-            add_cmd_item(
-                &menu,
-                tr("放大 / 还原当前窗格", "Zoom / Restore Current Pane"),
-                MenuCommand::ToggleZoomPane,
-                "\r",
-                MOD_COMMAND | MOD_SHIFT,
-                delegate,
-            );
-            add_cmd_item(
-                &menu,
-                tr("均分窗格", "Equalize Panes"),
-                MenuCommand::EqualizeSplits,
-                "=",
-                MOD_COMMAND | MOD_OPTION,
-                delegate,
-            );
-            add_cmd_item(
-                &menu,
-                tr("与下一窗格互换位置", "Swap with Next Pane"),
-                MenuCommand::SwapPaneNext,
-                "o",
-                MOD_COMMAND | MOD_OPTION,
-                delegate,
-            );
-            add_cmd_item(
-                &menu,
-                tr("拆出为独立标签", "Detach Pane to New Tab"),
-                MenuCommand::DetachPane,
-                "d",
-                MOD_COMMAND | MOD_CONTROL | MOD_SHIFT,
-                delegate,
-            );
+            add_mapped_cmd_item(&menu, tr("上一个标签", "Previous Tab"), MenuCommand::PrevTab, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("下一个标签", "Next Tab"), MenuCommand::NextTab, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("放大 / 还原当前窗格", "Zoom / Restore Current Pane"), MenuCommand::ToggleZoomPane, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("均分窗格", "Equalize Panes"), MenuCommand::EqualizeSplits, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("与下一窗格互换位置", "Swap with Next Pane"), MenuCommand::SwapPaneNext, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("拆出为独立标签", "Detach Pane to New Tab"), MenuCommand::DetachPane, shortcuts, delegate);
             let switch_pane_title = tr("切换窗格", "Switch Pane");
             if let Some(pane_menu) = new_menu(switch_pane_title) {
-                add_cmd_item(
-                    &pane_menu,
-                    tr("上一个窗格", "Previous Pane"),
-                    MenuCommand::PrevPane,
-                    "[",
-                    MOD_COMMAND,
-                    delegate,
-                );
-                add_cmd_item(
-                    &pane_menu,
-                    tr("下一个窗格", "Next Pane"),
-                    MenuCommand::NextPane,
-                    "]",
-                    MOD_COMMAND,
-                    delegate,
-                );
+                add_mapped_cmd_item(&pane_menu, tr("上一个窗格", "Previous Pane"), MenuCommand::PrevPane, shortcuts, delegate);
+                add_mapped_cmd_item(&pane_menu, tr("下一个窗格", "Next Pane"), MenuCommand::NextPane, shortcuts, delegate);
                 add_separator(&pane_menu);
-                add_cmd_item(
-                    &pane_menu,
-                    tr("切换到左侧窗格", "Focus Left Pane"),
-                    MenuCommand::FocusPaneLeft,
-                    "\u{F702}",
-                    MOD_COMMAND | MOD_OPTION,
-                    delegate,
-                );
-                add_cmd_item(
-                    &pane_menu,
-                    tr("切换到右侧窗格", "Focus Right Pane"),
-                    MenuCommand::FocusPaneRight,
-                    "\u{F703}",
-                    MOD_COMMAND | MOD_OPTION,
-                    delegate,
-                );
-                add_cmd_item(
-                    &pane_menu,
-                    tr("切换到上方窗格", "Focus Upper Pane"),
-                    MenuCommand::FocusPaneUp,
-                    "\u{F700}",
-                    MOD_COMMAND | MOD_OPTION,
-                    delegate,
-                );
-                add_cmd_item(
-                    &pane_menu,
-                    tr("切换到下方窗格", "Focus Lower Pane"),
-                    MenuCommand::FocusPaneDown,
-                    "\u{F701}",
-                    MOD_COMMAND | MOD_OPTION,
-                    delegate,
-                );
+                add_mapped_cmd_item(&pane_menu, tr("切换到左侧窗格", "Focus Left Pane"), MenuCommand::FocusPaneLeft, shortcuts, delegate);
+                add_mapped_cmd_item(&pane_menu, tr("切换到右侧窗格", "Focus Right Pane"), MenuCommand::FocusPaneRight, shortcuts, delegate);
+                add_mapped_cmd_item(&pane_menu, tr("切换到上方窗格", "Focus Upper Pane"), MenuCommand::FocusPaneUp, shortcuts, delegate);
+                add_mapped_cmd_item(&pane_menu, tr("切换到下方窗格", "Focus Lower Pane"), MenuCommand::FocusPaneDown, shortcuts, delegate);
                 append_submenu(&menu, switch_pane_title, &pane_menu);
             }
 
             // 命令与输出
             add_separator(&menu);
-            add_cmd_item(
-                &menu,
-                tr("上一个命令", "Previous Command"),
-                MenuCommand::PrevBlock,
-                "\u{F700}",
-                MOD_COMMAND,
-                delegate,
-            );
-            add_cmd_item(
-                &menu,
-                tr("下一个命令", "Next Command"),
-                MenuCommand::NextBlock,
-                "\u{F701}",
-                MOD_COMMAND,
-                delegate,
-            );
-            add_cmd_item(
-                &menu,
-                tr("折叠输出", "Fold Output"),
-                MenuCommand::FoldOutput,
-                "[",
-                MOD_COMMAND | MOD_OPTION,
-                delegate,
-            );
-            add_cmd_item(
-                &menu,
-                tr("展开输出", "Unfold Output"),
-                MenuCommand::UnfoldOutput,
-                "]",
-                MOD_COMMAND | MOD_OPTION,
-                delegate,
-            );
+            add_mapped_cmd_item(&menu, tr("上一个命令", "Previous Command"), MenuCommand::PrevBlock, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("下一个命令", "Next Command"), MenuCommand::NextBlock, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("折叠输出", "Fold Output"), MenuCommand::FoldOutput, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("展开输出", "Unfold Output"), MenuCommand::UnfoldOutput, shortcuts, delegate);
 
             // 显示缩放
             add_separator(&menu);
-            add_cmd_item(&menu, tr("放大", "Zoom In"), MenuCommand::ZoomIn, "=", MOD_COMMAND, delegate);
-            add_cmd_item(&menu, tr("缩小", "Zoom Out"), MenuCommand::ZoomOut, "-", MOD_COMMAND, delegate);
-            add_cmd_item(&menu, tr("实际大小", "Actual Size"), MenuCommand::ZoomReset, "0", MOD_COMMAND, delegate);
+            add_mapped_cmd_item(&menu, tr("放大", "Zoom In"), MenuCommand::ZoomIn, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("缩小", "Zoom Out"), MenuCommand::ZoomOut, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("实际大小", "Actual Size"), MenuCommand::ZoomReset, shortcuts, delegate);
 
             append_submenu(main_menu, view_title, &menu);
         }

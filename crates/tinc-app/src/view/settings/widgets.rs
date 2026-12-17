@@ -260,8 +260,19 @@ pub(super) fn draw_search_results(
     };
 
     let mut drew_any = false;
+    let mut drew_quick_hotkey = false;
     for &page in Page::ALL {
-        if matches!(page, Page::Shortcuts | Page::About) {
+        if page == Page::About {
+            continue;
+        }
+        if page == Page::Shortcuts {
+            let gap = if drew_any { SETTINGS_GROUP_GAP } else { 0.0 };
+            let (next_y, matched_any) =
+                draw_shortcut_search_group(app, frame, clip, x, w, y + gap, &q, drew_quick_hotkey);
+            if matched_any {
+                y = next_y;
+                drew_any = true;
+            }
             continue;
         }
         let keys: Vec<SettingKey> = ALL_SETTINGS
@@ -270,6 +281,9 @@ pub(super) fn draw_search_results(
             .collect();
         if keys.is_empty() {
             continue;
+        }
+        if keys.contains(&SettingKey::QuickTerminalHotkey) {
+            drew_quick_hotkey = true;
         }
         if drew_any {
             y += SETTINGS_GROUP_GAP;

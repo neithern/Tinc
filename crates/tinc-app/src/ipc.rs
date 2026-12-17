@@ -614,6 +614,8 @@ pub fn json_string(s: &str) -> String {
 pub(crate) struct JsonWriter {
     buf: String,
     need_comma: bool,
+    pretty: bool,
+    depth: usize,
 }
 
 impl JsonWriter {
@@ -622,18 +624,45 @@ impl JsonWriter {
         Self {
             buf: String::with_capacity(cap),
             need_comma: false,
+            pretty: false,
+            depth: 0,
+        }
+    }
+
+    /// 构造带 2 空格缩进与换行的格式化 JSON 构造器（用于 `prefs.json` 等可读配置文件）。
+    #[inline]
+    pub(crate) fn with_capacity_pretty(cap: usize) -> Self {
+        Self {
+            buf: String::with_capacity(cap),
+            need_comma: false,
+            pretty: true,
+            depth: 0,
         }
     }
 
     #[inline]
-    pub(crate) fn into_string(self) -> String {
+    pub(crate) fn into_string(mut self) -> String {
+        if self.pretty && !self.buf.ends_with('\n') {
+            self.buf.push('\n');
+        }
         self.buf
+    }
+
+    #[inline]
+    fn write_indent(&mut self) {
+        for _ in 0..self.depth {
+            self.buf.push_str("  ");
+        }
     }
 
     #[inline]
     fn sep(&mut self) {
         if self.need_comma {
             self.buf.push(',');
+        }
+        if self.pretty && self.depth > 0 {
+            self.buf.push('\n');
+            self.write_indent();
         }
         self.need_comma = true;
     }
@@ -642,7 +671,11 @@ impl JsonWriter {
     fn write_key(&mut self, key: &str) {
         self.sep();
         write_json_str(&mut self.buf, key);
-        self.buf.push(':');
+        if self.pretty {
+            self.buf.push_str(": ");
+        } else {
+            self.buf.push(':');
+        }
     }
 
     #[inline]
@@ -651,7 +684,14 @@ impl JsonWriter {
         self.buf.push('{');
         let prev = self.need_comma;
         self.need_comma = false;
+        self.depth += 1;
         f(self);
+        let had_fields = self.need_comma;
+        self.depth -= 1;
+        if self.pretty && had_fields {
+            self.buf.push('\n');
+            self.write_indent();
+        }
         self.buf.push('}');
         self.need_comma = prev;
     }
@@ -730,7 +770,14 @@ impl JsonWriter {
         self.buf.push('{');
         let prev = self.need_comma;
         self.need_comma = false;
+        self.depth += 1;
         f(self);
+        let had_fields = self.need_comma;
+        self.depth -= 1;
+        if self.pretty && had_fields {
+            self.buf.push('\n');
+            self.write_indent();
+        }
         self.buf.push('}');
         self.need_comma = prev;
     }

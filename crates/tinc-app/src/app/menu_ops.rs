@@ -125,7 +125,7 @@ impl TincApp {
                         self.request_redraw();
                     }
                 }
-                Focus::AgentPanel | Focus::Terminal => {}
+                Focus::AgentPanel | Focus::ShortcutRecord | Focus::Terminal => {}
             },
             MenuCommand::Copy => match self.focus {
                 Focus::SettingsSearch => {
@@ -172,7 +172,7 @@ impl TincApp {
                         let _ = cb.set_text(&selected);
                     }
                 }
-                Focus::AgentPanel => {}
+                Focus::AgentPanel | Focus::ShortcutRecord => {}
                 Focus::Terminal => self.copy_selection(false),
             },
             MenuCommand::Paste => match self.focus {
@@ -214,7 +214,7 @@ impl TincApp {
                         self.request_redraw();
                     }
                 }
-                Focus::AgentPanel => {}
+                Focus::AgentPanel | Focus::ShortcutRecord => {}
                 Focus::Terminal => self.paste_clipboard(),
             },
             MenuCommand::SelectAll => match self.focus {
@@ -240,7 +240,7 @@ impl TincApp {
                         self.request_redraw();
                     }
                 }
-                Focus::AgentPanel => {}
+                Focus::AgentPanel | Focus::ShortcutRecord => {}
                 Focus::Terminal => {
                     self.rect_select = None;
                     if let Some(tab) = self.tabs.get_mut(self.active) {

@@ -45,6 +45,8 @@ unsafe extern "C" {
 
 static QUICK_HOTKEY_HANDLER: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
 static QUICK_HOTKEY_REF: Mutex<usize> = Mutex::new(0);
+static QUICK_HOTKEY_CHORD: Mutex<Option<crate::app::shortcuts::KeyChord>> = Mutex::new(None);
+static QUICK_HOTKEY_SUSPENDED: AtomicBool = AtomicBool::new(false);
 static QUICK_EVENT_INSTALLED: OnceLock<()> = OnceLock::new();
 
 extern "C" fn quick_hotkey_callback(
@@ -58,25 +60,58 @@ extern "C" fn quick_hotkey_callback(
     0
 }
 
-fn carbon_hotkey_params(hotkey: crate::app::settings::QuickTerminalHotkey) -> Option<(u32, u32)> {
-    use crate::app::settings::QuickTerminalHotkey as Q;
-    const KVK_ANSI_GRAVE: u32 = 50;
-    const KVK_SPACE: u32 = 49;
-    const CONTROL_KEY: u32 = 1 << 12;
-    const OPTION_KEY: u32 = 1 << 11;
-    match hotkey {
-        Q::Off => None,
-        Q::CtrlGrave => Some((KVK_ANSI_GRAVE, CONTROL_KEY)),
-        Q::OptionSpace => Some((KVK_SPACE, OPTION_KEY)),
-        Q::CtrlSpace => Some((KVK_SPACE, CONTROL_KEY)),
+fn carbon_hotkey_params(
+    hotkey: Option<crate::app::shortcuts::KeyChord>,
+) -> Result<Option<(u32, u32)>, i32> {
+    let Some(chord) = hotkey else {
+        return Ok(None);
+    };
+    chord.to_carbon_hotkey().map(Some).ok_or(-50)
+}
+
+fn unregister_active_hotkey(slot: &mut usize) {
+    if *slot != 0 {
+        // SAFETY: `*slot` 来自先前 `RegisterEventHotKey` 返回的有效句柄。
+        unsafe {
+            let _ = UnregisterEventHotKey(*slot as *mut c_void);
+        }
+        *slot = 0;
+    }
+}
+
+fn apply_hotkey_registration(
+    hotkey: Option<crate::app::shortcuts::KeyChord>,
+) -> Result<(), i32> {
+    let Ok(mut slot) = QUICK_HOTKEY_REF.lock() else {
+        return Ok(());
+    };
+    unregister_active_hotkey(&mut slot);
+    let Some((key_code, modifiers)) = carbon_hotkey_params(hotkey)? else {
+        return Ok(());
+    };
+    let id = EventHotKeyID {
+        signature: 0x5449_4E43,
+        id: 1,
+    };
+    let mut out_ref: *mut c_void = std::ptr::null_mut();
+    // SAFETY: 在主线程或应用上下文注册 Carbon 全局热键，返回值写入 `out_ref`。
+    let status = unsafe {
+        let target = GetApplicationEventTarget();
+        RegisterEventHotKey(key_code, modifiers, id, target, 0, &mut out_ref)
+    };
+    if status == 0 && !out_ref.is_null() {
+        *slot = out_ref as usize;
+        Ok(())
+    } else {
+        Err(if status != 0 { status } else { -1 })
     }
 }
 
 /// 注册全局下拉终端热键（基于 Carbon `RegisterEventHotKey`，无需辅助功能权限）。
 pub(crate) fn install_quick_hotkey(
-    hotkey: crate::app::settings::QuickTerminalHotkey,
+    hotkey: Option<crate::app::shortcuts::KeyChord>,
     on_trigger: impl Fn() + Send + Sync + 'static,
-) {
+) -> Result<(), i32> {
     let _ = QUICK_HOTKEY_HANDLER.set(Box::new(on_trigger));
     QUICK_EVENT_INSTALLED.get_or_init(|| {
         let spec = EventTypeSpec {
@@ -96,36 +131,48 @@ pub(crate) fn install_quick_hotkey(
             );
         }
     });
-    update_quick_hotkey(hotkey);
+    update_quick_hotkey(hotkey)
 }
 
-/// 动态更新全局下拉终端热键（可随时切换或关闭）。
-pub(crate) fn update_quick_hotkey(hotkey: crate::app::settings::QuickTerminalHotkey) {
-    let Ok(mut slot) = QUICK_HOTKEY_REF.lock() else {
-        return;
-    };
-    if *slot != 0 {
-        // SAFETY: `*slot` 来自先前 `RegisterEventHotKey` 返回的有效句柄。
-        unsafe {
-            let _ = UnregisterEventHotKey(*slot as *mut c_void);
+/// 动态更新全局下拉终端热键（支持任意合法 `KeyChord` 或关闭，返回 Carbon `OSStatus` 错误码）。
+pub(crate) fn update_quick_hotkey(
+    hotkey: Option<crate::app::shortcuts::KeyChord>,
+) -> Result<(), i32> {
+    let prev = QUICK_HOTKEY_CHORD.lock().ok().map(|mut guard| {
+        let old = *guard;
+        *guard = hotkey;
+        old
+    });
+    if QUICK_HOTKEY_SUSPENDED.load(Ordering::Acquire) {
+        if let Ok(mut slot) = QUICK_HOTKEY_REF.lock() {
+            unregister_active_hotkey(&mut slot);
         }
-        *slot = 0;
+        return Ok(());
     }
-    if let Some((key_code, modifiers)) = carbon_hotkey_params(hotkey) {
-        let id = EventHotKeyID {
-            signature: 0x5449_4E43,
-            id: 1,
-        };
-        let mut out_ref: *mut c_void = std::ptr::null_mut();
-        // SAFETY: 在主线程或应用上下文注册 Carbon 全局热键，返回值写入 `out_ref`。
-        let status = unsafe {
-            let target = GetApplicationEventTarget();
-            RegisterEventHotKey(key_code, modifiers, id, target, 0, &mut out_ref)
-        };
-        if status == 0 && !out_ref.is_null() {
-            *slot = out_ref as usize;
+    if prev == Some(hotkey)
+        && let Ok(slot) = QUICK_HOTKEY_REF.lock()
+        && (hotkey.is_none() && *slot == 0 || hotkey.is_some() && *slot != 0)
+    {
+        return Ok(());
+    }
+    apply_hotkey_registration(hotkey)
+}
+
+/// 暂停（`true`）或恢复（`false`）全局下拉终端热键（供设置页录制快捷键期间防误唤醒，幂等）。
+pub(crate) fn suspend_quick_hotkey(suspend: bool) -> Result<(), i32> {
+    if suspend {
+        QUICK_HOTKEY_SUSPENDED.store(true, Ordering::Release);
+        if let Ok(mut slot) = QUICK_HOTKEY_REF.lock() {
+            unregister_active_hotkey(&mut slot);
         }
+        return Ok(());
     }
+    let was_suspended = QUICK_HOTKEY_SUSPENDED.swap(false, Ordering::AcqRel);
+    if !was_suspended {
+        return Ok(());
+    }
+    let chord = QUICK_HOTKEY_CHORD.lock().ok().and_then(|g| *g);
+    apply_hotkey_registration(chord)
 }
 
 /// 将窗口配置为跨桌面、可覆盖全屏应用的浮动下拉终端窗口。
@@ -595,6 +642,27 @@ mod quick_terminal_tests {
         let center_hide = quick_window_animated_rect(big, QuickTerminalPosition::Center, false);
         assert_close(center_hide.origin.x, 100.0);
         assert_close(center_hide.origin.y, 190.0);
+    }
+
+    #[test]
+    fn carbon_hotkey_params_validates_chords_and_rejects_bare_keys() {
+        use super::carbon_hotkey_params;
+        use crate::app::shortcuts::{CARBON_CONTROL_KEY, CARBON_OPTION_KEY, KeyChord, KeySpec, ModMask};
+
+        assert_eq!(carbon_hotkey_params(None), Ok(None));
+        assert_eq!(
+            carbon_hotkey_params(KeyChord::parse("Ctrl+`")),
+            Ok(Some((50, CARBON_CONTROL_KEY)))
+        );
+        assert_eq!(
+            carbon_hotkey_params(KeyChord::parse("Opt+Space")),
+            Ok(Some((49, CARBON_OPTION_KEY)))
+        );
+        // 裸键被拒并返回 -50 (paramErr)
+        assert_eq!(
+            carbon_hotkey_params(Some(KeyChord::new(ModMask::NONE, KeySpec::Char(b't')))),
+            Err(-50)
+        );
     }
 }
 

@@ -1,135 +1,7 @@
-//! 设置页「快捷键」与「关于」页面（含版本更新状态行与动态 Tinc Logo 光栅化）。
+//! 设置页「关于」页面（含版本更新状态行与动态 Tinc Logo 光栅化）。
 
 use super::*;
 use super::integration::{ActionRowTail, draw_action_row_tail};
-
-/// 快捷键页（采用 Winc 分组 + 圆角按键帽 `CHIP_H` 样式）。
-pub(super) fn draw_shortcuts_page(
-    app: &App,
-    frame: &mut Frame<'_>,
-    clip: Rect,
-    x: f32,
-    w: f32,
-    mut y: f32,
-) -> f32 {
-    let p = &*app.palette;
-    let m = if cfg!(target_os = "macos") {
-        "⌘"
-    } else {
-        "Ctrl+Shift+"
-    };
-    let prev_tab_keys = if cfg!(target_os = "macos") {
-        vec![m, "⇧", "[", " / ", "]"]
-    } else {
-        vec![m, "[", " / ", "]"]
-    };
-    let quick_hotkey = match app.prefs.quick_terminal_hotkey {
-        crate::app::settings::QuickTerminalHotkey::Off => vec![tr("关闭", "Off")],
-        crate::app::settings::QuickTerminalHotkey::CtrlGrave => vec!["⌃", "`"],
-        crate::app::settings::QuickTerminalHotkey::OptionSpace => vec!["⌥", "Space"],
-        crate::app::settings::QuickTerminalHotkey::CtrlSpace => vec!["⌃", "Space"],
-    };
-    let drag_key = tr("拖动", "Drag");
-    type ShortcutRow<'a> = (&'a str, Vec<&'a str>);
-    type ShortcutGroup<'a> = (&'a str, Vec<ShortcutRow<'a>>);
-    let groups: [ShortcutGroup<'_>; 3] = [
-        (
-            tr("标签与窗格", "Tabs & Panes"),
-            vec![
-                (tr("新建终端标签", "New Terminal Tab"), vec![m, "T"]),
-                (tr("恢复标签", "Reopen Closed Tab"), vec![m, "⇧", "T"]),
-                (tr("关闭当前窗格 / 标签", "Close Current Pane / Tab"), vec![m, "W"]),
-                (tr("向右拆分终端", "Split Right"), vec![m, "D"]),
-                (tr("向下拆分终端", "Split Down"), vec![m, "⇧", "D"]),
-                (tr("放大 / 还原当前窗格", "Zoom / Restore Current Pane"), vec![m, "⇧", "↩"]),
-                (tr("均分窗格", "Equalize Panes"), vec![m, "⌥", "="]),
-                (tr("调整窗格比例", "Resize Pane"), vec![m, "⌃", "⌥", "←", " / ", "→", " / ", "↑", " / ", "↓"]),
-                (tr("与下一窗格互换位置", "Swap with Next Pane"), vec![m, "⌥", "O"]),
-                (tr("拆出为独立标签", "Detach Pane to New Tab"), vec![m, "⌃", "⇧", "D"]),
-                (tr("广播输入到所有窗格", "Broadcast Input to All Panes"), vec![m, "⌥", "I"]),
-                (tr("显示 / 隐藏下拉终端（全局）", "Toggle Quick Terminal (Global)"), quick_hotkey),
-                (tr("新建独立窗口", "New Window"), vec![m, "N"]),
-                (tr("切换上一个 / 下一个标签", "Previous / Next Tab"), prev_tab_keys),
-                (tr("切换上一个 / 下一个窗格", "Previous / Next Pane"), vec![m, "[", " / ", "]"]),
-                (tr("按方向切换窗格", "Focus Pane by Direction"), vec![m, "⌥", "←", " / ", "→", " / ", "↑", " / ", "↓"]),
-                (tr("跳到需要关注的终端", "Jump to Terminal Needing Attention"), vec![m, "⇧", "."]),
-                (tr("切换 Agent 面板", "Toggle Agent Panel"), vec![m, "⇧", "A"]),
-                (tr("发送选区 / 命令给 Agent", "Send Selection / Command to Agent"), vec![m, "⇧", "E"]),
-                (tr("锁定 / 解锁当前窗格（防止外部写入）", "Lock / Unlock Pane (Block External Writes)"), vec![m, "⇧", "L"]),
-            ],
-        ),
-        (
-            tr("查找与导航", "Find & Navigation"),
-            vec![
-                (tr("在回滚缓冲中查找", "Find in Scrollback"), vec![m, "F"]),
-                (tr("全局查找（跨标签 / 窗格）", "Global Find (Across Tabs & Panes)"), vec![m, "⇧", "F"]),
-                (tr("用选中文本查找", "Use Selection for Find"), vec![m, "E"]),
-                (tr("键盘选择链接 / 路径", "Link / Path Hint Mode"), vec![m, "⇧", "U"]),
-                (tr("滚回历史顶部 / 底部", "Scroll to Top / Bottom"), vec![m, "Home", " / ", "End"]),
-                (tr("按半页滚回历史", "Scroll Half Page Up / Down"), vec!["⌥", "PgUp", " / ", "PgDn"]),
-                (tr("清空屏幕与回滚", "Clear Screen & Scrollback"), vec![m, "K"]),
-                (tr("矩形 / 列选择", "Rectangular / Column Selection"), vec!["⌥", drag_key]),
-                (tr("跳转到上一条命令", "Jump to Previous Command"), vec![m, "↑"]),
-                (tr("跳转到下一条命令", "Jump to Next Command"), vec![m, "↓"]),
-            ],
-        ),
-        (
-            tr("显示与设置", "Display & Settings"),
-            vec![
-                (tr("放大", "Zoom In"), vec![m, "+"]),
-                (tr("缩小", "Zoom Out"), vec![m, "-"]),
-                (tr("实际大小", "Actual Size"), vec![m, "0"]),
-                (tr("打开设置", "Open Settings"), vec![m, ","]),
-            ],
-        ),
-    ];
-
-    for (gi, (title, items)) in groups.into_iter().enumerate() {
-        if gi > 0 {
-            y += SETTINGS_GROUP_GAP;
-        }
-        y = draw_heading(app, frame, x, y, w, title, clip);
-        let group = Rect::new(x, y, w, SETTINGS_ROW * items.len() as f32);
-        frame.rect_clipped(group, RADIUS_CARD, p.group_bg, clip);
-        for (i, (label, keys)) in items.iter().enumerate() {
-            let row = Rect::new(x, y + i as f32 * SETTINGS_ROW, w, SETTINGS_ROW);
-            if i > 0 {
-                draw_separator(frame, p, x, row.y, w, clip);
-            }
-            let keycaps_left = draw_keycaps(app, frame, row, keys, clip);
-            let label_max_w = (keycaps_left - (row.x + SETTINGS_INSET) - 10.0).max(24.0);
-            let shown = truncate_end(frame, label, app.fonts.ui, label_max_w);
-            ui_text(frame, app, row.x + SETTINGS_INSET, row, &shown, p.text, clip);
-        }
-        y = group.bottom();
-    }
-    y
-}
-
-/// 在行右侧绘制 Winc 风格按键帽组（`CHIP_H = 20.0`，`selected_inactive` 底色），并返回最左侧边界。
-pub(super) fn draw_keycaps(app: &App, frame: &mut Frame<'_>, row: Rect, keys: &[&str], clip: Rect) -> f32 {
-    let p = &*app.palette;
-    let font = Font::ui(app.fonts.ui_small);
-    let mut right = row.right() - SETTINGS_INSET;
-    let cy = row.y + (row.h - CHIP_H) / 2.0;
-    for &part in keys.iter().rev() {
-        if part == " / " {
-            let w = frame.measure(font, "/");
-            right -= w + 6.0;
-            ui_text_small(frame, app, right + 3.0, row, "/", p.text_dim, clip);
-            continue;
-        }
-        let tw = frame.measure(font, part);
-        let cw = (tw + 12.0).max(CHIP_H);
-        right -= cw;
-        let chip = Rect::new(right, cy, cw, CHIP_H);
-        frame.rect_clipped(chip, RADIUS_ROW, p.selected_inactive, clip);
-        let tx = (chip.x + (chip.w - tw) / 2.0).round();
-        caps_label(frame, app, app.fonts.ui_small, (tx, chip), part, p.text, clip);
-        right -= 4.0;
-    }
-    right
-}
 
 /// 关于页（对齐 Winc `draw_product` 居中图标 + 名称 + 点击复制版本号 + 信息卡片）。
 pub(super) fn draw_about_page(
@@ -245,10 +117,10 @@ pub(super) fn draw_about_page(
     let ai_y = info.bottom() + SETTINGS_GROUP_GAP;
     let ai_y = draw_heading(app, frame, x, ai_y, w, tr("Agent 支持", "Agent Support"), clip);
     let ai_rows = [
-        (tr("Agent 面板", "Agent Panel"), tr("⇧⌘A 左侧栏：活跃 Agent 监控、一键批准与锁定", "⇧⌘A sidebar: active Agents, approve & lock")),
-        (tr("一键发给 Agent", "Send to Agent"), tr("⇧⌘E / 右键发送选区或失败命令块", "⇧⌘E / right-click to send selection or block")),
-        (tr("窗格锁定", "Pane Lock"), tr("⇧⌘L 阻止外部写入，边框角标高亮", "⇧⌘L blocks external writes with highlight")),
-        (tr("状态与通知", "Status & Alerts"), tr("OSC 7501 状态条、通知与 ⇧⌘. 跳转", "OSC 7501 status, alerts & ⇧⌘. jump")),
+        (tr("Agent 面板", "Agent Panel"), tr("左侧栏：活跃 Agent 监控、一键批准与锁定", "Sidebar: active Agents, approve & lock")),
+        (tr("一键发给 Agent", "Send to Agent"), tr("快捷键或右键发送选区或失败命令块", "Shortcut or right-click to send selection or block")),
+        (tr("窗格锁定", "Pane Lock"), tr("阻止外部写入，边框角标高亮", "Blocks external writes with border highlight")),
+        (tr("状态与通知", "Status & Alerts"), tr("OSC 7501 状态条、通知与快速跳转", "OSC 7501 status, alerts & quick jump")),
         (tr("多 Agent 集成", "Multi-Agent Setup"), tr("19 种 Agent Skill、本地与远程 Hooks", "19 Agent Skills; local & remote Hooks")),
         (tr("内置 MCP", "Built-in MCP"), tr("tinc mcp（stdio），暴露 9 个终端工具", "tinc mcp (stdio) with 9 terminal tools")),
         (tr("CLI 控制", "CLI Control"), "tinc ls / new / split / send / focus / close / clear / zoom"),
@@ -270,7 +142,7 @@ pub(super) fn draw_about_page(
     let feat_rows = [
         (tr("Herdr 集成", "Herdr Integration"), tr("关窗保活、跨端同步与远程 SSH", "Persistence, cross-device sync & remote SSH")),
         (tr("标签与会话", "Tabs & Sessions"), tr("固定标签、拖拽排序与多窗口恢复", "Pinned tabs, drag reorder & session restore")),
-        (tr("图像与文件粘贴", "Image & File Paste"), tr("⌘V 截图落盘，SSH 下自动上传", "⌘V saves screenshots; auto-uploads over SSH")),
+        (tr("图像与文件粘贴", "Image & File Paste"), tr("粘贴截图自动落盘，SSH 下自动上传", "Paste saves screenshots; auto-uploads over SSH")),
         (tr("文件与预览", "Files & Preview"), tr("⌘+点击跳行，tinc cat 语法高亮，tinc preview 速览", "⌘+Click jump; tinc cat highlight; Quick Look preview")),
         (tr("交互体验", "Ergonomics"), tr("单击移光标、滚轮/捏合缩放、下拉终端", "Click cursor, zoom & global Quick Terminal")),
     ];

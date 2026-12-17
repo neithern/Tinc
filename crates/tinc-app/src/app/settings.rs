@@ -760,9 +760,9 @@ impl SettingKey {
             ),
             SettingKey::QuickTerminalHotkey => (
                 Page::QuickTerminal,
-                tr("全局下拉终端热键", "Quick Terminal Hotkey"),
+                tr("全局下拉终端快捷键", "Quick Terminal Shortcut"),
                 Some(tr("全局呼出或隐藏下拉终端", "Toggle Quick Terminal globally")),
-                "quick terminal quake dropdown hotkey 下拉 终端 全局 热键 快捷键",
+                "quick terminal quake dropdown shortcut hotkey 下拉 终端 全局 快捷键 热键",
             ),
             SettingKey::QuickTerminalPosition => (
                 Page::QuickTerminal,
@@ -919,6 +919,16 @@ pub(crate) enum Hit {
     UpdateAction,
     /// 「关于」页切换「每日自动检查更新」。
     AutoCheckUpdates,
+    /// 点击某条快捷键的按键帽进入录制态。
+    RecordShortcut(crate::app::shortcuts::ShortcutAction),
+    /// 单项恢复某条快捷键为默认值。
+    ResetShortcut(crate::app::shortcuts::ShortcutAction),
+    /// 快捷键页顶部「全部恢复默认」按钮。
+    ResetAllShortcuts,
+    /// 确认替换冲突快捷键或确认绑定高危组合键。
+    ConfirmShortcutPending,
+    /// 取消当前快捷键录制态。
+    CancelShortcutRecord,
     /// 卡片主体（吞掉点击避免穿透关闭）。
     Card,
 }
@@ -968,6 +978,16 @@ pub(crate) enum HitEffect {
     UpdateAction,
     /// 需要异步刷新「集成」页的 `herdr-core`、系统集成与 AI Agent 状态。
     RefreshIntegration { force: bool },
+    /// 点击某条快捷键的按键帽进入录制态。
+    StartShortcutRecord(crate::app::shortcuts::ShortcutAction),
+    /// 单项恢复某条快捷键为默认值。
+    ResetShortcut(crate::app::shortcuts::ShortcutAction),
+    /// 全部恢复默认快捷键。
+    ResetAllShortcuts,
+    /// 确认替换冲突或绑定高危组合键。
+    ConfirmShortcutPending,
+    /// 取消当前快捷键录制态。
+    CancelShortcutRecord,
 }
 
 /// 设置「集成」页后台探测的结果快照（避免在 UI 线程同步阻塞文件系统 / PATH / `LaunchServices`）。
@@ -1086,6 +1106,8 @@ pub(crate) struct SettingsUi {
     probe_at: Option<Instant>,
     /// 当前弹出的通用设置项下拉菜单所属的设置项。
     pub active_popup_key: Option<SettingKey>,
+    /// 当前正在录制的快捷键状态（位于 `Box<SettingsUi>` 内，不增加 `TincApp` 内联体积）。
+    pub recorder: Option<crate::app::shortcuts::ShortcutRecorder>,
 }
 
 impl Default for SettingsUi {
@@ -1127,6 +1149,7 @@ impl Default for SettingsUi {
             probe_in_flight: false,
             probe_at: None,
             active_popup_key: None,
+            recorder: None,
         }
     }
 }
@@ -1584,6 +1607,85 @@ mod tests {
 
         let parsed = TincPrefs::from_json_str(&json);
         assert_eq!(parsed, prefs);
+    }
+
+    #[test]
+    fn prefs_roundtrips_sparse_shortcuts_and_legacy_quick_hotkey() {
+        // 默认 prefs 不输出空的 shortcuts 字段
+        let default_json = TincPrefs::default().to_json_string();
+        assert!(!default_json.contains("\"shortcuts\""));
+
+        let mut prefs = TincPrefs::default();
+        prefs
+            .shortcuts
+            .insert("tab.new".to_owned(), "Opt+Cmd+T".to_owned());
+        prefs
+            .shortcuts
+            .insert("pane.splitDown".to_owned(), String::new());
+        prefs
+            .shortcuts
+            .insert("quickTerminal.toggle".to_owned(), "Opt+Space".to_owned());
+
+        let json = prefs.to_json_string();
+        assert!(json.contains("\"shortcuts\": {"));
+        assert!(json.contains("\"tab.new\": \"Opt+Cmd+T\""));
+        assert!(json.contains("\"pane.splitDown\": \"\""));
+
+        let parsed = TincPrefs::from_json_str(&json);
+        assert_eq!(parsed.shortcuts, prefs.shortcuts);
+        // `quickTerminal.toggle` 命中旧 4 档之一时自动回写 `quick_terminal_hotkey`
+        assert_eq!(parsed.quick_terminal_hotkey, super::QuickTerminalHotkey::OptionSpace);
+
+        // 非法非空字符串不应误把旧字段改成 Off，且与 ShortcutMap 保持一致
+        let malformed = r#"{ "quickTerminalHotkey": "ctrl_grave", "shortcuts": { "quickTerminal.toggle": "InvalidKey" } }"#;
+        let parsed_bad = TincPrefs::from_json_str(malformed);
+        assert_eq!(
+            parsed_bad.quick_terminal_hotkey,
+            super::QuickTerminalHotkey::CtrlGrave
+        );
+        let map_bad = crate::app::shortcuts::ShortcutMap::from_prefs_for(&parsed_bad, true);
+        assert_eq!(
+            map_bad.chord(crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal),
+            crate::app::shortcuts::KeyChord::parse("Ctrl+`")
+        );
+    }
+
+    #[test]
+    fn quick_terminal_hotkey_setting_syncs_bidirectionally_with_shortcuts() {
+        use super::{Hit, HitEffect, SettingKey, SettingsUi, apply_hit, is_changed};
+        use crate::app::hc::HcConfig;
+        use crate::app::shortcuts::{KeyChord, ShortcutAction, apply_shortcut_override};
+        use crate::theme::Themes;
+
+        let mut config = winc_config::Config::default();
+        let mut hc = HcConfig::default();
+        let mut prefs = TincPrefs::default();
+        let themes = Themes::built_in();
+        let mut ui = SettingsUi::default();
+
+        assert!(!is_changed(&config, &hc, &prefs, SettingKey::QuickTerminalHotkey));
+
+        // 通过快捷键覆盖修改 ToggleQuickTerminal 后，SettingKey::QuickTerminalHotkey 同步显示已修改
+        apply_shortcut_override(
+            &mut prefs,
+            ShortcutAction::ToggleQuickTerminal,
+            KeyChord::parse("Ctrl+Opt+Space"),
+            cfg!(target_os = "macos"),
+        );
+        assert!(is_changed(&config, &hc, &prefs, SettingKey::QuickTerminalHotkey));
+
+        // 通过 SettingKey::QuickTerminalHotkey 重置后，稀疏覆盖与旧字段同步恢复默认
+        let effect = apply_hit(
+            &mut ui,
+            Hit::Reset(SettingKey::QuickTerminalHotkey),
+            &mut config,
+            &mut hc,
+            &mut prefs,
+            &themes,
+        );
+        assert_eq!(effect, HitEffect::PrefsChanged);
+        assert!(!is_changed(&config, &hc, &prefs, SettingKey::QuickTerminalHotkey));
+        assert!(!prefs.shortcuts.contains_key(ShortcutAction::ToggleQuickTerminal.id()));
     }
 
     #[test]

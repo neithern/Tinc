@@ -1,5 +1,7 @@
 //! Tinc 独立交互偏好模型与 `prefs.json` 持久化（下拉终端热键/位置、Agent 通知、OSC 52、响铃等）。
 
+use std::collections::BTreeMap;
+
 use super::*;
 
 /// 全局下拉终端热键选项。
@@ -234,6 +236,8 @@ pub(crate) struct TincPrefs {
     pub last_update_check_secs: u64,
     /// 是否已忽略一次性 `herdr-core` 保活切换引导提示（默认 `false`）。
     pub hc_guide_dismissed: bool,
+    /// 相对默认值的稀疏快捷键覆盖表（`action_id -> canonical_chord`，显式禁绑为 `""`）。
+    pub shortcuts: BTreeMap<String, String>,
 }
 
 impl Default for TincPrefs {
@@ -258,6 +262,7 @@ impl Default for TincPrefs {
             auto_check_updates: true,
             last_update_check_secs: 0,
             hc_guide_dismissed: false,
+            shortcuts: BTreeMap::new(),
         }
     }
 }
@@ -363,6 +368,30 @@ impl TincPrefs {
             .get("hcGuideDismissed")
             .and_then(winc_config::Json::as_bool)
             .unwrap_or(false);
+        let mut shortcuts = BTreeMap::new();
+        if let Some(map) = obj.get("shortcuts").and_then(winc_config::Json::as_object) {
+            for (k, v) in map {
+                if let Some(s) = v.as_str() {
+                    shortcuts.insert(k.clone(), s.to_owned());
+                }
+            }
+        }
+        // 若 `shortcuts` 中显式配置了 `quickTerminal.toggle` 且为合法值（空串或可解析组合键）并命中旧 4 档之一，同步到 `quick_terminal_hotkey`。
+        let quick_terminal_hotkey = if let Some(raw) =
+            shortcuts.get(crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal.id())
+        {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                QuickTerminalHotkey::Off
+            } else if let Some(chord) = crate::app::shortcuts::KeyChord::parse(trimmed) {
+                crate::app::shortcuts::chord_to_legacy_quick_hotkey(Some(chord))
+                    .unwrap_or(quick_terminal_hotkey)
+            } else {
+                quick_terminal_hotkey
+            }
+        } else {
+            quick_terminal_hotkey
+        };
         Self {
             click_to_move_cursor,
             window_opacity,
@@ -383,33 +412,42 @@ impl TincPrefs {
             auto_check_updates,
             last_update_check_secs,
             hc_guide_dismissed,
+            shortcuts,
         }
     }
 
-    /// 序列化为 `prefs.json` 文本。
+    /// 序列化为 `prefs.json` 文本（使用零中间分配流式 `JsonWriter`，`shortcuts` 仅在非空时输出）。
     pub(crate) fn to_json_string(&self) -> String {
-        format!(
-            "{{\n  \"clickToMoveCursor\": {},\n  \"windowOpacity\": {},\n  \"windowVibrancy\": {},\n  \"quickTerminalHotkey\": \"{}\",\n  \"quickTerminalPosition\": \"{}\",\n  \"quickTerminalWidth\": {},\n  \"quickTerminalHeight\": {},\n  \"quickTerminalAnimate\": {},\n  \"quickTerminalHideOnBlur\": {},\n  \"agentNotify\": \"{}\",\n  \"osc52Write\": \"{}\",\n  \"bellMode\": \"{}\",\n  \"closeOnCleanExit\": {},\n  \"shiftEnterNewline\": {},\n  \"terminalLineHeight\": {},\n  \"terminalPadding\": {},\n  \"autoCheckUpdates\": {},\n  \"lastUpdateCheck\": {},\n  \"hcGuideDismissed\": {}\n}}\n",
-            self.click_to_move_cursor,
-            self.window_opacity,
-            self.window_vibrancy,
-            self.quick_terminal_hotkey.as_str(),
-            self.quick_terminal_position.as_str(),
-            self.quick_terminal_width,
-            self.quick_terminal_height,
-            self.quick_terminal_animate,
-            self.quick_terminal_hide_on_blur,
-            self.agent_notify.as_str(),
-            self.osc52_write.as_str(),
-            self.bell_mode.as_str(),
-            self.close_on_clean_exit,
-            self.shift_enter_newline,
-            self.terminal_line_height,
-            self.terminal_padding,
-            self.auto_check_updates,
-            self.last_update_check_secs,
-            self.hc_guide_dismissed,
-        )
+        let mut w = crate::ipc::JsonWriter::with_capacity_pretty(512 + self.shortcuts.len() * 32);
+        w.object(|w| {
+            w.field_bool("clickToMoveCursor", self.click_to_move_cursor);
+            w.field_display("windowOpacity", self.window_opacity);
+            w.field_bool("windowVibrancy", self.window_vibrancy);
+            w.field_str("quickTerminalHotkey", self.quick_terminal_hotkey.as_str());
+            w.field_str("quickTerminalPosition", self.quick_terminal_position.as_str());
+            w.field_display("quickTerminalWidth", self.quick_terminal_width);
+            w.field_display("quickTerminalHeight", self.quick_terminal_height);
+            w.field_bool("quickTerminalAnimate", self.quick_terminal_animate);
+            w.field_bool("quickTerminalHideOnBlur", self.quick_terminal_hide_on_blur);
+            w.field_str("agentNotify", self.agent_notify.as_str());
+            w.field_str("osc52Write", self.osc52_write.as_str());
+            w.field_str("bellMode", self.bell_mode.as_str());
+            w.field_bool("closeOnCleanExit", self.close_on_clean_exit);
+            w.field_bool("shiftEnterNewline", self.shift_enter_newline);
+            w.field_display("terminalLineHeight", self.terminal_line_height);
+            w.field_display("terminalPadding", self.terminal_padding);
+            w.field_bool("autoCheckUpdates", self.auto_check_updates);
+            w.field_display("lastUpdateCheck", self.last_update_check_secs);
+            w.field_bool("hcGuideDismissed", self.hc_guide_dismissed);
+            if !self.shortcuts.is_empty() {
+                w.field_object("shortcuts", |w| {
+                    for (k, v) in &self.shortcuts {
+                        w.field_str(k, v);
+                    }
+                });
+            }
+        });
+        w.into_string()
     }
 
     /// 将当前偏好异步写回 `prefs.json`（由后台单写者线程合并落盘）。

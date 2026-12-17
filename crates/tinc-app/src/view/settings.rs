@@ -303,13 +303,25 @@ fn setting_desc_for(app: &App, key: SettingKey) -> Option<&'static str> {
     }
 }
 
-/// 返回设置项一行的高度（有说明文字时使用两行高）。
+/// 返回设置项一行的默认高度（有说明文字时使用两行高）。
 fn setting_row_height(key: SettingKey) -> f32 {
     if setting_desc(key).is_some() {
         SETTINGS_ROW_TALL
     } else {
         SETTINGS_ROW
     }
+}
+
+/// 返回设置项一行的动态高度（下拉终端热键行按需计入录制内联提示条高度）。
+fn setting_row_height_for(app: &App, key: SettingKey) -> f32 {
+    if key == SettingKey::QuickTerminalHotkey {
+        return shortcut_row_height(
+            app,
+            crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal,
+            true,
+        );
+    }
+    setting_row_height(key)
 }
 
 /// 返回两行高的设置行中，名称所在的行和下方说明所在的行（对齐 Winc `two_lines`）。
@@ -386,12 +398,12 @@ fn draw_setting_group(
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     y = draw_heading(app, frame, x, y, w, title, clip);
-    let total_h: f32 = keys.iter().map(|&k| setting_row_height(k)).sum();
+    let total_h: f32 = keys.iter().map(|&k| setting_row_height_for(app, k)).sum();
     let group = Rect::new(x, y, w, total_h);
     frame.rect_clipped(group, RADIUS_CARD, p.group_bg, clip);
     let mut ry = y;
     for (i, &key) in keys.iter().enumerate() {
-        let h = setting_row_height(key);
+        let h = setting_row_height_for(app, key);
         let row = Rect::new(x, ry, w, h);
         if i > 0 {
             draw_separator(frame, p, x, row.y, w, clip);
@@ -418,13 +430,23 @@ fn draw_setting_row(
         | SettingKey::ThemeMode
         | SettingKey::CursorStyle
         | SettingKey::OptionAsMeta
-        | SettingKey::QuickTerminalHotkey
         | SettingKey::QuickTerminalPosition
         | SettingKey::AgentNotify
         | SettingKey::Osc52Write
         | SettingKey::BellMode => {
             let current = crate::app::settings::setting_choice_label(key, &app.config, &app.prefs);
             draw_popup_row(app, frame, row, label, key, current, "", Hit::SettingMenu(key), clip);
+        }
+        SettingKey::QuickTerminalHotkey => {
+            draw_shortcut_row(
+                app,
+                frame,
+                row,
+                crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal,
+                Some(label),
+                setting_desc_for(app, key),
+                clip,
+            );
         }
         SettingKey::Zoom => {
             let cur = app.config.ui_zoom.unwrap_or(100);
@@ -896,13 +918,17 @@ fn draw_appearance(
 
 mod about;
 mod integration;
+mod shortcuts;
 mod widgets;
 
 #[cfg(test)]
 pub(crate) use about::quantize_about_logo_frame;
-use about::{draw_about_page, draw_shortcuts_page};
+use about::draw_about_page;
 use integration::{
     draw_default_shell_row, draw_integration_page, draw_quick_terminal_icon, draw_start_folder_row,
+};
+use shortcuts::{
+    draw_shortcut_row, draw_shortcut_search_group, draw_shortcuts_page, shortcut_row_height,
 };
 use widgets::{
     draw_font_row, draw_popup_row, draw_search_results, draw_segmented_row, draw_separator,

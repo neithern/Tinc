@@ -680,11 +680,12 @@ mod quick_look;
 mod quick_terminal;
 
 pub use appearance::{apply_window_appearance, system_is_dark};
-pub use menus::{install_menus, pick_folder, popup_menu, rebuild_menus};
+pub(crate) use menus::{install_menus, suspend_menu_shortcuts, update_menu_shortcuts};
+pub use menus::{pick_folder, popup_menu, rebuild_menus};
 pub use quick_look::{quick_look_close, quick_look_preview};
 pub(crate) use quick_terminal::{
     hide_quick_window, install_quick_hotkey, resize_quick_window_in_place, show_quick_window,
-    update_quick_hotkey,
+    suspend_quick_hotkey, update_quick_hotkey,
 };
 pub use quick_terminal::{
     configure_quick_window, is_window_visible, is_window_visible_and_active,

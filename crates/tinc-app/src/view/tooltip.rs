@@ -41,7 +41,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     if let Some((rect, label, shortcut, at)) = &app.tooltip.leaving {
         let opacity = app.tooltip_fade_out(*at);
         if opacity > 0.01 {
-            draw_card(app, frame, *rect, label, *shortcut, opacity);
+            draw_card(app, frame, *rect, label, shortcut.as_deref(), opacity);
         }
     }
 
@@ -54,7 +54,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         return;
     };
     app.tooltip.shown = true;
-    draw_card(app, frame, rect, &label, shortcut, opacity);
+    draw_card(app, frame, rect, &label, shortcut.as_deref(), opacity);
     app.tooltip.last = Some((rect, label, shortcut));
 }
 

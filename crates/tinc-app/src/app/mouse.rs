@@ -73,11 +73,17 @@ impl TincApp {
 }
 
 impl TincApp {
-    /// 返回顶栏或查找条按钮对应的工具提示文案与快捷键（与 Winc 保持一致）。
-    fn tooltip_spec(&self, hit: HeaderHit) -> Option<(&'static str, Option<&'static str>)> {
-        let mac = cfg!(target_os = "macos");
+    #[inline]
+    fn shortcut_tip(&self, action: shortcuts::ShortcutAction) -> Option<Cow<'static, str>> {
+        let s = self.shortcuts.label(action);
+        (!s.is_empty()).then(|| Cow::Owned(s.to_owned()))
+    }
+
+    /// 返回顶栏或查找条按钮对应的工具提示文案与快捷键（与 Winc 保持一致，动态读取 `ShortcutMap`）。
+    fn tooltip_spec(&self, hit: HeaderHit) -> Option<(&'static str, Option<Cow<'static, str>>)> {
+        use shortcuts::ShortcutAction as A;
         Some(match hit {
-            HeaderHit::New => (tr("新建终端", "New Terminal"), Some(if mac { "⌘T" } else { "Ctrl+Shift+T" })),
+            HeaderHit::New => (tr("新建终端", "New Terminal"), self.shortcut_tip(A::NewTab)),
             HeaderHit::ConnectMenu => (tr("连接到 SSH 主机", "Connect to SSH Host"), None),
             HeaderHit::AgentPanel => (
                 if self.agent_panel.open {
@@ -85,35 +91,38 @@ impl TincApp {
                 } else {
                     tr("显示 Agent 面板", "Show Agent Panel")
                 },
-                Some(if mac { "⇧⌘A" } else { "Ctrl+Shift+A" }),
+                self.shortcut_tip(A::ToggleAgentPanel),
             ),
-            HeaderHit::BroadcastInput => (tr("关闭广播输入", "Stop Broadcasting Input"), Some(if mac { "⌥⌘I" } else { "Alt+Ctrl+Shift+I" })),
+            HeaderHit::BroadcastInput => (
+                tr("关闭广播输入", "Stop Broadcasting Input"),
+                self.shortcut_tip(A::ToggleBroadcastInput),
+            ),
             HeaderHit::LockPane(id) => (
                 if self.is_pane_locked(id) {
                     tr("已锁定，点击解锁", "Locked — click to unlock")
                 } else {
                     tr("锁定窗格（防止外部写入）", "Lock pane (prevent external writes)")
                 },
-                Some(if mac { "⇧⌘L" } else { "Ctrl+Shift+L" }),
+                self.shortcut_tip(A::ToggleLockPane),
             ),
-            HeaderHit::PaneSplitRight(_) => (tr("向右拆分", "Split Right"), Some(if mac { "⌘D" } else { "Ctrl+Shift+D" })),
-            HeaderHit::PaneSplitDown(_) => (tr("向下拆分", "Split Down"), Some(if mac { "⇧⌘D" } else { "Ctrl+Shift+D" })),
+            HeaderHit::PaneSplitRight(_) => (tr("向右拆分", "Split Right"), self.shortcut_tip(A::SplitRight)),
+            HeaderHit::PaneSplitDown(_) => (tr("向下拆分", "Split Down"), self.shortcut_tip(A::SplitDown)),
             HeaderHit::PaneZoom(_) => (
                 if self.active_tab_zoomed() {
                     tr("还原窗格", "Restore Pane")
                 } else {
                     tr("放大窗格", "Zoom Pane")
                 },
-                Some(if mac { "⇧⌘↩" } else { "Ctrl+Shift+Enter" }),
+                self.shortcut_tip(A::ToggleZoomPane),
             ),
-            HeaderHit::PaneClose(_) => (tr("关闭窗格", "Close Pane"), Some(if mac { "⌘W" } else { "Ctrl+Shift+W" })),
-            HeaderHit::Find => (tr("查找", "Find"), Some(if mac { "⌘F" } else { "Ctrl+Shift+F" })),
-            HeaderHit::Close(_) => (tr("关闭标签", "Close Tab"), Some(if mac { "⌘W" } else { "Ctrl+Shift+W" })),
+            HeaderHit::PaneClose(_) => (tr("关闭窗格", "Close Pane"), self.shortcut_tip(A::ClosePane)),
+            HeaderHit::Find => (tr("查找", "Find"), self.shortcut_tip(A::Find)),
+            HeaderHit::Close(_) => (tr("关闭标签", "Close Tab"), self.shortcut_tip(A::ClosePane)),
             HeaderHit::Unpin(_) => (tr("取消固定", "Unpin"), None),
             HeaderHit::FindHistory => (tr("搜索历史", "Search History"), None),
-            HeaderHit::FindPrev => (tr("上一处", "Previous Match"), Some("↩")),
-            HeaderHit::FindNext => (tr("下一处", "Next Match"), Some("⇧↩")),
-            HeaderHit::FindClose => (tr("关闭", "Close"), Some("Esc")),
+            HeaderHit::FindPrev => (tr("上一处", "Previous Match"), Some(Cow::Borrowed("↩"))),
+            HeaderHit::FindNext => (tr("下一处", "Next Match"), Some(Cow::Borrowed("⇧↩"))),
+            HeaderHit::FindClose => (tr("关闭", "Close"), Some(Cow::Borrowed("Esc"))),
             HeaderHit::FindCase => (tr("区分大小写", "Match Case"), None),
             HeaderHit::FindWord => (tr("全字匹配", "Whole Word"), None),
             HeaderHit::FindRegex => (tr("使用正则表达式", "Use Regular Expression"), None),
@@ -143,7 +152,7 @@ impl TincApp {
                 None,
             ),
             HeaderHit::CancelUpload => (tr("取消上传", "Cancel Upload"), None),
-            HeaderHit::GlobalFindClose => (tr("关闭", "Close"), Some("Esc")),
+            HeaderHit::GlobalFindClose => (tr("关闭", "Close"), Some(Cow::Borrowed("Esc"))),
             HeaderHit::GlobalFindCase => (tr("区分大小写", "Match Case"), None),
             HeaderHit::GlobalFindWord => (tr("全字匹配", "Whole Word"), None),
             HeaderHit::GlobalFindRegex => (tr("使用正则表达式", "Use Regular Expression"), None),
@@ -161,9 +170,9 @@ impl TincApp {
     /// 返回设置页按钮对应的工具提示文案与快捷键（与 Winc 保持一致）。
     fn settings_tooltip_spec(
         hit: settings::Hit,
-    ) -> Option<(&'static str, Option<&'static str>)> {
+    ) -> Option<(&'static str, Option<Cow<'static, str>>)> {
         Some(match hit {
-            settings::Hit::Close => (tr("关闭", "Close"), Some("Esc")),
+            settings::Hit::Close => (tr("关闭", "Close"), Some(Cow::Borrowed("Esc"))),
             settings::Hit::RefreshAgents => (tr("重新检测", "Refresh"), None),
             _ => return None,
         })
@@ -173,7 +182,7 @@ impl TincApp {
     fn agent_panel_tooltip_spec(
         &self,
         hit: agent_panel::AgentPanelHit,
-    ) -> Option<(&'static str, Option<&'static str>)> {
+    ) -> Option<(&'static str, Option<Cow<'static, str>>)> {
         use agent_panel::AgentPanelHit as H;
         Some(match hit {
             H::Approve(_) | H::PaneCellApprove(_) => {
@@ -185,10 +194,10 @@ impl TincApp {
                 } else {
                     tr("锁定窗格（防止外部写入）", "Lock pane (prevent external writes)")
                 },
-                Some(if cfg!(target_os = "macos") { "⇧⌘L" } else { "Ctrl+Shift+L" }),
+                self.shortcut_tip(shortcuts::ShortcutAction::ToggleLockPane),
             ),
             H::SendTarget(_) => (tr("粘贴到此 Agent（不自动回车）", "Paste to this Agent (no Enter)"), None),
-            H::Close => (tr("取消发送", "Cancel"), Some("Esc")),
+            H::Close => (tr("取消发送", "Cancel"), Some(Cow::Borrowed("Esc"))),
             H::Resize
             | H::Row(_)
             | H::PaneCell(_)
@@ -200,7 +209,7 @@ impl TincApp {
     /// 统一查询当前活动层（设置页、Agent 面板、顶栏/查找条按钮或 OSC 7501 标签状态）对应的工具提示。
     pub(crate) fn active_tooltip(
         &self,
-    ) -> Option<(Rect, Cow<'static, str>, Option<&'static str>)> {
+    ) -> Option<(Rect, Cow<'static, str>, Option<Cow<'static, str>>)> {
         if self.settings.open {
             let hit = self.settings.hover?;
             let (label, shortcut) = Self::settings_tooltip_spec(hit)?;
@@ -898,6 +907,7 @@ impl TincApp {
             && matches!(hit, None | Some(settings::Hit::Card))
             && y < header_h
         {
+            self.cancel_shortcut_recording();
             if self.focus == Focus::SettingsSearch {
                 self.set_focus(Focus::Terminal);
             }
@@ -921,8 +931,19 @@ impl TincApp {
         }
         let count = self.next_click_count(x, y);
         let Some(hit) = hit else {
+            self.cancel_shortcut_recording();
             return;
         };
+        if self.settings.recorder.is_some()
+            && !matches!(
+                hit,
+                settings::Hit::RecordShortcut(_)
+                    | settings::Hit::ConfirmShortcutPending
+                    | settings::Hit::CancelShortcutRecord
+            )
+        {
+            self.cancel_shortcut_recording();
+        }
         let effect = settings::apply_hit(
             &mut self.settings,
             hit,
@@ -1040,6 +1061,21 @@ impl TincApp {
                     }
                 }
                 self.request_redraw();
+            }
+            settings::HitEffect::StartShortcutRecord(action) => {
+                self.start_shortcut_recording(action);
+            }
+            settings::HitEffect::ResetShortcut(action) => {
+                self.reset_shortcut(action);
+            }
+            settings::HitEffect::ResetAllShortcuts => {
+                self.reset_all_shortcuts_action();
+            }
+            settings::HitEffect::ConfirmShortcutPending => {
+                self.confirm_shortcut_pending();
+            }
+            settings::HitEffect::CancelShortcutRecord => {
+                self.cancel_shortcut_recording();
             }
             settings::HitEffect::None => self.request_redraw(),
         }

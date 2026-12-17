@@ -30,6 +30,8 @@ pub(crate) mod output;
 pub(crate) mod paste;
 /// 设置浮层状态与动作（外观、终端、快捷键、关于）。
 pub mod settings;
+/// 自定义快捷键核心模型、零分配查表与冲突校验。
+pub(crate) mod shortcuts;
 /// 独立会话状态持久化（`state.json`）。
 pub mod state;
 /// 终端会话、光标规则与拆分管理。
@@ -115,7 +117,6 @@ use winc_pty::protocol::{
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, TouchPhase};
 use winit::keyboard::{Key, KeyCode, ModifiersState, NamedKey, PhysicalKey};
-use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{CursorIcon, Theme, UserAttentionType, Window};
 
 use crate::field::{TextField, Unit as FieldUnit};
@@ -227,6 +228,9 @@ pub(crate) const EXTERNAL_WRITE_FLASH: Duration = Duration::from_millis(1400);
 /// 终端响铃（BEL）视觉闪烁持续时长。
 pub(crate) const BELL_FLASH: Duration = Duration::from_millis(220);
 
+type TooltipEntry = (Rect, Cow<'static, str>, Option<Cow<'static, str>>);
+type LeavingTooltip = (Rect, Cow<'static, str>, Option<Cow<'static, str>>, Instant);
+
 /// 悬停工具提示状态（延迟显示、淡入与离开淡出，与 Winc 一致）。
 #[derive(Debug, Default)]
 pub(crate) struct TooltipState {
@@ -235,9 +239,9 @@ pub(crate) struct TooltipState {
     /// 是否已越过延迟并进入显示状态。
     pub(crate) shown: bool,
     /// 上一帧记录的正在显示的提示 `(锚点矩形, 文案, 快捷键)`，用于离开时淡出。
-    pub(crate) last: Option<(Rect, Cow<'static, str>, Option<&'static str>)>,
+    pub(crate) last: Option<TooltipEntry>,
     /// 离开后正在淡出的提示 `(锚点矩形, 文案, 快捷键, 开始淡出时刻)`。
-    pub(crate) leaving: Option<(Rect, Cow<'static, str>, Option<&'static str>, Instant)>,
+    pub(crate) leaving: Option<LeavingTooltip>,
 }
 
 /// 键盘焦点位置。
@@ -253,6 +257,8 @@ pub(crate) enum Focus {
     Rename,
     /// 设置浮层左侧搜索框。
     SettingsSearch,
+    /// 设置页快捷键录制态（关闭 IME 并暂停菜单/全局热键）。
+    ShortcutRecord,
     /// Agent 状态总览面板底部快速回复框。
     AgentPanel,
 }
@@ -771,6 +777,8 @@ pub struct TincApp {
     pub(crate) hc_config: hc::HcConfig,
     /// Tinc 独立交互偏好（`prefs.json`）。
     pub(crate) prefs: settings::TincPrefs,
+    /// 当前生效的快捷键查找表（`Arc` 共享，仅占 8 字节内联空间）。
+    pub(crate) shortcuts: Arc<shortcuts::ShortcutMap>,
     /// 待确认的普通左键原地单击位置（用于松开时无拖动则移动命令行光标）。
     pending_click_move: Option<Point>,
     /// 当前正在进行矩形（列）选择的窗格编号。
@@ -1070,6 +1078,7 @@ impl TincApp {
             bell_flashes: HashMap::new(),
             agent_panel: agent_panel::AgentPanelUi::default(),
             hc_config,
+            shortcuts: Arc::new(shortcuts::ShortcutMap::from_prefs(&prefs)),
             prefs,
             pending_click_move: None,
             rect_select: None,
@@ -1353,10 +1362,13 @@ impl TincApp {
         self.settle_focus();
     }
 
-    /// 核对焦点与输入框的一致性：焦点移走时收尾标签改名框，输入框已关闭时把焦点交还终端。
+    /// 核对焦点与输入框的一致性：焦点移走时收尾标签改名框与快捷键录制态，输入框已关闭时把焦点交还终端。
     pub(crate) fn settle_focus(&mut self) {
         if self.rename.is_some() && self.focus != Focus::Rename {
             self.finish_rename(true);
+        }
+        if self.settings.recorder.is_some() && self.focus != Focus::ShortcutRecord {
+            self.cancel_shortcut_recording();
         }
         let stale = match self.focus {
             Focus::Terminal => false,
@@ -1364,6 +1376,7 @@ impl TincApp {
             Focus::Find => self.find.is_none(),
             Focus::GlobalFind => self.global_find.is_none(),
             Focus::SettingsSearch => !self.settings.open,
+            Focus::ShortcutRecord => !self.settings.open || self.settings.recorder.is_none(),
             Focus::AgentPanel => !self.agent_panel.open,
         };
         if stale {
@@ -1464,7 +1477,7 @@ impl TincApp {
             Focus::Find => self.find.is_some(),
             Focus::GlobalFind => self.global_find.is_some(),
             Focus::Rename => self.rename.is_some(),
-            Focus::SettingsSearch | Focus::AgentPanel => false,
+            Focus::SettingsSearch | Focus::ShortcutRecord | Focus::AgentPanel => false,
             Focus::Terminal => self
                 .tabs
                 .get(self.active)
@@ -1479,7 +1492,7 @@ impl TincApp {
             Focus::GlobalFind => self.global_find.as_mut().map(|g| &mut g.field),
             Focus::Rename => self.rename.as_deref_mut().map(|(_, f)| f),
             Focus::SettingsSearch => self.settings.open.then_some(&mut self.settings.search),
-            Focus::Terminal | Focus::AgentPanel => None,
+            Focus::Terminal | Focus::ShortcutRecord | Focus::AgentPanel => None,
         }
     }
 
@@ -1547,14 +1560,25 @@ impl TincApp {
         }
     }
 
-    /// 采用同步过来的 Tinc 独立偏好并刷新窗口外观。
+    /// 采用外壳广播的共享快捷键表（多窗口零拷贝共享 `Arc<ShortcutMap>`）。
+    pub(crate) fn adopt_shortcuts(&mut self, shortcuts: Arc<shortcuts::ShortcutMap>) {
+        self.shortcuts = shortcuts;
+        self.request_redraw();
+    }
+
+    /// 采用同步过来的 Tinc 独立偏好并刷新窗口外观与快捷键表。
     pub(crate) fn adopt_prefs(&mut self, prefs: settings::TincPrefs) {
         let height_changed = self.prefs.quick_terminal_height != prefs.quick_terminal_height
             || self.prefs.quick_terminal_position != prefs.quick_terminal_position
             || self.prefs.quick_terminal_width != prefs.quick_terminal_width;
         let line_height_changed = self.prefs.terminal_line_height != prefs.terminal_line_height;
         let padding_changed = self.prefs.terminal_padding != prefs.terminal_padding;
+        let shortcuts_changed = self.prefs.shortcuts != prefs.shortcuts
+            || self.prefs.quick_terminal_hotkey != prefs.quick_terminal_hotkey;
         self.prefs = prefs;
+        if shortcuts_changed {
+            self.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs));
+        }
         if line_height_changed {
             self.fonts = ViewFonts::of(&self.config);
             apply_terminal_line_height(&mut self.fonts, self.prefs.terminal_line_height);
@@ -1745,6 +1769,7 @@ impl TincApp {
         self.refresh_minimized();
         self.settings.invalidate_backdrop();
         if !focused {
+            self.cancel_shortcut_recording();
             self.option_side = (false, false);
             self.modifiers = ModifiersState::empty();
             self.drag = Drag::None;
@@ -1821,7 +1846,7 @@ impl TincApp {
             Focus::GlobalFind => self.global_find.as_ref().map(|g| &g.field),
             Focus::Rename => self.rename.as_deref().map(|(_, f)| f),
             Focus::SettingsSearch => self.settings.open.then_some(&self.settings.search),
-            Focus::Terminal | Focus::AgentPanel => None,
+            Focus::Terminal | Focus::ShortcutRecord | Focus::AgentPanel => None,
         }
     }
 
@@ -1851,7 +1876,7 @@ impl TincApp {
                     PublishedSelection::Nothing
                 }
             }
-            Focus::AgentPanel => PublishedSelection::Nothing,
+            Focus::ShortcutRecord | Focus::AgentPanel => PublishedSelection::Nothing,
         }
     }
 

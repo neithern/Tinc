@@ -153,6 +153,7 @@ pub struct TincShell {
     menus_installed: bool,
     config: Config,
     prefs: crate::app::settings::TincPrefs,
+    shortcuts: Arc<crate::app::shortcuts::ShortcutMap>,
     hc_config: crate::app::hc::HcConfig,
     hc_available: bool,
     hc_probed: bool,
@@ -261,6 +262,8 @@ impl TincShell {
             .map(|client| (prewarmed_key, client))
         });
         let next_key = if prewarmed_client.is_some() { 1 } else { 0 };
+        let prefs = crate::app::settings::TincPrefs::load();
+        let shortcuts = Arc::new(crate::app::shortcuts::ShortcutMap::from_prefs(&prefs));
         Self {
             proxy,
             windows: Vec::new(),
@@ -270,7 +273,8 @@ impl TincShell {
             settings_key: None,
             menus_installed: false,
             config,
-            prefs: crate::app::settings::TincPrefs::load(),
+            prefs,
+            shortcuts,
             hc_config,
             hc_available,
             hc_probed: probe_hc_now,
@@ -505,6 +509,7 @@ impl TincShell {
             is_settings_window,
             prewarmed_client,
         );
+        app.adopt_shortcuts(Arc::clone(&self.shortcuts));
         app.adopt_update_state(self.update_state.clone());
         (key, app)
     }
@@ -781,10 +786,20 @@ impl TincShell {
             .max(prefs.last_update_check_secs);
         prefs.last_update_check_secs = merged_check_secs;
         let hotkey_changed = self.prefs.quick_terminal_hotkey != prefs.quick_terminal_hotkey;
+        let shortcuts_changed = self.prefs.shortcuts != prefs.shortcuts || hotkey_changed;
+        let old_quick_chord = self
+            .shortcuts
+            .chord(crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal);
         let auto_update_enabled_now = !self.prefs.auto_check_updates && prefs.auto_check_updates;
         let language_changed = self.config.language != config.language;
         self.config = (*config).clone();
         self.prefs = prefs.clone();
+        if shortcuts_changed {
+            self.shortcuts = Arc::new(crate::app::shortcuts::ShortcutMap::from_prefs(&self.prefs));
+        }
+        let new_quick_chord = self
+            .shortcuts
+            .chord(crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal);
         self.hc_config = hc_config.clone();
         if auto_update_enabled_now {
             self.auto_update_not_before = std::time::Instant::now();
@@ -795,11 +810,17 @@ impl TincShell {
             crate::macos::rebuild_menus();
         }
         #[cfg(target_os = "macos")]
-        if hotkey_changed {
-            crate::macos::update_quick_hotkey(prefs.quick_terminal_hotkey);
+        if shortcuts_changed {
+            crate::macos::update_menu_shortcuts(Arc::clone(&self.shortcuts));
         }
+        #[cfg(target_os = "macos")]
+        let quick_hotkey_err = if new_quick_chord != old_quick_chord {
+            crate::macos::update_quick_hotkey(new_quick_chord).err()
+        } else {
+            None
+        };
         #[cfg(not(target_os = "macos"))]
-        let _ = hotkey_changed;
+        let _ = (hotkey_changed, old_quick_chord, new_quick_chord);
         for slot in &mut self.windows {
             if language_changed
                 && slot.app.is_settings_window
@@ -814,8 +835,30 @@ impl TincShell {
             } else if slot.app.prefs.last_update_check_secs < merged_check_secs {
                 slot.app.prefs.last_update_check_secs = merged_check_secs;
             }
+            if shortcuts_changed {
+                slot.app.adopt_shortcuts(Arc::clone(&self.shortcuts));
+            }
             #[cfg(target_os = "macos")]
             let _ = self.proxy.send_event(TincEvent::RepositionTrafficLights(slot.key));
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(status) = quick_hotkey_err {
+            let target_app = if let Some(idx) = self.windows.iter().position(|s| s.key == from_key)
+            {
+                Some(&mut self.windows[idx].app)
+            } else {
+                self.target_window_mut()
+            };
+            if let Some(app) = target_app {
+                app.show_notice_level(
+                    NoticeLevel::Warning,
+                    crate::i18n::tr_fmt!(
+                        "全局快捷键注册失败（错误码 {status}），可能已被系统或其他应用占用",
+                        "全域快捷鍵註冊失敗（錯誤碼 {status}），可能已被系統或其他應用程式佔用",
+                        "Failed to register global shortcut (code {status}); it may already be in use by the system or another app"
+                    ),
+                );
+            }
         }
     }
 
@@ -1587,11 +1630,14 @@ impl ApplicationHandler<TincEvent> for TincShell {
             #[cfg(target_os = "macos")]
             {
                 let proxy = self.proxy.clone();
-                crate::macos::install_menus(move |cmd| {
+                crate::macos::install_menus(Arc::clone(&self.shortcuts), move |cmd| {
                     let _ = proxy.send_event(TincEvent::MenuCommand(cmd));
                 });
                 let hotkey_proxy = self.proxy.clone();
-                crate::macos::install_quick_hotkey(self.prefs.quick_terminal_hotkey, move || {
+                let quick_chord = self
+                    .shortcuts
+                    .chord(crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal);
+                let _ = crate::macos::install_quick_hotkey(quick_chord, move || {
                     let _ = hotkey_proxy.send_event(TincEvent::ToggleQuickTerminal);
                 });
             }
