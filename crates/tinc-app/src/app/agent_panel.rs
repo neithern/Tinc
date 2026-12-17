@@ -153,12 +153,11 @@ pub(crate) struct VisualTransition {
 pub(crate) struct SnapshotSyncOutcome {
     pub panel_changed: bool,
     pub header_changed: bool,
-    pub attention_changed: bool,
 }
 
 impl SnapshotSyncOutcome {
     pub(crate) const fn needs_redraw(self, panel_visible: bool) -> bool {
-        self.header_changed || self.attention_changed || (panel_visible && self.panel_changed)
+        self.header_changed || (panel_visible && self.panel_changed)
     }
 }
 
@@ -278,8 +277,6 @@ pub(crate) struct AgentPanelUi {
     scratch_tab_ids: Vec<u16>,
     /// 按 `pane_id` 索引的启发式滞回与人工提交抑制状态。
     heuristic_states: HashMap<u16, HeuristicPaneState>,
-    /// 缓存的顶栏边栏按钮状态指示点（由快照聚合）。
-    cached_attention: Option<AgentVisualState>,
     /// 缓存的顶栏各标签 Agent 图标与聚合视觉状态（按 `tab.id` 索引，由快照聚合）。
     cached_tab_headers: HashMap<u16, TabHeaderMeta>,
     /// 状态指示动画的连续相位基准时刻。
@@ -312,7 +309,6 @@ impl Default for AgentPanelUi {
             scratch_live_ids: Vec::new(),
             scratch_tab_ids: Vec::new(),
             heuristic_states: HashMap::new(),
-            cached_attention: None,
             cached_tab_headers: HashMap::new(),
             anim_epoch: Instant::now(),
         }
@@ -563,10 +559,6 @@ impl TincApp {
         );
         self.agent_panel.scratch_tab_ids = tab_ids;
 
-        let next_attention = aggregate_attention_level(self.agent_panel.cached_snapshots.values());
-        let attention_changed = self.agent_panel.cached_attention != next_attention;
-        self.agent_panel.cached_attention = next_attention;
-
         self.agent_panel.snapshots_dirty = false;
         self.agent_panel.summaries_populated = need_summary;
         if panel_changed {
@@ -580,7 +572,6 @@ impl TincApp {
         SnapshotSyncOutcome {
             panel_changed,
             header_changed,
-            attention_changed,
         }
     }
 
@@ -636,12 +627,6 @@ impl TincApp {
             self.agent_panel.cache_dirty = false;
         }
         &self.agent_panel.cached_entries
-    }
-
-    /// 返回已缓存的顶栏边栏按钮状态指示点（直接由统一快照聚合）。
-    pub(crate) fn agent_panel_attention_level_cached(&mut self) -> Option<AgentVisualState> {
-        self.sync_agent_snapshots();
-        self.agent_panel.cached_attention
     }
 
     /// 构建左侧边栏条目列表（完全从已同步的 `cached_snapshots` 派生，不再重复扫描终端行）：
@@ -1328,6 +1313,7 @@ pub(crate) fn resolve_pane_visual_state(
 }
 
 /// 从一组窗格快照聚合最高紧急度的状态（`Blocked > Error > Working > DoneUnread`）。
+#[cfg(test)]
 pub(crate) fn aggregate_attention_level<'a>(
     snapshots: impl IntoIterator<Item = &'a PaneAgentSnapshot>,
 ) -> Option<AgentVisualState> {

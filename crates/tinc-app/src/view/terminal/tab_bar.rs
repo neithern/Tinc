@@ -79,21 +79,6 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     draw_button(frame, p, sidebar_btn, full_header, sidebar_hovered, false);
     let sidebar_color = if sidebar_hovered { p.text } else { p.text_muted };
     icons::sidebar(frame, center(sidebar_btn), app.agent_panel.open, sidebar_color, full_header);
-    if !app.agent_panel.open
-        && let Some(level) = app.agent_panel_attention_level_cached()
-        && let Some(dot_color) = crate::app::agent_panel::agent_state_dot_color(p, level)
-    {
-        draw_agent_status_indicator(
-            frame,
-            (sidebar_btn.right() - 3.5, sidebar_btn.y + 5.5),
-            dot_color,
-            level,
-            app.agent_status_anim_phase(),
-            app.animations_enabled(),
-            1.0,
-            full_header,
-        );
-    }
     hits.push((sidebar_btn, HeaderHit::AgentPanel));
 
     app.header_hits = hits;
