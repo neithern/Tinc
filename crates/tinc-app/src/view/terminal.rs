@@ -303,7 +303,11 @@ fn draw_pane_toolbar(
                     icons::split_scaled(frame, c, 0.86, true, color, pane_rect);
                 }
                 HeaderHit::PaneZoom(_) => {
-                    draw_zoom_icon(frame, c, is_zoomed, color, pane_rect);
+                    if is_zoomed {
+                        icons::shrink(frame, c, color, pane_rect);
+                    } else {
+                        icons::expand(frame, c, color, pane_rect);
+                    }
                 }
                 HeaderHit::PaneClose(_) => {
                     icons::close(frame, c, 7.5, color, pane_rect);
@@ -319,40 +323,6 @@ fn draw_pane_toolbar(
         }
     }
     bar
-}
-
-/// 绘制窗格放大（对角外扩双箭头）或还原（对角内收双箭头）图标。
-fn draw_zoom_icon(
-    frame: &mut Frame<'_>,
-    (cx, cy): (f32, f32),
-    restore: bool,
-    color: Color,
-    clip: Rect,
-) {
-    let cx = cx.round();
-    let cy = cy.round();
-    let strokes = if restore {
-        // 对角内收：从左上/右下指向中心
-        [
-            Stroke::Line(cx - 5.0, cy - 5.0, cx - 1.5, cy - 1.5),
-            Stroke::Line(cx - 4.5, cy - 1.5, cx - 1.5, cy - 1.5),
-            Stroke::Line(cx - 1.5, cy - 4.5, cx - 1.5, cy - 1.5),
-            Stroke::Line(cx + 5.0, cy + 5.0, cx + 1.5, cy + 1.5),
-            Stroke::Line(cx + 4.5, cy + 1.5, cx + 1.5, cy + 1.5),
-            Stroke::Line(cx + 1.5, cy + 4.5, cx + 1.5, cy + 1.5),
-        ]
-    } else {
-        // 对角外扩：指向左上角与右下角
-        [
-            Stroke::Line(cx - 1.5, cy - 1.5, cx - 5.0, cy - 5.0),
-            Stroke::Line(cx - 5.0, cy - 2.0, cx - 5.0, cy - 5.0),
-            Stroke::Line(cx - 2.0, cy - 5.0, cx - 5.0, cy - 5.0),
-            Stroke::Line(cx + 1.5, cy + 1.5, cx + 5.0, cy + 5.0),
-            Stroke::Line(cx + 5.0, cy + 2.0, cx + 5.0, cy + 5.0),
-            Stroke::Line(cx + 2.0, cy + 5.0, cx + 5.0, cy + 5.0),
-        ]
-    };
-    frame.stroke(&strokes, 1.25, color, clip);
 }
 
 /// 绘制单个终端窗格，返回 `(ime_cursor, restart_button_rect, inline_agent_anchor)`。

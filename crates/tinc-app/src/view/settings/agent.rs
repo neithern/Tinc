@@ -7,39 +7,6 @@ use super::integration::{ActionRowTail, draw_action_row_tail};
 /// 「快捷指令」分组底部紧凑命令模板预览行高度（逻辑像素）。
 const PREVIEW_ROW_H: f32 = 34.0;
 
-/// 绘制左侧栏「Agent」图标（14×14 四角星芒，对齐 `icons::*` 1.35px 线宽）。
-pub(super) fn draw_agent_page_icon(
-    frame: &mut Frame<'_>,
-    (cx, cy): (f32, f32),
-    color: Color,
-    clip: Rect,
-) {
-    let r = 6.2;
-    let inner = 1.9;
-    let pts = [
-        (cx, cy - r),
-        (cx + inner, cy - inner),
-        (cx + r, cy),
-        (cx + inner, cy + inner),
-        (cx, cy + r),
-        (cx - inner, cy + inner),
-        (cx - r, cy),
-        (cx - inner, cy - inner),
-        (cx, cy - r),
-    ];
-    let shapes = [
-        Stroke::Line(pts[0].0, pts[0].1, pts[1].0, pts[1].1),
-        Stroke::Line(pts[1].0, pts[1].1, pts[2].0, pts[2].1),
-        Stroke::Line(pts[2].0, pts[2].1, pts[3].0, pts[3].1),
-        Stroke::Line(pts[3].0, pts[3].1, pts[4].0, pts[4].1),
-        Stroke::Line(pts[4].0, pts[4].1, pts[5].0, pts[5].1),
-        Stroke::Line(pts[5].0, pts[5].1, pts[6].0, pts[6].1),
-        Stroke::Line(pts[6].0, pts[6].1, pts[7].0, pts[7].1),
-        Stroke::Line(pts[7].0, pts[7].1, pts[8].0, pts[8].1),
-    ];
-    frame.stroke(&shapes, 1.35, color, clip);
-}
-
 /// 绘制独立「Agent」设置页：
 /// 1. 快捷指令（`?` / `？`）+ 命令模板预览；
 /// 2. 上下文与通知；

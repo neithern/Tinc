@@ -618,8 +618,8 @@ mod window;
 
 #[allow(unused_imports)]
 pub use window::{
-    TrafficLights, keep_title_bar_drags, mouse_location, reduce_motion, title_bar_double_click,
-    window_corner_radii,
+    TrafficLights, keep_title_bar_drags, mouse_location, reduce_motion, sync_apple_languages,
+    title_bar_double_click, window_corner_radii,
 };
 
 /// 直接零拷贝挂载 `winc-app` 的 macOS 辅助功能选区暴露模块（通过符号链接支持 `accessibility/tests.rs` 解析）。

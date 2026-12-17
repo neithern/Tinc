@@ -124,9 +124,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
             Page::Appearance => icons::appearance(frame, icon, p.text, nav),
             Page::Terminal => icons::console(frame, icon, p.text, nav),
             Page::Interaction => icons::sliders(frame, icon, p.text, nav),
-            Page::QuickTerminal => draw_quick_terminal_icon(frame, icon, p.text, nav),
-            Page::Agent => draw_agent_page_icon(frame, icon, p.text, nav),
-            Page::Integration => icons::modules(frame, icon, p.text, nav),
+            Page::QuickTerminal => icons::float_window(frame, icon, p.text, nav),
+            Page::Agent => icons::sparkle(frame, icon, p.text, nav),
+            Page::Integration => icons::stroke(frame, icons::Icon::Plug, icon, p.text, nav),
             Page::Shortcuts => icons::keyboard(frame, icon, p.text, nav),
             Page::About => icons::about(frame, icon, p.text, nav),
         }
@@ -975,11 +975,9 @@ mod widgets;
 #[cfg(test)]
 pub(crate) use about::quantize_about_logo_frame;
 use about::draw_about_page;
-use agent::{
-    draw_agent_extra_args_row, draw_agent_page, draw_agent_page_icon, draw_default_agent_row,
-};
+use agent::{draw_agent_extra_args_row, draw_agent_page, draw_default_agent_row};
 use integration::{
-    draw_default_shell_row, draw_hc_path_row, draw_integration_page, draw_quick_terminal_icon, draw_start_folder_row,
+    draw_default_shell_row, draw_hc_path_row, draw_integration_page, draw_start_folder_row,
 };
 use shortcuts::{
     draw_shortcut_row, draw_shortcut_search_group, draw_shortcuts_page, shortcut_row_height,

@@ -836,7 +836,10 @@ impl TincShell {
         if language_changed {
             crate::i18n::apply_choice(config.language);
             #[cfg(target_os = "macos")]
-            crate::macos::rebuild_menus();
+            {
+                crate::macos::sync_apple_languages(config.language.unwrap_or_default());
+                crate::macos::rebuild_menus();
+            }
         }
         #[cfg(target_os = "macos")]
         if shortcuts_changed {
@@ -2118,6 +2121,8 @@ pub fn run() {
         .and_then(|path| Config::reload_from(&path).map(|(c, _)| c))
         .unwrap_or_default();
     crate::i18n::apply_choice(config.language);
+    #[cfg(target_os = "macos")]
+    crate::macos::sync_apple_languages(config.language.unwrap_or_default());
     let built_in = Themes::built_in();
     let (themes, custom_themes_loaded) = if config_uses_only_builtin_themes(&config, &built_in) {
         (Arc::new(built_in), false)

@@ -24,8 +24,8 @@ winc-pty = { path = "vendor/winc/crates/winc-pty" }
 winc-preview = { path = "vendor/winc/crates/winc-preview" }
 
 # 与 vendor/winc/Cargo.toml 对齐的共享第三方依赖
-cpui-render = "0.3.0"
-cpui-icons = "0.3.0"
+cpui-render = "0.4.0"
+cpui-icons = "0.4.0"
 unicode-segmentation = "1"
 winit = "0.30"
 libc = "0.2"

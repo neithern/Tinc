@@ -2,22 +2,6 @@
 
 use super::*;
 
-/// 终端设置页：字体与光标、显示与缓冲、行为与集成三组。
-/// 绘制左侧栏「下拉终端」图标（14×11 圆角屏框 + 顶部滑出抽屉与拉手，对齐 `icons::console` 线宽）。
-pub(super) fn draw_quick_terminal_icon(frame: &mut Frame<'_>, (cx, cy): (f32, f32), color: Color, clip: Rect) {
-    let w = 14.0;
-    let h = 11.0;
-    let x = (cx - w / 2.0).round();
-    let y = (cy - h / 2.0).round();
-    let outer = Rect::new(x, y, w, h);
-    let drawer = Rect::new(x + 1.0, y + 1.0, w - 2.0, 4.5);
-    frame.rect_clipped(drawer, [1.8, 1.8, 0.0, 0.0], color.alpha(0.28), clip);
-    let shapes = Stroke::rounded_rect(outer, 2.5);
-    frame.stroke(&shapes, 1.35, color, clip);
-    frame.rect_clipped(Rect::new(x + 1.0, y + 5.0, w - 2.0, 1.15), 0.0, color, clip);
-    frame.rect_clipped(Rect::new(cx - 2.0, y + 7.5, 4.0, 1.25), 0.6, color, clip);
-}
-
 /// 绘制集成设置页：Shell 集成、后端配置（选择 `herdr-core` 时自动展示检测状态与安装按钮），以及 macOS 下的系统集成。
 pub(super) fn draw_integration_page(
     app: &mut App,

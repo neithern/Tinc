@@ -345,7 +345,12 @@ pub(super) fn draw_terminal_tab(
             frame.rect_clipped(close, close.h / 2.0, p.hover, clip);
         }
         let color = if on { p.text } else { p.text_muted };
-        icons::pin(frame, center(close), color, clip);
+        let pin_icon = if on {
+            icons::Icon::PinOff
+        } else {
+            icons::Icon::Pin
+        };
+        icons::stroke(frame, pin_icon, center(close), color, clip);
         if close_hit.w > 0.0 && close_hit.h > 0.0 {
             hits.push((close_hit, HeaderHit::Unpin(i)));
         }
