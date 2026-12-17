@@ -547,25 +547,8 @@ fn build_upload_items(payload: UploadPayload) -> Result<(Vec<UploadItem>, u64), 
             let png = img.into_png()?;
             let size = png.len() as u64;
             if size > MAX_UPLOAD {
-                return Err(if crate::i18n::is_en() {
-                    format!(
-                        "Image size ({}) exceeds upload limit ({})",
-                        format_size(size),
-                        format_size(MAX_UPLOAD)
-                    )
-                } else if crate::i18n::is_zh_hant() {
-                    format!(
-                        "圖片大小（{}）超過上傳上限（{}）",
-                        format_size(size),
-                        format_size(MAX_UPLOAD)
-                    )
-                } else {
-                    format!(
-                        "图片大小（{}）超过上传上限（{}）",
-                        format_size(size),
-                        format_size(MAX_UPLOAD)
-                    )
-                });
+                return Err(crate::i18n::tr_fmt!("图片大小（{}）超过上传上限（{}）", "圖片大小（{}）超過上傳上限（{}）", "Image size ({}) exceeds upload limit ({})"; format_size(size),
+                        format_size(MAX_UPLOAD)));
             }
             Ok((
                 vec![UploadItem {
@@ -582,49 +565,20 @@ fn build_upload_items(payload: UploadPayload) -> Result<(Vec<UploadItem>, u64), 
             let mut out = Vec::with_capacity(files.len());
             for file in files {
                 let meta = std::fs::metadata(&file).map_err(|e| {
-                    if crate::i18n::is_en() {
-                        format!("Failed to read {}: {e}", file.display())
-                    } else if crate::i18n::is_zh_hant() {
-                        format!("無法讀取 {}：{e}", file.display())
-                    } else {
-                        format!("无法读取 {}：{e}", file.display())
-                    }
+                    crate::i18n::tr_fmt!("无法读取 {}：{e}", "無法讀取 {}：{e}", "Failed to read {}: {e}"; file.display())
                 })?;
                 if meta.is_dir() {
                     let name = file
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or(crate::i18n::tr("文件夹", "folder"));
-                    return Err(if crate::i18n::is_en() {
-                        format!("Automatic upload of folder \"{name}\" to remote is not supported yet")
-                    } else if crate::i18n::is_zh_hant() {
-                        format!("暫不支援自動上傳資料夾「{name}」至遠端")
-                    } else {
-                        format!("暂不支持自动上传文件夹「{name}」到远端")
-                    });
+                    return Err(crate::i18n::tr_fmt!("暂不支持自动上传文件夹「{name}」到远端", "暫不支援自動上傳資料夾「{name}」至遠端", "Automatic upload of folder \"{name}\" to remote is not supported yet"));
                 }
                 let size = meta.len();
                 total = total.saturating_add(size);
                 if total > MAX_UPLOAD {
-                    return Err(if crate::i18n::is_en() {
-                        format!(
-                            "Total file size ({}) exceeds upload limit ({})",
-                            format_size(total),
-                            format_size(MAX_UPLOAD)
-                        )
-                    } else if crate::i18n::is_zh_hant() {
-                        format!(
-                            "檔案總大小（{}）超過上傳上限（{}）",
-                            format_size(total),
-                            format_size(MAX_UPLOAD)
-                        )
-                    } else {
-                        format!(
-                            "文件总大小（{}）超过上传上限（{}）",
-                            format_size(total),
-                            format_size(MAX_UPLOAD)
-                        )
-                    });
+                    return Err(crate::i18n::tr_fmt!("文件总大小（{}）超过上传上限（{}）", "檔案總大小（{}）超過上傳上限（{}）", "Total file size ({}) exceeds upload limit ({})"; format_size(total),
+                            format_size(MAX_UPLOAD)));
                 }
                 let raw_name = file
                     .file_name()
@@ -815,13 +769,7 @@ fn upload_to_remote(
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(e) => {
-                let msg = if crate::i18n::is_en() {
-                    format!("Failed to start ssh upload: {e}")
-                } else if crate::i18n::is_zh_hant() {
-                    format!("啟動 ssh 上傳失敗：{e}")
-                } else {
-                    format!("启动 ssh 上传失败：{e}")
-                };
+                let msg = crate::i18n::tr_fmt!("启动 ssh 上传失败：{e}", "啟動 ssh 上傳失敗：{e}", "Failed to start ssh upload: {e}");
                 return (host, Some(UploadOutcome::Failed(msg)));
             }
         };
@@ -836,13 +784,7 @@ fn upload_to_remote(
                             drop(stdin);
                             let _ = child.kill();
                             let _ = child.wait();
-                            let msg = if crate::i18n::is_en() {
-                                format!("Failed to read {}: {e}", path.display())
-                            } else if crate::i18n::is_zh_hant() {
-                                format!("讀取 {} 失敗：{e}", path.display())
-                            } else {
-                                format!("读取 {} 失败：{e}", path.display())
-                            };
+                            let msg = crate::i18n::tr_fmt!("读取 {} 失败：{e}", "讀取 {} 失敗：{e}", "Failed to read {}: {e}"; path.display());
                             return (host, Some(UploadOutcome::Failed(msg)));
                         }
                     };
@@ -860,13 +802,7 @@ fn upload_to_remote(
                                 drop(stdin);
                                 let _ = child.kill();
                                 let _ = child.wait();
-                                let msg = if crate::i18n::is_en() {
-                                    format!("Failed to read {}: {e}", path.display())
-                                } else if crate::i18n::is_zh_hant() {
-                                    format!("讀取 {} 失敗：{e}", path.display())
-                                } else {
-                                    format!("读取 {} 失败：{e}", path.display())
-                                };
+                                let msg = crate::i18n::tr_fmt!("读取 {} 失败：{e}", "讀取 {} 失敗：{e}", "Failed to read {}: {e}"; path.display());
                                 return (host, Some(UploadOutcome::Failed(msg)));
                             }
                         };
@@ -929,13 +865,7 @@ fn upload_to_remote(
                 Err(e) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let msg = if crate::i18n::is_en() {
-                        format!("Failed waiting for ssh upload: {e}")
-                    } else if crate::i18n::is_zh_hant() {
-                        format!("等待 ssh 上傳完成失敗：{e}")
-                    } else {
-                        format!("等待 ssh 上传完成失败：{e}")
-                    };
+                    let msg = crate::i18n::tr_fmt!("等待 ssh 上传完成失败：{e}", "等待 ssh 上傳完成失敗：{e}", "Failed waiting for ssh upload: {e}");
                     return (host, Some(UploadOutcome::Failed(msg)));
                 }
             }
@@ -959,33 +889,15 @@ fn upload_to_remote(
                     .trim()
                     .to_owned()
             } else if let Some(e) = write_err {
-                if crate::i18n::is_en() {
-                    format!("Failed to write data to remote: {e}")
-                } else if crate::i18n::is_zh_hant() {
-                    format!("向遠端寫入資料失敗：{e}")
-                } else {
-                    format!("向远端写入数据失败：{e}")
-                }
+                crate::i18n::tr_fmt!("向远端写入数据失败：{e}", "向遠端寫入資料失敗：{e}", "Failed to write data to remote: {e}")
             } else {
                 let code = status.code().unwrap_or(-1);
-                if crate::i18n::is_en() {
-                    format!("ssh exited with code {code}")
-                } else if crate::i18n::is_zh_hant() {
-                    format!("ssh 結束代碼 {code}")
-                } else {
-                    format!("ssh 退出码 {code}")
-                }
+                crate::i18n::tr_fmt!("ssh 退出码 {code}", "ssh 結束代碼 {code}", "ssh exited with code {code}")
             };
             return (host, Some(UploadOutcome::Failed(reason)));
         }
         if let Some(e) = write_err {
-            let msg = if crate::i18n::is_en() {
-                format!("Failed to write data to remote: {e}")
-            } else if crate::i18n::is_zh_hant() {
-                format!("向遠端寫入資料失敗：{e}")
-            } else {
-                format!("向远端写入数据失败：{e}")
-            };
+            let msg = crate::i18n::tr_fmt!("向远端写入数据失败：{e}", "向遠端寫入資料失敗：{e}", "Failed to write data to remote: {e}");
             return (host, Some(UploadOutcome::Failed(msg)));
         }
         let remote_path = String::from_utf8_lossy(&stdout_bytes).trim().to_owned();
@@ -1315,25 +1227,8 @@ impl TincApp {
                     ClipboardImagePayload::Png(png) => {
                         let size = png.len() as u64;
                         if size > MAX_UPLOAD {
-                            self.show_notice(if crate::i18n::is_en() {
-                                format!(
-                                    "Image size ({}) exceeds remote upload limit ({})",
-                                    format_size(size),
-                                    format_size(MAX_UPLOAD)
-                                )
-                            } else if crate::i18n::is_zh_hant() {
-                                format!(
-                                    "圖片大小（{}）超過遠端上傳上限（{}）",
-                                    format_size(size),
-                                    format_size(MAX_UPLOAD)
-                                )
-                            } else {
-                                format!(
-                                    "图片大小（{}）超过远端上传上限（{}）",
-                                    format_size(size),
-                                    format_size(MAX_UPLOAD)
-                                )
-                            });
+                            self.show_notice(crate::i18n::tr_fmt!("图片大小（{}）超过远端上传上限（{}）", "圖片大小（{}）超過遠端上傳上限（{}）", "Image size ({}) exceeds remote upload limit ({})"; format_size(size),
+                                    format_size(MAX_UPLOAD)));
                             return;
                         }
                         size
@@ -1354,7 +1249,7 @@ impl TincApp {
         let id = self.upload_seq;
         let cancel = Arc::new(AtomicBool::new(false));
         let initial_host = target.initial_host();
-        self.upload_progress = Some(UploadProgress {
+        self.upload_progress = Some(Box::new(UploadProgress {
             id,
             host: initial_host,
             file_name: first_name,
@@ -1365,7 +1260,7 @@ impl TincApp {
             bytes_per_sec: 0.0,
             started_at: Instant::now(),
             cancel: Arc::clone(&cancel),
-        });
+        }));
         self.request_redraw();
 
         let tx = self.paste_tx.clone();
@@ -1422,31 +1317,13 @@ impl TincApp {
                                 let mut bytes = Vec::new();
                                 input::paste(&text, modes, &mut bytes);
                                 self.send_bytes_to_pane(pane, bytes);
-                                self.show_notice_level(NoticeLevel::Success, if crate::i18n::is_en() {
-                                    format!("Clipboard image saved to {text}")
-                                } else if crate::i18n::is_zh_hant() {
-                                    format!("剪貼簿圖片已儲存至 {text}")
-                                } else {
-                                    format!("剪贴板图片已保存至 {text}")
-                                });
+                                self.show_notice_level(NoticeLevel::Success, crate::i18n::tr_fmt!("剪贴板图片已保存至 {text}", "剪貼簿圖片已儲存至 {text}", "Clipboard image saved to {text}"));
                             } else {
-                                self.show_notice_level(NoticeLevel::Success, if crate::i18n::is_en() {
-                                    format!("Clipboard image saved to {text}")
-                                } else if crate::i18n::is_zh_hant() {
-                                    format!("剪貼簿圖片已儲存至 {text}")
-                                } else {
-                                    format!("剪贴板图片已保存至 {text}")
-                                });
+                                self.show_notice_level(NoticeLevel::Success, crate::i18n::tr_fmt!("剪贴板图片已保存至 {text}", "剪貼簿圖片已儲存至 {text}", "Clipboard image saved to {text}"));
                             }
                         }
                         Err(err) => {
-                            self.show_notice_level(NoticeLevel::Error, if crate::i18n::is_en() {
-                                format!("Failed to save clipboard image: {err}")
-                            } else if crate::i18n::is_zh_hant() {
-                                format!("儲存剪貼簿圖片失敗：{err}")
-                            } else {
-                                format!("保存剪贴板图片失败：{err}")
-                            });
+                            self.show_notice_level(NoticeLevel::Error, crate::i18n::tr_fmt!("保存剪贴板图片失败：{err}", "儲存剪貼簿圖片失敗：{err}", "Failed to save clipboard image: {err}"));
                         }
                     }
                 }
@@ -1500,13 +1377,7 @@ impl TincApp {
                                     input::paste(&text, modes, &mut bytes);
                                     self.send_bytes_to_pane(pane, bytes);
                                 }
-                                self.show_notice_level(NoticeLevel::Success, if crate::i18n::is_en() {
-                                    format!("Uploaded to {host}: {text}")
-                                } else if crate::i18n::is_zh_hant() {
-                                    format!("已上傳至 {host}：{text}")
-                                } else {
-                                    format!("已上传至 {host}：{text}")
-                                });
+                                self.show_notice_level(NoticeLevel::Success, crate::i18n::tr_fmt!("已上传至 {host}：{text}", "已上傳至 {host}：{text}", "Uploaded to {host}: {text}"));
                             }
                         }
                         UploadOutcome::FallbackLocalFiles(files) => {
@@ -1529,13 +1400,7 @@ impl TincApp {
                         }
                         UploadOutcome::Cancelled => {}
                         UploadOutcome::Failed(err) => {
-                            self.show_notice(if crate::i18n::is_en() {
-                                format!("Failed to upload to {host}: {err}")
-                            } else if crate::i18n::is_zh_hant() {
-                                format!("上傳至 {host} 失敗：{err}")
-                            } else {
-                                format!("上传到 {host} 失败：{err}")
-                            });
+                            self.show_notice(crate::i18n::tr_fmt!("上传到 {host} 失败：{err}", "上傳至 {host} 失敗：{err}", "Failed to upload to {host}: {err}"));
                         }
                     }
                 }

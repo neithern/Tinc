@@ -80,7 +80,7 @@ impl TincApp {
                     }
                 }
                 Focus::Rename => {
-                    if let Some((_, field)) = &mut self.rename {
+                    if let Some((_, field)) = self.rename.as_deref_mut() {
                         let selected = field.selected_text().to_owned();
                         if !selected.is_empty() {
                             field.insert("");
@@ -139,7 +139,7 @@ impl TincApp {
                 Focus::Rename => {
                     let selected = self
                         .rename
-                        .as_ref()
+                        .as_deref()
                         .map(|(_, field)| field.selected_text().to_owned())
                         .unwrap_or_default();
                     if !selected.is_empty()
@@ -185,7 +185,7 @@ impl TincApp {
                 }
                 Focus::Rename => {
                     let text = self.clipboard_mut().and_then(|cb| cb.get_text().ok());
-                    if let (Some((_, field)), Some(text)) = (&mut self.rename, text) {
+                    if let (Some((_, field)), Some(text)) = (self.rename.as_deref_mut(), text) {
                         field.insert(&text);
                         self.request_redraw();
                     }
@@ -223,7 +223,7 @@ impl TincApp {
                     self.request_redraw();
                 }
                 Focus::Rename => {
-                    if let Some((_, field)) = &mut self.rename {
+                    if let Some((_, field)) = self.rename.as_deref_mut() {
                         field.select_all();
                         self.request_redraw();
                     }

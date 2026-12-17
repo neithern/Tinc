@@ -260,7 +260,7 @@ impl TincApp {
         if self.find.as_ref().is_some_and(|f| f.tab == id) {
             self.close_find();
         }
-        if self.rename.as_ref().is_some_and(|(tid, _)| *tid == id) {
+        if self.rename.as_deref().is_some_and(|(tid, _)| *tid == id) {
             self.rename = None;
             self.settle_focus();
         }
@@ -278,7 +278,7 @@ impl TincApp {
                 && let Some(snapshot) = self.snapshot_state()
                 && !snapshot.tabs.is_empty()
             {
-                self.restore_state = Some(snapshot);
+                self.restore_state = Some(Box::new(snapshot));
             }
             let old_ids: Vec<u16> = self.tabs.iter().flat_map(|t| t.panes()).map(|p| p.id).collect();
             for old_id in old_ids {
@@ -887,10 +887,10 @@ impl TincApp {
             let mut detail = t!("terminal-close-window-confirm-detail").to_owned();
             if hc_busy > 0 {
                 detail.push(' ');
-                detail.push_str(&crate::i18n::pick3(
-                    format!("另有 {hc_busy} 个 herdr-core 终端将在后台继续保活。"),
-                    format!("另有 {hc_busy} 個 herdr-core 終端將在後台繼續保活。"),
-                    format!("{hc_busy} herdr-core terminal(s) will keep running in the background."),
+                detail.push_str(&crate::i18n::tr_fmt!(
+                    "另有 {hc_busy} 个 herdr-core 终端将在后台继续保活。",
+                    "另有 {hc_busy} 個 herdr-core 終端將在後台繼續保活。",
+                    "{hc_busy} herdr-core terminal(s) will keep running in the background."
                 ));
             } else if self.hc_available && self.hc_config.backend == hc::TerminalBackend::Local {
                 detail.push(' ');
@@ -1188,7 +1188,7 @@ impl TincApp {
         let mut field = TextField::default();
         field.set_text(tab.label());
         field.select_all();
-        self.rename = Some((tab.id, field));
+        self.rename = Some(Box::new((tab.id, field)));
         self.preedit.clear();
         self.preedit_cursor = None;
         self.ime.field_preedit.clear();
@@ -1199,9 +1199,10 @@ impl TincApp {
 
     /// 结束标签重命名（`commit` 为真时应用新名字）。
     pub(super) fn finish_rename(&mut self, commit: bool) {
-        let Some((id, field)) = self.rename.take() else {
+        let Some(boxed) = self.rename.take() else {
             return;
         };
+        let (id, field) = *boxed;
         let mut renamed = false;
         if commit && let Some(tab) = self.pane_by_id_mut(id) {
             let name = field.text().trim();

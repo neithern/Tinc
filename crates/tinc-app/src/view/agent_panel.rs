@@ -3,7 +3,7 @@
 //! 「全部 / 仅 Agent」筛选按钮与边栏开关按钮，其下直接为双行紧凑窗格列表（选目标发送模式下
 //! 显示紧凑提示头，行内浮动动作以图标按钮 + 工具提示呈现）。
 
-use crate::i18n::{is_en, is_zh_hant, tr};
+use crate::i18n::tr;
 use std::f32::consts::PI;
 
 use cpui_render::{Color, Frame, Rect, Stroke};
@@ -305,11 +305,12 @@ fn draw_entry_row(
         && entry.visual_state == crate::app::agent_panel::AgentVisualState::Working
         && let Some(pct) = entry.progress
     {
-        let pct_label = format!("{}%", pct.min(100));
-        let pct_w = frame.measure(cpui_render::Font::ui(app.fonts.ui_small), &pct_label).ceil();
+        let mut pct_buf = [0u8; 4];
+        let pct_label = format_pct_stack(pct.min(100), &mut pct_buf);
+        let pct_w = frame.measure(cpui_render::Font::ui(app.fonts.ui_small), pct_label).ceil();
         let pct_x = top_right - pct_w;
         let pct_row = Rect::new(pct_x, top_y, pct_w, top_h);
-        ui_text_small(frame, app, pct_x, pct_row, &pct_label, p.accent, pct_row.intersect(clip));
+        ui_text_small(frame, app, pct_x, pct_row, pct_label, p.accent, pct_row.intersect(clip));
         top_right = pct_x - 6.0;
     }
 
@@ -618,7 +619,30 @@ fn popover_cell_dot_color(
     }
 }
 
-/// 生成浮窗内窗格格子第二行的精简文案与配色（仅展示 Hook/OSC 7501 摘要、标签或工作目录，不含状态文字前缀）。
+/// 将 `0..=100` 百分比零堆分配格式化到 4 字节栈缓冲（如 `"85%"`）。
+fn format_pct_stack(pct: u8, buf: &mut [u8; 4]) -> &str {
+    let n = pct.min(100);
+    let len = if n >= 100 {
+        buf[0] = b'1';
+        buf[1] = b'0';
+        buf[2] = b'0';
+        buf[3] = b'%';
+        4
+    } else if n >= 10 {
+        buf[0] = b'0' + (n / 10);
+        buf[1] = b'0' + (n % 10);
+        buf[2] = b'%';
+        3
+    } else {
+        buf[0] = b'0' + n;
+        buf[1] = b'%';
+        2
+    };
+    // SAFETY: 仅写入 ASCII 数字与 '%'，保证合法 UTF-8。
+    std::str::from_utf8(&buf[..len]).unwrap_or("0%")
+}
+
+/// 生成浮窗内窗格格子第二行的精简文案与配色（写入复用缓冲，零 `Vec<String>` 分配）。
 fn popover_cell_subtitle(
     app: &App,
     p: &Palette,
@@ -626,22 +650,33 @@ fn popover_cell_subtitle(
     is_broadcast: bool,
     is_zoomed: bool,
     snap: Option<&crate::app::agent_panel::PaneAgentSnapshot>,
-) -> (String, Color) {
+    out: &mut String,
+) -> Color {
+    use std::fmt::Write as _;
+    out.clear();
     if let Some(end) = pane.ended {
         return match end {
-            crate::app::terminal::TabEnd::Exited(0) => (tr("已退出", "Exited").to_owned(), p.text_dim),
-            crate::app::terminal::TabEnd::Exited(code) => (
-                if is_en() {
-                    format!("Exited ({code})")
-                } else if is_zh_hant() {
-                    format!("已結束（{code}）")
-                } else {
-                    format!("已退出（{code}）")
-                },
-                p.error,
-            ),
+            crate::app::terminal::TabEnd::Exited(0) => {
+                out.push_str(tr("已退出", "Exited"));
+                p.text_dim
+            }
+            crate::app::terminal::TabEnd::Exited(code) => {
+                match crate::i18n::locale() {
+                    winc_i18n::Locale::EnUs => {
+                        let _ = write!(out, "Exited ({code})");
+                    }
+                    winc_i18n::Locale::ZhHant => {
+                        let _ = write!(out, "已結束（{code}）");
+                    }
+                    winc_i18n::Locale::ZhCn => {
+                        let _ = write!(out, "已退出（{code}）");
+                    }
+                }
+                p.error
+            }
             crate::app::terminal::TabEnd::Disconnected => {
-                (tr("已断开", "Disconnected").to_owned(), p.error)
+                out.push_str(tr("已断开", "Disconnected"));
+                p.error
             }
         };
     }
@@ -650,39 +685,46 @@ fn popover_cell_subtitle(
     if let Some(st) = snap
         && !st.summary.is_empty()
     {
-        let text = match tag {
-            Some(t) => format!("#{t} · {}", st.summary),
-            None => st.summary.clone(),
-        };
-        return (
-            text,
-            crate::app::agent_panel::agent_state_text_color(p, st.visual_state),
-        );
+        if let Some(t) = tag {
+            out.push('#');
+            out.push_str(t);
+            out.push_str(" · ");
+        }
+        out.push_str(&st.summary);
+        return crate::app::agent_panel::agent_state_text_color(p, st.visual_state);
     }
 
-    let mut parts: Vec<String> = Vec::new();
+    let push_sep = |buf: &mut String| {
+        if !buf.is_empty() {
+            buf.push_str(" · ");
+        }
+    };
     if is_zoomed {
-        parts.push(tr("已放大", "Zoomed").to_owned());
+        out.push_str(tr("已放大", "Zoomed"));
     }
     if let Some(t) = tag {
-        parts.push(format!("#{t}"));
+        push_sep(out);
+        out.push('#');
+        out.push_str(t);
     }
     if let Some(proc_name) = pane.busy() {
-        parts.push(proc_name.to_owned());
+        push_sep(out);
+        out.push_str(proc_name);
     } else if is_broadcast {
-        parts.push(tr("广播中", "Broadcast").to_owned());
+        push_sep(out);
+        out.push_str(tr("广播中", "Broadcast"));
     }
-    if !parts.is_empty() {
-        let color = if is_broadcast && pane.busy().is_none() && tag.is_none() && !is_zoomed {
+    if !out.is_empty() {
+        return if is_broadcast && pane.busy().is_none() && tag.is_none() && !is_zoomed {
             p.warning
         } else {
             p.text_dim
         };
-        return (parts.join(" · "), color);
     }
 
     let cwd = crate::paths::shorten_home(&String::from_utf8_lossy(&pane.cwd));
-    (cwd, p.text_dim)
+    out.push_str(&cwd);
+    p.text_dim
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -863,13 +905,15 @@ fn draw_popover_cell(
     }
 
     if two_line {
-        let (sub_text, sub_color) = popover_cell_subtitle(
+        let mut sub_text = app.scratch_text.borrow_mut();
+        let sub_color = popover_cell_subtitle(
             app,
             p,
             pane,
             is_broadcast,
             is_zoomed,
             snap,
+            &mut sub_text,
         );
         if !sub_text.is_empty() {
             let sub_y = cell.y + 21.0;

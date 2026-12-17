@@ -597,18 +597,18 @@ type LeavingToast = (String, NoticeLevel, Option<ToastAction>, Instant);
 pub struct TincApp {
     /// 窗口编号（由外壳分配，用于 `TINC_WINDOW` 环境变量与 IPC 标识）。
     pub(crate) window_key: u32,
-    /// CPUI 渲染器（声明在 `window` 之前，确保析构时先释放渲染层再释放系统窗口）。
-    pub renderer: Option<Renderer>,
+    /// CPUI 渲染器（声明在 `window` 之前，确保析构时先释放渲染层再释放系统窗口；装箱以缩小 `TincApp` 体积并避免每帧 `take()` 拷贝）。
+    pub renderer: Option<Box<Renderer>>,
     /// 系统窗口句柄。
     pub window: Option<Arc<Window>>,
     /// 窗口内非阻塞确认浮层（关闭运行中终端、多行粘贴确认）。
-    pub(crate) confirm: Option<ConfirmDialog>,
+    pub(crate) confirm: Option<Box<ConfirmDialog>>,
     /// 字体系统与字形缓存。
     pub font_system: FontSystem,
     /// Tinc 独立用户配置（`config.json`）。
-    pub config: Config,
+    pub config: Box<Config>,
     /// 上次从文件读写时的配置快照（用于增量写回 `config.json`）。
-    saved_config: Config,
+    saved_config: Box<Config>,
     /// 共享主题列表（内置 + 用户主题）。
     pub(crate) themes: Arc<Themes>,
     /// 当前系统外观是否为深色。
@@ -665,8 +665,8 @@ pub struct TincApp {
     last_ime_cursor: Option<Rect>,
     /// 上次提交给系统的输入法启停状态。
     ime_allowed: Option<bool>,
-    /// 设置浮层状态。
-    pub(crate) settings: settings::SettingsUi,
+    /// 设置浮层状态（仅设置窗口或打开设置时活跃，装箱以减小普通终端窗口常驻内存）。
+    pub(crate) settings: Box<settings::SettingsUi>,
     /// 顶栏及查找条命中缓存。
     pub(crate) header_hits: Vec<(Rect, HeaderHit)>,
     /// 当前鼠标悬停的顶栏按钮/标签。
@@ -732,15 +732,15 @@ pub struct TincApp {
     /// 下一个后台标签页错峰拉起的预定时刻。
     deferred_tab_spawn_at: Option<Instant>,
     /// 启动待恢复的单窗口会话（握手完成后应用）。
-    restore_state: Option<state::SavedWindow>,
+    restore_state: Option<Box<state::SavedWindow>>,
     /// 新版本首次启动时待写入首个活动终端窗格的 `--help` 欢迎字节流（可选绑定目标窗格 ID）。
     welcome_replay: Option<(Option<u16>, Vec<u8>)>,
     /// 正在重命名的标签 `(tab_id, field)`。
-    pub(crate) rename: Option<(u16, TextField)>,
+    pub(crate) rename: Option<Box<(u16, TextField)>>,
     /// 查找条状态。
-    pub(crate) find: Option<TermFind>,
+    pub(crate) find: Option<Box<TermFind>>,
     /// 跨标签/跨窗格全局查找浮层状态（`⇧⌘F`）。
-    pub(crate) global_find: Option<GlobalFindState>,
+    pub(crate) global_find: Option<Box<GlobalFindState>>,
     /// 键盘 URL/路径 Hint 模式状态（`⇧⌘U`）。
     pub(crate) link_hints: Option<LinkHintState>,
     /// 跨窗口共享的最近搜索词列表（最新的在前）。
@@ -816,7 +816,7 @@ pub struct TincApp {
     /// 后台远端文件上传事件接收端。
     paste_rx: mpsc::Receiver<paste::PasteEvent>,
     /// 当前正在进行的 SSH 远端文件上传进度（由右上角 Toast 显示）。
-    pub(crate) upload_progress: Option<paste::UploadProgress>,
+    pub(crate) upload_progress: Option<Box<paste::UploadProgress>>,
     /// 远端上传任务递增序号（用于丢弃旧任务的延迟进度事件）。
     upload_seq: u64,
     /// 启动或运行期错误信息。
@@ -866,6 +866,8 @@ pub struct TincApp {
     cached_occluded: bool,
     /// 顶栏与侧边栏文本测量/截断的帧间缓存（字号/缩放变化时清空）。
     pub(crate) text_cache: std::cell::RefCell<crate::view::TextLayoutCache>,
+    /// 渲染热路径复用的单缓冲文本暂存区（消除逐帧 `format!()` 临时堆分配）。
+    pub(crate) scratch_text: std::cell::RefCell<String>,
     /// 绘制 `draw_panes` 时复用的窗格 ID 临时缓冲。
     pub(crate) scratch_pane_ids: Vec<u16>,
     /// 绘制 `draw_header_tabs` 时复用的标签宽度临时缓冲。
@@ -877,7 +879,7 @@ pub struct TincApp {
     /// 延迟到下一个刷新周期触发的 PTY 重绘时刻（无 `DisplayLink` 时的退回路径）。
     pty_redraw_at: Option<Instant>,
     /// 按需启用的渲染性能采样器（`TINC_PERF`）。
-    perf: Option<perf::PerfStats>,
+    perf: Option<Box<perf::PerfStats>>,
     /// macOS 14+ 显示器刷新同步链接（VSync 60–120Hz，用于合并高频 PTY 输出与平滑 UI 动画）。
     #[cfg(target_os = "macos")]
     display_link: Option<crate::macos::DisplayLink>,
@@ -986,8 +988,8 @@ impl TincApp {
             window: None,
             confirm: None,
             font_system,
-            config,
-            saved_config,
+            config: Box::new(config),
+            saved_config: Box::new(saved_config),
             themes,
             system_dark,
             palette,
@@ -1016,7 +1018,7 @@ impl TincApp {
             ime_cursor: None,
             last_ime_cursor: None,
             ime_allowed: None,
-            settings: settings::SettingsUi::default(),
+            settings: Box::new(settings::SettingsUi::default()),
             header_hits: Vec::new(),
             hover: None,
             tooltip: TooltipState::default(),
@@ -1049,7 +1051,7 @@ impl TincApp {
             pending_spawns,
             deferred_tab_spawns: std::collections::VecDeque::new(),
             deferred_tab_spawn_at: None,
-            restore_state,
+            restore_state: restore_state.map(Box::new),
             welcome_replay: None,
             rename: None,
             find: None,
@@ -1117,12 +1119,13 @@ impl TincApp {
             cached_minimized: false,
             cached_occluded: false,
             text_cache: std::cell::RefCell::new(crate::view::TextLayoutCache::default()),
+            scratch_text: std::cell::RefCell::new(String::with_capacity(64)),
             scratch_pane_ids: Vec::new(),
             scratch_tab_names: Vec::new(),
             scratch_marks: Vec::new(),
             last_draw: None,
             pty_redraw_at: None,
-            perf: perf::PerfStats::from_env(window_key),
+            perf: perf::PerfStats::from_env(window_key).map(Box::new),
             #[cfg(target_os = "macos")]
             display_link: None,
             #[cfg(target_os = "macos")]
@@ -1169,17 +1172,11 @@ impl TincApp {
                 let zoom = f32::from(self.config.ui_zoom.unwrap_or(100)) / 100.0;
                 renderer.set_zoom(zoom);
                 self.window_size = renderer.logical_size();
-                self.renderer = Some(renderer);
+                self.renderer = Some(Box::new(renderer));
                 self.measure_fonts();
             }
             Err(err) => {
-                self.error = Some(if crate::i18n::is_en() {
-                    format!("Failed to initialize renderer: {err}")
-                } else if crate::i18n::is_zh_hant() {
-                    format!("轉譯器初始化失敗：{err}")
-                } else {
-                    format!("渲染器初始化失败：{err}")
-                });
+                self.error = Some(crate::i18n::tr_fmt!("渲染器初始化失败：{err}", "轉譯器初始化失敗：{err}", "Failed to initialize renderer: {err}"));
                 self.error_level = NoticeLevel::Error;
             }
         }
@@ -1439,13 +1436,7 @@ impl TincApp {
     fn apply_fonts(&mut self) -> Result<(), String> {
         let fonts = build_font_set(&self.config);
         let err_msg = |err| {
-            if crate::i18n::is_en() {
-                format!("Failed to load fonts: {err}")
-            } else if crate::i18n::is_zh_hant() {
-                format!("載入字體失敗：{err}")
-            } else {
-                format!("加载字体失败：{err}")
-            }
+            crate::i18n::tr_fmt!("加载字体失败：{err}", "載入字體失敗：{err}", "Failed to load fonts: {err}")
         };
         match &mut self.renderer {
             Some(renderer) => renderer.set_fonts(&fonts).map_err(err_msg)?,
@@ -1486,7 +1477,7 @@ impl TincApp {
         match self.focus {
             Focus::Find => self.find.as_mut().map(|f| &mut f.field),
             Focus::GlobalFind => self.global_find.as_mut().map(|g| &mut g.field),
-            Focus::Rename => self.rename.as_mut().map(|(_, f)| f),
+            Focus::Rename => self.rename.as_deref_mut().map(|(_, f)| f),
             Focus::SettingsSearch => self.settings.open.then_some(&mut self.settings.search),
             Focus::Terminal | Focus::AgentPanel => None,
         }
@@ -1505,7 +1496,7 @@ impl TincApp {
         let turned_off_restore_output = self.config.terminal_restore_output != Some(false)
             && config.terminal_restore_output == Some(false);
         crate::i18n::apply_choice(config.language);
-        self.config = config;
+        *self.config = config;
         if zoom_changed {
             self.last_ime_cursor = None;
         }
@@ -1610,7 +1601,7 @@ impl TincApp {
 
     /// 应用本窗口的配置变更并广播给其他窗口，同时防抖写回 Tinc 独立的 `config.json`。
     fn save_config(&mut self) {
-        let cfg = self.config.clone();
+        let cfg = (*self.config).clone();
         self.adopt_config(cfg);
         self.config_save_due = Some(Instant::now() + CONFIG_SAVE_DELAY);
         (self.notify_config)();
@@ -1628,7 +1619,7 @@ impl TincApp {
             && let Some(path) = crate::paths::config_path()
             && let Ok(saved) = self.config.save_to(&path, &self.saved_config)
         {
-            self.saved_config = saved.config;
+            *self.saved_config = saved.config;
         }
         if self.prefs_save_due.take().is_some() {
             self.prefs.save();
@@ -1644,7 +1635,7 @@ impl TincApp {
         };
         if !path.exists() {
             if let Ok(saved) = self.config.save_to(&path, &self.saved_config) {
-                self.saved_config = saved.config;
+                *self.saved_config = saved.config;
             }
             if !path.exists() {
                 if let Some(parent) = path.parent() {
@@ -1828,7 +1819,7 @@ impl TincApp {
         match self.focus {
             Focus::Find => self.find.as_ref().map(|f| &f.field),
             Focus::GlobalFind => self.global_find.as_ref().map(|g| &g.field),
-            Focus::Rename => self.rename.as_ref().map(|(_, f)| f),
+            Focus::Rename => self.rename.as_deref().map(|(_, f)| f),
             Focus::SettingsSearch => self.settings.open.then_some(&self.settings.search),
             Focus::Terminal | Focus::AgentPanel => None,
         }
@@ -2005,6 +1996,16 @@ mod palette_tests {
         let forced_light = terminal_palette_for(&cfg, &themes, true);
         assert_eq!(forced_light, palette_for(&cfg, &themes, false));
         assert_ne!(forced_light, palette_for(&cfg, &themes, true));
+    }
+
+    #[test]
+    fn tinc_app_size_stays_compact() {
+        let size = std::mem::size_of::<TincApp>();
+        println!("TincApp inline size = {size} B");
+        assert!(
+            size <= 4096,
+            "TincApp inline size bloated to {size} B (budget <= 4096 B); box cold/heavy fields"
+        );
     }
 }
 

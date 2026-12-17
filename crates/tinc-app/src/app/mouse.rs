@@ -22,13 +22,7 @@ impl TincApp {
         let ended_text = tab.ended.map(|end| match end {
             TabEnd::Exited(0) => tr("已退出", "Exited").to_owned(),
             TabEnd::Exited(code) => {
-                if crate::i18n::is_en() {
-                    format!("Exited ({code})")
-                } else if crate::i18n::is_zh_hant() {
-                    format!("已結束（{code}）")
-                } else {
-                    format!("已退出（{code}）")
-                }
+                crate::i18n::tr_fmt!("已退出（{code}）", "已結束（{code}）", "Exited ({code})")
             }
             TabEnd::Disconnected => tr("已断开", "Disconnected").to_owned(),
         });
@@ -636,7 +630,7 @@ impl TincApp {
     /// 指定标签是否正处于内联重命名状态。
     pub(crate) fn is_renaming_tab(&self, i: usize) -> bool {
         self.rename
-            .as_ref()
+            .as_deref()
             .is_some_and(|(id, _)| self.tabs.get(i).is_some_and(|t| t.id == *id))
     }
 

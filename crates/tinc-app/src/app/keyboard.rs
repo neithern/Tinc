@@ -863,13 +863,7 @@ impl TincApp {
                 true,
             ),
             Outcome::Failed(err) => (
-                if crate::i18n::is_en() {
-                    format!("Operation failed: {err}")
-                } else if crate::i18n::is_zh_hant() {
-                    format!("操作失敗：{err}")
-                } else {
-                    format!("操作失败：{err}")
-                },
+                crate::i18n::tr_fmt!("操作失败：{err}", "操作失敗：{err}", "Operation failed: {err}"),
                 true,
             ),
         });
@@ -986,7 +980,7 @@ impl TincApp {
             Key::Named(NamedKey::Escape) => self.finish_rename(false),
             _ => {
                 let _ = self.clipboard_mut();
-                if let Some((_, field)) = &mut self.rename {
+                if let Some((_, field)) = self.rename.as_deref_mut() {
                     let clip = self.clipboard.as_mut();
                     handle_field_key(field, event, self.modifiers, cmd, clip);
                     self.reset_blink();
@@ -1144,13 +1138,7 @@ impl TincApp {
             let lines = text.lines().count().max(2);
             self.open_confirm(
                 crate::i18n::tr("确认粘贴多行内容？", "Paste multi-line content?").to_owned(),
-                if crate::i18n::is_en() {
-                    format!("Clipboard contains {lines} lines. Pasting directly into the terminal may immediately execute commands.")
-                } else if crate::i18n::is_zh_hant() {
-                    format!("剪貼簿內容包含 {lines} 行，直接貼上到終端機可能會立即執行其中的命令。")
-                } else {
-                    format!("剪贴板内容包含 {lines} 行，直接粘贴到终端可能会立即执行其中的命令。")
-                },
+                crate::i18n::tr_fmt!("剪贴板内容包含 {lines} 行，直接粘贴到终端可能会立即执行其中的命令。", "剪貼簿內容包含 {lines} 行，直接貼上到終端機可能會立即執行其中的命令。", "Clipboard contains {lines} lines. Pasting directly into the terminal may immediately execute commands."),
                 crate::i18n::tr("粘贴", "Paste").to_owned(),
                 false,
                 ConfirmAction::Paste { pane, text },
@@ -1228,7 +1216,7 @@ impl TincApp {
                 self.request_redraw();
             }
             Focus::Rename => {
-                if let Some((_, field)) = &mut self.rename {
+                if let Some((_, field)) = self.rename.as_deref_mut() {
                     field.insert(text);
                     self.reset_blink();
                     self.request_redraw();

@@ -71,7 +71,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     if title_lines.len() > max_title_lines {
         title_lines.truncate(max_title_lines);
         if let Some(last) = title_lines.last_mut() {
-            *last = truncate_end(frame, &format!("{last}…"), title_size, text_w).into_owned();
+            last.push('…');
+            *last = truncate_end(frame, last, title_size, text_w).into_owned();
         }
     }
     let used_title_h = title_lines.len() as f32 * TITLE_LINE;
@@ -83,7 +84,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         } else {
             detail_lines.truncate(max_detail_lines);
             if let Some(last) = detail_lines.last_mut() {
-                *last = truncate_end(frame, &format!("{last}…"), detail_size, text_w).into_owned();
+                last.push('…');
+                *last = truncate_end(frame, last, detail_size, text_w).into_owned();
             }
         }
     }

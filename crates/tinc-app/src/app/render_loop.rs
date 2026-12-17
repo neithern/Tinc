@@ -174,7 +174,7 @@ impl TincApp {
                 .is_some_and(|(_, _, _, at)| at.elapsed() < agent_panel::POPUP_OUT + settle)
             || self
                 .upload_progress
-                .as_ref()
+                .as_deref()
                 .and_then(paste::UploadProgress::visible_elapsed)
                 .is_some_and(|vis| vis < agent_panel::POPUP_IN + settle)
     }
@@ -484,9 +484,8 @@ impl TincApp {
             if now >= at {
                 self.config_save_due = None;
                 if let Some(path) = crate::paths::config_path() {
-                    let cfg = self.config.clone();
-                    let saved = self.saved_config.clone();
-                    self.saved_config = cfg.clone();
+                    let cfg = (*self.config).clone();
+                    let saved = std::mem::replace(&mut *self.saved_config, (*self.config).clone());
                     crate::paths::enqueue_write_task(move || {
                         let _ = cfg.save_to(&path, &saved);
                     });

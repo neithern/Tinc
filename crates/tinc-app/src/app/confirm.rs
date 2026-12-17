@@ -83,7 +83,7 @@ impl TincApp {
                 window.set_ime_allowed(false);
             }
         }
-        self.confirm = Some(ConfirmDialog {
+        self.confirm = Some(Box::new(ConfirmDialog {
             title,
             detail,
             action_label,
@@ -97,7 +97,7 @@ impl TincApp {
             },
             confirm_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
             cancel_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
-        });
+        }));
         self.update_cursor_icon();
         self.request_redraw();
     }

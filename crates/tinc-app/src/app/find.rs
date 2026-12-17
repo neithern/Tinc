@@ -16,7 +16,7 @@ impl TincApp {
             let loaded = history.0 >= history.1;
             let mut field = TextField::default();
             field.set_history(self.search_history.iter().rev().cloned());
-            self.find = Some(TermFind {
+            self.find = Some(Box::new(TermFind {
                 tab: id,
                 field,
                 chunks: Vec::new(),
@@ -33,7 +33,7 @@ impl TincApp {
                 stale: false,
                 refreshed: None,
                 restore_match: None,
-            });
+            }));
             if !loaded {
                 self.request_history(id, history, ReqKind::Find);
             }
@@ -511,7 +511,7 @@ impl TincApp {
                 field.select_all();
                 self.record_search_history(q);
             }
-            self.global_find = Some(GlobalFindState {
+            self.global_find = Some(Box::new(GlobalFindState {
                 field,
                 case_sensitive: false,
                 whole_word: false,
@@ -521,7 +521,7 @@ impl TincApp {
                 selected: 0,
                 scroll: 0,
                 scroll_acc: 0.0,
-            });
+            }));
         } else {
             if let Some(gf) = &mut self.global_find {
                 if let Some(q) = &selected_query {
