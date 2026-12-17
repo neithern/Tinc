@@ -21,8 +21,8 @@ pub enum AgentKind {
     OpenCode,
     /// GitHub Copilot CLI (`~/.copilot/`).
     Copilot,
-    /// Cursor CLI (`~/.cursor/`).
-    Cursor,
+    /// Grok Build CLI（原 Cursor CLI，`~/.grok/`）。
+    GrokBuild,
     /// Qwen Code (`~/.qwen/`).
     Qwen,
     /// Kimi CLI (`~/.kimi/`).
@@ -59,7 +59,7 @@ impl AgentKind {
         AgentKind::Agy,
         AgentKind::OpenCode,
         AgentKind::Copilot,
-        AgentKind::Cursor,
+        AgentKind::GrokBuild,
         AgentKind::Qwen,
         AgentKind::Kimi,
         AgentKind::Aider,
@@ -83,7 +83,7 @@ impl AgentKind {
             Self::Agy => "Antigravity",
             Self::OpenCode => "OpenCode",
             Self::Copilot => "Copilot CLI",
-            Self::Cursor => "Cursor CLI",
+            Self::GrokBuild => "Grok Build",
             Self::Qwen => "Qwen Code",
             Self::Kimi => "Kimi CLI",
             Self::Aider => "Aider",
@@ -108,7 +108,7 @@ impl AgentKind {
             Self::Agy => "agy",
             Self::OpenCode => "opencode",
             Self::Copilot => "copilot",
-            Self::Cursor => "cursor",
+            Self::GrokBuild => "grok",
             Self::Qwen => "qwen",
             Self::Kimi => "kimi",
             Self::Aider => "aider",
@@ -130,6 +130,7 @@ impl AgentKind {
         match flag {
             "deepseek" => return Some(Self::Dsh),
             "antigravity" | "gemini" => return Some(Self::Agy),
+            "grok-build" | "cursor" => return Some(Self::GrokBuild),
             _ => {}
         }
         Self::ALL.into_iter().find(|k| k.cli_flag() == flag)
@@ -154,7 +155,7 @@ impl AgentKind {
             "antigravity" | "gemini" | "gemini-cli" => Some(Self::Agy),
             "open-code" => Some(Self::OpenCode),
             "copilot-cli" => Some(Self::Copilot),
-            "cursor-cli" => Some(Self::Cursor),
+            "grok-build" | "grok-cli" | "cursor" | "cursor-cli" => Some(Self::GrokBuild),
             "qwen-code" => Some(Self::Qwen),
             "kimi-cli" => Some(Self::Kimi),
             "factory" | "factory-droid" => Some(Self::Droid),
@@ -178,7 +179,7 @@ impl AgentKind {
             Self::Agy => &["agy", "gemini"],
             Self::OpenCode => &["opencode"],
             Self::Copilot => &["copilot"],
-            Self::Cursor => &["cursor-agent"],
+            Self::GrokBuild => &["grok", "cursor-agent"],
             Self::Qwen => &["qwen"],
             Self::Kimi => &["kimi"],
             Self::Aider => &["aider"],
@@ -203,7 +204,7 @@ impl AgentKind {
             Self::Agy => home.join(".gemini"),
             Self::OpenCode => home.join(".config").join("opencode"),
             Self::Copilot => home.join(".copilot"),
-            Self::Cursor => home.join(".cursor"),
+            Self::GrokBuild => home.join(".grok"),
             Self::Qwen => home.join(".qwen"),
             Self::Kimi => home.join(".kimi"),
             Self::Aider => home.join(".aider"),
@@ -319,7 +320,7 @@ pub fn skill_path(home: &Path, kind: AgentKind) -> PathBuf {
             .join("tinc")
             .join("SKILL.md"),
         AgentKind::Copilot => home.join(".copilot").join("skills").join("tinc").join("SKILL.md"),
-        AgentKind::Cursor => home.join(".cursor").join("skills").join("tinc").join("SKILL.md"),
+        AgentKind::GrokBuild => home.join(".grok").join("skills").join("tinc").join("SKILL.md"),
         AgentKind::Qwen => home.join(".qwen").join("skills").join("tinc").join("SKILL.md"),
         AgentKind::Kimi => home.join(".kimi").join("skills").join("tinc").join("SKILL.md"),
         AgentKind::Aider | AgentKind::Amp => {
@@ -612,7 +613,7 @@ fn merge_codex_toml(
     }
 }
 
-/// 返回复制到剪贴板的标准 MCP JSON 配置片段（适用于 Claude Code / Antigravity / Cursor）。
+/// 返回复制到剪贴板的标准 MCP JSON 配置片段（适用于 Claude Code / Antigravity / Grok Build）。
 pub fn mcp_json_snippet() -> &'static str {
     r#"{
   "mcpServers": {
@@ -635,7 +636,7 @@ pub fn mcp_full_config_doc() -> String {
 ## 1. Claude Code (one-line CLI setup)
 claude mcp add tinc -- tinc mcp
 
-## 2. Claude Code / Antigravity / Cursor (JSON config)
+## 2. Claude Code / Antigravity / Grok Build (JSON config)
 {}
 
 ## 3. Codex CLI (~/.codex/config.toml)
@@ -653,7 +654,7 @@ args = [\"mcp\"]",
 ## 1. Claude Code（命令行一键添加）
 claude mcp add tinc -- tinc mcp
 
-## 2. Claude Code / Antigravity / Cursor（JSON 配置）
+## 2. Claude Code / Antigravity / Grok Build（JSON 配置）
 {}
 
 ## 3. Codex CLI（~/.codex/config.toml）

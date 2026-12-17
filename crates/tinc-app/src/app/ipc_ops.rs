@@ -798,8 +798,10 @@ pub(super) fn detect_agent_from_screen_lines(lines: &[&str]) -> Option<&'static 
         return Some("copilot");
     }
 
-    if has_any(&["cursor agent"]) && has_any(&["ctrl+", "shift+tab", "/help", "model"]) {
-        return Some("cursor-agent");
+    if has_any(&["grok build", "cursor agent"])
+        && has_any(&["ctrl+", "shift+tab", "/help", "model"])
+    {
+        return Some("grok");
     }
 
     if has_any(&["qwen code"])
@@ -888,6 +890,7 @@ pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
         "gemini",
         "opencode",
         "copilot",
+        "grok",
         "cursor-agent",
         "qwen",
         "kimi",

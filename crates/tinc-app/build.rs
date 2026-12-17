@@ -18,7 +18,7 @@ const AGENTS: &[(&str, &str)] = &[
     ("Agy", "agy"),
     ("OpenCode", "opencode"),
     ("Copilot", "copilot"),
-    ("Cursor", "cursor"),
+    ("GrokBuild", "grok"),
     ("Qwen", "qwen"),
     ("Kimi", "kimi"),
     ("Aider", "aider"),
