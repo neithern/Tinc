@@ -889,12 +889,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "limn-hl"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e034759043399699ccb373680626982bf34dd1132c6a25602a3ba36018cc6b5"
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2030,13 +2024,13 @@ dependencies = [
  "tinc-stub-editor",
  "tinc-stub-i18n",
  "tinc-stub-preview",
+ "tinc-stub-syntax",
  "tinc-version",
  "tinc-winc-config",
  "unicode-segmentation",
  "winc-core",
  "winc-emoji",
  "winc-pty",
- "winc-syntax",
  "winit",
 ]
 
@@ -2081,8 +2075,8 @@ version = "0.0.0"
 dependencies = [
  "regex",
  "tinc-stub-i18n",
+ "tinc-stub-syntax",
  "winc-backend",
- "winc-syntax",
 ]
 
 [[package]]
@@ -2603,17 +2597,6 @@ dependencies = [
  "winc-emoji",
  "winc-version",
  "windows-sys 0.59.0",
-]
-
-[[package]]
-name = "winc-syntax"
-version = "0.0.0"
-dependencies = [
- "limn-hl",
- "memchr",
- "regex-automata",
- "ropey",
- "winc-core",
 ]
 
 [[package]]

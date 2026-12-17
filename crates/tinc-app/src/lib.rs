@@ -7,8 +7,6 @@
 pub mod agent_setup;
 /// 终端与界面状态。
 pub mod app;
-/// 内置语法高亮文件查看器（`tinc cat`）。
-mod cat;
 /// 面向 AI Agent 与外部脚本的 CLI 控制子命令。
 pub mod cli;
 /// Tinc 专属中英双语界面文案辅助。

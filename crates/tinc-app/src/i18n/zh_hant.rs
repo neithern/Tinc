@@ -41,7 +41,7 @@ const TABLE: &[(&str, &str)] = &[
     ("tinc wait（any|all）与 send --wait", "tinc wait（any|all）與 send --wait"),
     ("winc-pty 协议版本不匹配", "winc-pty 通訊協定版本不符"),
     ("⌘ 点击打开", "⌘ 點擊開啟"),
-    ("⌘+点击跳行，tinc cat 语法高亮，tinc preview 速览", "⌘+點擊跳行，tinc cat 語法突顯，tinc preview 速覽"),
+    ("⌘+点击跳行，tinc preview 速览", "⌘+點擊跳行，tinc preview 速覽"),
     ("一键允许（发送 y）", "一鍵允許（傳送 y）"),
     ("一键发给 Agent", "一鍵傳給 Agent"),
     ("一键配置", "一鍵設定"),

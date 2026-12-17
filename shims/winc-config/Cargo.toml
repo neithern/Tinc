@@ -13,7 +13,7 @@ path = "../../vendor/winc/crates/winc-config/src/lib.rs"
 [dependencies]
 regex = { version = "1", default-features = false, features = ["std"] }
 winc-backend = { path = "../../vendor/winc/crates/winc-backend" }
-winc-syntax = { path = "../../vendor/winc/crates/winc-syntax" }
+winc-syntax = { package = "tinc-stub-syntax", path = "../winc-syntax" }
 winc-i18n = { package = "tinc-stub-i18n", path = "../winc-i18n" }
 
 [lints]

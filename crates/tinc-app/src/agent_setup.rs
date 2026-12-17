@@ -1090,7 +1090,6 @@ When running inside Tinc (`TERM_PROGRAM=tinc`, `$TINC_SOCKET`, `$TINC_WINDOW`, `
 - `tinc close [--pane <id> | --tag <t>]` — Programmatically close a pane without confirmation dialogs.
 - `tinc clear [--pane <id> | --tag <t>]` — Clear a pane's screen and scrollback buffer.
 - `tinc zoom [--pane <id> | --tag <t>]` — Toggle split zoom for a pane.
-- `tinc cat [-n] [-l <lang>] [--color auto|always|never] [file...]` — Print files or stdin with syntax highlighting matching Tinc's active theme (auto-disables color when piped; supports `--list-languages`).
 - `tinc preview [--close] <file...>` — Preview one or more local files (images, PDFs, media, documents) via macOS Quick Look (`QLPreviewPanel`, supports `-` from stdin and `--close`).
 - `tinc mcp [--print-config]` — Start the built-in stdio MCP server or print client MCP configuration snippets.
 - `tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-remote]` — Install OSC 7501 status bridges for supported agents, or print a standalone remote SSH/tmux installer script (`tinc hooks --print-remote | ssh <host> sh`).

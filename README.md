@@ -28,7 +28,6 @@ GUI 启动时会自动创建仅当前用户可读写的本地 Unix Domain Socket
   - `tinc new [--env KEY=VAL]` / `tinc split`：新建标签（支持注入环境变量）或水平/垂直拆分窗格，支持绑定语义 `--tag`
   - `tinc send [--paste] [--tags <t,t>]` / `tinc wait`：向指定窗格或批量标签窗格发送文本（可选括号粘贴编码）并事件驱动等待完成（阻塞时自动拒绝发送）
   - `tinc capture [--last-command] [--ansi]`：抓取最近终端输出（可选保留 ANSI SGR 样式/颜色）或上一条 OSC 133 命令块输出
-  - `tinc cat [-n] [-l <lang>] [file...]`：内置语法高亮查看源码文件（复用 `winc-syntax` 与 Tinc 当前主题，管道自动退回纯文本）
   - `tinc preview [--close] <file...>`：进程内调起 macOS 原生 Quick Look（`QLPreviewPanel`）速览图片、PDF、音视频与文档（支持 `-` 标准输入与 `--close` 关闭，无 GUI 时自动回退 `qlmanage`）
   - `tinc focus` / `tinc close` / `tinc clear` / `tinc zoom` / `tinc rename` / `tinc tag` / `tinc status`
 
@@ -46,7 +45,6 @@ GUI 启动时会自动创建仅当前用户可读写的本地 Unix Domain Socket
 - **高效浏览与自研渲染**：
   - **终端查找与全局查找**：支持单窗格查找条（`⌘F`，区分大小写 `Aa`、全字匹配 `ab`、正则表达式 `.*` 及滚动条刻度），以及 `⇧⌘F` 跨标签/跨窗格全局查找面板（命令面板样式预览与一键跳转定位）；
   - **链接与路径直达**：支持 OSC 8 超链接、纯文本 URL 与本地文件路径（含 `path:line:col`）`⌘+悬停` 多行下划线预览与点击直达，并支持 `⇧⌘U` 键盘 Hint 模式（`Shift+字母` 复制链接）；
-  - **内置语法高亮查看（`tinc cat`）**：直接复用 `winc-syntax` 与 Tinc 当前主题配色，自动识别主流编程语言与 Shebang，输出到终端时启用 24-bit TrueColor 高亮（支持 `-n` 行号、`-l` 指定语言、`--list-languages`），走管道或重定向时自动退回纯文本；
   - **CPUI 渲染引擎**：原生支持宽字符与 Emoji 组合序列、Powerline 矢量符号精准衔接、最低对比度保护以及高帧率流畅滚动。
 - **岛屿式分屏与标签栏**：终端分屏窗格采用岛屿卡片布局（单标签上限 9 窗格），窗格右上角悬停浮动工具栏支持拆分与锁定，并在多窗格时自动显示关闭与放大/还原按钮；顶部标签栏采用按名称自适应宽度的分段胶囊样式，支持标签内 Agent 图标、状态圆点与 Toast 风格多窗格弹出预览。
 - **双终端后端与会话恢复**：默认使用低延迟本地 `winc-pty`（支持异常退出输出录制与重启回放），并可选搭配 `herdr-core`（`hc`）实现持久会话与远端主机托管（检测到本机已安装 `hc` 时提供一次性切换引导，关窗时智能区分本地前台进程与后台保活的 `hc` 终端）；支持 `terminal.restoreSession` 会话恢复与启动目录回退、`terminal.theme` 独立终端主题，以及设置页右上角一键打开配置文件。

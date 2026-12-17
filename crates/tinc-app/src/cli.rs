@@ -29,7 +29,6 @@ pub fn try_run(args: &[String]) -> Option<ExitCode> {
         "rename" => Some(cmd_rename(&args[1..])),
         "tag" => Some(cmd_tag(&args[1..])),
         "mcp" => Some(cmd_mcp(&args[1..])),
-        "cat" => Some(crate::cat::run(&args[1..])),
         "preview" => Some(cmd_preview(&args[1..])),
         "status" => Some(cmd_status(&args[1..])),
         "hooks" => Some(cmd_hooks(&args[1..])),
@@ -76,8 +75,6 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
   tinc tag [--pane <id>] (<name> | --clear)
                                       为指定或当前窗格设置/清除语义标签
   tinc mcp [--print-config]           启动内置 stdio MCP Server，或打印客户端配置片段
-  tinc cat [-n] [-l <lang>] [--color auto|always|never] [file...]
-                                      语法高亮查看源码文件（复用 Tinc 主题，管道自动退回纯文本，支持 --list-languages）
   tinc preview [--close] <file...>    调起 macOS Quick Look 速览本地文件/图片/PDF（支持 - 从 stdin 读取，--close 关闭）
   tinc status [--pane <id>] [--json]  查看窗格的 OSC 7501 程序状态
   tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote]
@@ -118,8 +115,6 @@ Usage:
   tinc tag [--pane <id>] (<name> | --clear)
                                       Set or clear the semantic tag on a pane
   tinc mcp [--print-config]           Start built-in stdio MCP Server, or print client config snippet
-  tinc cat [-n] [-l <lang>] [--color auto|always|never] [file...]
-                                      Syntax-highlighted file viewer using Tinc themes (auto-plain on pipes; --list-languages)
   tinc preview [--close] <file...>    Preview local files, images, or PDFs via macOS Quick Look (supports - from stdin, --close)
   tinc status [--pane <id>] [--json]  Inspect OSC 7501 program status of panes
   tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote]

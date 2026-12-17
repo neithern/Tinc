@@ -143,7 +143,7 @@ pub(super) fn draw_about_page(
         (tr("Herdr 集成", "Herdr Integration"), tr("关窗保活、跨端同步与远程 SSH", "Persistence, cross-device sync & remote SSH")),
         (tr("标签与会话", "Tabs & Sessions"), tr("固定标签、拖拽排序与多窗口恢复", "Pinned tabs, drag reorder & session restore")),
         (tr("图像与文件粘贴", "Image & File Paste"), tr("粘贴截图自动落盘，SSH 下自动上传", "Paste saves screenshots; auto-uploads over SSH")),
-        (tr("文件与预览", "Files & Preview"), tr("⌘+点击跳行，tinc cat 语法高亮，tinc preview 速览", "⌘+Click jump; tinc cat highlight; Quick Look preview")),
+        (tr("文件与预览", "Files & Preview"), tr("⌘+点击跳行，tinc preview 速览", "⌘+Click jump; Quick Look preview")),
         (tr("交互体验", "Ergonomics"), tr("单击移光标、滚轮/捏合缩放、下拉终端", "Click cursor, zoom & global Quick Terminal")),
     ];
     let feat_group = Rect::new(x, feat_y, w, SETTINGS_ROW * feat_rows.len() as f32);
