@@ -738,7 +738,11 @@ impl TincApp {
                                 && self.terminal_cursor(t.cursor).1
                         })
                 }
-                Focus::Find | Focus::GlobalFind | Focus::Rename | Focus::SettingsSearch => true,
+                Focus::Find
+                | Focus::GlobalFind
+                | Focus::Rename
+                | Focus::SettingsSearch
+                | Focus::SettingsHcPath => true,
                 Focus::AgentPanel | Focus::ShortcutRecord => false,
             };
         if needs_blink {

@@ -286,7 +286,7 @@ impl Page {
             },
             SettingSection {
                 title: SectionTitle::Tr("后端", "Backend"),
-                items: &[K::TerminalBackend, K::HcShowInHerdr],
+                items: &[K::TerminalBackend, K::HcPath, K::HcShowInHerdr],
             },
         ];
 
@@ -426,6 +426,8 @@ pub(crate) enum SettingKey {
     BellMode,
     /// 终端后端（内置 PTY 或 herdr-core）。
     TerminalBackend,
+    /// 自定义 `hc`（`herdr-core`）可执行文件路径。
+    HcPath,
     /// 是否将 herdr-core 终端同步显示在 Herdr App 中。
     HcShowInHerdr,
     /// 窗口背景不透明度（40%–100%）。
@@ -449,7 +451,7 @@ pub(crate) enum SettingKey {
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 43] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 44] = [
     SettingKey::Language,
     SettingKey::ThemeMode,
     SettingKey::Zoom,
@@ -463,6 +465,7 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 43] = [
     SettingKey::Prompt,
     SettingKey::ShellIntegration,
     SettingKey::TerminalBackend,
+    SettingKey::HcPath,
     SettingKey::HcShowInHerdr,
     SettingKey::TermFont,
     SettingKey::TermSize,
@@ -740,6 +743,12 @@ impl SettingKey {
                 Some(tr("通过 herdr-core 托管终端，支持保活与远程接入", "Host via herdr-core for persistence & remote access")),
                 "backend herdr core hc pty 后端 保活 远程 集成",
             ),
+            SettingKey::HcPath => (
+                Page::Integration,
+                tr("输入 hc 路径或自动检测", "hc Path (or Auto-detect)"),
+                None,
+                "hc path binary herdr core 路径 可执行文件 后端 集成",
+            ),
             SettingKey::HcShowInHerdr => (
                 Page::Integration,
                 tr("在 Herdr 中显示", "Show in Herdr"),
@@ -853,6 +862,7 @@ pub(crate) enum Hit {
     DefaultShellMenu,
     /// 打开启动目录选择菜单。
     StartFolderMenu,
+    HcPathInput,
     /// 切换终端右键单击行为。
     RightClick(TerminalRightClick),
     /// 选中即复制开关。
@@ -954,6 +964,7 @@ pub(crate) enum HitEffect {
     OpenDefaultShellMenu,
     /// 点击了「启动目录」选择框，需要弹出原生菜单。
     OpenStartFolderMenu,
+    FocusHcPath,
     /// 点击了多选设置下拉框，需要弹出对应原生菜单。
     OpenSettingMenu(SettingKey),
     /// 点击了「设为默认终端 / 恢复系统终端」。
@@ -1047,6 +1058,8 @@ pub(crate) struct SettingsUi {
     pub page: Page,
     /// 左侧顶部的设置搜索输入框。
     pub search: TextField,
+    /// 「集成」页的自定义 `hc` 可执行文件路径输入框。
+    pub hc_path: TextField,
     /// 右侧内容滚动偏移（逻辑像素）。
     pub scroll: f32,
     /// 上次绘制计算出的最大滚动量。
@@ -1117,6 +1130,7 @@ impl Default for SettingsUi {
             open: false,
             page: Page::Appearance,
             search: TextField::default(),
+            hc_path: TextField::default(),
             scroll: 0.0,
             max_scroll: 0.0,
             hover: None,

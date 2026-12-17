@@ -42,14 +42,15 @@ pub(super) fn draw_integration_page(
         &[SettingKey::Prompt, SettingKey::ShellIntegration],
     );
 
-    // 2. 后端分组：选中 herdr-core 时联动展示安装状态行与「在 Herdr 中显示」开关。
+    // 2. 后端分组：选中 herdr-core 时联动展示安装状态、hc 路径与「在 Herdr 中显示」开关。
     let y = y + SETTINGS_GROUP_GAP;
     let y = draw_heading(app, frame, x, y, w, tr("后端", "Backend"), clip);
     let use_hc = app.hc_config.backend == TerminalBackend::HerdrCore;
     let backend_h = setting_row_height(SettingKey::TerminalBackend);
+    let hc_path_h = setting_row_height(SettingKey::HcPath);
     let show_in_herdr_h = setting_row_height(SettingKey::HcShowInHerdr);
     let extra_h = if use_hc {
-        SETTINGS_ROW + show_in_herdr_h
+        SETTINGS_ROW + hc_path_h + show_in_herdr_h
     } else {
         0.0
     };
@@ -66,6 +67,11 @@ pub(super) fn draw_integration_page(
         let r_status = Rect::new(x, ry, w, SETTINGS_ROW);
         draw_hc_status_row(app, frame, r_status, clip);
         ry += SETTINGS_ROW;
+
+        draw_separator(frame, p, x, ry, w, clip);
+        let r_path = Rect::new(x, ry, w, hc_path_h);
+        draw_setting_row(app, frame, r_path, SettingKey::HcPath, clip);
+        ry += hc_path_h;
 
         draw_separator(frame, p, x, ry, w, clip);
         let r_show = Rect::new(x, ry, w, show_in_herdr_h);
@@ -373,9 +379,8 @@ pub(super) fn draw_hc_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect
         (tr("正在下载并安装 herdr-core…", "Downloading and installing herdr-core…").to_owned(), p.accent)
     } else if let Some((msg, is_err)) = &app.settings.hc_install_notice {
         (msg.clone(), if *is_err { p.error } else { p.accent })
-    } else if let Some(path) = installed_path {
-        let short = crate::paths::shorten_home(path);
-        (crate::i18n::tr_fmt!("已安装（{short}）", "已安裝（{short}）", "Installed ({short})"), p.text_dim)
+    } else if installed {
+        (tr("已安装", "Installed").to_owned(), p.text_dim)
     } else if can_install {
         (tr("未安装，可一键安装至 ~/.local/bin", "Not installed; one-click install to ~/.local/bin").to_owned(), p.text_dim)
     } else {
@@ -545,5 +550,58 @@ pub(super) fn draw_start_folder_row(app: &mut App, frame: &mut Frame<'_>, row: R
         Hit::StartFolderMenu,
         clip,
     );
+}
+
+/// 绘制「hc 路径」文本输入行（留空时显示「自动检测」占位符，Enter 或失焦自动保存）。
+pub(super) fn draw_hc_path_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let ctrl_w = 220.0_f32.min((row.w * 0.44).max(120.0));
+    let rect = Rect::new(
+        (row.right() - SETTINGS_INSET - ctrl_w).round(),
+        (row.y + (row.h - SETTINGS_CONTROL_H) / 2.0).round(),
+        ctrl_w,
+        SETTINGS_CONTROL_H,
+    );
+    draw_label_with_reset(
+        app,
+        frame,
+        row,
+        SettingKey::HcPath.spec().title,
+        Some(SettingKey::HcPath),
+        rect.x,
+        clip,
+    );
+    let focused = app.focused && app.focus == Focus::SettingsHcPath;
+    field_box(app, frame, rect, p.editor_bg, focused, false);
+    let area = Rect::new(
+        rect.x + 8.0,
+        rect.y,
+        (rect.w - 16.0).max(0.0),
+        rect.h,
+    );
+    let placeholder = app
+        .settings
+        .hc_bin_path
+        .as_deref()
+        .map(crate::paths::shorten_home)
+        .unwrap_or_else(|| tr("自动检测", "Auto-detect").to_owned());
+    let mut field = std::mem::take(&mut app.settings.hc_path);
+    let caret = draw_bar_field(
+        app,
+        frame,
+        area,
+        &mut field,
+        &placeholder,
+        focused,
+    );
+    app.settings.hc_path = field;
+    if caret.is_some() {
+        app.ime_cursor = caret;
+    }
+    let visible = rect.intersect(clip);
+    if visible.h > 0.0 && visible.w > 0.0 {
+        app.settings.hits.push((visible, Hit::HcPathInput));
+    }
 }
 

@@ -334,7 +334,7 @@ impl TincApp {
             }
         } else if self.settings.open {
             match self.settings.hover {
-                Some(settings::Hit::Search) => CursorIcon::Text,
+                Some(settings::Hit::Search | settings::Hit::HcPathInput) => CursorIcon::Text,
                 Some(settings::Hit::Card | settings::Hit::Backdrop) | None => CursorIcon::Default,
                 Some(_) => CursorIcon::Pointer,
             }
@@ -910,6 +910,9 @@ impl TincApp {
             self.cancel_shortcut_recording();
             if self.focus == Focus::SettingsSearch {
                 self.set_focus(Focus::Terminal);
+            } else if self.focus == Focus::SettingsHcPath {
+                self.commit_hc_path();
+                self.set_focus(Focus::Terminal);
             }
             let now = Instant::now();
             let is_double = self
@@ -957,6 +960,15 @@ impl TincApp {
             && (!self.settings.open || hit != settings::Hit::Search)
         {
             self.set_focus(Focus::Terminal);
+        } else if self.focus == Focus::SettingsHcPath
+            && !matches!(effect, settings::HitEffect::FocusHcPath)
+            && (!self.settings.open || hit != settings::Hit::HcPathInput)
+        {
+            // 若点击了 Reset(HcPath)，hc_config 已被清空，跳过提交以免把输入框旧值写回
+            if hit != settings::Hit::Reset(settings::SettingKey::HcPath) {
+                self.commit_hc_path();
+            }
+            self.set_focus(Focus::Terminal);
         }
         match effect {
             settings::HitEffect::ConfigChanged => {
@@ -988,6 +1000,10 @@ impl TincApp {
             settings::HitEffect::OpenTermFontMenu => self.show_term_font_menu(),
             settings::HitEffect::OpenDefaultShellMenu => self.show_default_shell_menu(),
             settings::HitEffect::OpenStartFolderMenu => self.show_start_folder_menu(),
+            settings::HitEffect::FocusHcPath => {
+                self.set_focus(Focus::SettingsHcPath);
+                self.click_field(x, y, count);
+            }
             settings::HitEffect::OpenSettingMenu(key) => self.show_setting_menu(key),
             #[cfg(target_os = "macos")]
             settings::HitEffect::ToggleDefaultTerminal => {

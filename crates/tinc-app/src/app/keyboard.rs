@@ -357,6 +357,9 @@ impl TincApp {
                     return;
                 }
                 if self.shortcuts.matches(ShortcutAction::Find, c) {
+                    if self.focus == Focus::SettingsHcPath {
+                        self.commit_hc_path();
+                    }
                     self.set_focus(Focus::SettingsSearch);
                     self.request_redraw();
                     return;
@@ -374,7 +377,15 @@ impl TincApp {
                 }
             }
             if event.logical_key == Key::Named(NamedKey::Escape) {
-                if self.focus == Focus::SettingsSearch && !self.ime.field_preedit.is_empty() {
+                if matches!(self.focus, Focus::SettingsSearch | Focus::SettingsHcPath)
+                    && !self.ime.field_preedit.is_empty()
+                {
+                    return;
+                }
+                if self.focus == Focus::SettingsHcPath {
+                    self.cancel_hc_path_edit();
+                    self.set_focus(Focus::Terminal);
+                    self.request_redraw();
                     return;
                 }
                 if self.settings.searching() {
@@ -383,6 +394,30 @@ impl TincApp {
                 } else {
                     self.close_settings();
                 }
+                self.request_redraw();
+                return;
+            }
+            if self.focus == Focus::SettingsHcPath {
+                if !self.ime.field_preedit.is_empty()
+                    && matches!(
+                        event.logical_key,
+                        Key::Named(
+                            NamedKey::Enter | NamedKey::ArrowUp | NamedKey::ArrowDown
+                        )
+                    )
+                {
+                    return;
+                }
+                if event.logical_key == Key::Named(NamedKey::Enter) {
+                    self.commit_hc_path();
+                    self.set_focus(Focus::Terminal);
+                    self.request_redraw();
+                    return;
+                }
+                let _ = self.clipboard_mut();
+                let clip = self.clipboard.as_mut();
+                handle_field_key(&mut self.settings.hc_path, event, self.modifiers, cmd, clip);
+                self.reset_blink();
                 self.request_redraw();
                 return;
             }
@@ -702,6 +737,9 @@ impl TincApp {
         }
         self.dismiss_tooltip();
         self.settings.open();
+        self.settings
+            .hc_path
+            .set_text(self.hc_config.hc_path.as_deref().unwrap_or(""));
         if self.settings.page == settings::Page::Integration {
             self.spawn_settings_probe(true, false);
         }
@@ -709,6 +747,9 @@ impl TincApp {
 
     /// 切换独立设置窗口的目标页面并刷新视图（用于快捷键/关于入口聚焦单例设置窗口）。
     pub(crate) fn open_settings_page(&mut self, page: Option<settings::Page>) {
+        if self.focus == Focus::SettingsHcPath {
+            self.commit_hc_path();
+        }
         self.cancel_shortcut_recording();
         let open_search = page.is_none();
         if let Some(page) = page {
@@ -919,6 +960,9 @@ impl TincApp {
     }
 
     pub(crate) fn close_settings(&mut self) {
+        if self.focus == Focus::SettingsHcPath {
+            self.commit_hc_path();
+        }
         self.cancel_shortcut_recording();
         self.flush_pending_config_saves();
         if self.is_settings_window {
@@ -1331,7 +1375,11 @@ impl TincApp {
                 self.preedit.clear();
                 self.preedit.push_str(text);
             }
-            Focus::Find | Focus::GlobalFind | Focus::Rename | Focus::SettingsSearch => {
+            Focus::Find
+            | Focus::GlobalFind
+            | Focus::Rename
+            | Focus::SettingsSearch
+            | Focus::SettingsHcPath => {
                 self.ime.field_preedit.clear();
                 self.ime.field_preedit.push_str(text);
             }
@@ -1353,6 +1401,11 @@ impl TincApp {
             Focus::SettingsSearch => {
                 self.settings.search.insert(text);
                 self.settings.scroll = 0.0;
+                self.reset_blink();
+                self.request_redraw();
+            }
+            Focus::SettingsHcPath => {
+                self.settings.hc_path.insert(text);
                 self.reset_blink();
                 self.request_redraw();
             }

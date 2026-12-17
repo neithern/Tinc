@@ -256,7 +256,7 @@ impl Default for TincPrefs {
             osc52_write: Osc52Policy::Ask,
             bell_mode: BellMode::Visual,
             close_on_clean_exit: true,
-            shift_enter_newline: false,
+            shift_enter_newline: true,
             terminal_line_height: 100,
             terminal_padding: 8,
             auto_check_updates: true,
@@ -367,7 +367,7 @@ impl TincPrefs {
         let shift_enter_newline = obj
             .get("shiftEnterNewline")
             .and_then(winc_config::Json::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(true);
         let terminal_line_height = obj
             .get("terminalLineHeight")
             .and_then(winc_config::Json::as_number)

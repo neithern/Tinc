@@ -257,6 +257,8 @@ pub(crate) enum Focus {
     Rename,
     /// 设置浮层左侧搜索框。
     SettingsSearch,
+    /// 设置页「hc 路径」输入框。
+    SettingsHcPath,
     /// 设置页快捷键录制态（关闭 IME 并暂停菜单/全局热键）。
     ShortcutRecord,
     /// Agent 状态总览面板底部快速回复框。
@@ -1375,7 +1377,7 @@ impl TincApp {
             Focus::Rename => self.rename.is_none(),
             Focus::Find => self.find.is_none(),
             Focus::GlobalFind => self.global_find.is_none(),
-            Focus::SettingsSearch => !self.settings.open,
+            Focus::SettingsSearch | Focus::SettingsHcPath => !self.settings.open,
             Focus::ShortcutRecord => !self.settings.open || self.settings.recorder.is_none(),
             Focus::AgentPanel => !self.agent_panel.open,
         };
@@ -1471,13 +1473,16 @@ impl TincApp {
             return false;
         }
         if self.settings.open {
-            return self.focus == Focus::SettingsSearch;
+            return matches!(self.focus, Focus::SettingsSearch | Focus::SettingsHcPath);
         }
         match self.focus {
             Focus::Find => self.find.is_some(),
             Focus::GlobalFind => self.global_find.is_some(),
             Focus::Rename => self.rename.is_some(),
-            Focus::SettingsSearch | Focus::ShortcutRecord | Focus::AgentPanel => false,
+            Focus::SettingsSearch
+            | Focus::SettingsHcPath
+            | Focus::ShortcutRecord
+            | Focus::AgentPanel => false,
             Focus::Terminal => self
                 .tabs
                 .get(self.active)
@@ -1492,6 +1497,7 @@ impl TincApp {
             Focus::GlobalFind => self.global_find.as_mut().map(|g| &mut g.field),
             Focus::Rename => self.rename.as_deref_mut().map(|(_, f)| f),
             Focus::SettingsSearch => self.settings.open.then_some(&mut self.settings.search),
+            Focus::SettingsHcPath => self.settings.open.then_some(&mut self.settings.hc_path),
             Focus::Terminal | Focus::ShortcutRecord | Focus::AgentPanel => None,
         }
     }
@@ -1619,8 +1625,36 @@ impl TincApp {
     /// 采用同步过来的 `herdr-core` 后端配置。
     pub(crate) fn adopt_hc_config(&mut self, hc_config: hc::HcConfig) {
         self.hc_config = hc_config;
+        if self.focus != Focus::SettingsHcPath {
+            self.settings
+                .hc_path
+                .set_text(self.hc_config.hc_path.as_deref().unwrap_or(""));
+        }
         self.hc_available = hc::is_available(&self.hc_config);
         self.request_redraw();
+    }
+
+    /// 提交设置页「hc 路径」输入框内容并持久化到 `config.json`（空串恢复为自动检测）。
+    pub(super) fn commit_hc_path(&mut self) {
+        let trimmed = self.settings.hc_path.text().trim();
+        let next = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        self.settings
+            .hc_path
+            .set_text(next.as_deref().unwrap_or(""));
+        if self.hc_config.hc_path != next {
+            self.hc_config.hc_path = next;
+            self.hc_config.save();
+            self.spawn_settings_probe(true, true);
+            (self.notify_config)();
+            self.request_redraw();
+        }
+    }
+
+    /// 取消设置页「hc 路径」编辑并还原为当前已保存的路径。
+    pub(super) fn cancel_hc_path_edit(&mut self) {
+        self.settings
+            .hc_path
+            .set_text(self.hc_config.hc_path.as_deref().unwrap_or(""));
     }
 
     /// 应用本窗口的配置变更并广播给其他窗口，同时防抖写回 Tinc 独立的 `config.json`。
@@ -1638,6 +1672,9 @@ impl TincApp {
 
     /// 立即将挂起的防抖配置与 Tinc 偏好写回 `config.json`，并排空异步写盘队列。
     pub(crate) fn flush_pending_config_saves(&mut self) {
+        if self.focus == Focus::SettingsHcPath {
+            self.commit_hc_path();
+        }
         crate::paths::flush_async_writes();
         if self.config_save_due.take().is_some()
             && let Some(path) = crate::paths::config_path()
@@ -1847,6 +1884,7 @@ impl TincApp {
             Focus::GlobalFind => self.global_find.as_ref().map(|g| &g.field),
             Focus::Rename => self.rename.as_deref().map(|(_, f)| f),
             Focus::SettingsSearch => self.settings.open.then_some(&self.settings.search),
+            Focus::SettingsHcPath => self.settings.open.then_some(&self.settings.hc_path),
             Focus::Terminal | Focus::ShortcutRecord | Focus::AgentPanel => None,
         }
     }
@@ -1861,7 +1899,11 @@ impl TincApp {
                     None => PublishedSelection::Nothing,
                 }
             }
-            Focus::Find | Focus::GlobalFind | Focus::Rename | Focus::SettingsSearch => {
+            Focus::Find
+            | Focus::GlobalFind
+            | Focus::Rename
+            | Focus::SettingsSearch
+            | Focus::SettingsHcPath => {
                 let Some(field) = self.active_text_field() else {
                     return PublishedSelection::Nothing;
                 };

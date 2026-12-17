@@ -858,6 +858,7 @@ fn draw_setting_row(
                 clip,
             );
         }
+        SettingKey::HcPath => draw_hc_path_row(app, frame, row, clip),
         SettingKey::HcShowInHerdr => draw_switch_row(
             app,
             frame,
@@ -925,7 +926,7 @@ mod widgets;
 pub(crate) use about::quantize_about_logo_frame;
 use about::draw_about_page;
 use integration::{
-    draw_default_shell_row, draw_integration_page, draw_quick_terminal_icon, draw_start_folder_row,
+    draw_default_shell_row, draw_hc_path_row, draw_integration_page, draw_quick_terminal_icon, draw_start_folder_row,
 };
 use shortcuts::{
     draw_shortcut_row, draw_shortcut_search_group, draw_shortcuts_page, shortcut_row_height,

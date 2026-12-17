@@ -79,6 +79,16 @@ impl TincApp {
                         self.request_redraw();
                     }
                 }
+                Focus::SettingsHcPath => {
+                    let selected = self.settings.hc_path.selected_text().to_owned();
+                    if !selected.is_empty() {
+                        if let Some(cb) = self.clipboard_mut() {
+                            let _ = cb.set_text(&selected);
+                        }
+                        self.settings.hc_path.insert("");
+                        self.request_redraw();
+                    }
+                }
                 Focus::Rename => {
                     if let Some((_, field)) = self.rename.as_deref_mut() {
                         let selected = field.selected_text().to_owned();
@@ -136,6 +146,14 @@ impl TincApp {
                         let _ = cb.set_text(&selected);
                     }
                 }
+                Focus::SettingsHcPath => {
+                    let selected = self.settings.hc_path.selected_text().to_owned();
+                    if !selected.is_empty()
+                        && let Some(cb) = self.clipboard_mut()
+                    {
+                        let _ = cb.set_text(&selected);
+                    }
+                }
                 Focus::Rename => {
                     let selected = self
                         .rename
@@ -183,6 +201,12 @@ impl TincApp {
                         self.request_redraw();
                     }
                 }
+                Focus::SettingsHcPath => {
+                    if let Some(text) = self.clipboard_mut().and_then(|cb| cb.get_text().ok()) {
+                        self.settings.hc_path.insert(&text);
+                        self.request_redraw();
+                    }
+                }
                 Focus::Rename => {
                     let text = self.clipboard_mut().and_then(|cb| cb.get_text().ok());
                     if let (Some((_, field)), Some(text)) = (self.rename.as_deref_mut(), text) {
@@ -220,6 +244,10 @@ impl TincApp {
             MenuCommand::SelectAll => match self.focus {
                 Focus::SettingsSearch => {
                     self.settings.search.select_all();
+                    self.request_redraw();
+                }
+                Focus::SettingsHcPath => {
+                    self.settings.hc_path.select_all();
                     self.request_redraw();
                 }
                 Focus::Rename => {

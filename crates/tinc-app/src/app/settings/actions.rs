@@ -48,7 +48,7 @@ pub(crate) fn is_changed(
         SettingKey::OptionAsMeta => config
             .option_as_meta
             .is_some_and(|v| v != OptionAsMeta::Left),
-        SettingKey::ShiftEnterNewline => prefs.shift_enter_newline,
+        SettingKey::ShiftEnterNewline => !prefs.shift_enter_newline,
         SettingKey::RightClick => config
             .terminal_right_click
             .is_some_and(|v| v != TerminalRightClick::Menu),
@@ -65,6 +65,7 @@ pub(crate) fn is_changed(
         SettingKey::Osc52Write => prefs.osc52_write != Osc52Policy::Ask,
         SettingKey::BellMode => prefs.bell_mode != BellMode::Visual,
         SettingKey::TerminalBackend => hc.backend != TerminalBackend::Local,
+        SettingKey::HcPath => hc.hc_path.as_deref().is_some_and(|s| !s.trim().is_empty()),
         SettingKey::HcShowInHerdr => !hc.show_in_herdr,
         SettingKey::WindowOpacity => prefs.window_opacity != 75,
         SettingKey::WindowVibrancy => !prefs.window_vibrancy,
@@ -235,6 +236,7 @@ pub(crate) fn apply_hit(
         }
         Hit::DefaultShellMenu => HitEffect::OpenDefaultShellMenu,
         Hit::StartFolderMenu => HitEffect::OpenStartFolderMenu,
+        Hit::HcPathInput => HitEffect::FocusHcPath,
         Hit::RightClick(choice) => {
             config.terminal_right_click = (choice != TerminalRightClick::Menu).then_some(choice);
             HitEffect::ConfigChanged
@@ -359,7 +361,7 @@ pub(crate) fn apply_hit(
                 SettingKey::StartFolder => config.terminal_start_folder = None,
                 SettingKey::OptionAsMeta => config.option_as_meta = None,
                 SettingKey::ShiftEnterNewline => {
-                    prefs.shift_enter_newline = false;
+                    prefs.shift_enter_newline = true;
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::RightClick => config.terminal_right_click = None,
@@ -389,6 +391,11 @@ pub(crate) fn apply_hit(
                 }
                 SettingKey::TerminalBackend => {
                     hc.backend = TerminalBackend::Local;
+                    return HitEffect::HcConfigChanged;
+                }
+                SettingKey::HcPath => {
+                    hc.hc_path = None;
+                    ui.hc_path.set_text("");
                     return HitEffect::HcConfigChanged;
                 }
                 SettingKey::HcShowInHerdr => {

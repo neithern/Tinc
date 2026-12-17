@@ -502,9 +502,18 @@ impl TincApp {
         }
         self.hc_available = hc::is_available(&self.hc_config);
         if !self.hc_available {
-            self.show_notice_level(
+            self.show_notice_with_action(
                 NoticeLevel::Warning,
-                tr("未找到 hc（herdr-core）可执行文件，请先安装或在 hc.json 中配置路径", "hc (herdr-core) binary not found; install it or set its path in hc.json").to_owned(),
+                tr(
+                    "未找到 hc（herdr-core）可执行文件，请在设置 → 集成中安装或填写路径",
+                    "hc (herdr-core) binary not found; install or enter its path in Settings → Integration",
+                )
+                .to_owned(),
+                ToastAction {
+                    label: tr("打开集成设置", "Open Settings").to_owned(),
+                    kind: ToastActionKind::OpenIntegrationSettings,
+                },
+                Duration::from_secs(12),
             );
             return;
         }
@@ -638,9 +647,18 @@ impl TincApp {
         }
         self.hc_available = hc::is_available(&self.hc_config);
         if !self.hc_available {
-            self.show_notice_level(
+            self.show_notice_with_action(
                 NoticeLevel::Warning,
-                tr("未找到 hc（herdr-core）可执行文件，请先安装或在 hc.json 中配置路径", "hc (herdr-core) binary not found; install it or set its path in hc.json").to_owned(),
+                tr(
+                    "未找到 hc（herdr-core）可执行文件，请在设置 → 集成中安装或填写路径",
+                    "hc (herdr-core) binary not found; install or enter its path in Settings → Integration",
+                )
+                .to_owned(),
+                ToastAction {
+                    label: tr("打开集成设置", "Open Settings").to_owned(),
+                    kind: ToastActionKind::OpenIntegrationSettings,
+                },
+                Duration::from_secs(12),
             );
             return;
         }
