@@ -553,11 +553,14 @@ impl TincApp {
                     self.on_hc_attach_exited(id);
                     return false;
                 }
-                if let Some(tab) = self.pane_by_id_mut(id) {
+                let typed = self.pane_by_id_mut(id).is_some_and(|tab| {
                     tab.ended = Some(TabEnd::Exited(code));
-                }
+                    tab.typed
+                });
                 self.notify_ipc_waiters(id, WaitEvent::Exited);
-                if code == 0 && self.prefs.close_on_clean_exit {
+                // 同步上游 Winc `3f2c0b06c`：POSIX Shell 无参 `exit`/⌃D 会沿用上条命令退出码，
+                // 用户已交互过的窗格无论退出码如何均按偏好自动关闭；未输入即非零退出的仍保留便于排错。
+                if self.prefs.close_on_clean_exit && (code == 0 || typed) {
                     self.close_pane_by_id(id);
                 }
                 true
@@ -842,6 +845,7 @@ impl TincApp {
             if pane.ended.is_some() {
                 return;
             }
+            pane.typed = true;
             pane.scroll = 0;
             pane.scroll_frac = 0.0;
             pane.jump = None;

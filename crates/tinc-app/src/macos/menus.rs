@@ -187,8 +187,11 @@ pub fn rebuild_menus() {
 }
 
 
-/// 在窗口逻辑坐标 `(x, y)` 处弹出原生 macOS 菜单（统一支持副标题、勾选状态与子菜单）。
+/// 在下一轮主运行循环默认模式中于窗口逻辑坐标 `(x, y)` 处弹出原生 macOS 菜单
+/// （统一支持副标题、勾选状态与子菜单）。
 ///
+/// 不在 `winit` 事件回调内同步进入 `NSMenu` 的嵌套运行循环（同步自上游 Winc `d6369355b` / `d5bc647a2`）：
+/// 菜单跟踪期间 `AppKit` 派发延迟手势或 `RunLoop` 块时，若外层 `winit` 回调尚未返回会重入崩溃。
 /// `right_aligned` 为 `true` 时，`(x, y)` 作为菜单右上角坐标，按菜单宽度向左展开；
 /// `min_width > 0` 时设置菜单最小宽度（AppKit 点）。
 pub fn popup_menu(
@@ -202,8 +205,11 @@ pub fn popup_menu(
     let Some(view) = ns_view(window) else {
         return;
     };
-    // SAFETY: 在主线程操作 AppKit 公开 API；`view` 在 `window` 存活期间有效。
+    // SAFETY: 在主线程操作 AppKit 公开 API；`Retained::retain` 确保延迟块执行时视图仍有效。
     unsafe {
+        let Some(view) = Retained::retain(std::ptr::from_ref(view).cast_mut()) else {
+            return;
+        };
         let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
         let Some(app) = app.as_ref() else {
             return;
@@ -226,12 +232,30 @@ pub fn popup_menu(
             at_x -= size.width;
         }
         let point = CGPoint::new(at_x, f64::from(y));
-        let _: bool = msg_send![
-            &*menu,
-            popUpMenuPositioningItem: None::<&AnyObject>,
-            atLocation: point,
-            inView: view
-        ];
+        let Some(mode) = ns_string("kCFRunLoopDefaultMode") else {
+            return;
+        };
+        let block = RcBlock::new(move || {
+            // SAFETY: 已退出 `winit` 事件回调，在主运行循环默认模式下执行；先确认视图仍挂载于窗口。
+            let ns_win: *mut AnyObject = msg_send![&*view, window];
+            if !ns_win.is_null() {
+                let _: bool = msg_send![
+                    &*menu,
+                    popUpMenuPositioningItem: None::<&AnyObject>,
+                    atLocation: point,
+                    inView: &*view
+                ];
+            }
+        });
+        let run_loop: *mut AnyObject = msg_send![class!(NSRunLoop), mainRunLoop];
+        let Some(run_loop) = run_loop.as_ref() else {
+            return;
+        };
+        let modes: *mut AnyObject = msg_send![class!(NSArray), arrayWithObject: &*mode];
+        let Some(modes) = modes.as_ref() else {
+            return;
+        };
+        let () = msg_send![run_loop, performInModes: modes, block: &*block];
     }
 }
 
