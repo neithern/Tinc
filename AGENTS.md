@@ -74,12 +74,12 @@
   - `app/hc.rs` / `app/hc_ops.rs`：`herdr-core` 双后端集成、生命周期桥接与断线重连。
   - `app/agent_panel.rs`：Agent 识别、状态汇总与边栏交互。
   - `app/paste.rs` / `app/ssh_config.rs`：剪贴板文件/截图处理与 SSH 远端流式上传。
-  - `app/settings.rs` / `app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs`：设置页、输入路由、菜单命令与 IPC 请求分发。
+  - `app/settings.rs` & `app/settings/{actions,prefs}.rs`：设置页元信息、变更/动作分发（`apply_hit`）与 `TincPrefs` 偏好模型/持久化；`app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs`：输入路由、菜单命令与 IPC 请求分发。
 - **渲染视图层（`view.rs` & `view/`）**：
-  - 基于 `cpui-render` 的自绘 UI：`view/terminal.rs`、`view/agent_panel.rs`、`view/agent_icons.rs`、`view/settings.rs`、`view/confirm.rs`、`view/tooltip.rs`。
+  - 基于 `cpui-render` 的自绘 UI：`view/terminal.rs` & `view/terminal/{tab_bar,overlays}.rs`、`view/agent_panel.rs`、`view/agent_icons.rs`、`view/settings.rs` & `view/settings/{about,integration,widgets}.rs`、`view/confirm.rs`、`view/tooltip.rs`。
 - **控制通道与平台桥接**：
-  - `ipc.rs`（Unix Socket 服务端/客户端）、`mcp.rs`（stdio MCP Server）、`cli.rs`（CLI 子命令）、`agent_setup.rs`（多 Agent Hooks/Skill/MCP 探测安装）。
-  - `macos.rs`（AppKit/Carbon 原生菜单、外观/毛玻璃、热键、剪贴板原始数据与后台转码）、`paths.rs`（Tinc 独立配置与缓存目录）、`i18n.rs` & `i18n/zh_hant.rs`（多语言文案）。
+  - `ipc.rs`（Unix Socket 服务端/客户端，内置零中间分配流式 `JsonWriter` 与转义辅助供 `mcp.rs`/`app/ipc_ops.rs`/`shell.rs` 复用）、`mcp.rs`（stdio MCP Server）、`cli.rs`（CLI 子命令）、`agent_setup.rs`（多 Agent Hooks/Skill/MCP 探测安装）。
+  - `macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance}.rs`（AppKit/Carbon 原生菜单、Dock/右键菜单、下拉终端与全局热键、Quick Look 预览、外观/毛玻璃与剪贴板/通知桥接；原有 `vendor/winc/` 符号链接子模块保持原位）、`paths.rs`（Tinc 独立配置与缓存目录）、`i18n.rs` & `i18n/zh_hant.rs`（多语言文案）。
 
 ---
 
@@ -89,6 +89,7 @@
 
 ### 渲染热路径（零 I/O、零重复分配）
 - **禁止在 `view::draw` 链路执行磁盘 I/O、子进程调用或全量重算**。
+- **渲染热路径零逐帧堆分配**：禁止在 `view::draw` 热路径或逐行/逐格绘制循环中直接调用 `format!()` 或构造临时 `Vec<String>::join()`；动态数字/角标/计数统一复用 `TincApp.scratch_text`（`RefCell<String>` + `std::fmt::Write`，注意在调用其他可能借用的辅助前及时 `drop` 守卫）或小栈缓冲区（如 `format_pct_stack`）。
 - **文本截断**：使用 `view::fit()` 的 `O(log N)` 二分查找与单缓冲 `String` 复用，禁止逐 grapheme 测量宽度。
 - **图标与列表缓存**：
   - Agent SVG 图标光栅化与着色按 `(agent, color, px)` 缓存（`view/agent_icons.rs`）。
@@ -96,11 +97,20 @@
 - **设置与分组缓存**：无背景动画时复用静帧 `backdrop` 截图，避免打开设置页时每帧重绘背后完整终端；`Page::sections()` 返回静态 `&'static [SettingSection]`，热路径零堆分配。
 - **搜索正则与增量调度**：正则模式与搜索结果仅在查询或选项变化时重新编译；PTY 持续输出时仅增量重扫尾部脏行，切片扫描（`find_tick`）在 `next_wake` 中调度而非绑定 `redraw()`。
 
+### 内存布局、瘦身与启动性能
+- **冷热状态分离与结构体紧凑度（`TincApp`）**：将重型或仅在设置窗/特定交互路径才用到的冷状态装箱（如 `renderer`、`config`/`saved_config`、`settings`、`find`/`global_find`、`rename`、`perf`、`confirm`、`upload_progress`、`restore_state`），保持 `std::mem::size_of::<TincApp>()` 受单测 `tinc_app_size_stays_compact`（`<= 4096 B`）约束，减少常驻内存与结构体移动/替换开销；状态同步优先使用 `std::mem::replace` 避免冗余 `Config` 深拷贝。
+- **流式零中间分配序列化**：IPC/MCP JSON 响应统一通过 `ipc::JsonWriter` 直接写入单块 `String` 缓冲区，禁止构造中间 `Vec<String>` 再 `.join(",")`。
+- **首帧与首交互提示符（TTI）并行及延迟初始化**：
+  - 在 `TincShell::new()` 预启动首个非设置窗口的 `winc-pty` 客户端（`prewarmed_client`）与窗口/字体/渲染器初始化并行，并跳过挂载前冗余 `1.0x` `TextMetrics::of` 与重复首帧 `request_redraw()`。
+  - 系统字体全量枚举（`tinc-fonts-warmup`）、完整 `detect_local_shells()`、默认未启用时的 `hc::is_available()`、`~/.ssh/config` 扫描与自定义主题目录加载均延后至首帧完成空闲后（或打开设置页前按需）后台执行，避免与冷启动主线程 `FontSystem::new()` 争抢 CoreText/`fontd` 锁。
+  - 多窗口与多标签恢复优先拉起焦点窗口（其余通过 `TincEvent::RestoreNextWindow` 错峰）与当前活动标签（后台标签每 80ms 错峰或切换时立即按需拉起），防止 `login shell` 惊群。
+  - `Clipboard`、`DisplayLink` 与 CLI 语言配置（`i18n::ensure_cli_locale`）均按需懒初始化；IPC 目录校验/`bind`/写指针与 `running` 标记分别下沉后台线程与异步写队列；原生菜单与全局热键在首窗显示后安装。
+
 ### 主线程零阻塞（所有耗时工作下沉后台线程）
-- 系统字体枚举：启动时通过后台线程（`tinc-fonts-warmup`）预热缓存；设置页不阻塞主线程。
+- 系统字体枚举：首帧完成并进入空闲后由延迟预热（或打开设置页时按需）在后台线程调用 `installed_fonts()` 预热缓存，不阻塞设置页也不争抢冷启动字体初始化。
 - 集成页探测与操作（CLI/Hooks/MCP/`hc` 状态、Agent 安装、默认终端切换）：均在后台线程执行并带 **30s TTL 缓存**，完成后通过 `wake()` 回传更新 UI。
 - `⌘+悬停` 链接与本地路径探测：按 `(pane_id, line_no, col, link_mod)` 缓存命中，`exists`/`canonicalize`/`is_file` 检查下沉 `tinc-link-probe` 后台线程 + 5s TTL 有界缓存。
-- `~/.ssh/config` 主机扫描：通过 `local_ssh_hosts_cached()` 在启动时后台预热并带 **30s TTL 缓存**，连接菜单直接读取缓存并在过期时异步刷新。
+- `~/.ssh/config` 主机扫描：通过 `local_ssh_hosts_cached()` 在首帧后延迟后台预热（及连接菜单过期刷新）并带 **30s TTL 缓存**，连接菜单直接读取缓存不阻塞主线程。
 - 剪贴板截图粘贴：主线程仅通过 `macos::pasteboard_image_raw()` 拷贝原始 `public.png` / `public.tiff` 字节，耗时的 `TIFF → PNG` 编码（`macos::tiff_to_png`）统一放到后台线程（自带 `autoreleasepool`）执行。
 - SSH 远端上传：`ps` 进程探测、文件 `metadata` 检查、`hc` 机器目标解析及 64 KiB 分块流式传输全部在后台线程完成，进度事件按 ~80ms 节流回传。
 
@@ -119,8 +129,12 @@
 - **国际化（i18n）规范**：
   - 源语言以**简体中文**为主，支持简体中文（`zh-CN`）、繁體中文（`zh-Hant`）与英文（`en-US`）。
   - 共用词条优先复用 `winc-i18n`（`t!("key")`）；`shims/winc-i18n/src/messages.rs` 是按 key 严格字典序排列的静态二分查找表，同步上游 Winc 新增 `t!()` 词条时需同步补齐该表（并保持排序）。
-  - Tinc 专属静态文案使用 `i18n::tr(zh, en)` 并在 `crates/tinc-app/src/i18n/zh_hant.rs` 同步补齐繁体映射；动态三语选择可使用 `i18n::pick3()`，动态 `format!` 文案须同步覆盖 `is_en()` / `is_zh_hant()` 分支。
-  - 仅维护上述 3 种语言时沿用轻量 `tr()` + `zh_hant.rs` 映射表；未来若扩展第 4 种及以上语言（如日/韩文）或开放社区贡献翻译，再迁移至独立的 Fluent `.ftl` 词典。
+  - Tinc 专属静态文案使用 `i18n::tr(zh, en)` 并在 `crates/tinc-app/src/i18n/zh_hant.rs` 同步补齐繁体映射；`zh_hant.rs` 为按 UTF-8 字节序严格升序排列的静态二分查找表（`const TABLE: &[(&str, &str)]`，新增词条须保持严格升序且通过 `table_is_strictly_sorted_without_duplicates` 校验）。
+  - 动态三语格式化统一使用 `crate::i18n::tr_fmt!` 宏（单次读取语言并惰性展开命中分支），禁止手写重复的 `if is_en() { format!(...) } else if is_zh_hant() { format!(...) } else { format!(...) }` 样板。
+  - 仅维护上述 3 种语言时沿用轻量 `tr()` + `tr_fmt!` + `zh_hant.rs` 二分表；未来若扩展第 4 种及以上语言（如日/韩文）或开放社区贡献翻译，再迁移至独立的 Fluent `.ftl` 词典。
+- **代码瘦身与模块治理**：
+  - 单体文件超过 ~1,500–2,000 行时按职责拆分为高内聚子模块（拆分过程中严禁移动或修改指向 `vendor/winc/` 的符号链接），同步收口重复 UI/控制逻辑（如设置页 `ActionRowTail`、终端标题栏/浮窗共用 Agent 指示器）。
+  - 定期清理无真实调用方的辅助函数与冗余 `#[allow(dead_code)]`；仅单元测试使用的函数显式收敛为 `#[cfg(test)]`，最小化正式二进制与 `Cargo.toml` 依赖特性集。
 - **构建与静态检查**：
   ```bash
   cargo check --offline -p tinc -p tinc-app
