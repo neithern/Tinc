@@ -21,6 +21,31 @@ thread_local! {
     static RGBA_CACHE: RefCell<RgbaIconCache> = RefCell::new(HashMap::new());
 }
 
+/// 为原生菜单项光栅化指定 `AgentKind` 的预乘 RGBA 图标像素，返回 `(premultiplied_rgba, is_template)`。
+///
+/// 纯单色图标以黑色输出并标记 `is_template = true`，交由 macOS `AppKit` 在浅色/深色及高亮选中态自动着色；
+/// 官方彩色与混合图标保留原色，`currentColor` 槽按当前菜单深浅色着色。
+#[cfg(target_os = "macos")]
+pub(crate) fn rasterize_menu_icon(kind: AgentKind, size: u32, dark: bool) -> (Vec<u8>, bool) {
+    let is_template = matches!(icon_asset(kind), IconAsset::Mono(_));
+    let rgba_color = if is_template {
+        [0, 0, 0, 255]
+    } else if dark {
+        [242, 242, 247, 255]
+    } else {
+        [28, 28, 30, 255]
+    };
+    let mut rgba = render_icon_rgba(kind, size, rgba_color);
+    let (pixels, _) = rgba.as_chunks_mut::<4>();
+    for px in pixels {
+        let a = u16::from(px[3]);
+        px[0] = ((u16::from(px[0]) * a + 127) / 255) as u8;
+        px[1] = ((u16::from(px[1]) * a + 127) / 255) as u8;
+        px[2] = ((u16::from(px[2]) * a + 127) / 255) as u8;
+    }
+    (rgba, is_template)
+}
+
 /// 在 `rect` 内绘制指定 `AgentKind` 的图标（带像素尺寸与主题色级线程局部缓存）。
 ///
 /// 对于包含 `currentColor` 的单色/混合图标，使用 `color` 的 RGB 动态着色；

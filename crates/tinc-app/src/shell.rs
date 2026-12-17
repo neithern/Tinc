@@ -64,6 +64,8 @@ pub(crate) enum TincEvent {
     RelaunchApp(PathBuf),
     /// 后台异步探测完成后的完整本地 Shell 列表。
     ShellsDetected(Vec<crate::app::terminal::ShellChoice>),
+    /// 后台异步探测完成后的本机已安装 AI Agent 及其集成状态列表。
+    InstalledAgentsDetected(Vec<(crate::agent_setup::AgentKind, crate::agent_setup::AgentStatus)>),
     /// 后台异步探测完成后的 `herdr-core` (`hc`) 可用性结果。
     HcAvailabilityProbed(bool),
     /// 后台异步加载完成后的完整主题列表（含自定义主题目录）。
@@ -159,6 +161,8 @@ pub struct TincShell {
     hc_probed: bool,
     shells: Option<Vec<crate::app::terminal::ShellChoice>>,
     shells_probing: bool,
+    installed_agents: Option<Vec<(crate::agent_setup::AgentKind, crate::agent_setup::AgentStatus)>>,
+    agents_probing: bool,
     fonts_warmed: bool,
     ssh_hosts_refreshed: bool,
     custom_themes_loaded: bool,
@@ -280,6 +284,8 @@ impl TincShell {
             hc_probed: probe_hc_now,
             shells: None,
             shells_probing: false,
+            installed_agents: None,
+            agents_probing: false,
             fonts_warmed: false,
             ssh_hosts_refreshed: false,
             custom_themes_loaded,
@@ -511,6 +517,9 @@ impl TincShell {
         );
         app.adopt_shortcuts(Arc::clone(&self.shortcuts));
         app.adopt_update_state(self.update_state.clone());
+        if let Some(agents) = &self.installed_agents {
+            app.adopt_installed_agents(agents.clone());
+        }
         (key, app)
     }
 
@@ -542,6 +551,7 @@ impl TincShell {
             && (!self.fonts_warmed
                 || !self.ssh_hosts_refreshed
                 || (!self.shells_probing && self.shells.is_none())
+                || (!self.agents_probing && self.installed_agents.is_none())
                 || !self.hc_probed
                 || (!self.custom_themes_loaded && !self.custom_themes_loading))
         {
@@ -570,13 +580,17 @@ impl TincShell {
             crate::app::ssh_config::spawn_refresh_ssh_hosts();
         }
         let need_shells = self.shells.is_none() && !self.shells_probing;
+        let need_agents = self.installed_agents.is_none() && !self.agents_probing;
         let need_hc = !self.hc_probed;
         let need_themes = !self.custom_themes_loaded && !self.custom_themes_loading;
-        if !need_shells && !need_hc && !need_themes {
+        if !need_shells && !need_agents && !need_hc && !need_themes {
             return;
         }
         if need_shells {
             self.shells_probing = true;
+        }
+        if need_agents {
+            self.agents_probing = true;
         }
         if need_hc {
             self.hc_probed = true;
@@ -592,6 +606,10 @@ impl TincShell {
                 if need_shells {
                     let shells = crate::app::terminal::detect_local_shells();
                     let _ = proxy.send_event(TincEvent::ShellsDetected(shells));
+                }
+                if need_agents {
+                    let agents = crate::agent_setup::detect_installed_agents();
+                    let _ = proxy.send_event(TincEvent::InstalledAgentsDetected(agents));
                 }
                 if let Some(cfg) = hc_config {
                     let available = crate::app::hc::is_available(&cfg);
@@ -768,18 +786,29 @@ impl TincShell {
     }
 
     fn sync_config_from(&mut self, from_key: u32) {
-        let Some((config, mut prefs, hc_config)) = self
+        let Some((config, mut prefs, hc_config, from_agents, sync_agents)) = self
             .windows
             .iter()
             .find(|s| s.key == from_key)
-            .map(|s| (
-                s.app.config.clone(),
-                s.app.prefs.clone(),
-                s.app.hc_config.clone(),
-            ))
+            .map(|s| {
+                let agents = s.app.settings.installed_agents.clone();
+                let sync_agents = !s.app.settings.probe_in_flight
+                    && (s.app.is_settings_window || !agents.is_empty())
+                    && self.installed_agents.as_ref() != Some(&agents);
+                (
+                    s.app.config.clone(),
+                    s.app.prefs.clone(),
+                    s.app.hc_config.clone(),
+                    agents,
+                    sync_agents,
+                )
+            })
         else {
             return;
         };
+        if sync_agents {
+            self.installed_agents = Some(from_agents.clone());
+        }
         let merged_check_secs = self
             .prefs
             .last_update_check_secs
@@ -832,6 +861,9 @@ impl TincShell {
                 slot.app.adopt_config((*config).clone());
                 slot.app.adopt_prefs(prefs.clone());
                 slot.app.adopt_hc_config(hc_config.clone());
+                if sync_agents {
+                    slot.app.adopt_installed_agents(from_agents.clone());
+                }
             } else if slot.app.prefs.last_update_check_secs < merged_check_secs {
                 slot.app.prefs.last_update_check_secs = merged_check_secs;
             }
@@ -1727,58 +1759,12 @@ impl ApplicationHandler<TincEvent> for TincShell {
                             self.drop_closed(event_loop);
                             return;
                         }
-                        let allowed_in_settings = matches!(
-                            other,
-                            MenuCommand::Copy
-                                | MenuCommand::Paste
-                                | MenuCommand::Cut
-                                | MenuCommand::SelectAll
-                                | MenuCommand::ClosePane
-                                | MenuCommand::CloseWindow
-                                | MenuCommand::ZoomIn
-                                | MenuCommand::ZoomOut
-                                | MenuCommand::ZoomReset
-                                | MenuCommand::UiFontDefault
-                                | MenuCommand::UiFont(_)
-                                | MenuCommand::UiFallbackFont(_)
-                                | MenuCommand::TermFontDefault
-                                | MenuCommand::TermFont(_)
-                                | MenuCommand::TermFallbackFont(_)
-                                | MenuCommand::DefaultShellSystem
-                                | MenuCommand::DefaultShell(_)
-                                | MenuCommand::StartFolderDefault
-                                | MenuCommand::StartFolderChoose
-                                | MenuCommand::SettingChoice(_)
-                        );
-                        if !allowed_in_settings {
+                        if !other.is_settings_window_command() {
                             self.drop_closed(event_loop);
                             return;
                         }
                     }
-                    let window_local = matches!(
-                        other,
-                        MenuCommand::Copy
-                            | MenuCommand::Paste
-                            | MenuCommand::Cut
-                            | MenuCommand::SelectAll
-                            | MenuCommand::ClosePane
-                            | MenuCommand::CloseWindow
-                            | MenuCommand::ZoomIn
-                            | MenuCommand::ZoomOut
-                            | MenuCommand::ZoomReset
-                            | MenuCommand::UiFontDefault
-                            | MenuCommand::UiFont(_)
-                            | MenuCommand::UiFallbackFont(_)
-                            | MenuCommand::TermFontDefault
-                            | MenuCommand::TermFont(_)
-                            | MenuCommand::TermFallbackFont(_)
-                            | MenuCommand::DefaultShellSystem
-                            | MenuCommand::DefaultShell(_)
-                            | MenuCommand::StartFolderDefault
-                            | MenuCommand::StartFolderChoose
-                            | MenuCommand::SettingChoice(_)
-                    );
-                    let target = if window_local {
+                    let target = if other.is_settings_window_command() {
                         self.target_window_mut()
                     } else {
                         self.terminal_window_mut()
@@ -1892,6 +1878,13 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     if slot.app.is_settings_window {
                         slot.app.request_redraw();
                     }
+                }
+            }
+            TincEvent::InstalledAgentsDetected(agents) => {
+                self.agents_probing = false;
+                self.installed_agents = Some(agents.clone());
+                for slot in &mut self.windows {
+                    slot.app.adopt_installed_agents(agents.clone());
                 }
             }
             TincEvent::HcAvailabilityProbed(available) => {

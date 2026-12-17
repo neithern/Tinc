@@ -196,6 +196,16 @@ impl AgentKind {
         }
     }
 
+    /// 首选默认可执行文件名（零 I/O，供命令预览与兜底使用）。
+    pub fn default_binary_name(self) -> &'static str {
+        self.binary_names().first().copied().unwrap_or(self.cli_flag())
+    }
+
+    /// 在 [`AgentKind::ALL`] 中的稳定位掩码（用于 `TincApp` 零堆分配紧凑缓存）。
+    pub(crate) const fn bit(self) -> u32 {
+        1u32 << (self as u32)
+    }
+
     /// 对应宿主配置根目录。
     pub fn config_dir(self, home: &Path) -> PathBuf {
         match self {
@@ -295,12 +305,187 @@ pub fn is_agent_installed(kind: AgentKind) -> bool {
         return true;
     }
     let dirs = search_path_dirs(home.as_deref());
-    for bin in kind.binary_names() {
+    resolve_agent_binary_in_dirs(kind, &dirs).is_some()
+}
+
+/// 按候选顺序在指定目录列表中查找指定 Agent 真实存在的可执行文件名。
+pub(crate) fn resolve_agent_binary_in_dirs(kind: AgentKind, dirs: &[PathBuf]) -> Option<String> {
+    for &bin in kind.binary_names() {
         if crate::paths::find_in_dirs(bin, dirs.iter().map(PathBuf::as_path)).is_some() {
-            return true;
+            return Some(bin.to_owned());
         }
     }
-    false
+    None
+}
+
+/// 优先按顺序在 `$PATH` 与常见安装目录查找指定 Agent 真实存在的可执行文件名
+/// （如 `agy` 优先于 `gemini`、`grok` 优先于 `cursor-agent`）；未命中时返回 `None`。
+pub fn resolve_agent_binary(kind: AgentKind) -> Option<String> {
+    let home = home_dir().ok();
+    let dirs = search_path_dirs(home.as_deref());
+    resolve_agent_binary_in_dirs(kind, &dirs)
+}
+
+/// 将已安装 Agent 列表编码为紧凑位掩码。
+pub(crate) fn installed_agents_mask(agents: &[(AgentKind, AgentStatus)]) -> u32 {
+    agents.iter().fold(0u32, |mask, (kind, _)| mask | kind.bit())
+}
+
+/// 按 [`AgentKind::ALL`] 顺序返回位掩码中首个已安装的 Agent。
+pub(crate) fn first_agent_in_mask(mask: u32) -> Option<AgentKind> {
+    AgentKind::ALL.into_iter().find(|kind| (mask & kind.bit()) != 0)
+}
+
+/// 行内无交互 Agent 执行权限模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AgentPermissionMode {
+    /// 默认安全（只读或各 CLI 默认无交互权限，不附加额外放权参数）。
+    #[default]
+    Safe,
+    /// 允许修改工作区（附带各 CLI 的工作区读写放权参数）。
+    WorkspaceWrite,
+    /// 全部允许（附带各 CLI 的完全免确认/绕过沙箱参数，请谨慎使用）。
+    AllowAll,
+}
+
+impl AgentPermissionMode {
+    /// 序列化键值。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Safe => "safe",
+            Self::WorkspaceWrite => "workspace_write",
+            Self::AllowAll => "allow_all",
+        }
+    }
+
+    /// 从字符串反序列化。
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "workspace_write" => Self::WorkspaceWrite,
+            "allow_all" => Self::AllowAll,
+            _ => Self::Safe,
+        }
+    }
+}
+
+impl AgentKind {
+    /// 返回各 Agent 在指定权限模式下需追加的 CLI 放权参数（`Safe` 模式统一返回 `None`）。
+    fn headless_permission_flag(self, permission: AgentPermissionMode) -> Option<&'static str> {
+        match permission {
+            AgentPermissionMode::Safe => None,
+            AgentPermissionMode::WorkspaceWrite => match self {
+                Self::Claude => Some(r#"--allowedTools "Read,Edit,Bash""#),
+                Self::Codex => Some("--sandbox workspace-write"),
+                Self::Copilot => Some("--allow-all-tools"),
+                Self::Droid => Some("--auto medium"),
+                _ => self.shared_write_permission_flag(),
+            },
+            AgentPermissionMode::AllowAll => match self {
+                Self::Claude => Some("--dangerously-skip-permissions"),
+                Self::Codex => Some("--dangerously-bypass-approvals-and-sandbox"),
+                Self::Copilot => Some("--allow-all"),
+                Self::Droid => Some("--skip-permissions-unsafe"),
+                _ => self.shared_write_permission_flag(),
+            },
+        }
+    }
+
+    /// `WorkspaceWrite` 与 `AllowAll` 共享同一放权参数的 Agent 映射。
+    fn shared_write_permission_flag(self) -> Option<&'static str> {
+        match self {
+            Self::Agy => Some("--dangerously-skip-permissions"),
+            Self::GrokBuild => Some("--always-approve"),
+            Self::Kimi => Some("--yolo"),
+            Self::Kiro => Some("--trust-all-tools"),
+            Self::Dsh => Some("--permission-mode workspace-write"),
+            _ => None,
+        }
+    }
+}
+
+/// 构造单次无交互（headless）Agent 执行命令。
+///
+/// 严格对齐 19 种 Agent 的官方无交互 CLI 参数约定：
+/// - `prompt` 始终经 [`crate::paths::shell_quote_single`] 安全单引号转义；
+/// - `bin` 经 [`crate::paths::shell_quote_path`] 安全处理；
+/// - `permission` 控制权限模式：`Safe`（默认安全）、`WorkspaceWrite`（允许修改工作区）或 `AllowAll`（全部允许）；
+/// - `extra_args` 去除首尾空白并将换行替换为空格后安全追加。
+pub fn build_headless_command(
+    kind: AgentKind,
+    bin: &str,
+    prompt: &str,
+    permission: AgentPermissionMode,
+    extra_args: &str,
+) -> String {
+    let bin_token = if bin.trim().is_empty() {
+        kind.default_binary_name().to_owned()
+    } else {
+        crate::paths::shell_quote_path(Path::new(bin.trim()))
+    };
+    let quoted_prompt = crate::paths::shell_quote_single(prompt);
+    let allow_write = permission != AgentPermissionMode::Safe;
+
+    let mut cmd = match kind {
+        AgentKind::Claude
+        | AgentKind::Agy
+        | AgentKind::Copilot
+        | AgentKind::GrokBuild
+        | AgentKind::Qwen
+        | AgentKind::Kimi
+        | AgentKind::Pi
+        | AgentKind::Pig => format!("{bin_token} -p {quoted_prompt}"),
+        AgentKind::Codex | AgentKind::Droid => format!("{bin_token} exec {quoted_prompt}"),
+        AgentKind::OpenCode | AgentKind::Crush => format!("{bin_token} run {quoted_prompt}"),
+        AgentKind::Aider => format!("{bin_token} -m {quoted_prompt} --yes"),
+        AgentKind::Goose => {
+            if allow_write {
+                format!("GOOSE_MODE=auto {bin_token} run -t {quoted_prompt}")
+            } else {
+                format!("{bin_token} run -t {quoted_prompt}")
+            }
+        }
+        AgentKind::Amp => format!("{bin_token} -x {quoted_prompt}"),
+        AgentKind::Cline => format!("{bin_token} -y {quoted_prompt}"),
+        AgentKind::Kiro => format!("{bin_token} chat --no-interactive {quoted_prompt}"),
+        AgentKind::OpenHands => format!("{bin_token} --headless -t {quoted_prompt}"),
+        AgentKind::Dsh => format!("{bin_token} --profile headless {quoted_prompt}"),
+    };
+
+    if let Some(flag) = kind.headless_permission_flag(permission) {
+        cmd.push(' ');
+        cmd.push_str(flag);
+    }
+
+    let extra = extra_args.trim();
+    if !extra.is_empty() {
+        cmd.push(' ');
+        let mut prev_space = true;
+        for ch in extra.chars() {
+            if matches!(ch, '\r' | '\n') {
+                if !prev_space {
+                    cmd.push(' ');
+                    prev_space = true;
+                }
+            } else {
+                cmd.push(ch);
+                prev_space = ch.is_whitespace();
+            }
+        }
+        while cmd.ends_with(' ') {
+            cmd.pop();
+        }
+    }
+
+    cmd
+}
+
+/// 生成供设置页展示的无交互命令模板预览（零文件系统 I/O）。
+pub fn headless_command_preview(
+    kind: AgentKind,
+    permission: AgentPermissionMode,
+    extra_args: &str,
+) -> String {
+    build_headless_command(kind, kind.default_binary_name(), "<prompt>", permission, extra_args)
 }
 
 fn hooks_dir(home: &Path) -> PathBuf {
@@ -1209,5 +1394,188 @@ mod tests {
             let _ = std::fs::remove_file(&local_path);
             assert!(st.success(), "{kind:?} local hook script must pass `sh -n`");
         }
+    }
+
+    #[test]
+    fn build_headless_command_covers_all_19_agents_safe_and_write_modes() {
+        let cases: &[(AgentKind, &str, &str)] = &[
+            (
+                AgentKind::Claude,
+                "claude -p 'fix bug'",
+                r#"claude -p 'fix bug' --allowedTools "Read,Edit,Bash""#,
+            ),
+            (
+                AgentKind::Codex,
+                "codex exec 'fix bug'",
+                "codex exec 'fix bug' --sandbox workspace-write",
+            ),
+            (
+                AgentKind::Agy,
+                "agy -p 'fix bug'",
+                "agy -p 'fix bug' --dangerously-skip-permissions",
+            ),
+            (
+                AgentKind::OpenCode,
+                "opencode run 'fix bug'",
+                "opencode run 'fix bug'",
+            ),
+            (
+                AgentKind::Copilot,
+                "copilot -p 'fix bug'",
+                "copilot -p 'fix bug' --allow-all-tools",
+            ),
+            (
+                AgentKind::GrokBuild,
+                "grok -p 'fix bug'",
+                "grok -p 'fix bug' --always-approve",
+            ),
+            (AgentKind::Qwen, "qwen -p 'fix bug'", "qwen -p 'fix bug'"),
+            (
+                AgentKind::Kimi,
+                "kimi -p 'fix bug'",
+                "kimi -p 'fix bug' --yolo",
+            ),
+            (
+                AgentKind::Aider,
+                "aider -m 'fix bug' --yes",
+                "aider -m 'fix bug' --yes",
+            ),
+            (
+                AgentKind::Goose,
+                "goose run -t 'fix bug'",
+                "GOOSE_MODE=auto goose run -t 'fix bug'",
+            ),
+            (AgentKind::Amp, "amp -x 'fix bug'", "amp -x 'fix bug'"),
+            (
+                AgentKind::Crush,
+                "crush run 'fix bug'",
+                "crush run 'fix bug'",
+            ),
+            (
+                AgentKind::Droid,
+                "droid exec 'fix bug'",
+                "droid exec 'fix bug' --auto medium",
+            ),
+            (AgentKind::Cline, "cline -y 'fix bug'", "cline -y 'fix bug'"),
+            (
+                AgentKind::Kiro,
+                "kiro-cli chat --no-interactive 'fix bug'",
+                "kiro-cli chat --no-interactive 'fix bug' --trust-all-tools",
+            ),
+            (
+                AgentKind::OpenHands,
+                "openhands --headless -t 'fix bug'",
+                "openhands --headless -t 'fix bug'",
+            ),
+            (
+                AgentKind::Dsh,
+                "dsh --profile headless 'fix bug'",
+                "dsh --profile headless 'fix bug' --permission-mode workspace-write",
+            ),
+            (AgentKind::Pi, "pi -p 'fix bug'", "pi -p 'fix bug'"),
+            (AgentKind::Pig, "pig -p 'fix bug'", "pig -p 'fix bug'"),
+        ];
+        assert_eq!(cases.len(), AgentKind::ALL.len());
+        for &(kind, expected_safe, expected_write) in cases {
+            let bin = kind.default_binary_name();
+            assert_eq!(
+                build_headless_command(kind, bin, "fix bug", AgentPermissionMode::Safe, ""),
+                expected_safe,
+                "safe mode mismatch for {kind:?}"
+            );
+            assert_eq!(
+                build_headless_command(
+                    kind,
+                    bin,
+                    "fix bug",
+                    AgentPermissionMode::WorkspaceWrite,
+                    ""
+                ),
+                expected_write,
+                "write mode mismatch for {kind:?}"
+            );
+        }
+        assert_eq!(
+            build_headless_command(AgentKind::Claude, "claude", "fix bug", AgentPermissionMode::AllowAll, ""),
+            "claude -p 'fix bug' --dangerously-skip-permissions"
+        );
+        assert_eq!(
+            build_headless_command(AgentKind::Codex, "codex", "fix bug", AgentPermissionMode::AllowAll, ""),
+            "codex exec 'fix bug' --dangerously-bypass-approvals-and-sandbox"
+        );
+        assert_eq!(
+            build_headless_command(AgentKind::Copilot, "copilot", "fix bug", AgentPermissionMode::AllowAll, ""),
+            "copilot -p 'fix bug' --allow-all"
+        );
+        assert_eq!(
+            build_headless_command(AgentKind::Droid, "droid", "fix bug", AgentPermissionMode::AllowAll, ""),
+            "droid exec 'fix bug' --skip-permissions-unsafe"
+        );
+    }
+
+    #[test]
+    fn build_headless_command_escapes_prompt_bin_and_extra_args() {
+        let cmd = build_headless_command(
+            AgentKind::Claude,
+            "/opt/my bin/claude",
+            "don't run $(rm -rf /) `ls`",
+            AgentPermissionMode::WorkspaceWrite,
+            "  --model sonnet\n--max-turns 5  ",
+        );
+        assert_eq!(
+            cmd,
+            r#"'/opt/my bin/claude' -p 'don'\''t run $(rm -rf /) `ls`' --allowedTools "Read,Edit,Bash" --model sonnet --max-turns 5"#
+        );
+        assert_eq!(
+            headless_command_preview(
+                AgentKind::GrokBuild,
+                AgentPermissionMode::AllowAll,
+                "--model grok-3"
+            ),
+            "grok -p '<prompt>' --always-approve --model grok-3"
+        );
+    }
+
+    #[test]
+    fn resolve_agent_binary_in_dirs_respects_priority_order() {
+        let dir = std::env::temp_dir().join(format!("tinc-resolve-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let make_exec = |name: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, "#!/bin/sh\n").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+
+        // 仅存在次选名时返回次选名
+        make_exec("gemini");
+        make_exec("cursor-agent");
+        assert_eq!(
+            resolve_agent_binary_in_dirs(AgentKind::Agy, std::slice::from_ref(&dir)),
+            Some("gemini".to_owned())
+        );
+        assert_eq!(
+            resolve_agent_binary_in_dirs(AgentKind::GrokBuild, std::slice::from_ref(&dir)),
+            Some("cursor-agent".to_owned())
+        );
+
+        // 首选名出现后优先命中首选名
+        make_exec("agy");
+        make_exec("grok");
+        assert_eq!(
+            resolve_agent_binary_in_dirs(AgentKind::Agy, std::slice::from_ref(&dir)),
+            Some("agy".to_owned())
+        );
+        assert_eq!(
+            resolve_agent_binary_in_dirs(AgentKind::GrokBuild, std::slice::from_ref(&dir)),
+            Some("grok".to_owned())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

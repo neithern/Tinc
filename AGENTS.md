@@ -10,7 +10,8 @@
 
 ### 核心特性
 - **Agent-First 协作闭环**
-  - **可停靠/可缩放左侧 Agent 边栏（`⇧⌘A`）**：按窗格平铺展示活跃的 CLI Agent（实时识别 19 种 Agent：Claude、Codex、Antigravity、DeepSeek、OpenCode 等；远程 SSH / 容器 / `herdr-core` 窗格支持 OSC 7501、标题与屏幕特征兜底识别），支持一键批准、外部写入高亮、窗格写入锁定（`⇧⌘L`，拦截外部写入但允许人工输入）、选中内容/命令块一键发送给 Agent（`⇧⌘E`）以及 `tmux` DCS 透传与 `tinc hooks --print-remote` 远端部署；多窗格缩略小网格浮窗由顶部多窗格标签悬停触发。
+  - **终端 `?` / `？` 行内无交互指令与独立 `Agent` 设置页**：在空命令行提示符输入 `?` / `？` 原位呼出浮动胶囊（仅 `Focus::Terminal`、非替代屏幕、非前台运行命令且非活跃 Agent 窗格触发；连按 `??` 逃逸透传 `?`），按官方无交互 CLI 模板覆盖全部 19 种 Agent，支持 `Tab` 切换已安装 Agent、20 条历史、OSC 133 上一条失败命令上下文自动截断拼装及当前窗格直接执行；独立 `Page::Agent` 设置页集中管理快捷指令、默认 Agent（含原生菜单官方徽标）、权限模式、附加 CLI 参数、命令预览、通知与 MCP / Hooks / Skill 集成。
+  - **可停靠/可缩放左侧 Agent 边栏（`⇧⌘A`）**：按窗格平铺展示活跃的 CLI Agent（实时识别 19 种 Agent：Claude、Codex、Antigravity、DeepSeek、OpenCode、Grok Build 等；远程 SSH / 容器 / `herdr-core` 窗格支持 OSC 7501、标题与屏幕特征兜底识别），支持一键批准、外部写入高亮、窗格写入锁定（`⇧⌘L`，拦截外部写入但允许人工输入）、选中内容/命令块一键发送给 Agent（`⇧⌘E`）以及 `tmux` DCS 透传与 `tinc hooks --print-remote` 远端部署；多窗格缩略小网格浮窗由顶部多窗格标签悬停触发。
   - **内置零依赖 MCP Server（`tinc mcp`）**：通过 stdio 提供标准 JSON-RPC 2.0 MCP 服务，暴露 9 个带 `readOnlyHint`/`destructiveHint` 注解的工具，直接桥接本地 Unix Socket IPC。
   - **本地 Unix Socket IPC & CLI**：GUI 启动时创建仅当前用户可读写的 Unix Domain Socket，并向每个 PTY 注入 `$TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE`、`TERM_PROGRAM=tinc`，支持 `tinc ls / new / split / send / wait / capture / focus / close / clear / zoom / tag / cat / preview`。
   - **语义协议支持**：支持 OSC 133 命令块结构化提取（命令文本、CWD、退出码、耗时、输出）以及 OSC 7501 任务状态/进度通知（关闭 / 系统通知 / 仅提示音）。
@@ -72,11 +73,11 @@
   - `app/terminal.rs` & `app/terminal/`：终端窗格状态、OSC 133/7501 解析、链接定位、搜索（`app/find.rs`）。
   - `app/helper.rs` / `app/output.rs`：`winc-pty` 辅助进程通信与崩溃/重启输出录制回放。
   - `app/hc.rs` / `app/hc_ops.rs`：`herdr-core` 双后端集成、生命周期桥接与断线重连。
-  - `app/agent_panel.rs`：Agent 识别、状态汇总与边栏交互。
+  - `app/agent_panel.rs`：Agent 识别、状态汇总与边栏交互；`app/inline_agent.rs`：终端行首 `?` / `？` 无交互 Agent 指令状态机、触发守卫、历史管理与 OSC 133 失败命令上下文拼装。
   - `app/paste.rs` / `app/ssh_config.rs`：剪贴板文件/截图处理与 SSH 远端流式上传。
   - `app/settings.rs` & `app/settings/{actions,prefs}.rs`：设置页元信息、变更/动作分发（`apply_hit`）与 `TincPrefs` 偏好模型/持久化；`app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs`：输入路由、菜单命令与 IPC 请求分发。
 - **渲染视图层（`view.rs` & `view/`）**：
-  - 基于 `cpui-render` 的自绘 UI：`view/terminal.rs` & `view/terminal/{tab_bar,overlays}.rs`、`view/agent_panel.rs`、`view/agent_icons.rs`、`view/settings.rs` & `view/settings/{about,integration,widgets}.rs`、`view/confirm.rs`、`view/tooltip.rs`。
+  - 基于 `cpui-render` 的自绘 UI：`view/terminal.rs` & `view/terminal/{tab_bar,overlays}.rs`、`view/agent_panel.rs`、`view/agent_icons.rs`、`view/settings.rs` & `view/settings/{about,agent,integration,shortcuts,widgets}.rs`、`view/confirm.rs`、`view/tooltip.rs`。
 - **控制通道与平台桥接**：
   - `ipc.rs`（Unix Socket 服务端/客户端，内置零中间分配流式 `JsonWriter` 与转义辅助供 `mcp.rs`/`app/ipc_ops.rs`/`shell.rs` 复用）、`mcp.rs`（stdio MCP Server）、`cli.rs`（CLI 子命令）、`agent_setup.rs`（多 Agent Hooks/Skill/MCP 探测安装）。
   - `macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance}.rs`（AppKit/Carbon 原生菜单、Dock/右键菜单、下拉终端与全局热键、Quick Look 预览、外观/毛玻璃与剪贴板/通知桥接；原有 `vendor/winc/` 符号链接子模块保持原位）、`paths.rs`（Tinc 独立配置与缓存目录）、`i18n.rs` & `i18n/zh_hant.rs`（多语言文案）。
@@ -98,7 +99,7 @@
 - **搜索正则与增量调度**：正则模式与搜索结果仅在查询或选项变化时重新编译；PTY 持续输出时仅增量重扫尾部脏行，切片扫描（`find_tick`）在 `next_wake` 中调度而非绑定 `redraw()`。
 
 ### 内存布局、瘦身与启动性能
-- **冷热状态分离与结构体紧凑度（`TincApp`）**：将重型或仅在设置窗/特定交互路径才用到的冷状态装箱（如 `renderer`、`config`/`saved_config`、`settings`、`find`/`global_find`、`rename`、`perf`、`confirm`、`upload_progress`、`restore_state`），保持 `std::mem::size_of::<TincApp>()` 受单测 `tinc_app_size_stays_compact`（`<= 4096 B`）约束，减少常驻内存与结构体移动/替换开销；状态同步优先使用 `std::mem::replace` 避免冗余 `Config` 深拷贝。
+- **冷热状态分离与结构体紧凑度（`TincApp`）**：将重型或仅在设置窗/特定交互路径才用到的冷状态装箱（如 `renderer`、`config`/`saved_config`、`settings`、`find`/`global_find`、`inline_agent`、`rename`、`perf`、`confirm`、`upload_progress`、`restore_state`），保持 `std::mem::size_of::<TincApp>()` 受单测 `tinc_app_size_stays_compact`（`<= 4096 B`）约束，减少常驻内存与结构体移动/替换开销；状态同步优先使用 `std::mem::replace` 避免冗余 `Config` 深拷贝。
 - **流式零中间分配序列化**：IPC/MCP JSON 响应统一通过 `ipc::JsonWriter` 直接写入单块 `String` 缓冲区，禁止构造中间 `Vec<String>` 再 `.join(",")`。
 - **首帧与首交互提示符（TTI）并行及延迟初始化**：
   - 在 `TincShell::new()` 预启动首个非设置窗口的 `winc-pty` 客户端（`prewarmed_client`）与窗口/字体/渲染器初始化并行，并跳过挂载前冗余 `1.0x` `TextMetrics::of` 与重复首帧 `request_redraw()`。

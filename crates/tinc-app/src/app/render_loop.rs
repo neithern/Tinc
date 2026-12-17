@@ -741,8 +741,10 @@ impl TincApp {
                 Focus::Find
                 | Focus::GlobalFind
                 | Focus::Rename
+                | Focus::InlineAgent
                 | Focus::SettingsSearch
-                | Focus::SettingsHcPath => true,
+                | Focus::SettingsHcPath
+                | Focus::SettingsAgentArgs => true,
                 Focus::AgentPanel | Focus::ShortcutRecord => false,
             };
         if needs_blink {

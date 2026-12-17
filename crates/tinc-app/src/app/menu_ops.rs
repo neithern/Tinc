@@ -67,212 +67,88 @@ impl TincApp {
                 }
             }
             MenuCommand::CloseWindow => self.request_close_window(),
-            MenuCommand::Cut => match self.focus {
-                Focus::SettingsSearch => {
-                    let selected = self.settings.search.selected_text().to_owned();
-                    if !selected.is_empty() {
-                        if let Some(cb) = self.clipboard_mut() {
-                            let _ = cb.set_text(&selected);
-                        }
-                        self.settings.search.insert("");
-                        self.settings.scroll = 0.0;
-                        self.request_redraw();
+            MenuCommand::Cut => {
+                let focus = self.focus;
+                let selected = self
+                    .active_text_field()
+                    .map(|f| f.selected_text().to_owned())
+                    .unwrap_or_default();
+                if !selected.is_empty() {
+                    if let Some(cb) = self.clipboard_mut() {
+                        let _ = cb.set_text(&selected);
+                    }
+                    if let Some(field) = self.focused_field_mut() {
+                        field.insert("");
+                    }
+                    match focus {
+                        Focus::SettingsSearch => self.settings.scroll = 0.0,
+                        Focus::SettingsAgentArgs => self.settings.command_preview_copied = false,
+                        Focus::Find => self.recompute_find(),
+                        Focus::GlobalFind => self.recompute_global_find(),
+                        _ => {}
+                    }
+                    self.request_redraw();
+                }
+            }
+            MenuCommand::Copy => match self.focus {
+                Focus::Terminal => self.copy_selection(false),
+                _ => {
+                    let selected = self
+                        .active_text_field()
+                        .map(|f| f.selected_text().to_owned())
+                        .unwrap_or_default();
+                    if !selected.is_empty()
+                        && let Some(cb) = self.clipboard_mut()
+                    {
+                        let _ = cb.set_text(&selected);
                     }
                 }
-                Focus::SettingsHcPath => {
-                    let selected = self.settings.hc_path.selected_text().to_owned();
-                    if !selected.is_empty() {
-                        if let Some(cb) = self.clipboard_mut() {
-                            let _ = cb.set_text(&selected);
-                        }
-                        self.settings.hc_path.insert("");
-                        self.request_redraw();
-                    }
-                }
-                Focus::Rename => {
-                    if let Some((_, field)) = self.rename.as_deref_mut() {
-                        let selected = field.selected_text().to_owned();
-                        if !selected.is_empty() {
-                            field.insert("");
-                            if let Some(cb) = self.clipboard_mut() {
-                                let _ = cb.set_text(&selected);
+            },
+            MenuCommand::Paste => match self.focus {
+                Focus::Terminal => self.paste_clipboard(),
+                focus => {
+                    let text = self.clipboard_mut().and_then(|cb| cb.get_text().ok());
+                    if let Some(raw) = text {
+                        let text: std::borrow::Cow<'_, str> = if focus == Focus::SettingsAgentArgs
+                            && (raw.contains('\n') || raw.contains('\r'))
+                        {
+                            let flat = raw
+                                .split(['\r', '\n'])
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            std::borrow::Cow::Owned(flat)
+                        } else {
+                            std::borrow::Cow::Borrowed(raw.as_str())
+                        };
+                        if let Some(field) = self.focused_field_mut() {
+                            field.insert(&text);
+                            match focus {
+                                Focus::SettingsSearch => self.settings.scroll = 0.0,
+                                Focus::SettingsAgentArgs if !text.is_empty() => {
+                                    self.settings.command_preview_copied = false;
+                                }
+                                Focus::Find => self.recompute_find(),
+                                Focus::GlobalFind => self.recompute_global_find(),
+                                _ => {}
                             }
                             self.request_redraw();
                         }
                     }
                 }
-                Focus::Find => {
-                    let mut changed = false;
-                    if let Some(find) = &mut self.find {
-                        let selected = find.field.selected_text().to_owned();
-                        if !selected.is_empty() {
-                            find.field.insert("");
-                            if let Some(cb) = self.clipboard_mut() {
-                                let _ = cb.set_text(&selected);
-                            }
-                            changed = true;
-                        }
-                    }
-                    if changed {
-                        self.recompute_find();
-                        self.request_redraw();
-                    }
-                }
-                Focus::GlobalFind => {
-                    let mut changed = false;
-                    if let Some(gf) = &mut self.global_find {
-                        let selected = gf.field.selected_text().to_owned();
-                        if !selected.is_empty() {
-                            gf.field.insert("");
-                            if let Some(cb) = self.clipboard_mut() {
-                                let _ = cb.set_text(&selected);
-                            }
-                            changed = true;
-                        }
-                    }
-                    if changed {
-                        self.recompute_global_find();
-                        self.request_redraw();
-                    }
-                }
-                Focus::AgentPanel | Focus::ShortcutRecord | Focus::Terminal => {}
-            },
-            MenuCommand::Copy => match self.focus {
-                Focus::SettingsSearch => {
-                    let selected = self.settings.search.selected_text().to_owned();
-                    if !selected.is_empty()
-                        && let Some(cb) = self.clipboard_mut()
-                    {
-                        let _ = cb.set_text(&selected);
-                    }
-                }
-                Focus::SettingsHcPath => {
-                    let selected = self.settings.hc_path.selected_text().to_owned();
-                    if !selected.is_empty()
-                        && let Some(cb) = self.clipboard_mut()
-                    {
-                        let _ = cb.set_text(&selected);
-                    }
-                }
-                Focus::Rename => {
-                    let selected = self
-                        .rename
-                        .as_deref()
-                        .map(|(_, field)| field.selected_text().to_owned())
-                        .unwrap_or_default();
-                    if !selected.is_empty()
-                        && let Some(cb) = self.clipboard_mut()
-                    {
-                        let _ = cb.set_text(&selected);
-                    }
-                }
-                Focus::Find => {
-                    let selected = self
-                        .find
-                        .as_ref()
-                        .map(|find| find.field.selected_text().to_owned())
-                        .unwrap_or_default();
-                    if !selected.is_empty()
-                        && let Some(cb) = self.clipboard_mut()
-                    {
-                        let _ = cb.set_text(&selected);
-                    }
-                }
-                Focus::GlobalFind => {
-                    let selected = self
-                        .global_find
-                        .as_ref()
-                        .map(|gf| gf.field.selected_text().to_owned())
-                        .unwrap_or_default();
-                    if !selected.is_empty()
-                        && let Some(cb) = self.clipboard_mut()
-                    {
-                        let _ = cb.set_text(&selected);
-                    }
-                }
-                Focus::AgentPanel | Focus::ShortcutRecord => {}
-                Focus::Terminal => self.copy_selection(false),
-            },
-            MenuCommand::Paste => match self.focus {
-                Focus::SettingsSearch => {
-                    if let Some(text) = self.clipboard_mut().and_then(|cb| cb.get_text().ok()) {
-                        self.settings.search.insert(&text);
-                        self.settings.scroll = 0.0;
-                        self.request_redraw();
-                    }
-                }
-                Focus::SettingsHcPath => {
-                    if let Some(text) = self.clipboard_mut().and_then(|cb| cb.get_text().ok()) {
-                        self.settings.hc_path.insert(&text);
-                        self.request_redraw();
-                    }
-                }
-                Focus::Rename => {
-                    let text = self.clipboard_mut().and_then(|cb| cb.get_text().ok());
-                    if let (Some((_, field)), Some(text)) = (self.rename.as_deref_mut(), text) {
-                        field.insert(&text);
-                        self.request_redraw();
-                    }
-                }
-                Focus::Find => {
-                    let mut changed = false;
-                    let text = self.clipboard_mut().and_then(|cb| cb.get_text().ok());
-                    if let (Some(find), Some(text)) = (&mut self.find, text) {
-                        find.field.insert(&text);
-                        changed = true;
-                    }
-                    if changed {
-                        self.recompute_find();
-                        self.request_redraw();
-                    }
-                }
-                Focus::GlobalFind => {
-                    let mut changed = false;
-                    let text = self.clipboard_mut().and_then(|cb| cb.get_text().ok());
-                    if let (Some(gf), Some(text)) = (&mut self.global_find, text) {
-                        gf.field.insert(&text);
-                        changed = true;
-                    }
-                    if changed {
-                        self.recompute_global_find();
-                        self.request_redraw();
-                    }
-                }
-                Focus::AgentPanel | Focus::ShortcutRecord => {}
-                Focus::Terminal => self.paste_clipboard(),
             },
             MenuCommand::SelectAll => match self.focus {
-                Focus::SettingsSearch => {
-                    self.settings.search.select_all();
-                    self.request_redraw();
-                }
-                Focus::SettingsHcPath => {
-                    self.settings.hc_path.select_all();
-                    self.request_redraw();
-                }
-                Focus::Rename => {
-                    if let Some((_, field)) = self.rename.as_deref_mut() {
-                        field.select_all();
-                        self.request_redraw();
-                    }
-                }
-                Focus::Find => {
-                    if let Some(find) = &mut self.find {
-                        find.field.select_all();
-                        self.request_redraw();
-                    }
-                }
-                Focus::GlobalFind => {
-                    if let Some(gf) = &mut self.global_find {
-                        gf.field.select_all();
-                        self.request_redraw();
-                    }
-                }
-                Focus::AgentPanel | Focus::ShortcutRecord => {}
                 Focus::Terminal => {
                     self.rect_select = None;
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.select_all();
+                        self.request_redraw();
+                    }
+                }
+                _ => {
+                    if let Some(field) = self.focused_field_mut() {
+                        field.select_all();
                         self.request_redraw();
                     }
                 }
@@ -371,6 +247,20 @@ impl TincApp {
                 self.save_config();
             }
             MenuCommand::StartFolderChoose => self.choose_start_folder(),
+            MenuCommand::DefaultAgentAuto => {
+                if self.prefs.default_agent.is_some() {
+                    self.prefs.default_agent = None;
+                    self.apply_prefs_change(false);
+                }
+            }
+            MenuCommand::DefaultAgent(i) => {
+                if let Some(&kind) = crate::agent_setup::AgentKind::ALL.get(i)
+                    && self.prefs.default_agent != Some(kind)
+                {
+                    self.prefs.default_agent = Some(kind);
+                    self.apply_prefs_change(false);
+                }
+            }
             MenuCommand::SettingChoice(idx) => {
                 if let Some(key) = self.settings.active_popup_key.take() {
                     match settings::apply_setting_choice(
@@ -380,13 +270,9 @@ impl TincApp {
                         &mut self.prefs,
                     ) {
                         settings::HitEffect::ConfigChanged => self.save_config(),
-                        settings::HitEffect::PrefsChanged => {
-                            self.schedule_prefs_save();
-                            self.refresh_terminal_layout_metrics();
-                            self.apply_window_appearance();
-                            self.place_traffic_lights();
-                            (self.notify_config)();
-                            self.request_redraw();
+                        settings::HitEffect::PrefsChanged => self.apply_prefs_change(true),
+                        settings::HitEffect::ConfirmAgentAllowAll => {
+                            self.confirm_agent_allow_all();
                         }
                         _ => {}
                     }
@@ -584,6 +470,21 @@ impl TincApp {
 
     #[cfg(not(target_os = "macos"))]
     pub(super) fn show_start_folder_menu(&mut self) {}
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn show_default_agent_menu(&mut self) {
+        let Some(rect) = self.settings.rect_of(settings::Hit::DefaultAgentMenu) else {
+            return;
+        };
+        let entries = settings::default_agent_menu_entries(
+            &self.settings.installed_agents,
+            self.prefs.default_agent,
+        );
+        self.popup_menu_below_right(rect, &entries);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn show_default_agent_menu(&mut self) {}
 
     #[cfg(target_os = "macos")]
     pub(super) fn show_setting_menu(&mut self, key: settings::SettingKey) {

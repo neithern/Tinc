@@ -73,7 +73,7 @@ const COMMON_MONO_FONTS: &[&str] = &[
     "Ubuntu Mono",
 ];
 
-/// 设置页分类（macOS 7 页 / 非 macOS 6 页）。
+/// 设置页分类（macOS 8 页 / 非 macOS 7 页）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
     /// 外观、字体排版与配色主题。
@@ -84,7 +84,9 @@ pub(crate) enum Page {
     Interaction,
     /// 全局下拉终端（macOS）。
     QuickTerminal,
-    /// Shell 集成、`herdr-core` 后端与 AI Agent 集成。
+    /// 终端行内 Agent 快捷指令、通知与 AI Agent 集成。
+    Agent,
+    /// Shell 集成、`herdr-core` 后端与 macOS 系统集成。
     Integration,
     /// 常用快捷键一览。
     Shortcuts,
@@ -104,6 +106,7 @@ impl Page {
                 Page::Terminal,
                 Page::Interaction,
                 Page::QuickTerminal,
+                Page::Agent,
                 Page::Integration,
                 Page::Shortcuts,
                 Page::About,
@@ -113,6 +116,7 @@ impl Page {
                 Page::Appearance,
                 Page::Terminal,
                 Page::Interaction,
+                Page::Agent,
                 Page::Integration,
                 Page::Shortcuts,
                 Page::About,
@@ -127,6 +131,7 @@ impl Page {
             Page::Terminal => tr("终端", "Terminal"),
             Page::Interaction => tr("交互", "Interaction"),
             Page::QuickTerminal => tr("下拉终端", "Quick Terminal"),
+            Page::Agent => "Agent",
             Page::Integration => tr("集成", "Integration"),
             Page::Shortcuts => tr("快捷键", "Shortcuts"),
             Page::About => tr("关于", "About"),
@@ -279,6 +284,22 @@ impl Page {
             },
         ];
 
+        const AGENT_SECTIONS: &[SettingSection] = &[
+            SettingSection {
+                title: SectionTitle::Tr("快捷指令", "Inline Commands"),
+                items: &[
+                    K::InlineAgentEnabled,
+                    K::DefaultAgent,
+                    K::InlineAgentPermissionMode,
+                    K::InlineAgentExtraArgs,
+                ],
+            },
+            SettingSection {
+                title: SectionTitle::Tr("上下文与通知", "Context & Notifications"),
+                items: &[K::InlineAgentAttachErrorContext, K::AgentNotify],
+            },
+        ];
+
         const INTEGRATION_SECTIONS: &[SettingSection] = &[
             SettingSection {
                 title: SectionTitle::Literal("Shell"),
@@ -313,6 +334,7 @@ impl Page {
                     &[]
                 }
             }
+            Page::Agent => AGENT_SECTIONS,
             Page::Integration => INTEGRATION_SECTIONS,
             Page::Shortcuts | Page::About => &[],
         }
@@ -446,12 +468,22 @@ pub(crate) enum SettingKey {
     QuickTerminalAnimate,
     /// 下拉终端失焦时自动隐藏。
     QuickTerminalHideOnBlur,
+    /// 启用终端 `!` / `！` 行内 Agent 快捷指令。
+    InlineAgentEnabled,
+    /// 行内快捷指令默认使用的 AI Agent。
+    DefaultAgent,
+    /// 行内快捷指令权限模式（默认安全 / 允许修改工作区 / 全部允许）。
+    InlineAgentPermissionMode,
+    /// 行内快捷指令附加给 Agent CLI 的额外参数。
+    InlineAgentExtraArgs,
+    /// 自动附带上一条失败命令上下文（OSC 133）。
+    InlineAgentAttachErrorContext,
     /// Agent 任务完成或需要关注时的通知方式。
     AgentNotify,
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 44] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 49] = [
     SettingKey::Language,
     SettingKey::ThemeMode,
     SettingKey::Zoom,
@@ -495,6 +527,11 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 44] = [
     SettingKey::QuickTerminalHeight,
     SettingKey::QuickTerminalAnimate,
     SettingKey::QuickTerminalHideOnBlur,
+    SettingKey::InlineAgentEnabled,
+    SettingKey::DefaultAgent,
+    SettingKey::InlineAgentPermissionMode,
+    SettingKey::InlineAgentExtraArgs,
+    SettingKey::InlineAgentAttachErrorContext,
     SettingKey::AgentNotify,
 ];
 
@@ -797,11 +834,44 @@ impl SettingKey {
                 None,
                 "quick terminal blur hide focus 下拉 终端 失焦 自动 隐藏",
             ),
+            SettingKey::InlineAgentEnabled => (
+                Page::Agent,
+                tr("终端问号快捷指令", "Terminal Question (?) Commands"),
+                Some(tr(
+                    "在空命令行输入 ? 或 ？ 直接呼出无交互 Agent 执行单次任务",
+                    "Start a line with ? or ？ to run a one-shot headless Agent",
+                )),
+                "agent inline command question prompt headless 快捷指令 问号 行内 指令 ? ？ 呼出",
+            ),
+            SettingKey::DefaultAgent => (
+                Page::Agent,
+                tr("默认 Agent", "Default Agent"),
+                None,
+                "default agent claude codex agy opencode grok copilot 默认 自动选择 快捷指令",
+            ),
+            SettingKey::InlineAgentPermissionMode => (
+                Page::Agent,
+                tr("权限模式", "Permission Mode"),
+                None,
+                "agent permission write allow all sandbox yolo approve 权限模式 默认安全 允许修改工作区 全部允许 只读 快捷指令",
+            ),
+            SettingKey::InlineAgentExtraArgs => (
+                Page::Agent,
+                tr("附加 CLI 参数", "Extra CLI Arguments"),
+                None,
+                "agent extra args flags model cli 附加 参数 命令 模板 预览 快捷指令",
+            ),
+            SettingKey::InlineAgentAttachErrorContext => (
+                Page::Agent,
+                tr("附带上一条失败命令上下文（OSC 133）", "Attach Last Failed Command Context (OSC 133)"),
+                None,
+                "agent error context osc 133 failed command 上下文 失败 命令 自动附带",
+            ),
             SettingKey::AgentNotify => (
-                Page::Integration,
+                Page::Agent,
                 tr("Agent 完成、出错或等待确认时提醒", "Alert on Agent done, error, or input"),
                 None,
-                "agent notify notification sound alert 通知 提醒 提示音 系统通知 不通知",
+                "agent notify notification sound alert mcp hooks skill 通知 提醒 提示音 系统通知 不通知 集成",
             ),
         };
         SettingSpec {
@@ -895,6 +965,16 @@ pub(crate) enum Hit {
     QuickTerminalAnimate,
     /// 切换下拉终端失焦自动隐藏。
     QuickTerminalHideOnBlur,
+    /// 切换启用终端 `!` / `！` 快捷指令。
+    InlineAgentEnabled,
+    /// 打开「默认 Agent」选择菜单。
+    DefaultAgentMenu,
+    /// 点击「附加 CLI 参数」输入框。
+    AgentExtraArgsInput,
+    /// 切换附带上一条失败命令上下文（OSC 133）。
+    InlineAgentAttachErrorContext,
+    /// 在 Agent 集成列表中将指定 Agent 设为默认 Agent。
+    SetDefaultAgent(crate::agent_setup::AgentKind),
     /// 将某项设置恢复默认。
     Reset(SettingKey),
     /// 切换是否将 Tinc 设为 macOS 默认终端。
@@ -913,6 +993,8 @@ pub(crate) enum Hit {
     CopyMcpConfig,
     /// 复制远程 SSH/tmux Hooks 一键安装脚本到剪贴板。
     CopyRemoteHooks,
+    /// 复制「Agent」页无交互命令模板预览到剪贴板。
+    CopyCommandPreview,
     /// 切换在普通模式下 `Shift+Enter` 发送 `CSI 13;2u`。
     ShiftEnterNewline,
     /// 打开全局配置文件（`config.json`）。
@@ -959,6 +1041,10 @@ pub(crate) enum HitEffect {
     /// 点击了「启动目录」选择框，需要弹出原生菜单。
     OpenStartFolderMenu,
     FocusHcPath,
+    /// 点击了「默认 Agent」选择框，需要弹出原生菜单。
+    OpenDefaultAgentMenu,
+    /// 点击了「附加 CLI 参数」输入框，需要将焦点切到 `Focus::SettingsAgentArgs`。
+    FocusAgentExtraArgs,
     /// 点击了多选设置下拉框，需要弹出对应原生菜单。
     OpenSettingMenu(SettingKey),
     /// 点击了「设为默认终端 / 恢复系统终端」。
@@ -975,6 +1061,8 @@ pub(crate) enum HitEffect {
     CopyMcpConfig,
     /// 点击了「复制脚本」复制远程 Hooks 安装脚本。
     CopyRemoteHooks,
+    /// 点击了「Agent」页命令预览行右侧的「复制」按钮。
+    CopyCommandPreview,
     /// 点击了「打开」打开全局配置文件 `config.json`。
     OpenConfig,
     /// 点击了版本号，需要在主窗口触发检查更新。
@@ -993,6 +1081,8 @@ pub(crate) enum HitEffect {
     ConfirmShortcutPending,
     /// 取消当前快捷键录制态。
     CancelShortcutRecord,
+    /// 用户选择了「全部允许」权限模式，需先弹出安全确认浮层再正式生效。
+    ConfirmAgentAllowAll,
 }
 
 /// 设置「集成」页后台探测的结果快照（避免在 UI 线程同步阻塞文件系统 / PATH / `LaunchServices`）。
@@ -1054,6 +1144,8 @@ pub(crate) struct SettingsUi {
     pub search: TextField,
     /// 「集成」页的自定义 `hc` 可执行文件路径输入框。
     pub hc_path: TextField,
+    /// 「Agent」页的附加 CLI 参数输入框（位于 `Box<SettingsUi>` 内，不增加 `TincApp` 内联体积）。
+    pub agent_extra_args: TextField,
     /// 右侧内容滚动偏移（逻辑像素）。
     pub scroll: f32,
     /// 上次绘制计算出的最大滚动量。
@@ -1096,6 +1188,8 @@ pub(crate) struct SettingsUi {
     pub mcp_copied: bool,
     /// 远程 Agent Hooks 安装脚本刚被复制的反馈提示。
     pub remote_hooks_copied: bool,
+    /// 「Agent」页无交互命令预览刚被复制的反馈提示。
+    pub command_preview_copied: bool,
     /// 后台异步探测结果通道（仅在进入「集成」页或显式刷新时触发）。
     probe_rx: Option<mpsc::Receiver<SettingsProbeResult>>,
     /// 后台设置操作（安装 Agent、切换默认终端）持久化结果发送端（避免并发点击互相覆盖）。
@@ -1125,6 +1219,7 @@ impl Default for SettingsUi {
             page: Page::Appearance,
             search: TextField::default(),
             hc_path: TextField::default(),
+            agent_extra_args: TextField::default(),
             scroll: 0.0,
             max_scroll: 0.0,
             hover: None,
@@ -1147,6 +1242,7 @@ impl Default for SettingsUi {
             agent_notice: None,
             mcp_copied: false,
             remote_hooks_copied: false,
+            command_preview_copied: false,
             probe_rx: None,
             update_state: crate::app::update::UpdateUiState::default(),
             action_tx,
@@ -1205,6 +1301,7 @@ impl SettingsUi {
         self.hover = None;
         self.mcp_copied = false;
         self.remote_hooks_copied = false;
+        self.command_preview_copied = false;
         self.agent_notice = None;
         self.invalidate_backdrop();
         self.about_logo_at = (self.page == Page::About).then(Instant::now);
@@ -1414,6 +1511,7 @@ impl SettingsUi {
         self.about_logo_at = None;
         self.invalidate_backdrop();
         self.remote_hooks_copied = false;
+        self.command_preview_copied = false;
     }
 
     /// 返回「关于」页图标循环变形动画已播放的毫秒数；未在关于页、正在搜索或未启动时返回 `None`。
@@ -1462,9 +1560,10 @@ mod actions;
 pub(crate) mod prefs;
 
 pub(crate) use actions::{
-    apply_hit, apply_setting_choice, choose_primary_font, default_shell_menu_entries,
-    format_shell_command, is_changed, setting_choice_label, setting_menu_entries,
-    start_folder_menu_entries, term_font_menu_entries, toggle_fallback_font, ui_font_menu_entries,
+    apply_hit, apply_setting_choice, choose_primary_font, default_agent_menu_entries,
+    default_shell_menu_entries, format_shell_command, is_changed, setting_choice_label,
+    setting_menu_entries, start_folder_menu_entries, term_font_menu_entries, toggle_fallback_font,
+    ui_font_menu_entries,
 };
 pub(crate) use prefs::{
     AgentNotifyMode, BellMode, Osc52Policy, QuickTerminalHotkey, QuickTerminalPosition, TincPrefs,
@@ -1502,7 +1601,7 @@ mod tests {
     fn settings_sections_cover_all_settings_consistently_on_all_platforms() {
         for is_macos in [true, false] {
             let pages = Page::all_for_platform(is_macos);
-            assert_eq!(pages.len(), if is_macos { 7 } else { 6 });
+            assert_eq!(pages.len(), if is_macos { 8 } else { 7 });
 
             let mut seen = Vec::new();
             for &page in pages {
@@ -1535,10 +1634,9 @@ mod tests {
                 }
             }
 
-            // 除自定义 Agent 集成区块内的 `AgentNotify` 外，其余平台可用设置项都必须恰好出现一次。
             let expected: Vec<SettingKey> = ALL_SETTINGS
                 .into_iter()
-                .filter(|&k| k != SettingKey::AgentNotify && k.is_available_on(is_macos))
+                .filter(|&k| k.is_available_on(is_macos))
                 .collect();
             assert_eq!(
                 seen.len(),
@@ -1552,8 +1650,48 @@ mod tests {
                     key
                 );
             }
-            assert_eq!(SettingKey::AgentNotify.spec().page, Page::Integration);
+            assert_eq!(SettingKey::AgentNotify.spec().page, Page::Agent);
+            assert_eq!(SettingKey::DefaultAgent.spec().page, Page::Agent);
         }
+    }
+
+    #[test]
+    fn prefs_roundtrips_inline_agent_fields() {
+        use crate::agent_setup::{AgentKind, AgentPermissionMode};
+
+        let mut prefs = TincPrefs::default();
+        assert!(prefs.inline_agent_enabled);
+        assert_eq!(prefs.default_agent, None);
+        assert_eq!(prefs.inline_agent_permission, AgentPermissionMode::Safe);
+        assert!(prefs.inline_agent_extra_args.is_empty());
+        assert!(prefs.inline_agent_attach_error_context);
+
+        prefs.inline_agent_enabled = false;
+        prefs.default_agent = Some(AgentKind::GrokBuild);
+        prefs.inline_agent_permission = AgentPermissionMode::AllowAll;
+        prefs.inline_agent_extra_args = "--model grok-3".to_owned();
+        prefs.inline_agent_attach_error_context = false;
+
+        let json = prefs.to_json_string();
+        assert!(json.contains("\"inlineAgentEnabled\": false"));
+        assert!(json.contains("\"defaultAgent\": \"grok\""));
+        assert!(!json.contains("\"inlineAgentSplit\""));
+        assert!(json.contains("\"inlineAgentPermissionMode\": \"allow_all\""));
+        assert!(json.contains("\"inlineAgentExtraArgs\": \"--model grok-3\""));
+        assert!(json.contains("\"inlineAgentAttachErrorContext\": false"));
+
+        let parsed = TincPrefs::from_json_str(&json);
+        assert_eq!(parsed, prefs);
+
+        // 兼容旧配置里可能写入的 "cursor" 别名、"inlineAgentAllowWrite" 与已移除的 "inlineAgentSplit"
+        let legacy = TincPrefs::from_json_str(
+            r#"{ "defaultAgent": "cursor", "inlineAgentSplit": true, "inlineAgentAllowWrite": true }"#,
+        );
+        assert_eq!(legacy.default_agent, Some(AgentKind::GrokBuild));
+        assert_eq!(
+            legacy.inline_agent_permission,
+            AgentPermissionMode::WorkspaceWrite
+        );
     }
 
     #[test]

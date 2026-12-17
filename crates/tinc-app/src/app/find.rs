@@ -5,6 +5,7 @@ use super::*;
 impl TincApp {
     /// 打开查找条（`⌘F`）。
     pub(super) fn open_find(&mut self) {
+        self.stash_inline_agent_for_switch();
         if self.agent_panel.pending_payload.is_some() {
             self.cancel_agent_pick();
         }
@@ -72,6 +73,7 @@ impl TincApp {
         self.ime.field_preedit.clear();
         self.requests.retain(|_, &mut (_, k)| k != ReqKind::Find);
         self.settle_focus();
+        self.restore_inline_agent_for_active_pane();
         self.request_redraw();
     }
 
@@ -493,6 +495,7 @@ impl TincApp {
 
     /// 打开跨标签 / 跨窗格全局查找浮层（`⇧⌘F`）。
     pub(super) fn open_global_find(&mut self) {
+        self.stash_inline_agent_for_switch();
         if self.agent_panel.pending_payload.is_some() {
             self.cancel_agent_pick();
         }
@@ -552,6 +555,7 @@ impl TincApp {
         self.global_find = None;
         self.ime.field_preedit.clear();
         self.settle_focus();
+        self.restore_inline_agent_for_active_pane();
         self.request_redraw();
     }
 

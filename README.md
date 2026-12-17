@@ -11,7 +11,8 @@ Tinc 基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 的终端与渲染
 ## 核心特性
 
 ### 1. Agent-First 协作闭环
-- **Agent 状态边栏（`⇧⌘A`）**：可停靠、可缩放的左侧边栏，按窗格平铺展示活跃的 CLI Agent，实时识别并监控 19 种 Agent（Claude Code、Codex、Antigravity、DeepSeek、OpenCode、Pi、Pig 等）的运行、阻塞与完成状态，支持一键批准；对 SSH / 容器 / `herdr-core` 等远程窗格同时支持 OSC 7501、OSC 0/2 标题与屏幕特征兜底识别。
+- **终端 `?` / `？` 行内快捷指令**：在空命令行提示符输入 `?` 或 `？` 即原位弹出浮动胶囊，无需切窗口即可向 19 种已安装 AI Agent 发送单次无交互指令（`Tab` 快速切换目标 Agent、`↑`/`↓` 翻阅最近 20 条历史、连按 `??` 无感逃逸透传原样 `?`）；开启后自动提取上一条失败的 OSC 133 命令块上下文，并在独立 **Agent 设置页**支持默认 Agent（带官方徽标）、权限模式（默认安全 / 允许修改工作区）、附加 CLI 参数与实时命令预览。
+- **Agent 状态边栏（`⇧⌘A`）**：可停靠、可缩放的左侧边栏，按窗格平铺展示活跃的 CLI Agent，实时识别并监控 19 种 Agent（Claude Code、Codex、Antigravity、DeepSeek、OpenCode、Grok Build、Pi、Pig 等）的运行、阻塞与完成状态，支持一键批准；对 SSH / 容器 / `herdr-core` 等远程窗格同时支持 OSC 7501、OSC 0/2 标题与屏幕特征兜底识别。
 - **窗格写入保护与交互**：
   - **写入锁定（`⇧⌘L`）**：拦截外部 Agent/脚本写入，同时保留人工键盘输入。
   - **一键发送给 Agent（`⇧⌘E`）**：将选中输出或命令块直接发送至 Agent 窗格，并高亮外部写入内容。

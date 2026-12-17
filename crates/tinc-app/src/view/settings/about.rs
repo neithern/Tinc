@@ -117,6 +117,7 @@ pub(super) fn draw_about_page(
     let ai_y = info.bottom() + SETTINGS_GROUP_GAP;
     let ai_y = draw_heading(app, frame, x, ai_y, w, tr("Agent 支持", "Agent Support"), clip);
     let ai_rows = [
+        (tr("终端快捷指令", "Inline Commands"), tr("空行输入 ? / ？ 呼出无交互 Agent（支持 19 种）", "Type ? / ？ on empty prompt for 19 headless Agents")),
         (tr("Agent 面板", "Agent Panel"), tr("左侧栏：活跃 Agent 监控、一键批准与锁定", "Sidebar: active Agents, approve & lock")),
         (tr("一键发给 Agent", "Send to Agent"), tr("快捷键或右键发送选区或失败命令块", "Shortcut or right-click to send selection or block")),
         (tr("窗格锁定", "Pane Lock"), tr("阻止外部写入，边框角标高亮", "Blocks external writes with border highlight")),

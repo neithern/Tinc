@@ -156,6 +156,8 @@ impl TincApp {
             HeaderHit::GlobalFindCase => (tr("区分大小写", "Match Case"), None),
             HeaderHit::GlobalFindWord => (tr("全字匹配", "Whole Word"), None),
             HeaderHit::GlobalFindRegex => (tr("使用正则表达式", "Use Regular Expression"), None),
+            HeaderHit::InlineAgentCycle => (tr("切换 Agent", "Switch Agent"), Some(Cow::Borrowed("Tab"))),
+            HeaderHit::InlineAgentOpenSettings => (tr("前往 Agent 设置", "Open Agent Settings"), None),
             HeaderHit::Tab(_)
             | HeaderHit::Restart
             | HeaderHit::FindBar
@@ -163,7 +165,9 @@ impl TincApp {
             | HeaderHit::GlobalFindField
             | HeaderHit::GlobalFindRow(_)
             | HeaderHit::GlobalFindCard
-            | HeaderHit::GlobalFindBackdrop => return None,
+            | HeaderHit::GlobalFindBackdrop
+            | HeaderHit::InlineAgentField
+            | HeaderHit::InlineAgentCard => return None,
         })
     }
 
@@ -362,7 +366,10 @@ impl TincApp {
             Some(HeaderHit::Toast | HeaderHit::GlobalFindCard | HeaderHit::GlobalFindBackdrop)
         ) {
             CursorIcon::Default
-        } else if matches!(self.hover, Some(HeaderHit::FindBar | HeaderHit::GlobalFindField))
+        } else if matches!(
+            self.hover,
+            Some(HeaderHit::FindBar | HeaderHit::GlobalFindField | HeaderHit::InlineAgentField)
+        )
             || matches!(self.hover, Some(HeaderHit::Tab(i)) if self.is_renaming_tab(i))
         {
             CursorIcon::Text
@@ -582,6 +589,10 @@ impl TincApp {
                     | HeaderHit::GlobalFindRow(_)
                     | HeaderHit::GlobalFindCard
                     | HeaderHit::GlobalFindBackdrop
+                    | HeaderHit::InlineAgentField
+                    | HeaderHit::InlineAgentCycle
+                    | HeaderHit::InlineAgentOpenSettings
+                    | HeaderHit::InlineAgentCard
             )
         );
         let pane = if split.is_none() && !over_toast {
@@ -688,6 +699,8 @@ impl TincApp {
                 | HeaderHit::Toast
                 | HeaderHit::GlobalFindField
                 | HeaderHit::GlobalFindCard
+                | HeaderHit::InlineAgentField
+                | HeaderHit::InlineAgentCard
         )
     }
 
@@ -811,13 +824,22 @@ impl TincApp {
             HeaderHit::GlobalFindRow(idx) => {
                 self.jump_to_global_find_hit(idx);
             }
+            HeaderHit::InlineAgentCycle => {
+                self.cycle_inline_agent_target();
+            }
+            HeaderHit::InlineAgentOpenSettings => {
+                self.cancel_inline_agent();
+                (self.open_settings_cb)(Some(settings::Page::Agent));
+            }
             HeaderHit::Tab(_)
             | HeaderHit::ConnectMenu
             | HeaderHit::FindHistory
             | HeaderHit::FindBar
             | HeaderHit::Toast
             | HeaderHit::GlobalFindField
-            | HeaderHit::GlobalFindCard => {}
+            | HeaderHit::GlobalFindCard
+            | HeaderHit::InlineAgentField
+            | HeaderHit::InlineAgentCard => {}
         }
     }
 
@@ -910,8 +932,8 @@ impl TincApp {
             self.cancel_shortcut_recording();
             if self.focus == Focus::SettingsSearch {
                 self.set_focus(Focus::Terminal);
-            } else if self.focus == Focus::SettingsHcPath {
-                self.commit_hc_path();
+            } else if matches!(self.focus, Focus::SettingsHcPath | Focus::SettingsAgentArgs) {
+                self.commit_active_settings_field();
                 self.set_focus(Focus::Terminal);
             }
             let now = Instant::now();
@@ -969,6 +991,14 @@ impl TincApp {
                 self.commit_hc_path();
             }
             self.set_focus(Focus::Terminal);
+        } else if self.focus == Focus::SettingsAgentArgs
+            && !matches!(effect, settings::HitEffect::FocusAgentExtraArgs)
+            && (!self.settings.open || hit != settings::Hit::AgentExtraArgsInput)
+        {
+            if hit != settings::Hit::Reset(settings::SettingKey::InlineAgentExtraArgs) {
+                self.commit_agent_extra_args();
+            }
+            self.set_focus(Focus::Terminal);
         }
         match effect {
             settings::HitEffect::ConfigChanged => {
@@ -985,12 +1015,7 @@ impl TincApp {
                 self.request_redraw();
             }
             settings::HitEffect::PrefsChanged => {
-                self.schedule_prefs_save();
-                self.refresh_terminal_layout_metrics();
-                self.apply_window_appearance();
-                self.place_traffic_lights();
-                (self.notify_config)();
-                self.request_redraw();
+                self.apply_prefs_change(true);
             }
             settings::HitEffect::FocusSearch => {
                 self.set_focus(Focus::SettingsSearch);
@@ -1002,6 +1027,11 @@ impl TincApp {
             settings::HitEffect::OpenStartFolderMenu => self.show_start_folder_menu(),
             settings::HitEffect::FocusHcPath => {
                 self.set_focus(Focus::SettingsHcPath);
+                self.click_field(x, y, count);
+            }
+            settings::HitEffect::OpenDefaultAgentMenu => self.show_default_agent_menu(),
+            settings::HitEffect::FocusAgentExtraArgs => {
+                self.set_focus(Focus::SettingsAgentArgs);
                 self.click_field(x, y, count);
             }
             settings::HitEffect::OpenSettingMenu(key) => self.show_setting_menu(key),
@@ -1030,6 +1060,14 @@ impl TincApp {
                 if let Some(cb) = self.clipboard_mut() {
                     let _ = cb.set_text(crate::agent_setup::remote_hooks_script());
                 }
+                self.request_redraw();
+            }
+            settings::HitEffect::CopyCommandPreview => {
+                let preview = self.current_inline_agent_preview();
+                if let Some(cb) = self.clipboard_mut() {
+                    let _ = cb.set_text(&preview);
+                }
+                self.settings.command_preview_copied = true;
                 self.request_redraw();
             }
             settings::HitEffect::OpenConfig => self.open_config_file(),
@@ -1092,6 +1130,9 @@ impl TincApp {
             }
             settings::HitEffect::CancelShortcutRecord => {
                 self.cancel_shortcut_recording();
+            }
+            settings::HitEffect::ConfirmAgentAllowAll => {
+                self.confirm_agent_allow_all();
             }
             settings::HitEffect::None => self.request_redraw(),
         }
@@ -1254,6 +1295,18 @@ impl TincApp {
         if button == MouseButton::Left {
             self.deferred_header_hit = None;
             if let Some(&(rect, hit)) = self.header_hits.iter().find(|(r, _)| r.contains(x, y)) {
+                if self.inline_agent.active.is_some()
+                    && !matches!(
+                        hit,
+                        HeaderHit::InlineAgentField
+                            | HeaderHit::InlineAgentCycle
+                            | HeaderHit::InlineAgentOpenSettings
+                            | HeaderHit::InlineAgentCard
+                            | HeaderHit::Tab(_)
+                    )
+                {
+                    self.dismiss_empty_inline_agent();
+                }
                 if Self::is_deferred_header_hit(hit) {
                     self.deferred_header_hit = Some(hit);
                     return;
@@ -1302,12 +1355,17 @@ impl TincApp {
                         self.set_focus(Focus::GlobalFind);
                         self.click_field(x, y, count);
                     }
+                    HeaderHit::InlineAgentField => {
+                        self.set_focus(Focus::InlineAgent);
+                        self.click_field(x, y, count);
+                    }
                     _ => {}
                 }
                 return;
             }
             if y < HEADER_HEIGHT {
                 self.finish_rename(true);
+                self.dismiss_empty_inline_agent();
                 let is_double = self
                     .title_click
                     .is_some_and(|at| now.duration_since(at) <= MULTI_CLICK);
@@ -1325,6 +1383,9 @@ impl TincApp {
                 return;
             }
             self.finish_rename(true);
+            if self.inline_agent.active.is_some() {
+                self.blur_inline_agent_keep_draft();
+            }
             if self.focus == Focus::Find {
                 self.set_focus(Focus::Terminal);
             }

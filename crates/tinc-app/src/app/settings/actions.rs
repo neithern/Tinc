@@ -82,6 +82,13 @@ pub(crate) fn is_changed(
         SettingKey::QuickTerminalHeight => prefs.quick_terminal_height != 45,
         SettingKey::QuickTerminalAnimate => !prefs.quick_terminal_animate,
         SettingKey::QuickTerminalHideOnBlur => !prefs.quick_terminal_hide_on_blur,
+        SettingKey::InlineAgentEnabled => !prefs.inline_agent_enabled,
+        SettingKey::DefaultAgent => prefs.default_agent.is_some(),
+        SettingKey::InlineAgentPermissionMode => {
+            prefs.inline_agent_permission != crate::agent_setup::AgentPermissionMode::Safe
+        }
+        SettingKey::InlineAgentExtraArgs => !prefs.inline_agent_extra_args.trim().is_empty(),
+        SettingKey::InlineAgentAttachErrorContext => !prefs.inline_agent_attach_error_context,
         SettingKey::AgentNotify => prefs.agent_notify != AgentNotifyMode::Sound,
     }
 }
@@ -123,10 +130,11 @@ pub(crate) fn apply_hit(
                 ui.page = page;
                 ui.scroll = 0.0;
                 ui.about_logo_at = (page == Page::About).then(Instant::now);
-                if page == Page::Integration {
+                if matches!(page, Page::Agent | Page::Integration) {
                     ui.agent_notice = None;
                     ui.mcp_copied = false;
                     ui.remote_hooks_copied = false;
+                    ui.command_preview_copied = false;
                     return HitEffect::RefreshIntegration { force: false };
                 }
             }
@@ -334,6 +342,21 @@ pub(crate) fn apply_hit(
             prefs.quick_terminal_hide_on_blur = !prefs.quick_terminal_hide_on_blur;
             HitEffect::PrefsChanged
         }
+        Hit::InlineAgentEnabled => {
+            prefs.inline_agent_enabled = !prefs.inline_agent_enabled;
+            HitEffect::PrefsChanged
+        }
+        Hit::DefaultAgentMenu => HitEffect::OpenDefaultAgentMenu,
+        Hit::AgentExtraArgsInput => HitEffect::FocusAgentExtraArgs,
+        Hit::InlineAgentAttachErrorContext => {
+            prefs.inline_agent_attach_error_context = !prefs.inline_agent_attach_error_context;
+            HitEffect::PrefsChanged
+        }
+        Hit::SetDefaultAgent(kind) => {
+            prefs.default_agent = Some(kind);
+            ui.command_preview_copied = false;
+            HitEffect::PrefsChanged
+        }
         Hit::Reset(key) => {
             match key {
                 SettingKey::Language => config.language = None,
@@ -439,6 +462,27 @@ pub(crate) fn apply_hit(
                     prefs.quick_terminal_hide_on_blur = true;
                     return HitEffect::PrefsChanged;
                 }
+                SettingKey::InlineAgentEnabled => {
+                    prefs.inline_agent_enabled = true;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::DefaultAgent => {
+                    prefs.default_agent = None;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::InlineAgentPermissionMode => {
+                    prefs.inline_agent_permission = crate::agent_setup::AgentPermissionMode::Safe;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::InlineAgentExtraArgs => {
+                    prefs.inline_agent_extra_args.clear();
+                    ui.agent_extra_args.set_text("");
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::InlineAgentAttachErrorContext => {
+                    prefs.inline_agent_attach_error_context = true;
+                    return HitEffect::PrefsChanged;
+                }
                 SettingKey::AgentNotify => {
                     prefs.agent_notify = AgentNotifyMode::Sound;
                     return HitEffect::PrefsChanged;
@@ -463,6 +507,10 @@ pub(crate) fn apply_hit(
         Hit::CopyRemoteHooks => {
             ui.remote_hooks_copied = true;
             HitEffect::CopyRemoteHooks
+        }
+        Hit::CopyCommandPreview => {
+            ui.command_preview_copied = true;
+            HitEffect::CopyCommandPreview
         }
         Hit::ShiftEnterNewline => {
             prefs.shift_enter_newline = !prefs.shift_enter_newline;
@@ -620,6 +668,57 @@ pub(crate) fn default_shell_menu_entries(
     menu
 }
 
+/// 构造「默认 Agent」原生弹出菜单（自动选择 + 已安装 Agent；若配置值未检测到则额外标注）。
+#[cfg(target_os = "macos")]
+pub(crate) fn default_agent_menu_entries(
+    installed: &[(crate::agent_setup::AgentKind, crate::agent_setup::AgentStatus)],
+    current: Option<crate::agent_setup::AgentKind>,
+) -> Vec<PopupEntry> {
+    let mut menu = vec![PopupEntry::checked(
+        tr("自动选择（首个已安装）", "Auto (First Installed)"),
+        MenuCommand::DefaultAgentAuto,
+        true,
+        current.is_none(),
+    )];
+    let missing_current = current.filter(|c| !installed.iter().any(|(k, _)| k == c));
+    if !installed.is_empty() || missing_current.is_some() {
+        menu.push(PopupEntry::Separator);
+    }
+    if let Some(kind) = missing_current {
+        let title = crate::i18n::tr_fmt!(
+            "{}（未检测到）",
+            "{}（未偵測到）",
+            "{} (Not Detected)";
+            kind.display_name()
+        );
+        let idx = crate::agent_setup::AgentKind::ALL
+            .iter()
+            .position(|k| *k == kind)
+            .unwrap_or(0);
+        menu.push(
+            PopupEntry::checked(title, MenuCommand::DefaultAgent(idx), false, true)
+                .with_agent_icon(kind),
+        );
+    }
+    for &(kind, _) in installed {
+        if let Some(idx) = crate::agent_setup::AgentKind::ALL
+            .iter()
+            .position(|k| *k == kind)
+        {
+            menu.push(
+                PopupEntry::checked(
+                    kind.display_name(),
+                    MenuCommand::DefaultAgent(idx),
+                    true,
+                    current == Some(kind),
+                )
+                .with_agent_icon(kind),
+            );
+        }
+    }
+    menu
+}
+
 /// 构造「启动目录」原生弹出菜单。
 #[cfg(target_os = "macos")]
 pub(crate) fn start_folder_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
@@ -686,6 +785,15 @@ fn setting_choices(key: SettingKey, config: &Config, prefs: &TincPrefs) -> Vec<(
                 (QuickTerminalPosition::Left.label(), cur == QuickTerminalPosition::Left),
                 (QuickTerminalPosition::Right.label(), cur == QuickTerminalPosition::Right),
                 (QuickTerminalPosition::Center.label(), cur == QuickTerminalPosition::Center),
+            ]
+        }
+        SettingKey::InlineAgentPermissionMode => {
+            use crate::agent_setup::AgentPermissionMode as M;
+            let cur = prefs.inline_agent_permission;
+            vec![
+                (tr("默认安全", "Safe Default"), cur == M::Safe),
+                (tr("允许修改工作区", "Allow Workspace Writes"), cur == M::WorkspaceWrite),
+                (tr("全部允许", "Allow All"), cur == M::AllowAll),
             ]
         }
         SettingKey::AgentNotify => {
@@ -802,6 +910,23 @@ pub(crate) fn apply_setting_choice(
                 _ => return HitEffect::None,
             };
             prefs.quick_terminal_position = choice;
+            HitEffect::PrefsChanged
+        }
+        SettingKey::InlineAgentPermissionMode => {
+            use crate::agent_setup::AgentPermissionMode as M;
+            let mode = match index {
+                0 => M::Safe,
+                1 => M::WorkspaceWrite,
+                2 => M::AllowAll,
+                _ => return HitEffect::None,
+            };
+            if prefs.inline_agent_permission == mode {
+                return HitEffect::None;
+            }
+            if mode == M::AllowAll {
+                return HitEffect::ConfirmAgentAllowAll;
+            }
+            prefs.inline_agent_permission = mode;
             HitEffect::PrefsChanged
         }
         SettingKey::AgentNotify => {

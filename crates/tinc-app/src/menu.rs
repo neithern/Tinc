@@ -149,6 +149,10 @@ pub enum MenuCommand {
     ClearSearchHistory,
     /// 从设置项多选下拉菜单选择指定下标的选项。
     SettingChoice(usize),
+    /// 将默认 Agent 设为「自动选择（首个已安装）」。
+    DefaultAgentAuto,
+    /// 将默认 Agent 设为 [`crate::agent_setup::AgentKind::ALL`] 中指定下标的 Agent。
+    DefaultAgent(usize),
 }
 
 const RENAME_BASE: isize = 10_000;
@@ -172,6 +176,7 @@ const CLOSE_OTHER_TABS_BASE: isize = 1_400_000;
 const SEARCH_HISTORY_BASE: isize = 1_500_000;
 const SETTING_CHOICE_BASE: isize = 1_600_000;
 const DUPLICATE_TAB_BASE: isize = 1_700_000;
+const DEFAULT_AGENT_BASE: isize = 1_800_000;
 
 impl MenuCommand {
     /// 编码为 `NSMenuItem.tag` 使用的整数编号。
@@ -229,6 +234,7 @@ impl MenuCommand {
             Self::StartFolderChoose => 30,
             Self::AttachHcMenu => 31,
             Self::RemoteHcMachinesMenu => 32,
+            Self::DefaultAgentAuto => 53,
             Self::RenameTab(i) => RENAME_BASE + i as isize,
             Self::CloseTab(i) => CLOSE_BASE + i as isize,
             Self::NewTabWithShell(i) => SHELL_BASE + i as isize,
@@ -250,11 +256,44 @@ impl MenuCommand {
             Self::PickSearchHistory(i) => SEARCH_HISTORY_BASE + i as isize,
             Self::SettingChoice(i) => SETTING_CHOICE_BASE + i as isize,
             Self::DuplicateTab(i) => DUPLICATE_TAB_BASE + i as isize,
+            Self::DefaultAgent(i) => DEFAULT_AGENT_BASE + i as isize,
         }
+    }
+
+    /// 是否属于设置窗口允许响应且仅作用于当前焦点窗口的本地菜单命令。
+    pub fn is_settings_window_command(self) -> bool {
+        matches!(
+            self,
+            Self::Copy
+                | Self::Paste
+                | Self::Cut
+                | Self::SelectAll
+                | Self::ClosePane
+                | Self::CloseWindow
+                | Self::ZoomIn
+                | Self::ZoomOut
+                | Self::ZoomReset
+                | Self::UiFontDefault
+                | Self::UiFont(_)
+                | Self::UiFallbackFont(_)
+                | Self::TermFontDefault
+                | Self::TermFont(_)
+                | Self::TermFallbackFont(_)
+                | Self::DefaultShellSystem
+                | Self::DefaultShell(_)
+                | Self::StartFolderDefault
+                | Self::StartFolderChoose
+                | Self::DefaultAgentAuto
+                | Self::DefaultAgent(_)
+                | Self::SettingChoice(_)
+        )
     }
 
     /// 从 `NSMenuItem.tag` 解码命令。
     pub fn from_tag(tag: isize) -> Option<Self> {
+        if tag >= DEFAULT_AGENT_BASE {
+            return Some(Self::DefaultAgent((tag - DEFAULT_AGENT_BASE) as usize));
+        }
         if tag >= DUPLICATE_TAB_BASE {
             return Some(Self::DuplicateTab((tag - DUPLICATE_TAB_BASE) as usize));
         }
@@ -375,6 +414,7 @@ impl MenuCommand {
             50 => Self::ReopenClosedTab,
             51 => Self::DetachPane,
             52 => Self::GlobalFind,
+            53 => Self::DefaultAgentAuto,
             _ => return None,
         })
     }
@@ -395,6 +435,8 @@ pub enum PopupEntry {
         enabled: bool,
         /// 是否显示勾选标记。
         checked: bool,
+        /// 可选的左侧 AI Agent 徽标图标。
+        icon: Option<crate::agent_setup::AgentKind>,
     },
     /// 分隔线。
     Separator,
@@ -420,6 +462,7 @@ impl PopupEntry {
             command,
             enabled,
             checked: false,
+            icon: None,
         }
     }
 
@@ -436,6 +479,7 @@ impl PopupEntry {
             command,
             enabled,
             checked,
+            icon: None,
         }
     }
 
@@ -443,6 +487,14 @@ impl PopupEntry {
     pub fn with_subtitle(mut self, text: impl Into<std::borrow::Cow<'static, str>>) -> Self {
         if let Self::Item { subtitle, .. } = &mut self {
             *subtitle = Some(text.into());
+        }
+        self
+    }
+
+    /// 为菜单项附加左侧 AI Agent 徽标图标。
+    pub fn with_agent_icon(mut self, kind: crate::agent_setup::AgentKind) -> Self {
+        if let Self::Item { icon, .. } = &mut self {
+            *icon = Some(kind);
         }
         self
     }

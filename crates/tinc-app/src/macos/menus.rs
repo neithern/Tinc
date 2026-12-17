@@ -461,6 +461,79 @@ pub fn popup_menu(
     }
 }
 
+/// 判断当前 macOS 应用有效外观是否为深色（用于原生菜单混合图标配色）。
+unsafe fn app_is_dark_appearance() -> bool {
+    // SAFETY: 主线程查询 `NSApplication.sharedApplication.effectiveAppearance.name`。
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+        let Some(app) = app.as_ref() else {
+            return false;
+        };
+        let appearance: *mut AnyObject = msg_send![app, effectiveAppearance];
+        let Some(appearance) = appearance.as_ref() else {
+            return false;
+        };
+        let name: *mut AnyObject = msg_send![appearance, name];
+        let Some(name) = name.as_ref() else {
+            return false;
+        };
+        let utf8: *const c_char = msg_send![name, UTF8String];
+        if utf8.is_null() {
+            return false;
+        }
+        CStr::from_ptr(utf8).to_string_lossy().contains("Dark")
+    }
+}
+
+/// 将 `AgentKind` 光栅化为 16×16 pt（32×32 px `@2x`）原生 `NSImage` 供 `NSMenuItem.image` 使用。
+unsafe fn make_agent_menu_image(
+    kind: crate::agent_setup::AgentKind,
+    dark: bool,
+) -> Option<Retained<AnyObject>> {
+    const PX: isize = 32;
+    const PT: f64 = 16.0;
+    let (rgba, is_template) = crate::view::agent_icons::rasterize_menu_icon(kind, PX as u32, dark);
+    // SAFETY: 主线程通过 AppKit `NSBitmapImageRep` + `NSImage` 构造位图并拷贝像素数据。
+    unsafe {
+        let color_space = ns_string("NSDeviceRGBColorSpace")?;
+        let rep_alloc: *mut AnyObject = msg_send![class!(NSBitmapImageRep), alloc];
+        if rep_alloc.is_null() {
+            return None;
+        }
+        let null_planes: *mut *mut u8 = std::ptr::null_mut();
+        let rep: *mut AnyObject = msg_send![
+            rep_alloc,
+            initWithBitmapDataPlanes: null_planes,
+            pixelsWide: PX,
+            pixelsHigh: PX,
+            bitsPerSample: 8isize,
+            samplesPerPixel: 4isize,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: &*color_space,
+            bytesPerRow: PX * 4,
+            bitsPerPixel: 32isize
+        ];
+        let rep = Retained::from_raw(rep)?;
+        let dst: *mut u8 = msg_send![&*rep, bitmapData];
+        if dst.is_null() {
+            return None;
+        }
+        std::ptr::copy_nonoverlapping(rgba.as_ptr(), dst, rgba.len());
+
+        let img_alloc: *mut AnyObject = msg_send![class!(NSImage), alloc];
+        if img_alloc.is_null() {
+            return None;
+        }
+        let size = CGSize::new(PT, PT);
+        let img: *mut AnyObject = msg_send![img_alloc, initWithSize: size];
+        let img = Retained::from_raw(img)?;
+        let () = msg_send![&*img, addRepresentation: &*rep];
+        let () = msg_send![&*img, setTemplate: is_template];
+        Some(img)
+    }
+}
+
 unsafe fn populate_popup_menu(
     menu: &AnyObject,
     entries: &[PopupEntry],
@@ -468,6 +541,7 @@ unsafe fn populate_popup_menu(
 ) {
     // SAFETY: 调用方保证 `menu` 与 `delegate` 在主线程有效。
     unsafe {
+        let dark = app_is_dark_appearance();
         for entry in entries {
             match entry {
                 PopupEntry::Separator => add_separator(menu),
@@ -477,6 +551,7 @@ unsafe fn populate_popup_menu(
                     command,
                     enabled,
                     checked,
+                    icon,
                 } => {
                     let (key, mask) = current_menu_key_equivalent(*command);
                     if let Some(mi) =
@@ -485,6 +560,11 @@ unsafe fn populate_popup_menu(
                         let () = msg_send![&*mi, setEnabled: *enabled];
                         if *checked {
                             let () = msg_send![&*mi, setState: 1isize];
+                        }
+                        if let Some(kind) = *icon
+                            && let Some(img) = make_agent_menu_image(kind, dark)
+                        {
+                            let () = msg_send![&*mi, setImage: &*img];
                         }
                         if let Some(sub) = subtitle.as_deref() {
                             set_item_subtitle(&mi, title, sub);

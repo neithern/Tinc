@@ -125,6 +125,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
             Page::Terminal => icons::console(frame, icon, p.text, nav),
             Page::Interaction => icons::sliders(frame, icon, p.text, nav),
             Page::QuickTerminal => draw_quick_terminal_icon(frame, icon, p.text, nav),
+            Page::Agent => draw_agent_page_icon(frame, icon, p.text, nav),
             Page::Integration => icons::modules(frame, icon, p.text, nav),
             Page::Shortcuts => icons::keyboard(frame, icon, p.text, nav),
             Page::About => icons::about(frame, icon, p.text, nav),
@@ -231,6 +232,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
                 Page::Terminal | Page::Interaction | Page::QuickTerminal => {
                     draw_page_sections(app, frame, body, x, w, start_y, app.settings.page)
                 }
+                Page::Agent => draw_agent_page(app, frame, body, x, w, start_y),
                 Page::Integration => draw_integration_page(app, frame, body, x, w, start_y),
                 Page::Shortcuts => draw_shortcuts_page(app, frame, body, x, w, start_y),
                 Page::About => draw_about_page(app, frame, body, x, w, start_y),
@@ -455,6 +457,7 @@ fn draw_setting_row(
         | SettingKey::CursorStyle
         | SettingKey::OptionAsMeta
         | SettingKey::QuickTerminalPosition
+        | SettingKey::InlineAgentPermissionMode
         | SettingKey::AgentNotify
         | SettingKey::Osc52Write
         | SettingKey::BellMode => {
@@ -893,6 +896,28 @@ fn draw_setting_row(
             Hit::HcShowInHerdr,
             clip,
         ),
+        SettingKey::InlineAgentEnabled => draw_switch_row(
+            app,
+            frame,
+            row,
+            label,
+            Some(key),
+            app.prefs.inline_agent_enabled,
+            Hit::InlineAgentEnabled,
+            clip,
+        ),
+        SettingKey::DefaultAgent => draw_default_agent_row(app, frame, row, clip),
+        SettingKey::InlineAgentExtraArgs => draw_agent_extra_args_row(app, frame, row, clip),
+        SettingKey::InlineAgentAttachErrorContext => draw_switch_row(
+            app,
+            frame,
+            row,
+            label,
+            Some(key),
+            app.prefs.inline_agent_attach_error_context,
+            Hit::InlineAgentAttachErrorContext,
+            clip,
+        ),
     }
 }
 
@@ -942,6 +967,7 @@ fn draw_appearance(
 
 
 mod about;
+mod agent;
 mod integration;
 mod shortcuts;
 mod widgets;
@@ -949,6 +975,9 @@ mod widgets;
 #[cfg(test)]
 pub(crate) use about::quantize_about_logo_frame;
 use about::draw_about_page;
+use agent::{
+    draw_agent_extra_args_row, draw_agent_page, draw_agent_page_icon, draw_default_agent_row,
+};
 use integration::{
     draw_default_shell_row, draw_hc_path_row, draw_integration_page, draw_quick_terminal_icon, draw_start_folder_row,
 };

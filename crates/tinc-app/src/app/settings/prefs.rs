@@ -236,6 +236,16 @@ pub(crate) struct TincPrefs {
     pub last_update_check_secs: u64,
     /// 是否已忽略一次性 `herdr-core` 保活切换引导提示（默认 `false`）。
     pub hc_guide_dismissed: bool,
+    /// 是否启用终端行首 `?` / `？` 无交互 Agent 快捷指令（默认 `true`）。
+    pub inline_agent_enabled: bool,
+    /// 行内快捷指令默认使用的 AI Agent（`None` 表示自动选择首个已安装 Agent）。
+    pub default_agent: Option<crate::agent_setup::AgentKind>,
+    /// 行内快捷指令权限模式（默认安全 / 允许修改工作区 / 全部允许）。
+    pub inline_agent_permission: crate::agent_setup::AgentPermissionMode,
+    /// 行内快捷指令附加给 Agent CLI 的额外参数（默认 `""`）。
+    pub inline_agent_extra_args: String,
+    /// 上一条命令失败（OSC 133 非零退出）时是否自动附带失败上下文（默认 `true`）。
+    pub inline_agent_attach_error_context: bool,
     /// 相对默认值的稀疏快捷键覆盖表（`action_id -> canonical_chord`，显式禁绑为 `""`）。
     pub shortcuts: BTreeMap<String, String>,
 }
@@ -262,6 +272,11 @@ impl Default for TincPrefs {
             auto_check_updates: true,
             last_update_check_secs: 0,
             hc_guide_dismissed: false,
+            inline_agent_enabled: true,
+            default_agent: None,
+            inline_agent_permission: crate::agent_setup::AgentPermissionMode::Safe,
+            inline_agent_extra_args: String::new(),
+            inline_agent_attach_error_context: true,
             shortcuts: BTreeMap::new(),
         }
     }
@@ -388,6 +403,40 @@ impl TincPrefs {
             .get("hcGuideDismissed")
             .and_then(winc_config::Json::as_bool)
             .unwrap_or(false);
+        let inline_agent_enabled = obj
+            .get("inlineAgentEnabled")
+            .and_then(winc_config::Json::as_bool)
+            .unwrap_or(true);
+        let default_agent = obj
+            .get("defaultAgent")
+            .and_then(winc_config::Json::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(crate::agent_setup::AgentKind::from_cli_flag);
+        let inline_agent_permission = obj
+            .get("inlineAgentPermissionMode")
+            .and_then(winc_config::Json::as_str)
+            .map(crate::agent_setup::AgentPermissionMode::parse)
+            .unwrap_or_else(|| {
+                if obj
+                    .get("inlineAgentAllowWrite")
+                    .and_then(winc_config::Json::as_bool)
+                    .unwrap_or(false)
+                {
+                    crate::agent_setup::AgentPermissionMode::WorkspaceWrite
+                } else {
+                    crate::agent_setup::AgentPermissionMode::Safe
+                }
+            });
+        let inline_agent_extra_args = obj
+            .get("inlineAgentExtraArgs")
+            .and_then(winc_config::Json::as_str)
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_default();
+        let inline_agent_attach_error_context = obj
+            .get("inlineAgentAttachErrorContext")
+            .and_then(winc_config::Json::as_bool)
+            .unwrap_or(true);
         let mut shortcuts = BTreeMap::new();
         if let Some(map) = obj.get("shortcuts").and_then(winc_config::Json::as_object) {
             for (k, v) in map {
@@ -432,6 +481,11 @@ impl TincPrefs {
             auto_check_updates,
             last_update_check_secs,
             hc_guide_dismissed,
+            inline_agent_enabled,
+            default_agent,
+            inline_agent_permission,
+            inline_agent_extra_args,
+            inline_agent_attach_error_context,
             shortcuts,
         }
     }
@@ -503,6 +557,28 @@ impl TincPrefs {
             }
             if self.hc_guide_dismissed != def.hc_guide_dismissed {
                 w.field_bool("hcGuideDismissed", self.hc_guide_dismissed);
+            }
+            if self.inline_agent_enabled != def.inline_agent_enabled {
+                w.field_bool("inlineAgentEnabled", self.inline_agent_enabled);
+            }
+            if let Some(agent) = self.default_agent {
+                w.field_str("defaultAgent", agent.cli_flag());
+            }
+            if self.inline_agent_permission != def.inline_agent_permission {
+                w.field_str(
+                    "inlineAgentPermissionMode",
+                    self.inline_agent_permission.as_str(),
+                );
+            }
+            let extra_args = self.inline_agent_extra_args.trim();
+            if !extra_args.is_empty() {
+                w.field_str("inlineAgentExtraArgs", extra_args);
+            }
+            if self.inline_agent_attach_error_context != def.inline_agent_attach_error_context {
+                w.field_bool(
+                    "inlineAgentAttachErrorContext",
+                    self.inline_agent_attach_error_context,
+                );
             }
             if !self.shortcuts.is_empty() {
                 w.field_object("shortcuts", |w| {

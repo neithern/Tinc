@@ -76,6 +76,7 @@ impl TincApp {
                     self.client = None;
                     self.ready = false;
                     self.crashed = true;
+                    self.clear_all_inline_agents();
                     let hc_ids: HashSet<u16> = self.hc_panes.keys().copied().collect();
                     for tab in &mut self.tabs {
                         if !hc_ids.contains(&tab.id) && tab.ended.is_none() {
@@ -133,9 +134,15 @@ impl TincApp {
         }
         if self.settings.poll_probe() {
             self.hc_available = self.settings.hc_bin_path.is_some();
+            self.installed_agents_mask =
+                crate::agent_setup::installed_agents_mask(&self.settings.installed_agents);
+            (self.notify_config)();
             changed = true;
         }
         if self.settings.poll_action() {
+            self.installed_agents_mask =
+                crate::agent_setup::installed_agents_mask(&self.settings.installed_agents);
+            (self.notify_config)();
             changed = true;
         }
         let probe_gen = links::link_probe_gen();
@@ -557,6 +564,7 @@ impl TincApp {
                     tab.ended = Some(TabEnd::Exited(code));
                     tab.typed
                 });
+                self.discard_inline_agent_for_pane(id);
                 self.notify_ipc_waiters(id, WaitEvent::Exited);
                 // 同步上游 Winc `3f2c0b06c`：POSIX Shell 无参 `exit`/⌃D 会沿用上条命令退出码，
                 // 用户已交互过的窗格无论退出码如何均按偏好自动关闭；未输入即非零退出的仍保留便于排错。
@@ -569,6 +577,7 @@ impl TincApp {
                 if let Some(tab) = self.pane_by_id_mut(id) {
                     tab.ended = Some(TabEnd::Disconnected);
                 }
+                self.discard_inline_agent_for_pane(id);
                 self.notify_ipc_waiters(id, WaitEvent::Disconnected);
                 true
             }

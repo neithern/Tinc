@@ -118,13 +118,16 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color) {
         let pane_focused = app.focused && is_active_pane && app.focus == Focus::Terminal;
         // 每个终端窗格（含拆分后的子窗格）独立成一张岛屿卡片。
         frame.surface_clipped(rect, 0.0, p.editor_bg, rect);
-        let (ime_cursor, restart_hit) =
+        let (ime_cursor, restart_hit, inline_anchor) =
             draw_pane(app, frame, pane_id, rect, is_active_pane, pane_focused, &mut marks);
         if is_active_pane && ime_cursor.is_some() {
             app.ime_cursor = ime_cursor;
         }
         if let Some(button) = restart_hit {
             app.header_hits.push((button, HeaderHit::Restart));
+        }
+        if let Some(anchor) = inline_anchor {
+            draw_inline_agent_capsule(app, frame, rect, anchor);
         }
         if broadcasting {
             frame.rect_clipped(Rect::new(rect.x, rect.y, rect.w, 2.0), 0.0, p.warning, rect);
@@ -352,7 +355,7 @@ fn draw_zoom_icon(
     frame.stroke(&strokes, 1.25, color, clip);
 }
 
-/// 绘制单个终端窗格，返回 `(ime_cursor, restart_button_rect)`。
+/// 绘制单个终端窗格，返回 `(ime_cursor, restart_button_rect, inline_agent_anchor)`。
 fn draw_pane(
     app: &App,
     frame: &mut Frame<'_>,
@@ -361,13 +364,13 @@ fn draw_pane(
     is_active_pane: bool,
     focused: bool,
     marks: &mut Vec<(usize, usize, Color)>,
-) -> (Option<Rect>, Option<Rect>) {
+) -> (Option<Rect>, Option<Rect>, Option<Rect>) {
     let p = &*app.palette;
     let Some(group) = app.tabs.get(app.active) else {
-        return (None, None);
+        return (None, None, None);
     };
     let Some(tab) = group.panes().find(|pane| pane.id == pane_id) else {
-        return (None, None);
+        return (None, None, None);
     };
 
     let (cell, lh) = (app.metrics.terminal_cell, app.fonts.terminal_line_height);
@@ -582,18 +585,18 @@ fn draw_pane(
             let y = (y + if blank { 0.0 } else { lh }).min(view.bottom() - lh);
             let row = Rect::new(view.x, y, view.w, lh);
             let btn = draw_end_notice(app, frame, tab, row, view, is_active_pane);
-            return (None, btn);
+            return (None, btn, None);
         }
-        return (None, None);
+        return (None, None, None);
     }
 
     // 光标与输入法组字。
     let Some(y) = cursor_y else {
-        return (None, None);
+        return (None, None, None);
     };
     let cursor = tab.cursor;
     let Some(line) = tab.rows.get(usize::from(cursor.row)) else {
-        return (None, None);
+        return (None, None, None);
     };
     let x = view.x + f32::from(cursor.col) * cell;
     let at = Rect::new(
@@ -602,6 +605,14 @@ fn draw_pane(
         cell * width_at(line, usize::from(cursor.col)) as f32,
         lh,
     );
+    let has_inline_agent = app
+        .inline_agent
+        .active
+        .as_ref()
+        .is_some_and(|p| p.pane_id == pane_id);
+    if has_inline_agent {
+        return (None, None, Some(at));
+    }
     let preedit = if focused {
         app.preedit_at(Focus::Terminal)
     } else {
@@ -616,7 +627,126 @@ fn draw_pane(
         draw_cursor(app, frame, &colors, tab, at, focused, view);
     }
     let ime = focused.then(|| Rect::new(anchor.max(view.x), y, cell, lh));
-    (ime, None)
+    (ime, None, None)
+}
+
+/// 在终端光标原位以纯 TUI 行内样式绘制 `?` / `？` Agent 快捷指令输入区（无弹窗外框，零逐帧 `format!()` 堆分配）。
+fn draw_inline_agent_capsule(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    pane_rect: Rect,
+    cursor_rect: Rect,
+) {
+    let Some(mut prompt) = app.inline_agent.active.take() else {
+        return;
+    };
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+
+    let pad = 6.0;
+    let line_h = cursor_rect.h.max(20.0);
+    let min_w = 160.0_f32.min((pane_rect.w - pad * 2.0).max(100.0));
+    let right_space = pane_rect.right() - pad - cursor_rect.x;
+    let (cx, cw) = if right_space >= min_w {
+        (cursor_rect.x.max(pane_rect.x + pad), right_space)
+    } else {
+        let w = (pane_rect.w - pad * 2.0).max(min_w);
+        (pane_rect.x + pad, w)
+    };
+    let cy = cursor_rect
+        .y
+        .round()
+        .clamp(pane_rect.y + 2.0, (pane_rect.bottom() - line_h - 2.0).max(pane_rect.y + 2.0));
+    let card = Rect::new(cx.round(), cy, cw.round(), line_h);
+
+    let focused = app.focused && app.focus == Focus::InlineAgent;
+    // 纯 TUI 样式：直接贴合终端底色（无弹窗外框、阴影与左侧竖线）。
+    frame.rect_clipped(card, 0.0, p.editor_bg, pane_rect);
+
+    if let Some(kind) = prompt.target_agent {
+        // 左侧紧凑 Agent 图标（点击或按 Tab 切换；附带失败上下文时带琥珀色小圆点）。
+        let icon_size = 13.0_f32.min((card.h - 4.0).max(10.0));
+        let badge_w = if prompt.attach_error_ctx { 25.0 } else { 18.0 };
+        let badge = Rect::new(card.x, card.y + 1.0, badge_w, (card.h - 2.0).max(12.0));
+        if app.hover == Some(HeaderHit::InlineAgentCycle) {
+            frame.rect_clipped(badge, 3.0, p.hover, card);
+        }
+        let icon_rect = Rect::new(
+            badge.x + 2.0,
+            badge.y + (badge.h - icon_size) * 0.5,
+            icon_size,
+            icon_size,
+        );
+        agent_icons::draw(frame, kind, icon_rect, p.text, card);
+        if prompt.attach_error_ctx {
+            let dot_r = 2.0;
+            let dot = Rect::new(
+                badge.right() - dot_r * 2.0 - 2.0,
+                badge.y + (badge.h - dot_r * 2.0) * 0.5,
+                dot_r * 2.0,
+                dot_r * 2.0,
+            );
+            frame.rect_clipped(dot, dot_r, p.warning, card);
+        }
+        let badge_hit = badge.intersect(pane_rect);
+        if badge_hit.w > 0.0 && badge_hit.h > 0.0 {
+            app.header_hits.push((badge_hit, HeaderHit::InlineAgentCycle));
+        }
+
+        // 远端 SSH/容器窗格时在图标旁以 TUI 文字样式标注 `[远端]`。
+        let mut field_x = badge.right() + 4.0;
+        if prompt.is_remote {
+            let remote_label = tr("远端", "Remote");
+            let end = ui_text_small(frame, app, field_x, card, remote_label, p.accent, card);
+            field_x = end + 6.0;
+        }
+
+        // 行内输入区：直接绘制在终端行上，复用 `app.scratch_text` 零分配占位提示。
+        let field_rect = Rect::new(
+            field_x,
+            card.y,
+            (card.right() - 4.0 - field_x).max(24.0),
+            card.h,
+        );
+        let mut placeholder = std::mem::take(&mut *app.scratch_text.borrow_mut());
+        placeholder.clear();
+        placeholder.push_str(tr("问 ", "Ask "));
+        placeholder.push_str(kind.display_name());
+        placeholder.push_str(tr("…（Tab 切换 Agent）", "… (Tab to switch Agent)"));
+        let caret = draw_bar_field(app, frame, field_rect, &mut prompt.field, &placeholder, focused);
+        *app.scratch_text.borrow_mut() = placeholder;
+        if caret.is_some() {
+            app.ime_cursor = caret;
+        }
+        let field_hit = field_rect.intersect(pane_rect);
+        if field_hit.w > 0.0 && field_hit.h > 0.0 {
+            app.header_hits.push((field_hit, HeaderHit::InlineAgentField));
+        }
+    } else {
+        // 本机未检测到任何已安装 Agent：纯 TUI 警示行，点击直达 Agent 设置页。
+        let dot = Rect::new(card.x + 8.0, card.y + (card.h - 5.0) * 0.5, 5.0, 5.0);
+        frame.rect_clipped(dot, 2.5, p.warning, card);
+        let label = tr(
+            "未检测到已安装 Agent · 点击配置",
+            "No installed Agent detected · Click to configure",
+        );
+        let btn = Rect::new(card.x + 16.0, card.y, (card.w - 20.0).max(40.0), card.h);
+        let hovered = app.hover == Some(HeaderHit::InlineAgentOpenSettings);
+        let shown = truncate_end(frame, label, app.fonts.ui_small, btn.w.max(20.0));
+        let fg = if hovered { p.accent } else { p.text_muted };
+        ui_text_small(frame, app, btn.x, btn, &shown, fg, card);
+        let btn_hit = btn.intersect(pane_rect);
+        if btn_hit.w > 0.0 && btn_hit.h > 0.0 {
+            app.header_hits
+                .push((btn_hit, HeaderHit::InlineAgentOpenSettings));
+        }
+    }
+
+    let card_hit = card.intersect(pane_rect);
+    if card_hit.w > 0.0 && card_hit.h > 0.0 {
+        app.header_hits.push((card_hit, HeaderHit::InlineAgentCard));
+    }
+    app.inline_agent.active = Some(prompt);
 }
 
 /// 命令块色带颜色（与 Winc 一致）。

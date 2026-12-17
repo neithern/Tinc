@@ -1,0 +1,993 @@
+//! 终端行首 `?` / `？` 无交互 Agent 快捷指令状态机、触发守卫与历史管理。
+
+use winc_pty::protocol::Modes;
+
+use super::{Focus, NoticeLevel, TincApp};
+use crate::agent_setup::{
+    AgentKind, build_headless_command, first_agent_in_mask, resolve_agent_binary,
+};
+use crate::app::terminal::TermTab;
+use crate::field::TextField;
+use crate::i18n::tr;
+
+/// 行内 `?` 指令历史最大保留条数。
+pub(crate) const INLINE_AGENT_HISTORY_LIMIT: usize = 20;
+/// OSC 133 失败命令上下文最多保留的尾部行数。
+const FAILED_CTX_MAX_LINES: usize = 20;
+/// OSC 133 失败命令输出尾部的最大字节数（~1.5 KiB，防止长日志撑爆单次命令行）。
+const FAILED_CTX_MAX_BYTES: usize = 1536;
+
+/// 终端命令行内浮动的 `?` / `？` 无交互 Agent 指令编辑态。
+pub(crate) struct InlineAgentPrompt {
+    /// 绑定的终端窗格 ID。
+    pub pane_id: u16,
+    /// 行内指令输入框（支持单行/多行文本、选区、IME 与 `↑`/`↓` 历史翻阅）。
+    pub field: TextField,
+    /// 当前选中的目标 Agent（`None` 表示本机未检测到任何已安装 Agent）。
+    pub target_agent: Option<AgentKind>,
+    /// 本次提交是否附带上一条失败命令（OSC 133 非零退出）上下文。
+    pub attach_error_ctx: bool,
+    /// 当前窗格是否为 SSH / 容器 / `herdr-core` 等远端环境（展示「远端」徽标且不按本机 PATH 解析二进制）。
+    pub is_remote: bool,
+}
+
+/// 窗口级行内 `?` Agent 状态容器（整体装箱挂载于 `TincApp`，仅占 8 字节）。
+#[derive(Default)]
+pub(crate) struct InlineAgentState {
+    /// 当前活动窗格正在编辑的行内指令（若有）。
+    pub active: Option<InlineAgentPrompt>,
+    /// 切换标签或分屏时按 `pane_id` 暂存的非空草稿，切回该窗格时自动恢复。
+    pub stashed: Vec<InlineAgentPrompt>,
+    /// 窗口内共享的 `?` 快捷指令历史记录（最多 20 条，供跨次呼出 `↑`/`↓` 翻阅）。
+    pub history: Vec<String>,
+}
+
+/// 全部 19 种 Agent 对应的全量位掩码（远端窗格允许在全部 19 种 Agent 间自由切换）。
+const ALL_AGENTS_MASK: u32 = (1u32 << AgentKind::ALL.len()) - 1;
+
+/// 根据用户配置的默认 Agent 与本机已安装位掩码解析本地窗格初始目标 Agent。
+pub(crate) fn resolve_initial_target_agent(
+    preferred: Option<AgentKind>,
+    installed_mask: u32,
+) -> Option<AgentKind> {
+    if let Some(kind) = preferred
+        && (installed_mask & kind.bit()) != 0
+    {
+        return Some(kind);
+    }
+    first_agent_in_mask(installed_mask)
+}
+
+/// 解析远端 SSH/容器窗格的初始目标 Agent：优先尊重用户配置的默认 Agent，其次回退本机首个已安装，最后兜底 `Claude`。
+pub(crate) fn resolve_remote_target_agent(
+    preferred: Option<AgentKind>,
+    installed_mask: u32,
+) -> AgentKind {
+    preferred
+        .or_else(|| first_agent_in_mask(installed_mask))
+        .unwrap_or(AgentKind::Claude)
+}
+
+/// 按 [`AgentKind::ALL`] 顺序在已安装 Agent 集合中循环切换至下一项。
+pub(crate) fn next_installed_agent(
+    installed_mask: u32,
+    current: Option<AgentKind>,
+) -> Option<AgentKind> {
+    if installed_mask == 0 {
+        return None;
+    }
+    let Some(cur) = current else {
+        return first_agent_in_mask(installed_mask);
+    };
+    let start = AgentKind::ALL
+        .iter()
+        .position(|&k| k == cur)
+        .map_or(0, |i| i + 1);
+    for offset in 0..AgentKind::ALL.len() {
+        let kind = AgentKind::ALL[(start + offset) % AgentKind::ALL.len()];
+        if (installed_mask & kind.bit()) != 0 {
+            return Some(kind);
+        }
+    }
+    None
+}
+
+/// 将新提交的行内指令写入历史列表（去重后置尾，最多保留 [`INLINE_AGENT_HISTORY_LIMIT`] 条）。
+pub(crate) fn push_inline_agent_history(history: &mut Vec<String>, entry: &str) {
+    let trimmed = entry.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    history.retain(|item| item != trimmed);
+    history.push(trimmed.to_owned());
+    let over = history.len().saturating_sub(INLINE_AGENT_HISTORY_LIMIT);
+    if over > 0 {
+        history.drain(..over);
+    }
+}
+
+/// 按显示列宽将光标行切分为「光标之前」与「光标之后」两段文本，同时返回「光标之前」已占用的显示列宽。
+fn split_line_at_col(line: &str, cursor_col: usize) -> (&str, &str, usize) {
+    let mut byte_idx = 0usize;
+    let mut col = 0usize;
+    for (ch, w) in winc_pty::width::cells(line) {
+        if col >= cursor_col {
+            return (&line[..byte_idx], &line[byte_idx..], col);
+        }
+        byte_idx += ch.len_utf8();
+        col += w;
+    }
+    (line, "", col)
+}
+
+/// 判断光标所在行是否处于「空命令行提示符」态，确保在普通命令中间输入 `?`（如 `echo foo?`）绝不误触发。
+///
+/// 兼容带右侧提示符（`RPROMPT`，如时间/Git 分支）的 Shell：右侧提示符与光标之间至少间隔 2 个空格，
+/// 而光标紧邻命令文本（如将光标退回 `❯ ls -la` 开头）时 `after` 紧接非空白字符，仍会拦截不触发。
+pub(crate) fn is_empty_prompt_line(
+    line_text: &str,
+    cursor_col: usize,
+    has_osc133_prompt: bool,
+) -> bool {
+    let (before, after, before_cols) = split_line_at_col(line_text, cursor_col);
+    // 光标右侧紧邻非空白字符（排除与光标隔开 ≥2 个空格的右侧 `RPROMPT`），说明正在行中编辑命令，绝不触发。
+    if !after.trim().is_empty() && !after.starts_with("  ") {
+        return false;
+    }
+    let trimmed_before = before.trim_end();
+    if trimmed_before.is_empty() {
+        return true;
+    }
+    // `Line::trimmed()` 会裁掉行尾空格，因此当 `cursor_col > before_cols` 时同样代表提示符与光标之间存在空格。
+    let has_trailing_space = before.len() > trimmed_before.len() || cursor_col > before_cols;
+    let Some(last_ch) = trimmed_before.chars().last() else {
+        return true;
+    };
+    match last_ch {
+        // 常见现代 Shell 提示符专属符号（Starship / Oh-My-Zsh / Pure / Powerlevel10k / Fish 等）
+        '❯' | '➜' | 'λ' | '›' | '»' | '▸' | '▶' | '→' => has_trailing_space || has_osc133_prompt,
+        // 经典 POSIX Shell 提示符结尾符号（$ / % / #）：要求后面有空格，避免 `echo $` 误判
+        '$' | '%' | '#' => has_trailing_space,
+        // `>` 仅在紧贴路径/前缀（非重定向 `cmd > `）时视为提示符（如 `PS C:\> ` 或 `~> `）
+        '>' => {
+            let without_last = &trimmed_before[..trimmed_before.len() - last_ch.len_utf8()];
+            let attached = without_last.is_empty()
+                || without_last
+                    .chars()
+                    .last()
+                    .is_some_and(|prev| !prev.is_whitespace());
+            attached && (has_trailing_space || has_osc133_prompt)
+        }
+        _ => false,
+    }
+}
+
+/// 判断按键/输入法提交文本是否为行内 Agent 触发前缀（仅半角 `?` 或全角 `？`，绝不把未按 Shift 的 `/` 当触发键）。
+pub(crate) fn is_inline_agent_trigger_text(text: &str) -> bool {
+    text == "?" || text == "？"
+}
+
+/// 判断一次 `winit` 按键事件是否表示 `?` 或 `？`（同时兼容 `event.text` 与 `logical_key`）。
+pub(crate) fn is_question_key_event(event: &winit::event::KeyEvent) -> bool {
+    event
+        .text
+        .as_deref()
+        .is_some_and(is_inline_agent_trigger_text)
+        || matches!(
+            &event.logical_key,
+            winit::keyboard::Key::Character(s) if is_inline_agent_trigger_text(s.as_str())
+        )
+}
+
+/// 判断行内指令空内容态输入是否应触发双 `?` / `？` 逃逸透传。
+pub(crate) fn should_escape_with_question(
+    field_empty: bool,
+    preedit_empty: bool,
+    text: &str,
+) -> bool {
+    field_empty && preedit_empty && is_inline_agent_trigger_text(text)
+}
+
+/// 去除文本中可能破坏 Shell 行或终端输出的危险控制字符（`\t` 转空格，保留 `\n`，避免向交互式 Shell 触发 Tab 补全）。
+fn strip_control_chars(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        if ch == '\r' {
+            continue;
+        }
+        if ch == '\t' {
+            out.push(' ');
+            continue;
+        }
+        if ch.is_control() && ch != '\n' {
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// 按窗格是否启用括号粘贴（`Modes::BRACKETED_PASTE`）安全封装待发送的命令行字节流。
+///
+/// - 含换行且启用括号粘贴：包裹 `ESC[200~ ... ESC[201~` 后追加 `\r`，避免交互式 Shell 逐行触发 `quote>` 续行提示；
+/// - 含换行且未启用括号粘贴：将换行压平为空格后追加 `\r`，防止过早回车拆分命令；
+/// - 单行命令：直接追加 `\r`。
+pub(crate) fn encode_inline_submit_bytes(cmd: &str, bracketed_paste: bool) -> Vec<u8> {
+    if cmd.contains('\n') {
+        if bracketed_paste {
+            let mut bytes = Vec::with_capacity(cmd.len() + 13);
+            bytes.extend_from_slice(b"\x1b[200~");
+            bytes.extend_from_slice(cmd.as_bytes());
+            bytes.extend_from_slice(b"\x1b[201~\r");
+            bytes
+        } else {
+            let mut bytes = Vec::with_capacity(cmd.len() + 1);
+            for b in cmd.bytes() {
+                bytes.push(if b == b'\n' { b' ' } else { b });
+            }
+            bytes.push(b'\r');
+            bytes
+        }
+    } else {
+        let mut bytes = Vec::with_capacity(cmd.len() + 1);
+        bytes.extend_from_slice(cmd.as_bytes());
+        bytes.push(b'\r');
+        bytes
+    }
+}
+
+/// 将上一条失败的 OSC 133 命令块格式化为紧凑结构化上下文（最多最后 20 行 / ~1.5 KiB）。
+pub(crate) fn format_failed_command_context(
+    command: &str,
+    exit_code: i32,
+    output_lines: &[String],
+) -> String {
+    let cmd = strip_control_chars(command).trim().to_owned();
+
+    // 去除首尾空行并折叠连续空行。
+    let mut cleaned: Vec<String> = Vec::new();
+    let mut prev_blank = false;
+    for raw in output_lines {
+        let line = strip_control_chars(raw);
+        let trimmed_end = line.trim_end();
+        if trimmed_end.is_empty() {
+            if !cleaned.is_empty() && !prev_blank {
+                cleaned.push(String::new());
+                prev_blank = true;
+            }
+        } else {
+            cleaned.push(trimmed_end.to_owned());
+            prev_blank = false;
+        }
+    }
+    while cleaned.last().is_some_and(String::is_empty) {
+        cleaned.pop();
+    }
+
+    let truncated_by_lines = cleaned.len() > FAILED_CTX_MAX_LINES;
+    let tail_slice = if truncated_by_lines {
+        &cleaned[cleaned.len() - FAILED_CTX_MAX_LINES..]
+    } else {
+        &cleaned[..]
+    };
+    let mut tail = tail_slice.join("\n");
+    let mut truncated = truncated_by_lines;
+    if tail.len() > FAILED_CTX_MAX_BYTES {
+        let mut start = tail.len() - FAILED_CTX_MAX_BYTES;
+        while start < tail.len() && !tail.is_char_boundary(start) {
+            start += 1;
+        }
+        tail = tail[start..].to_owned();
+        truncated = true;
+    }
+
+    let mut out = String::with_capacity(128 + cmd.len() + tail.len());
+    use std::fmt::Write;
+    let _ = writeln!(out, "Previous command failed (exit code {exit_code}):");
+    if !cmd.is_empty() {
+        let _ = writeln!(out, "$ {cmd}");
+    }
+    if !tail.is_empty() {
+        if truncated {
+            let _ = writeln!(out, "Output (tail, truncated):");
+        } else {
+            let _ = writeln!(out, "Output (tail):");
+        }
+        out.push_str(&tail);
+    }
+    out.trim_end().to_owned()
+}
+
+/// 将可选的失败命令上下文与用户自然语言指令安全拼装为最终传给 Agent 的 prompt。
+pub(crate) fn compose_inline_prompt(user_prompt: &str, failed_ctx: Option<&str>) -> String {
+    let clean_prompt = strip_control_chars(user_prompt).trim().to_owned();
+    match failed_ctx.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(ctx) => format!("{ctx}\n\nUser request:\n{clean_prompt}"),
+        None => clean_prompt,
+    }
+}
+
+/// 从指定终端窗格提取最近一条已结束且退出码非零的 OSC 133 命令块上下文；
+/// 若最近一条已完成命令成功（`exit == Some(0)`）或不存在已完成块，返回 `None`。
+fn extract_last_failed_block_context(tab: &TermTab) -> Option<String> {
+    let block = tab.blocks.iter().rev().find(|b| b.exit.is_some())?;
+    let exit_code = block.exit?;
+    if exit_code == 0 {
+        return None;
+    }
+    let command = if !block.text.trim().is_empty() {
+        block.text.trim().to_owned()
+    } else {
+        tab.line(block.command)
+            .map(|l| winc_pty::strip_ansi(l.trimmed()).into_owned())
+            .unwrap_or_default()
+    };
+    let screen_end = tab.history.1 + tab.rows.len() as u64;
+    let out_start = block.output.unwrap_or(block.command.saturating_add(1));
+    let out_end = block.end.unwrap_or(screen_end).min(screen_end);
+    let read_start = out_end
+        .saturating_sub((FAILED_CTX_MAX_LINES * 2) as u64)
+        .max(out_start);
+    let mut lines = Vec::new();
+    for line_no in read_start..out_end {
+        if let Some(line) = tab.line(line_no) {
+            lines.push(winc_pty::strip_ansi(line.trimmed()).into_owned());
+        }
+    }
+    Some(format_failed_command_context(&command, exit_code, &lines))
+}
+
+/// 终端 `?` / `？` 行内 Agent 快捷指令触发守卫。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn should_trigger_inline_agent(
+    inline_agent_enabled: bool,
+    focus: Focus,
+    settings_open: bool,
+    confirm_open: bool,
+    tab_alive: bool,
+    alt_screen: bool,
+    command_running: bool,
+    is_active_agent_pane: bool,
+    on_empty_prompt: bool,
+) -> bool {
+    inline_agent_enabled
+        && focus == Focus::Terminal
+        && !settings_open
+        && !confirm_open
+        && tab_alive
+        && !alt_screen
+        && !command_running
+        && !is_active_agent_pane
+        && on_empty_prompt
+}
+
+impl TincApp {
+    /// 判断指定 Agent 在本机是否已安装（合并位掩码缓存与设置页探测列表）。
+    pub(crate) fn is_agent_locally_installed(&self, kind: AgentKind) -> bool {
+        (self.installed_agents_mask & kind.bit()) != 0
+            || self.settings.installed_agents.iter().any(|(k, _)| *k == kind)
+    }
+
+    /// 返回当前已知的本机已安装 Agent 位掩码（兼顾设置页最新探测列表）。
+    fn effective_installed_agents_mask(&self) -> u32 {
+        self.installed_agents_mask
+            | crate::agent_setup::installed_agents_mask(&self.settings.installed_agents)
+    }
+
+    /// 判断当前终端状态是否满足呼出行内 `?` / `？` Agent 快捷指令的全部守卫条件。
+    pub(crate) fn can_trigger_inline_agent(&self) -> bool {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return false;
+        };
+        let tab_alive = tab.ended.is_none() && !self.crashed;
+        let alt_screen = tab.modes.has(Modes::ALT_SCREEN);
+        let is_remote = super::ipc_ops::is_remote_or_container_pane(tab);
+        // 手动在本地终端内执行 `ssh` 时，外层本地 OSC 133 会将整条 ssh 会话标记为 running；
+        // 仅在非套壳远程进程（本地 Shell 或直连 SSH 标签）时用 `block.running()` 拦截前台命令。
+        let command_running = if is_remote && tab.remote_target.is_none() {
+            false
+        } else {
+            tab.blocks.last().is_some_and(|b| b.running())
+        };
+        let is_active_agent_pane = self.pane_agent_snapshot(tab.id).is_some_and(|snap| {
+            (snap.agent_kind.is_some() || snap.agent_name.is_some())
+                && snap.visual_state != super::agent_panel::AgentVisualState::Ended
+        });
+        let cursor_abs_line = tab.history.1 + u64::from(tab.cursor.row);
+        let has_osc133_prompt = tab.blocks.last().is_some_and(|b| {
+            (b.prompt == cursor_abs_line || b.command == cursor_abs_line)
+                && b.output.is_none()
+                && !b.running()
+        });
+        let line_text = tab
+            .rows
+            .get(usize::from(tab.cursor.row))
+            .map(|l| winc_pty::strip_ansi(l.trimmed()))
+            .unwrap_or_default();
+        let on_empty_prompt = is_empty_prompt_line(
+            &line_text,
+            usize::from(tab.cursor.col),
+            has_osc133_prompt,
+        );
+        should_trigger_inline_agent(
+            self.prefs.inline_agent_enabled,
+            self.focus,
+            self.settings.open,
+            self.confirm.is_some(),
+            tab_alive,
+            alt_screen,
+            command_running,
+            is_active_agent_pane,
+            on_empty_prompt,
+        )
+    }
+
+    /// 在当前活动窗格的光标处打开行内 `?` / `？` Agent 快捷指令输入框；
+    /// 若该窗格此前有未提交的非空草稿，则直接恢复该草稿。
+    pub(crate) fn open_inline_agent(&mut self) {
+        if let Some(tab) = self.tabs.get_mut(self.active)
+            && tab.scroll > 0
+        {
+            tab.set_scroll_position(0.0);
+        }
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        let pane_id = tab.id;
+        let is_remote = super::ipc_ops::is_remote_or_container_pane(tab);
+        let has_recent_failed_block = self.prefs.inline_agent_attach_error_context
+            && tab
+                .blocks
+                .iter()
+                .rev()
+                .find(|b| b.exit.is_some())
+                .is_some_and(|b| b.exit.is_some_and(|code| code != 0));
+        let prompt = if let Some(mut active) = self
+            .inline_agent
+            .active
+            .take()
+            .filter(|p| p.pane_id == pane_id)
+        {
+            active.is_remote = is_remote;
+            active.attach_error_ctx = has_recent_failed_block;
+            active
+        } else if let Some(idx) = self
+            .inline_agent
+            .stashed
+            .iter()
+            .position(|p| p.pane_id == pane_id)
+        {
+            let mut restored = self.inline_agent.stashed.remove(idx);
+            restored.is_remote = is_remote;
+            restored.attach_error_ctx = has_recent_failed_block;
+            restored
+        } else {
+            let mask = self.effective_installed_agents_mask();
+            let target_agent = if is_remote {
+                Some(resolve_remote_target_agent(self.prefs.default_agent, mask))
+            } else {
+                resolve_initial_target_agent(self.prefs.default_agent, mask)
+            };
+            let mut field = TextField::default();
+            field.set_history(self.inline_agent.history.iter().cloned());
+            InlineAgentPrompt {
+                pane_id,
+                field,
+                target_agent,
+                attach_error_ctx: has_recent_failed_block,
+                is_remote,
+            }
+        };
+        self.inline_agent.active = Some(prompt);
+        self.preedit.clear();
+        self.preedit_cursor = None;
+        self.ime.field_preedit.clear();
+        self.set_focus(Focus::InlineAgent);
+        self.reset_blink();
+        self.request_redraw();
+    }
+
+    /// 显式取消并清空当前活动窗格的行内 Agent 快捷指令输入框，恢复终端焦点。
+    pub(crate) fn cancel_inline_agent(&mut self) {
+        let active_pane = self.tabs.get(self.active).map(|t| t.id);
+        let removed_active = self.inline_agent.active.take();
+        if let Some(pane_id) = removed_active.as_ref().map(|p| p.pane_id).or(active_pane) {
+            self.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
+        }
+        if removed_active.is_none() && self.focus != Focus::InlineAgent {
+            return;
+        }
+        self.ime.field_preedit.clear();
+        if self.focus == Focus::InlineAgent {
+            self.set_focus(Focus::Terminal);
+        }
+        self.request_redraw();
+    }
+
+    /// 焦点离开行内输入区但未切换窗格时：空草稿直接收起，非空草稿继续保留在屏幕上（仅移出键盘焦点）。
+    pub(crate) fn blur_inline_agent_keep_draft(&mut self) {
+        let is_empty = self
+            .inline_agent
+            .active
+            .as_ref()
+            .is_some_and(|p| p.field.text().trim().is_empty());
+        if is_empty {
+            self.inline_agent.active = None;
+        }
+        if self.focus == Focus::InlineAgent {
+            self.ime.field_preedit.clear();
+            self.set_focus(Focus::Terminal);
+        }
+        self.request_redraw();
+    }
+
+    /// 仅在当前行内指令为空时收起（用于点击标题栏等不切窗格的操作，避免打断已输入的草稿）。
+    pub(crate) fn dismiss_empty_inline_agent(&mut self) {
+        if self
+            .inline_agent
+            .active
+            .as_ref()
+            .is_some_and(|p| p.field.text().trim().is_empty())
+        {
+            self.cancel_inline_agent();
+        }
+    }
+
+    /// 切换标签、分屏或焦点离开时暂存当前行内指令：非空草稿按 `pane_id` 保留，空草稿直接丢弃。
+    pub(crate) fn stash_inline_agent_for_switch(&mut self) {
+        let Some(prompt) = self.inline_agent.active.take() else {
+            if self.focus == Focus::InlineAgent {
+                self.ime.field_preedit.clear();
+                self.set_focus(Focus::Terminal);
+            }
+            return;
+        };
+        let pane_id = prompt.pane_id;
+        self.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
+        if !prompt.field.text().trim().is_empty() {
+            self.inline_agent.stashed.push(prompt);
+        }
+        self.ime.field_preedit.clear();
+        if self.focus == Focus::InlineAgent {
+            self.set_focus(Focus::Terminal);
+        }
+        self.request_redraw();
+    }
+
+    /// 切回某标签或分屏后，若当前活动窗格存在暂存草稿且无弹窗/查找/重命名遮挡，则自动恢复行内编辑态。
+    pub(crate) fn restore_inline_agent_for_active_pane(&mut self) {
+        if self.settings.open
+            || self.confirm.is_some()
+            || self.find.is_some()
+            || self.global_find.is_some()
+            || self.rename.is_some()
+        {
+            return;
+        }
+        let Some(tab) = self.tabs.get(self.active) else {
+            return;
+        };
+        if tab.ended.is_some() || self.crashed {
+            return;
+        }
+        let pane_id = tab.id;
+        if self
+            .inline_agent
+            .active
+            .as_ref()
+            .is_some_and(|p| p.pane_id == pane_id)
+        {
+            return;
+        }
+        let Some(idx) = self
+            .inline_agent
+            .stashed
+            .iter()
+            .position(|p| p.pane_id == pane_id)
+        else {
+            return;
+        };
+        let prompt = self.inline_agent.stashed.remove(idx);
+        self.inline_agent.active = Some(prompt);
+        self.preedit.clear();
+        self.preedit_cursor = None;
+        self.ime.field_preedit.clear();
+        self.set_focus(Focus::InlineAgent);
+        self.reset_blink();
+        self.request_redraw();
+    }
+
+    /// 窗格关闭或进程退出时彻底清理该窗格挂载/暂存的行内指令。
+    pub(crate) fn discard_inline_agent_for_pane(&mut self, pane_id: u16) {
+        self.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
+        if self
+            .inline_agent
+            .active
+            .as_ref()
+            .is_some_and(|p| p.pane_id == pane_id)
+        {
+            self.inline_agent.active = None;
+            self.ime.field_preedit.clear();
+            if self.focus == Focus::InlineAgent {
+                self.set_focus(Focus::Terminal);
+            }
+            self.request_redraw();
+        }
+    }
+
+    /// 后端崩溃时清空全部窗格的活动与暂存行内指令。
+    pub(crate) fn clear_all_inline_agents(&mut self) {
+        self.inline_agent.stashed.clear();
+        if self.inline_agent.active.take().is_some() {
+            self.ime.field_preedit.clear();
+            if self.focus == Focus::InlineAgent {
+                self.set_focus(Focus::Terminal);
+            }
+            self.request_redraw();
+        }
+    }
+
+    /// 空内容态连按第 2 个 `?` / `？`：取消行内模式并向当前窗格 PTY 透传原样 `?`。
+    pub(crate) fn escape_inline_agent_with_question(&mut self) {
+        self.cancel_inline_agent();
+        self.send_input(b"?".to_vec());
+    }
+
+    /// 在目标 Agent 列表中循环切换本次行内指令的 Agent（`Tab` 或点击图标）。
+    /// 远端窗格允许在全部 19 种 Agent 间自由切换；本地窗格仅在已安装 Agent 间切换。
+    pub(crate) fn cycle_inline_agent_target(&mut self) {
+        let mask = if self
+            .inline_agent
+            .active
+            .as_ref()
+            .is_some_and(|p| p.is_remote)
+        {
+            ALL_AGENTS_MASK
+        } else {
+            self.effective_installed_agents_mask()
+        };
+        let Some(prompt) = self.inline_agent.active.as_mut() else {
+            return;
+        };
+        if let Some(next) = next_installed_agent(mask, prompt.target_agent) {
+            prompt.target_agent = Some(next);
+            self.request_redraw();
+        }
+    }
+
+    /// 生成当前「Agent」设置页实时展示的无交互命令模板预览（供视图绘制与一键复制共用）。
+    pub(crate) fn current_inline_agent_preview(&self) -> String {
+        let mask = self.effective_installed_agents_mask();
+        let kind = resolve_initial_target_agent(self.prefs.default_agent, mask)
+            .unwrap_or(AgentKind::Claude);
+        let extra = if self.focus == Focus::SettingsAgentArgs {
+            self.settings.agent_extra_args.text()
+        } else {
+            self.prefs.inline_agent_extra_args.as_str()
+        };
+        crate::agent_setup::headless_command_preview(
+            kind,
+            self.prefs.inline_agent_permission,
+            extra,
+        )
+    }
+
+    /// 将非空指令记入历史，按需附带上一条 OSC 133 失败命令上下文，解析 Agent 可执行文件并定向发送至绑定窗格执行。
+    pub(crate) fn submit_inline_agent(&mut self) {
+        let Some(prompt) = self.inline_agent.active.as_ref() else {
+            return;
+        };
+        let text = prompt.field.text().trim().to_owned();
+        if text.is_empty() {
+            return;
+        }
+        let pane_id = prompt.pane_id;
+        let target = prompt.target_agent;
+        let attach_error_ctx = prompt.attach_error_ctx;
+        let is_remote = prompt.is_remote;
+        let Some(kind) = target else {
+            self.cancel_inline_agent();
+            self.show_notice_level(
+                NoticeLevel::Info,
+                tr(
+                    "未检测到已安装的 AI Agent，请先在设置中安装或配置",
+                    "No installed AI Agent detected; configure one in Settings",
+                )
+                .to_owned(),
+            );
+            (self.open_settings_cb)(Some(super::settings::Page::Agent));
+            return;
+        };
+        let failed_ctx = if attach_error_ctx && self.prefs.inline_agent_attach_error_context {
+            self.pane_by_id(pane_id)
+                .and_then(extract_last_failed_block_context)
+        } else {
+            None
+        };
+        let final_prompt = compose_inline_prompt(&text, failed_ctx.as_deref());
+        // 远端 SSH/容器窗格不做本机 PATH 探测，直接使用标准默认命令名，避免本机别名在远端找不到。
+        let bin = if is_remote {
+            kind.default_binary_name().to_owned()
+        } else {
+            resolve_agent_binary(kind).unwrap_or_else(|| kind.default_binary_name().to_owned())
+        };
+        push_inline_agent_history(&mut self.inline_agent.history, &text);
+        let cmd = build_headless_command(
+            kind,
+            &bin,
+            &final_prompt,
+            self.prefs.inline_agent_permission,
+            &self.prefs.inline_agent_extra_args,
+        );
+        let bracketed_paste = self
+            .pane_by_id(pane_id)
+            .is_some_and(|t| t.modes.has(Modes::BRACKETED_PASTE));
+        self.cancel_inline_agent();
+        let bytes = encode_inline_submit_bytes(&cmd, bracketed_paste);
+        // 始终定向发送到绑定窗格，避免广播模式下将单窗格 `?` 指令误群发到其他分屏。
+        if self.pane_by_id(pane_id).is_some() {
+            self.send_bytes_to_pane(pane_id, bytes);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn should_trigger_guard_rejects_alt_screen_active_agent_and_non_empty_line() {
+        // 全部条件满足：允许触发
+        assert!(should_trigger_inline_agent(
+            true,
+            Focus::Terminal,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            true
+        ));
+        // 禁用快捷指令
+        assert!(!should_trigger_inline_agent(
+            false,
+            Focus::Terminal,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            true
+        ));
+        // 焦点不在终端
+        assert!(!should_trigger_inline_agent(
+            true,
+            Focus::Find,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            true
+        ));
+        // 替代屏幕（vim / less / htop / TUI）禁止触发
+        assert!(!should_trigger_inline_agent(
+            true,
+            Focus::Terminal,
+            false,
+            false,
+            true,
+            true,
+            false,
+            false,
+            true
+        ));
+        // 前台命令正在运行（如 python3 REPL / cat）禁止触发
+        assert!(!should_trigger_inline_agent(
+            true,
+            Focus::Terminal,
+            false,
+            false,
+            true,
+            false,
+            true,
+            false,
+            true
+        ));
+        // 活跃 Agent 窗格（如 Claude Code）禁止劫持内置 `!`
+        assert!(!should_trigger_inline_agent(
+            true,
+            Focus::Terminal,
+            false,
+            false,
+            true,
+            false,
+            false,
+            true,
+            true
+        ));
+        // 非空命令行中间禁止误触发
+        assert!(!should_trigger_inline_agent(
+            true,
+            Focus::Terminal,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn empty_prompt_line_detects_prompts_and_rejects_mid_command_bang() {
+        assert!(is_empty_prompt_line("", 0, false));
+        assert!(is_empty_prompt_line("user@mac ~/Tinc % ", 18, true));
+        // `Line::trimmed()` 裁掉行尾空格后 `cursor_col > before_cols` 仍应识别为空提示符
+        assert!(is_empty_prompt_line("user@mac ~/Tinc %", 18, false));
+        assert!(is_empty_prompt_line("$", 2, false));
+        assert!(is_empty_prompt_line("~/Tinc ❯ ", 9, false));
+        // 带右侧 RPROMPT（如时间/Git 分支）时，光标与右侧提示符间隔 ≥2 空格仍应识别为空提示符
+        assert!(is_empty_prompt_line(
+            "nanling ~/Projects/git/Tinc ❯                    17:59:35",
+            30,
+            true
+        ));
+        assert!(is_empty_prompt_line("$ ", 2, false));
+        assert!(is_empty_prompt_line("PS C:\\Users\\dev> ", 17, false));
+
+        // 普通命令中间绝不误触发
+        assert!(!is_empty_prompt_line("user@mac ~/Tinc % echo foo", 26, true));
+        assert!(!is_empty_prompt_line("user@mac ~/Tinc % git commit -m ", 32, true));
+        // 重定向 `echo > ` 不应被误判为提示符
+        assert!(!is_empty_prompt_line("user@mac ~/Tinc % echo > ", 25, false));
+        // `echo $` 末尾无空格不应被误判为提示符
+        assert!(!is_empty_prompt_line("user@mac ~/Tinc % echo $", 24, false));
+        // 光标退回提示符后但右侧已有命令文本，不触发
+        assert!(!is_empty_prompt_line("user@mac ~/Tinc % ls -la", 18, true));
+    }
+
+    #[test]
+    fn trigger_text_and_double_question_escape_match_only_question_marks() {
+        assert!(is_inline_agent_trigger_text("?"));
+        assert!(is_inline_agent_trigger_text("？"));
+        // 未按 Shift 的 `/` 与旧触发符 `!` 绝不触发
+        assert!(!is_inline_agent_trigger_text("/"));
+        assert!(!is_inline_agent_trigger_text("!"));
+        assert!(!is_inline_agent_trigger_text("！"));
+
+        assert!(should_escape_with_question(true, true, "?"));
+        assert!(should_escape_with_question(true, true, "？"));
+        assert!(!should_escape_with_question(true, true, "/"));
+        assert!(!should_escape_with_question(true, true, "!"));
+        assert!(!should_escape_with_question(false, true, "?"));
+        assert!(!should_escape_with_question(true, false, "?"));
+        assert!(!should_escape_with_question(true, true, "a"));
+    }
+
+    #[test]
+    fn next_installed_agent_cycles_and_wraps_around() {
+        let mask = AgentKind::Claude.bit() | AgentKind::Codex.bit() | AgentKind::GrokBuild.bit();
+        assert_eq!(next_installed_agent(0, None), None);
+        assert_eq!(next_installed_agent(mask, None), Some(AgentKind::Claude));
+        assert_eq!(
+            next_installed_agent(mask, Some(AgentKind::Claude)),
+            Some(AgentKind::Codex)
+        );
+        assert_eq!(
+            next_installed_agent(mask, Some(AgentKind::Codex)),
+            Some(AgentKind::GrokBuild)
+        );
+        assert_eq!(
+            next_installed_agent(mask, Some(AgentKind::GrokBuild)),
+            Some(AgentKind::Claude)
+        );
+    }
+
+    #[test]
+    fn resolve_initial_target_agent_falls_back_when_preferred_missing() {
+        let mask = AgentKind::Codex.bit() | AgentKind::Agy.bit();
+        assert_eq!(
+            resolve_initial_target_agent(Some(AgentKind::Agy), mask),
+            Some(AgentKind::Agy)
+        );
+        assert_eq!(
+            resolve_initial_target_agent(Some(AgentKind::Claude), mask),
+            Some(AgentKind::Codex)
+        );
+        assert_eq!(resolve_initial_target_agent(None, mask), Some(AgentKind::Codex));
+        assert_eq!(resolve_initial_target_agent(Some(AgentKind::Claude), 0), None);
+    }
+
+    #[test]
+    fn resolve_remote_target_agent_honors_preferred_even_when_local_differs() {
+        let local_only_claude = AgentKind::Claude.bit();
+        // 远端窗格优先尊重用户配置的默认 Agent，不受本机安装集合限制
+        assert_eq!(
+            resolve_remote_target_agent(Some(AgentKind::Codex), local_only_claude),
+            AgentKind::Codex
+        );
+        // 未指定默认 Agent 时回退到本机首个已安装，再兜底 Claude
+        assert_eq!(
+            resolve_remote_target_agent(None, AgentKind::OpenCode.bit()),
+            AgentKind::OpenCode
+        );
+        assert_eq!(resolve_remote_target_agent(None, 0), AgentKind::Claude);
+        // 远端 Tab 循环使用全量 19 种 Agent 掩码
+        assert_eq!(
+            next_installed_agent(ALL_AGENTS_MASK, Some(AgentKind::Claude)),
+            Some(AgentKind::Codex)
+        );
+    }
+
+    #[test]
+    fn push_inline_agent_history_dedups_and_caps_at_20() {
+        let mut hist = Vec::new();
+        for i in 0..25 {
+            push_inline_agent_history(&mut hist, &format!("cmd-{i}"));
+        }
+        assert_eq!(hist.len(), INLINE_AGENT_HISTORY_LIMIT);
+        assert_eq!(hist.first().map(String::as_str), Some("cmd-5"));
+        assert_eq!(hist.last().map(String::as_str), Some("cmd-24"));
+
+        // 重复条目去重并移至最新
+        push_inline_agent_history(&mut hist, "cmd-10");
+        assert_eq!(hist.len(), INLINE_AGENT_HISTORY_LIMIT);
+        assert_eq!(hist.last().map(String::as_str), Some("cmd-10"));
+    }
+
+    #[test]
+    fn format_failed_command_context_truncates_long_output_and_strips_controls() {
+        let mut lines = Vec::new();
+        for i in 0..30 {
+            lines.push(format!("line-{i:02}: {}", "x".repeat(90)));
+        }
+        lines.push("fatal:\x07 error\r\x1b[31m boom".to_owned());
+        let ctx = format_failed_command_context("cargo\x07 test\r", 101, &lines);
+        assert!(ctx.contains("Previous command failed (exit code 101):"));
+        assert!(ctx.contains("$ cargo test"));
+        assert!(ctx.contains("Output (tail, truncated):"));
+        assert!(ctx.contains("fatal: error[31m boom"));
+        // 控制字符已被清除
+        assert!(!ctx.contains('\x07'));
+        assert!(!ctx.contains('\r'));
+        // 截断后总长度受控在 ~1.5 KiB 附近
+        assert!(ctx.len() <= FAILED_CTX_MAX_BYTES + 160);
+    }
+
+    #[test]
+    fn compose_inline_prompt_attaches_context_only_when_present() {
+        assert_eq!(
+            compose_inline_prompt("  explain this\r\x07 ", None),
+            "explain this"
+        );
+        let with_ctx = compose_inline_prompt(
+            "fix it",
+            Some("Previous command failed (exit code 1):\n$ make"),
+        );
+        assert!(with_ctx.starts_with("Previous command failed (exit code 1):"));
+        assert!(with_ctx.ends_with("\n\nUser request:\nfix it"));
+        // Tab 应被替换为空格，防止触发交互式 Shell 补全
+        assert_eq!(compose_inline_prompt("a\tb", None), "a b");
+    }
+
+    #[test]
+    fn encode_inline_submit_bytes_protects_multiline_commands() {
+        assert_eq!(
+            encode_inline_submit_bytes("claude -p 'hi'", true),
+            b"claude -p 'hi'\r"
+        );
+        assert_eq!(
+            encode_inline_submit_bytes("claude -p 'a\nb'", true),
+            b"\x1b[200~claude -p 'a\nb'\x1b[201~\r"
+        );
+        assert_eq!(
+            encode_inline_submit_bytes("claude -p 'a\nb'", false),
+            b"claude -p 'a b'\r"
+        );
+    }
+}

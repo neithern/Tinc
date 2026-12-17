@@ -19,6 +19,7 @@ pub(crate) use links::{open_paths_with_system, open_url};
 pub(crate) mod ssh_config;
 use ssh_config::{SshUrlSpec, local_ssh_hosts_cached, parse_ssh_url_spec};
 pub(crate) mod agent_panel;
+pub(crate) mod inline_agent;
 pub(crate) mod ipc_ops;
 use ipc_ops::effective_status;
 /// 嵌套二叉分屏布局树与单窗格最大化。
@@ -259,10 +260,14 @@ pub(crate) enum Focus {
     SettingsSearch,
     /// 设置页「hc 路径」输入框。
     SettingsHcPath,
+    /// 设置页「附加 CLI 参数」输入框。
+    SettingsAgentArgs,
     /// 设置页快捷键录制态（关闭 IME 并暂停菜单/全局热键）。
     ShortcutRecord,
     /// Agent 状态总览面板底部快速回复框。
     AgentPanel,
+    /// 终端命令行内 `?` / `？` 无交互 Agent 快捷指令输入态。
+    InlineAgent,
 }
 
 /// 顶栏或终端浮层可点击命中项。
@@ -336,6 +341,14 @@ pub(crate) enum HeaderHit {
     GlobalFindCard,
     /// 全局查找浮层：背景遮罩（点击关闭浮层）。
     GlobalFindBackdrop,
+    /// 终端行内 Agent 快捷指令胶囊：输入框区域。
+    InlineAgentField,
+    /// 终端行内 Agent 快捷指令胶囊：点击 Agent 图标/标识切换下一个已安装 Agent。
+    InlineAgentCycle,
+    /// 终端行内 Agent 快捷指令胶囊：未检测到已安装 Agent 时点击跳转 Agent 设置页。
+    InlineAgentOpenSettings,
+    /// 终端行内 Agent 快捷指令胶囊：卡片本体（吞掉点击避免穿透）。
+    InlineAgentCard,
 }
 
 /// 正在进行的鼠标拖动。
@@ -653,6 +666,8 @@ pub struct TincApp {
     option_side: (bool, bool),
     /// 本机探测到的可用 Shell 列表。
     pub(crate) shells: Vec<ShellChoice>,
+    /// 本机已安装 AI Agent 的紧凑位掩码缓存（由后台预热或设置页探测同步，仅占 4 字节）。
+    pub(crate) installed_agents_mask: u32,
     /// 当前键盘焦点。
     pub(crate) focus: Focus,
     /// 光标闪烁可见状态。
@@ -749,6 +764,8 @@ pub struct TincApp {
     pub(crate) find: Option<Box<TermFind>>,
     /// 跨标签/跨窗格全局查找浮层状态（`⇧⌘F`）。
     pub(crate) global_find: Option<Box<GlobalFindState>>,
+    /// 终端行内 `?` / `？` 无交互 Agent 快捷指令状态、跨窗格草稿与历史（整体装箱仅占 8 B）。
+    pub(crate) inline_agent: Box<inline_agent::InlineAgentState>,
     /// 键盘 URL/路径 Hint 模式状态（`⇧⌘U`）。
     pub(crate) link_hints: Option<LinkHintState>,
     /// 跨窗口共享的最近搜索词列表（最新的在前）。
@@ -1066,6 +1083,7 @@ impl TincApp {
             rename: None,
             find: None,
             global_find: None,
+            inline_agent: Box::default(),
             link_hints: None,
             search_history,
             next_id: 0,
@@ -1088,6 +1106,7 @@ impl TincApp {
             is_quick_terminal: false,
             is_settings_window,
             hc_available,
+            installed_agents_mask: 0,
             hc_panes: HashMap::new(),
             next_hc_gen: 1,
             hc_live_in_flight: false,
@@ -1372,14 +1391,24 @@ impl TincApp {
         if self.settings.recorder.is_some() && self.focus != Focus::ShortcutRecord {
             self.cancel_shortcut_recording();
         }
+        if let Some(pane_id) = self.inline_agent.active.as_ref().map(|p| p.pane_id) {
+            if self.pane_by_id(pane_id).is_none() {
+                self.inline_agent.active = None;
+            } else if self.tabs.get(self.active).is_none_or(|t| t.id != pane_id) {
+                self.stash_inline_agent_for_switch();
+            }
+        }
         let stale = match self.focus {
             Focus::Terminal => false,
             Focus::Rename => self.rename.is_none(),
             Focus::Find => self.find.is_none(),
             Focus::GlobalFind => self.global_find.is_none(),
-            Focus::SettingsSearch | Focus::SettingsHcPath => !self.settings.open,
+            Focus::SettingsSearch | Focus::SettingsHcPath | Focus::SettingsAgentArgs => {
+                !self.settings.open
+            }
             Focus::ShortcutRecord => !self.settings.open || self.settings.recorder.is_none(),
             Focus::AgentPanel => !self.agent_panel.open,
+            Focus::InlineAgent => self.inline_agent.active.is_none(),
         };
         if stale {
             self.focus = Focus::Terminal;
@@ -1473,14 +1502,19 @@ impl TincApp {
             return false;
         }
         if self.settings.open {
-            return matches!(self.focus, Focus::SettingsSearch | Focus::SettingsHcPath);
+            return matches!(
+                self.focus,
+                Focus::SettingsSearch | Focus::SettingsHcPath | Focus::SettingsAgentArgs
+            );
         }
         match self.focus {
             Focus::Find => self.find.is_some(),
             Focus::GlobalFind => self.global_find.is_some(),
             Focus::Rename => self.rename.is_some(),
+            Focus::InlineAgent => self.inline_agent.active.is_some(),
             Focus::SettingsSearch
             | Focus::SettingsHcPath
+            | Focus::SettingsAgentArgs
             | Focus::ShortcutRecord
             | Focus::AgentPanel => false,
             Focus::Terminal => self
@@ -1496,8 +1530,12 @@ impl TincApp {
             Focus::Find => self.find.as_mut().map(|f| &mut f.field),
             Focus::GlobalFind => self.global_find.as_mut().map(|g| &mut g.field),
             Focus::Rename => self.rename.as_deref_mut().map(|(_, f)| f),
+            Focus::InlineAgent => self.inline_agent.active.as_mut().map(|p| &mut p.field),
             Focus::SettingsSearch => self.settings.open.then_some(&mut self.settings.search),
             Focus::SettingsHcPath => self.settings.open.then_some(&mut self.settings.hc_path),
+            Focus::SettingsAgentArgs => {
+                self.settings.open.then_some(&mut self.settings.agent_extra_args)
+            }
             Focus::Terminal | Focus::ShortcutRecord | Focus::AgentPanel => None,
         }
     }
@@ -1581,7 +1619,18 @@ impl TincApp {
         let padding_changed = self.prefs.terminal_padding != prefs.terminal_padding;
         let shortcuts_changed = self.prefs.shortcuts != prefs.shortcuts
             || self.prefs.quick_terminal_hotkey != prefs.quick_terminal_hotkey;
+        let preview_prefs_changed = self.prefs.default_agent != prefs.default_agent
+            || self.prefs.inline_agent_permission != prefs.inline_agent_permission
+            || self.prefs.inline_agent_extra_args != prefs.inline_agent_extra_args;
         self.prefs = prefs;
+        if preview_prefs_changed {
+            self.settings.command_preview_copied = false;
+        }
+        if self.focus != Focus::SettingsAgentArgs {
+            self.settings
+                .agent_extra_args
+                .set_text(&self.prefs.inline_agent_extra_args);
+        }
         if shortcuts_changed {
             self.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs));
         }
@@ -1657,6 +1706,69 @@ impl TincApp {
             .set_text(self.hc_config.hc_path.as_deref().unwrap_or(""));
     }
 
+    /// 采用外壳后台预热探测到的本机已安装 AI Agent 列表。
+    pub(crate) fn adopt_installed_agents(
+        &mut self,
+        agents: Vec<(crate::agent_setup::AgentKind, crate::agent_setup::AgentStatus)>,
+    ) {
+        self.installed_agents_mask = crate::agent_setup::installed_agents_mask(&agents);
+        self.settings.installed_agents = agents;
+        if let Some(prompt) = self.inline_agent.active.as_mut()
+            && prompt.target_agent.is_none()
+        {
+            prompt.target_agent = inline_agent::resolve_initial_target_agent(
+                self.prefs.default_agent,
+                self.installed_agents_mask,
+            );
+            self.request_redraw();
+        }
+        if self.is_settings_window || self.settings.open {
+            self.request_redraw();
+        }
+    }
+
+    /// 统一应用 Tinc 独立偏好变更：重置命令预览复制态、防抖保存、按需刷新布局外观并跨窗口广播。
+    pub(super) fn apply_prefs_change(&mut self, refresh_appearance: bool) {
+        self.settings.command_preview_copied = false;
+        self.schedule_prefs_save();
+        if refresh_appearance {
+            self.refresh_terminal_layout_metrics();
+            self.apply_window_appearance();
+            self.place_traffic_lights();
+        }
+        (self.notify_config)();
+        self.request_redraw();
+    }
+
+    /// 提交当前持有焦点的设置页单行输入框（`hc 路径` 或 `附加 CLI 参数`）。
+    pub(super) fn commit_active_settings_field(&mut self) {
+        if self.focus == Focus::SettingsHcPath {
+            self.commit_hc_path();
+        } else if self.focus == Focus::SettingsAgentArgs {
+            self.commit_agent_extra_args();
+        }
+    }
+
+    /// 提交设置页「附加 CLI 参数」输入框内容并防抖持久化到 `config.json`。
+    pub(super) fn commit_agent_extra_args(&mut self) {
+        let next = self.settings.agent_extra_args.text().trim().to_owned();
+        self.settings.agent_extra_args.set_text(&next);
+        if self.prefs.inline_agent_extra_args != next {
+            self.prefs.inline_agent_extra_args = next;
+            self.apply_prefs_change(false);
+        }
+    }
+
+    /// 取消设置页「附加 CLI 参数」编辑并还原为当前已保存的值。
+    pub(super) fn cancel_agent_extra_args_edit(&mut self) {
+        if self.settings.agent_extra_args.text() != self.prefs.inline_agent_extra_args {
+            self.settings.command_preview_copied = false;
+        }
+        self.settings
+            .agent_extra_args
+            .set_text(&self.prefs.inline_agent_extra_args);
+    }
+
     /// 应用本窗口的配置变更并广播给其他窗口，同时防抖写回 Tinc 独立的 `config.json`。
     fn save_config(&mut self) {
         let cfg = (*self.config).clone();
@@ -1672,9 +1784,7 @@ impl TincApp {
 
     /// 立即将挂起的防抖配置与 Tinc 偏好写回 `config.json`，并排空异步写盘队列。
     pub(crate) fn flush_pending_config_saves(&mut self) {
-        if self.focus == Focus::SettingsHcPath {
-            self.commit_hc_path();
-        }
+        self.commit_active_settings_field();
         crate::paths::flush_async_writes();
         if self.config_save_due.take().is_some()
             && let Some(path) = crate::paths::config_path()
@@ -1808,6 +1918,7 @@ impl TincApp {
         self.settings.invalidate_backdrop();
         if !focused {
             self.cancel_shortcut_recording();
+            self.ime.field_preedit.clear();
             self.option_side = (false, false);
             self.modifiers = ModifiersState::empty();
             self.drag = Drag::None;
@@ -1883,8 +1994,12 @@ impl TincApp {
             Focus::Find => self.find.as_ref().map(|f| &f.field),
             Focus::GlobalFind => self.global_find.as_ref().map(|g| &g.field),
             Focus::Rename => self.rename.as_deref().map(|(_, f)| f),
+            Focus::InlineAgent => self.inline_agent.active.as_ref().map(|p| &p.field),
             Focus::SettingsSearch => self.settings.open.then_some(&self.settings.search),
             Focus::SettingsHcPath => self.settings.open.then_some(&self.settings.hc_path),
+            Focus::SettingsAgentArgs => {
+                self.settings.open.then_some(&self.settings.agent_extra_args)
+            }
             Focus::Terminal | Focus::ShortcutRecord | Focus::AgentPanel => None,
         }
     }
@@ -1902,8 +2017,10 @@ impl TincApp {
             Focus::Find
             | Focus::GlobalFind
             | Focus::Rename
+            | Focus::InlineAgent
             | Focus::SettingsSearch
-            | Focus::SettingsHcPath => {
+            | Focus::SettingsHcPath
+            | Focus::SettingsAgentArgs => {
                 let Some(field) = self.active_text_field() else {
                     return PublishedSelection::Nothing;
                 };

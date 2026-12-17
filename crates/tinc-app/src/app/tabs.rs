@@ -474,6 +474,7 @@ impl TincApp {
     /// 使用指定 Shell 新建一个终端标签。
     pub fn new_tab_with_shell(&mut self, cwd: Vec<u8>, shell: Option<(String, Vec<String>)>) {
         self.finish_rename(true);
+        self.stash_inline_agent_for_switch();
         if self.agent_panel.pending_payload.is_some() {
             self.cancel_agent_pick();
         } else if self.focus == Focus::AgentPanel {
@@ -589,6 +590,7 @@ impl TincApp {
 
     fn split_active_tab_axis(&mut self, axis: SplitAxis) {
         self.finish_rename(true);
+        self.stash_inline_agent_for_switch();
         let Some(id) = self.tabs.get(self.active).map(|t| t.id) else {
             self.new_tab(Vec::new());
             return;
@@ -1019,6 +1021,7 @@ impl TincApp {
             self.save_state();
         }
         self.pane_ssh.remove(&id);
+        self.discard_inline_agent_for_pane(id);
         if let Some(hp) = self.hc_panes.remove(&id)
             && hp.mode == hc::HcMode::Owned
             && !hp.addr.is_empty()
@@ -1085,6 +1088,7 @@ impl TincApp {
             }
         } else {
             self.sync_terminal_sizes();
+            self.restore_inline_agent_for_active_pane();
             self.mark_state_dirty();
         }
         self.request_redraw();
@@ -1094,6 +1098,7 @@ impl TincApp {
     pub fn activate_tab(&mut self, index: usize) {
         if index < self.tabs.len() {
             self.finish_rename(true);
+            self.stash_inline_agent_for_switch();
             if self.agent_panel.pending_payload.is_some() {
                 self.cancel_agent_pick();
             } else if self.focus == Focus::AgentPanel {
@@ -1118,6 +1123,7 @@ impl TincApp {
             }
             self.sync_terminal_sizes();
             self.send_visible_credits();
+            self.restore_inline_agent_for_active_pane();
             self.mark_state_dirty();
             self.request_redraw();
         }
@@ -1162,6 +1168,7 @@ impl TincApp {
         if at >= tab.pane_count() || at == tab.pane_at() {
             return;
         }
+        self.stash_inline_agent_for_switch();
         let was_zoomed = self
             .split_layouts
             .get_mut(self.active)
@@ -1188,6 +1195,7 @@ impl TincApp {
         if was_zoomed {
             self.sync_terminal_sizes();
         }
+        self.restore_inline_agent_for_active_pane();
         self.mark_state_dirty();
         self.request_redraw();
     }

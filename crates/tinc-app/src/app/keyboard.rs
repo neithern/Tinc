@@ -357,9 +357,7 @@ impl TincApp {
                     return;
                 }
                 if self.shortcuts.matches(ShortcutAction::Find, c) {
-                    if self.focus == Focus::SettingsHcPath {
-                        self.commit_hc_path();
-                    }
+                    self.commit_active_settings_field();
                     self.set_focus(Focus::SettingsSearch);
                     self.request_redraw();
                     return;
@@ -377,13 +375,21 @@ impl TincApp {
                 }
             }
             if event.logical_key == Key::Named(NamedKey::Escape) {
-                if matches!(self.focus, Focus::SettingsSearch | Focus::SettingsHcPath)
-                    && !self.ime.field_preedit.is_empty()
+                if matches!(
+                    self.focus,
+                    Focus::SettingsSearch | Focus::SettingsHcPath | Focus::SettingsAgentArgs
+                ) && !self.ime.field_preedit.is_empty()
                 {
                     return;
                 }
                 if self.focus == Focus::SettingsHcPath {
                     self.cancel_hc_path_edit();
+                    self.set_focus(Focus::Terminal);
+                    self.request_redraw();
+                    return;
+                }
+                if self.focus == Focus::SettingsAgentArgs {
+                    self.cancel_agent_extra_args_edit();
                     self.set_focus(Focus::Terminal);
                     self.request_redraw();
                     return;
@@ -394,6 +400,45 @@ impl TincApp {
                 } else {
                     self.close_settings();
                 }
+                self.request_redraw();
+                return;
+            }
+            if self.focus == Focus::SettingsAgentArgs {
+                if !self.ime.field_preedit.is_empty()
+                    && matches!(
+                        event.logical_key,
+                        Key::Named(
+                            NamedKey::Enter | NamedKey::ArrowUp | NamedKey::ArrowDown
+                        )
+                    )
+                {
+                    return;
+                }
+                if event.logical_key == Key::Named(NamedKey::Enter) {
+                    self.commit_agent_extra_args();
+                    self.set_focus(Focus::Terminal);
+                    self.request_redraw();
+                    return;
+                }
+                let before_text = self
+                    .settings
+                    .command_preview_copied
+                    .then(|| self.settings.agent_extra_args.text().to_owned());
+                let _ = self.clipboard_mut();
+                let clip = self.clipboard.as_mut();
+                handle_field_key(
+                    &mut self.settings.agent_extra_args,
+                    event,
+                    self.modifiers,
+                    cmd,
+                    clip,
+                );
+                if let Some(before) = before_text
+                    && self.settings.agent_extra_args.text() != before
+                {
+                    self.settings.command_preview_copied = false;
+                }
+                self.reset_blink();
                 self.request_redraw();
                 return;
             }
@@ -459,6 +504,10 @@ impl TincApp {
         }
         if self.focus == Focus::Rename {
             self.on_key_rename(event, cmd);
+            return;
+        }
+        if self.focus == Focus::InlineAgent {
+            self.on_key_inline_agent(event, cmd);
             return;
         }
         if self.focus == Focus::Find {
@@ -545,6 +594,16 @@ impl TincApp {
         let Some(tab) = self.tabs.get(self.active) else {
             return;
         };
+        // 终端行首 `?` / `？` 触发行内无交互 Agent 快捷指令（不向 PTY 发送 `?`）。
+        if !m.control_key()
+            && !m.alt_key()
+            && !m.super_key()
+            && super::inline_agent::is_question_key_event(event)
+            && self.can_trigger_inline_agent()
+        {
+            self.open_inline_agent();
+            return;
+        }
         // 拦截 `Ctrl+\`：避免 `hc attach` 将其解释为 detach，改用 `hc keys` 透传给目标终端。
         if m.control_key()
             && !m.super_key()
@@ -736,20 +795,25 @@ impl TincApp {
             return;
         }
         self.dismiss_tooltip();
+        self.stash_inline_agent_for_switch();
         self.settings.open();
         self.settings
             .hc_path
             .set_text(self.hc_config.hc_path.as_deref().unwrap_or(""));
-        if self.settings.page == settings::Page::Integration {
+        self.settings
+            .agent_extra_args
+            .set_text(&self.prefs.inline_agent_extra_args);
+        if matches!(
+            self.settings.page,
+            settings::Page::Agent | settings::Page::Integration
+        ) {
             self.spawn_settings_probe(true, false);
         }
     }
 
     /// 切换独立设置窗口的目标页面并刷新视图（用于快捷键/关于入口聚焦单例设置窗口）。
     pub(crate) fn open_settings_page(&mut self, page: Option<settings::Page>) {
-        if self.focus == Focus::SettingsHcPath {
-            self.commit_hc_path();
-        }
+        self.commit_active_settings_field();
         self.cancel_shortcut_recording();
         let open_search = page.is_none();
         if let Some(page) = page {
@@ -960,9 +1024,7 @@ impl TincApp {
     }
 
     pub(crate) fn close_settings(&mut self) {
-        if self.focus == Focus::SettingsHcPath {
-            self.commit_hc_path();
-        }
+        self.commit_active_settings_field();
         self.cancel_shortcut_recording();
         self.flush_pending_config_saves();
         if self.is_settings_window {
@@ -970,6 +1032,7 @@ impl TincApp {
             return;
         }
         self.settings.close();
+        self.restore_inline_agent_for_active_pane();
         self.ime.field_preedit.clear();
         self.settle_focus();
     }
@@ -1378,8 +1441,10 @@ impl TincApp {
             Focus::Find
             | Focus::GlobalFind
             | Focus::Rename
+            | Focus::InlineAgent
             | Focus::SettingsSearch
-            | Focus::SettingsHcPath => {
+            | Focus::SettingsHcPath
+            | Focus::SettingsAgentArgs => {
                 self.ime.field_preedit.clear();
                 self.ime.field_preedit.push_str(text);
             }
@@ -1409,6 +1474,14 @@ impl TincApp {
                 self.reset_blink();
                 self.request_redraw();
             }
+            Focus::SettingsAgentArgs => {
+                self.settings.agent_extra_args.insert(text);
+                if !text.is_empty() {
+                    self.settings.command_preview_copied = false;
+                }
+                self.reset_blink();
+                self.request_redraw();
+            }
             Focus::Rename => {
                 if let Some((_, field)) = self.rename.as_deref_mut() {
                     field.insert(text);
@@ -1433,8 +1506,28 @@ impl TincApp {
                 }
             }
             Focus::AgentPanel | Focus::ShortcutRecord => {}
+            Focus::InlineAgent => {
+                let empty = self
+                    .inline_agent
+                    .active
+                    .as_ref()
+                    .is_some_and(|p| p.field.text().is_empty());
+                if super::inline_agent::should_escape_with_question(empty, true, text) {
+                    self.escape_inline_agent_with_question();
+                } else if let Some(prompt) = self.inline_agent.active.as_mut() {
+                    prompt.field.insert(text);
+                    self.reset_blink();
+                    self.request_redraw();
+                }
+            }
             Focus::Terminal => {
                 if !self.settings.open {
+                    if super::inline_agent::is_inline_agent_trigger_text(text)
+                        && self.can_trigger_inline_agent()
+                    {
+                        self.open_inline_agent();
+                        return;
+                    }
                     self.rect_select = None;
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.selection = None;
@@ -1442,6 +1535,118 @@ impl TincApp {
                     self.send_input(text.as_bytes().to_vec());
                 }
             }
+        }
+    }
+
+    /// 处理终端行内 `?` / `？` Agent 快捷指令输入框的键盘输入。
+    fn on_key_inline_agent(&mut self, event: &KeyEvent, cmd: bool) {
+        let m = self.modifiers;
+        if !self.ime.field_preedit.is_empty()
+            && matches!(
+                event.logical_key,
+                Key::Named(
+                    NamedKey::Enter
+                        | NamedKey::Escape
+                        | NamedKey::Tab
+                        | NamedKey::ArrowUp
+                        | NamedKey::ArrowDown
+                )
+            )
+        {
+            return;
+        }
+        // `Esc`（无修饰）或 `Ctrl+C` 取消行内指令模式。
+        if (event.logical_key == Key::Named(NamedKey::Escape)
+            && !m.control_key()
+            && !m.alt_key()
+            && !m.super_key())
+            || (m.control_key()
+                && !m.alt_key()
+                && !m.super_key()
+                && !m.shift_key()
+                && key_base_char(event, m) == Some('c'))
+        {
+            self.cancel_inline_agent();
+            return;
+        }
+        let is_empty = self
+            .inline_agent
+            .active
+            .as_ref()
+            .is_some_and(|p| p.field.text().is_empty());
+        // 空内容态按 `Backspace` 退出行内模式。
+        if is_empty
+            && self.ime.field_preedit.is_empty()
+            && !cmd
+            && !m.control_key()
+            && !m.alt_key()
+            && event.logical_key == Key::Named(NamedKey::Backspace)
+        {
+            self.cancel_inline_agent();
+            return;
+        }
+        // 空内容态连按第 2 个 `?` / `？`：逃逸并向 PTY 透传原样 `?`。
+        if is_empty
+            && self.ime.field_preedit.is_empty()
+            && !m.control_key()
+            && !m.alt_key()
+            && !m.super_key()
+            && super::inline_agent::is_question_key_event(event)
+        {
+            self.escape_inline_agent_with_question();
+            return;
+        }
+        // `Tab` 循环切换目标 Agent。
+        if event.logical_key == Key::Named(NamedKey::Tab)
+            && !m.control_key()
+            && !m.alt_key()
+            && !m.super_key()
+        {
+            self.cycle_inline_agent_target();
+            return;
+        }
+        // `Shift+Enter` 在单行输入区内插入空格分隔；无修饰 `Enter` 提交。
+        if event.logical_key == Key::Named(NamedKey::Enter)
+            && !m.control_key()
+            && !m.alt_key()
+            && !m.super_key()
+        {
+            if m.shift_key() {
+                if let Some(prompt) = self.inline_agent.active.as_mut() {
+                    prompt.field.insert(" ");
+                    self.reset_blink();
+                    self.request_redraw();
+                }
+            } else {
+                self.submit_inline_agent();
+            }
+            return;
+        }
+        // `↑` / `↓` 翻阅最近 20 条 `?` 指令历史。
+        if matches!(
+            event.logical_key,
+            Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown)
+        ) && !m.control_key()
+            && !m.alt_key()
+            && !m.super_key()
+            && !m.shift_key()
+        {
+            let back = event.logical_key == Key::Named(NamedKey::ArrowUp);
+            if let Some(prompt) = self.inline_agent.active.as_mut()
+                && !prompt.field.text().contains('\n')
+                && prompt.field.recall(back)
+            {
+                self.reset_blink();
+                self.request_redraw();
+            }
+            return;
+        }
+        let _ = self.clipboard_mut();
+        let clip = self.clipboard.as_mut();
+        if let Some(prompt) = self.inline_agent.active.as_mut() {
+            handle_field_key(&mut prompt.field, event, self.modifiers, cmd, clip);
+            self.reset_blink();
+            self.request_redraw();
         }
     }
 }
