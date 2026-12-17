@@ -2,7 +2,7 @@
 //! 支持折叠/展开、平滑滑动、拖拽调宽、按紧急度排序、一键批准与防外部写入锁定。
 
 use crate::app::terminal::TabMark;
-use crate::i18n::{is_en, is_zh_hant, locale, tr};
+use crate::i18n::{is_en, locale, tr};
 use super::*;
 
 /// 左侧 Agent 总览边栏默认宽度（逻辑像素）。
@@ -869,13 +869,7 @@ impl TincApp {
         else {
             self.show_notice_level(
                 NoticeLevel::Warning,
-                if is_en() {
-                    format!("Target pane {target_pane} is unavailable or exited")
-                } else if is_zh_hant() {
-                    format!("目標窗格 {target_pane} 無法使用或已結束")
-                } else {
-                    format!("目标窗格 {target_pane} 不可用或已退出")
-                },
+                crate::i18n::tr_fmt!("目标窗格 {target_pane} 不可用或已退出", "目標窗格 {target_pane} 無法使用或已結束", "Target pane {target_pane} is unavailable or exited"),
             );
             return;
         };
@@ -988,9 +982,9 @@ impl TincApp {
             return;
         };
         let payload = if cwd.is_empty() {
-            if is_en() { format!("From terminal pane:\n```\n{text}\n```\n") } else if is_zh_hant() { format!("以下來自終端機窗格：\n```\n{text}\n```\n") } else { format!("以下来自终端窗格：\n```\n{text}\n```\n") }
+            crate::i18n::tr_fmt!("以下来自终端窗格：\n```\n{text}\n```\n", "以下來自終端機窗格：\n```\n{text}\n```\n", "From terminal pane:\n```\n{text}\n```\n")
         } else {
-            if is_en() { format!("From terminal pane (cwd: {cwd}):\n```\n{text}\n```\n") } else if is_zh_hant() { format!("以下來自終端機窗格（目錄：{cwd}）：\n```\n{text}\n```\n") } else { format!("以下来自终端窗格（目录：{cwd}）：\n```\n{text}\n```\n") }
+            crate::i18n::tr_fmt!("以下来自终端窗格（目录：{cwd}）：\n```\n{text}\n```\n", "以下來自終端機窗格（目錄：{cwd}）：\n```\n{text}\n```\n", "From terminal pane (cwd: {cwd}):\n```\n{text}\n```\n")
         };
         self.route_payload_to_agent(source_id, payload);
     }
@@ -1031,9 +1025,9 @@ impl TincApp {
             let output = lines.join("\n");
             let header = match block.exit {
                 Some(code) if code != 0 => {
-                    if is_en() { format!("Command failed (exit code {code}, cwd: {cwd}):") } else if is_zh_hant() { format!("命令執行失敗（結束代碼 {code}，目錄：{cwd}）：") } else { format!("命令执行失败（退出码 {code}，目录：{cwd}）：") }
+                    crate::i18n::tr_fmt!("命令执行失败（退出码 {code}，目录：{cwd}）：", "命令執行失敗（結束代碼 {code}，目錄：{cwd}）：", "Command failed (exit code {code}, cwd: {cwd}):")
                 }
-                _ => if is_en() { format!("Command output (cwd: {cwd}):") } else if is_zh_hant() { format!("命令輸出（目錄：{cwd}）：") } else { format!("命令输出（目录：{cwd}）：") },
+                _ => crate::i18n::tr_fmt!("命令输出（目录：{cwd}）：", "命令輸出（目錄：{cwd}）：", "Command output (cwd: {cwd}):"),
             };
             let mut text = format!("{header}\n$ {cmd}\n");
             if !output.is_empty() {

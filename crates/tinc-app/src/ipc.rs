@@ -495,24 +495,12 @@ pub fn send_request_with_timeout(payload: &str, read_timeout: Duration) -> Resul
         .and_then(|_| stream.write_all(b"\n"))
         .and_then(|_| stream.flush())
         .map_err(|e| {
-            if crate::i18n::is_en() {
-                format!("Failed to send request: {e}")
-            } else if crate::i18n::is_zh_hant() {
-                format!("傳送請求失敗：{e}")
-            } else {
-                format!("发送请求失败：{e}")
-            }
+            crate::i18n::tr_fmt!("发送请求失败：{e}", "傳送請求失敗：{e}", "Failed to send request: {e}")
         })?;
     let mut line = String::new();
     let mut reader = BufReader::new((&stream).take((MAX_IPC_LINE_BYTES + 1) as u64));
     reader.read_line(&mut line).map_err(|e| {
-        if crate::i18n::is_en() {
-            format!("Failed to read response: {e}")
-        } else if crate::i18n::is_zh_hant() {
-            format!("讀取回應失敗：{e}")
-        } else {
-            format!("读取响应失败：{e}")
-        }
+        crate::i18n::tr_fmt!("读取响应失败：{e}", "讀取回應失敗：{e}", "Failed to read response: {e}")
     })?;
     if line.len() > MAX_IPC_LINE_BYTES {
         return Err(crate::i18n::tr(
@@ -565,13 +553,7 @@ fn connect_client_socket() -> Result<UnixStream, String> {
         }
     }
     if let Some((sock, err)) = last_err {
-        return Err(if crate::i18n::is_en() {
-            format!("Failed to connect to Tinc instance ({}): {err}", sock.display())
-        } else if crate::i18n::is_zh_hant() {
-            format!("無法連線至 Tinc 執行個體（{}）：{err}", sock.display())
-        } else {
-            format!("无法连接到 Tinc 实例（{}）：{err}", sock.display())
-        });
+        return Err(crate::i18n::tr_fmt!("无法连接到 Tinc 实例（{}）：{err}", "無法連線至 Tinc 執行個體（{}）：{err}", "Failed to connect to Tinc instance ({}): {err}"; sock.display()));
     }
     Err(crate::i18n::tr(
         "未找到正在运行的 Tinc 实例（请先启动 Tinc，或在 Tinc 终端内运行）",
@@ -582,7 +564,12 @@ fn connect_client_socket() -> Result<UnixStream, String> {
 
 /// 构造错误 JSON 响应。
 pub fn json_error(message: &str) -> String {
-    format!("{{\"ok\":false,\"error\":{}}}", json_string(message))
+    let mut w = JsonWriter::with_capacity(message.len() + 28);
+    w.object(|w| {
+        w.field_bool("ok", false);
+        w.field_str("error", message);
+    });
+    w.into_string()
 }
 
 /// 严格检查 IPC 响应 JSON 顶层 `"ok"` 字段是否为 `true`（避免正文内容误匹配）。
@@ -594,9 +581,8 @@ pub(crate) fn json_is_ok(resp: &str) -> bool {
         .any(|(k, v)| k == "ok" && matches!(v, winc_config::Json::Bool(true)))
 }
 
-/// 将字符串按 RFC 8259 转义为带引号的 JSON 字符串。
-pub fn json_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
+/// 将字符串按 RFC 8259 转义并直接写入目标缓冲区（带双引号，零中间分配）。
+pub(crate) fn write_json_str(out: &mut String, s: &str) {
     out.push('"');
     for ch in s.chars() {
         match ch {
@@ -615,7 +601,150 @@ pub fn json_string(s: &str) -> String {
         }
     }
     out.push('"');
+}
+
+/// 将字符串按 RFC 8259 转义为带引号的 JSON 字符串。
+pub fn json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    write_json_str(&mut out, s);
     out
+}
+
+/// 零中间堆分配的流式 JSON 构造器，直接向预分配 `String` 缓冲区写入对象、数组与标量。
+pub(crate) struct JsonWriter {
+    buf: String,
+    need_comma: bool,
+}
+
+impl JsonWriter {
+    #[inline]
+    pub(crate) fn with_capacity(cap: usize) -> Self {
+        Self {
+            buf: String::with_capacity(cap),
+            need_comma: false,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn into_string(self) -> String {
+        self.buf
+    }
+
+    #[inline]
+    fn sep(&mut self) {
+        if self.need_comma {
+            self.buf.push(',');
+        }
+        self.need_comma = true;
+    }
+
+    #[inline]
+    fn write_key(&mut self, key: &str) {
+        self.sep();
+        write_json_str(&mut self.buf, key);
+        self.buf.push(':');
+    }
+
+    #[inline]
+    pub(crate) fn object(&mut self, f: impl FnOnce(&mut Self)) {
+        self.sep();
+        self.buf.push('{');
+        let prev = self.need_comma;
+        self.need_comma = false;
+        f(self);
+        self.buf.push('}');
+        self.need_comma = prev;
+    }
+
+    #[inline]
+    pub(crate) fn val_str(&mut self, s: &str) {
+        self.sep();
+        write_json_str(&mut self.buf, s);
+    }
+
+    #[inline]
+    pub(crate) fn val_display(&mut self, v: impl std::fmt::Display) {
+        use std::fmt::Write as _;
+        self.sep();
+        let _ = write!(self.buf, "{v}");
+    }
+
+    #[inline]
+    pub(crate) fn field_str(&mut self, key: &str, val: &str) {
+        self.write_key(key);
+        write_json_str(&mut self.buf, val);
+    }
+
+    #[inline]
+    pub(crate) fn field_opt_str(&mut self, key: &str, val: Option<&str>) {
+        if let Some(v) = val {
+            self.field_str(key, v);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn field_bool(&mut self, key: &str, val: bool) {
+        self.write_key(key);
+        self.buf.push_str(if val { "true" } else { "false" });
+    }
+
+    #[inline]
+    pub(crate) fn field_display(&mut self, key: &str, val: impl std::fmt::Display) {
+        use std::fmt::Write as _;
+        self.write_key(key);
+        let _ = write!(self.buf, "{val}");
+    }
+
+    #[inline]
+    pub(crate) fn field_opt_display(&mut self, key: &str, val: Option<impl std::fmt::Display>) {
+        if let Some(v) = val {
+            self.field_display(key, v);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn field_opt_display_or_null(
+        &mut self,
+        key: &str,
+        val: Option<impl std::fmt::Display>,
+    ) {
+        self.write_key(key);
+        match val {
+            Some(v) => {
+                use std::fmt::Write as _;
+                let _ = write!(self.buf, "{v}");
+            }
+            None => self.buf.push_str("null"),
+        }
+    }
+
+    #[inline]
+    pub(crate) fn field_raw(&mut self, key: &str, raw_json: &str) {
+        self.write_key(key);
+        self.buf.push_str(raw_json);
+    }
+
+    #[inline]
+    pub(crate) fn field_object(&mut self, key: &str, f: impl FnOnce(&mut Self)) {
+        self.write_key(key);
+        self.buf.push('{');
+        let prev = self.need_comma;
+        self.need_comma = false;
+        f(self);
+        self.buf.push('}');
+        self.need_comma = prev;
+    }
+
+    #[inline]
+    pub(crate) fn field_array(&mut self, key: &str, f: impl FnOnce(&mut Self)) {
+        self.write_key(key);
+        self.buf.push('[');
+        let prev = self.need_comma;
+        self.need_comma = false;
+        f(self);
+        self.buf.push(']');
+        self.need_comma = prev;
+    }
 }
 
 fn json_u64(val: &winc_config::Json) -> Option<u64> {
@@ -871,6 +1000,36 @@ mod tests {
         assert!(json_is_ok(r#"{"ok":true,"pane":1}"#));
         assert!(!json_is_ok(r#"{"ok":false,"text":"\"ok\":true"}"#));
         assert!(!json_is_ok("not json"));
+    }
+
+    #[test]
+    fn json_writer_handles_escaping_nesting_empty_and_options() {
+        let mut w = JsonWriter::with_capacity(128);
+        w.object(|w| {
+            w.field_bool("ok", true);
+            w.field_str("esc", "a\"b\\c\n\r\t\x08\x0c\x01");
+            w.field_opt_str("present", Some("hi"));
+            w.field_opt_str("absent", None);
+            w.field_opt_display("num_some", Some(42u16));
+            w.field_opt_display("num_none", None::<u16>);
+            w.field_opt_display_or_null("exit", None::<i32>);
+            w.field_opt_display_or_null("dur", Some(120u64));
+            w.field_array("empty_arr", |_| {});
+            w.field_object("empty_obj", |_| {});
+            w.field_array("nested", |w| {
+                w.val_str("x");
+                w.val_display(7);
+                w.object(|w| {
+                    w.field_str("k", "v");
+                });
+            });
+        });
+        let s = w.into_string();
+        assert_eq!(
+            s,
+            r#"{"ok":true,"esc":"a\"b\\c\n\r\t\b\f\u0001","present":"hi","num_some":42,"exit":null,"dur":120,"empty_arr":[],"empty_obj":{},"nested":["x",7,{"k":"v"}]}"#
+        );
+        assert!(winc_config::Json::parse(&s).is_some());
     }
 
     #[test]

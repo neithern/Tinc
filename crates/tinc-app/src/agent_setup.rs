@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::i18n::{is_en, is_zh_hant, tr};
+use crate::i18n::{is_en, tr};
 use crate::ipc::json_string;
 
 /// 支持自动集成的 AI Coding Agent 类型。
@@ -429,10 +429,10 @@ pub fn install_skill(kind: AgentKind) -> Result<String, String> {
     let home = home_dir()?;
     let target = skill_path(&home, kind);
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| if is_en() { format!("Failed to create directory: {e}") } else if is_zh_hant() { format!("建立目錄失敗：{e}") } else { format!("创建目录失败：{e}") })?;
+        std::fs::create_dir_all(parent).map_err(|e| crate::i18n::tr_fmt!("创建目录失败：{e}", "建立目錄失敗：{e}", "Failed to create directory: {e}"))?;
     }
-    crate::paths::write_atomic(&target, SKILL_MD, false).map_err(|e| if is_en() { format!("Failed to write Skill: {e}") } else if is_zh_hant() { format!("寫入 Skill 失敗：{e}") } else { format!("写入 Skill 失败：{e}") })?;
-    Ok(if is_en() { format!("Installed {} Skill: {}", kind.display_name(), target.display()) } else if is_zh_hant() { format!("已安裝 {} Skill：{}", kind.display_name(), target.display()) } else { format!("已安装 {} Skill：{}", kind.display_name(), target.display()) })
+    crate::paths::write_atomic(&target, SKILL_MD, false).map_err(|e| crate::i18n::tr_fmt!("写入 Skill 失败：{e}", "寫入 Skill 失敗：{e}", "Failed to write Skill: {e}"))?;
+    Ok(crate::i18n::tr_fmt!("已安装 {} Skill：{}", "已安裝 {} Skill：{}", "Installed {} Skill: {}"; kind.display_name(), target.display()))
 }
 
 /// 生成指定 Agent 的 Hooks / Notify 配置片段（不修改文件）。
@@ -443,7 +443,7 @@ pub fn install_skill(kind: AgentKind) -> Result<String, String> {
 pub fn hooks_snippet(kind: AgentKind) -> Result<(PathBuf, String), String> {
     let home = home_dir()?;
     let Some((script_path, _, _)) = hook_paths(&home, kind) else {
-        return Err(if is_en() { format!("{} does not need a Hooks bridge script; install Skill directly", kind.display_name()) } else if is_zh_hant() { format!("{} 暫不需要 Hooks 橋接指令碼，請直接安裝 Skill", kind.display_name()) } else { format!("{} 暂无需 Hooks 桥接脚本，请直接安装 Skill", kind.display_name()) });
+        return Err(crate::i18n::tr_fmt!("{} 暂无需 Hooks 桥接脚本，请直接安装 Skill", "{} 暫不需要 Hooks 橋接指令碼，請直接安裝 Skill", "{} does not need a Hooks bridge script; install Skill directly"; kind.display_name()));
     };
     let script_str = script_path.to_string_lossy();
     let snippet = match kind {
@@ -463,15 +463,15 @@ pub fn hooks_snippet(kind: AgentKind) -> Result<(PathBuf, String), String> {
 pub fn install_hooks(kind: AgentKind) -> Result<String, String> {
     let home = home_dir()?;
     let Some((script_path, config_path, marker)) = hook_paths(&home, kind) else {
-        return Err(if is_en() { format!("{} does not need a Hooks bridge script", kind.display_name()) } else if is_zh_hant() { format!("{} 暫不需要 Hooks 橋接指令碼", kind.display_name()) } else { format!("{} 暂无需 Hooks 桥接脚本", kind.display_name()) });
+        return Err(crate::i18n::tr_fmt!("{} 暂无需 Hooks 桥接脚本", "{} 暫不需要 Hooks 橋接指令碼", "{} does not need a Hooks bridge script"; kind.display_name()));
     };
     if let Some(parent) = script_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| if is_en() { format!("Failed to create directory: {e}") } else if is_zh_hant() { format!("建立目錄失敗：{e}") } else { format!("创建目录失败：{e}") })?;
+        std::fs::create_dir_all(parent).map_err(|e| crate::i18n::tr_fmt!("创建目录失败：{e}", "建立目錄失敗：{e}", "Failed to create directory: {e}"))?;
     }
     let Some(script_body) = local_hook_script(kind) else {
         return Err(tr("不支持的 Agent", "Unsupported Agent").to_owned());
     };
-    crate::paths::write_atomic(&script_path, &script_body, false).map_err(|e| if is_en() { format!("Failed to write bridge script: {e}") } else if is_zh_hant() { format!("寫入橋接指令碼失敗：{e}") } else { format!("写入桥接脚本失败：{e}") })?;
+    crate::paths::write_atomic(&script_path, &script_body, false).map_err(|e| crate::i18n::tr_fmt!("写入桥接脚本失败：{e}", "寫入橋接指令碼失敗：{e}", "Failed to write bridge script: {e}"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -479,7 +479,7 @@ pub fn install_hooks(kind: AgentKind) -> Result<String, String> {
     }
 
     if let Some(parent) = config_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| if is_en() { format!("Failed to create config directory: {e}") } else if is_zh_hant() { format!("建立設定目錄失敗：{e}") } else { format!("创建配置目录失败：{e}") })?;
+        std::fs::create_dir_all(parent).map_err(|e| crate::i18n::tr_fmt!("创建配置目录失败：{e}", "建立設定目錄失敗：{e}", "Failed to create config directory: {e}"))?;
     }
 
     let script_str = script_path.to_string_lossy().into_owned();
@@ -524,47 +524,13 @@ fn merge_json_hooks(
     match std::fs::read_to_string(settings_path) {
         Ok(existing) => {
             if existing.contains(marker) {
-                return Ok(if is_en() {
-                    format!(
-                        "Updated bridge script: {} (Tinc Hooks already present in {})",
-                        script_path.display(),
-                        settings_path.display()
-                    )
-                } else if is_zh_hant() {
-                    format!(
-                        "已更新橋接指令碼：{}（{} 中已存在 Tinc Hooks 設定）",
-                        script_path.display(),
-                        settings_path.display()
-                    )
-                } else {
-                    format!(
-                        "已更新桥接脚本：{}（{} 中已存在 Tinc Hooks 配置）",
-                        script_path.display(),
-                        settings_path.display()
-                    )
-                });
+                return Ok(crate::i18n::tr_fmt!("已更新桥接脚本：{}（{} 中已存在 Tinc Hooks 配置）", "已更新橋接指令碼：{}（{} 中已存在 Tinc Hooks 設定）", "Updated bridge script: {} (Tinc Hooks already present in {})"; script_path.display(),
+                        settings_path.display()));
             }
             if let Some(winc_config::Json::Object(obj)) = winc_config::Json::parse(&existing) {
                 if obj.iter().any(|(k, _)| k == "hooks") {
-                    return Ok(if is_en() {
-                        format!(
-                            "Wrote bridge script: {}. Custom hooks detected in {}; please merge manually to avoid overwriting:\n\n{snippet}",
-                            script_path.display(),
-                            settings_path.display()
-                        )
-                    } else if is_zh_hant() {
-                        format!(
-                            "已寫入橋接指令碼：{}。偵測到 {} 已有自訂 hooks 欄位，為避免覆寫請手動合併：\n\n{snippet}",
-                            script_path.display(),
-                            settings_path.display()
-                        )
-                    } else {
-                        format!(
-                            "已写入桥接脚本：{}。检测到 {} 已有自定义 hooks 字段，为避免覆盖请手动合并：\n\n{snippet}",
-                            script_path.display(),
-                            settings_path.display()
-                        )
-                    });
+                    return Ok(crate::i18n::tr_fmt!("已写入桥接脚本：{}。检测到 {} 已有自定义 hooks 字段，为避免覆盖请手动合并：\n\n{snippet}", "已寫入橋接指令碼：{}。偵測到 {} 已有自訂 hooks 欄位，為避免覆寫請手動合併：\n\n{snippet}", "Wrote bridge script: {}. Custom hooks detected in {}; please merge manually to avoid overwriting:\n\n{snippet}"; script_path.display(),
+                            settings_path.display()));
                 }
                 let trimmed = existing.trim_end();
                 if let Some(prefix) = trimmed.strip_suffix('}') {
@@ -577,84 +543,21 @@ fn merge_json_hooks(
                         .unwrap_or("");
                     let merged = format!("{prefix_trim}{sep}{hooks_inner}}}\n");
                     crate::paths::write_atomic(settings_path, &merged, false).map_err(|e| {
-                        if is_en() {
-                            format!("Failed to write {}: {e}", settings_path.display())
-                        } else if is_zh_hant() {
-                            format!("寫入 {} 失敗：{e}", settings_path.display())
-                        } else {
-                            format!("写入 {} 失败：{e}", settings_path.display())
-                        }
+                        crate::i18n::tr_fmt!("写入 {} 失败：{e}", "寫入 {} 失敗：{e}", "Failed to write {}: {e}"; settings_path.display())
                     })?;
-                    return Ok(if is_en() {
-                        format!(
-                            "Installed bridge script {} and updated {}",
-                            script_path.display(),
-                            settings_path.display()
-                        )
-                    } else if is_zh_hant() {
-                        format!(
-                            "已安裝橋接指令碼 {} 並更新 {}",
-                            script_path.display(),
-                            settings_path.display()
-                        )
-                    } else {
-                        format!(
-                            "已安装桥接脚本 {} 并更新 {}",
-                            script_path.display(),
-                            settings_path.display()
-                        )
-                    });
+                    return Ok(crate::i18n::tr_fmt!("已安装桥接脚本 {} 并更新 {}", "已安裝橋接指令碼 {} 並更新 {}", "Installed bridge script {} and updated {}"; script_path.display(),
+                            settings_path.display()));
                 }
             }
-            Ok(if is_en() {
-                format!(
-                    "Wrote bridge script: {}. Please add the following config to {} manually:\n\n{snippet}",
-                    script_path.display(),
-                    settings_path.display()
-                )
-            } else if is_zh_hant() {
-                format!(
-                    "已寫入橋接指令碼：{}。請將以下設定手動加入 {}：\n\n{snippet}",
-                    script_path.display(),
-                    settings_path.display()
-                )
-            } else {
-                format!(
-                    "已写入桥接脚本：{}。请将以下配置手动加入 {}：\n\n{snippet}",
-                    script_path.display(),
-                    settings_path.display()
-                )
-            })
+            Ok(crate::i18n::tr_fmt!("已写入桥接脚本：{}。请将以下配置手动加入 {}：\n\n{snippet}", "已寫入橋接指令碼：{}。請將以下設定手動加入 {}：\n\n{snippet}", "Wrote bridge script: {}. Please add the following config to {} manually:\n\n{snippet}"; script_path.display(),
+                    settings_path.display()))
         }
         Err(_) => {
             crate::paths::write_atomic(settings_path, &format!("{snippet}\n"), false).map_err(|e| {
-                if is_en() {
-                    format!("Failed to create {}: {e}", settings_path.display())
-                } else if is_zh_hant() {
-                    format!("建立 {} 失敗：{e}", settings_path.display())
-                } else {
-                    format!("创建 {} 失败：{e}", settings_path.display())
-                }
+                crate::i18n::tr_fmt!("创建 {} 失败：{e}", "建立 {} 失敗：{e}", "Failed to create {}: {e}"; settings_path.display())
             })?;
-            Ok(if is_en() {
-                format!(
-                    "Installed bridge script {} and created {}",
-                    script_path.display(),
-                    settings_path.display()
-                )
-            } else if is_zh_hant() {
-                format!(
-                    "已安裝橋接指令碼 {} 並建立 {}",
-                    script_path.display(),
-                    settings_path.display()
-                )
-            } else {
-                format!(
-                    "已安装桥接脚本 {} 并创建 {}",
-                    script_path.display(),
-                    settings_path.display()
-                )
-            })
+            Ok(crate::i18n::tr_fmt!("已安装桥接脚本 {} 并创建 {}", "已安裝橋接指令碼 {} 並建立 {}", "Installed bridge script {} and created {}"; script_path.display(),
+                    settings_path.display()))
         }
     }
 }
@@ -668,50 +571,16 @@ fn merge_codex_toml(
     match std::fs::read_to_string(config_path) {
         Ok(existing) => {
             if existing.contains(marker) {
-                return Ok(if is_en() {
-                    format!(
-                        "Updated bridge script: {} (Tinc notify already present in {})",
-                        script_path.display(),
-                        config_path.display()
-                    )
-                } else if is_zh_hant() {
-                    format!(
-                        "已更新橋接指令碼：{}（{} 中已存在 Tinc notify 設定）",
-                        script_path.display(),
-                        config_path.display()
-                    )
-                } else {
-                    format!(
-                        "已更新桥接脚本：{}（{} 中已存在 Tinc notify 配置）",
-                        script_path.display(),
-                        config_path.display()
-                    )
-                });
+                return Ok(crate::i18n::tr_fmt!("已更新桥接脚本：{}（{} 中已存在 Tinc notify 配置）", "已更新橋接指令碼：{}（{} 中已存在 Tinc notify 設定）", "Updated bridge script: {} (Tinc notify already present in {})"; script_path.display(),
+                        config_path.display()));
             }
             let has_notify = existing.lines().any(|line| {
                 let t = line.trim_start();
                 !t.starts_with('#') && (t.starts_with("notify ") || t.starts_with("notify="))
             });
             if has_notify {
-                return Ok(if is_en() {
-                    format!(
-                        "Wrote bridge script: {}. Existing notify config detected in {}; please merge manually:\n\n{snippet}",
-                        script_path.display(),
-                        config_path.display()
-                    )
-                } else if is_zh_hant() {
-                    format!(
-                        "已寫入橋接指令碼：{}。偵測到 {} 已有 notify 設定，為避免覆寫請手動合併：\n\n{snippet}",
-                        script_path.display(),
-                        config_path.display()
-                    )
-                } else {
-                    format!(
-                        "已写入桥接脚本：{}。检测到 {} 已有 notify 配置，为避免覆盖请手动合并：\n\n{snippet}",
-                        script_path.display(),
-                        config_path.display()
-                    )
-                });
+                return Ok(crate::i18n::tr_fmt!("已写入桥接脚本：{}。检测到 {} 已有 notify 配置，为避免覆盖请手动合并：\n\n{snippet}", "已寫入橋接指令碼：{}。偵測到 {} 已有 notify 設定，為避免覆寫請手動合併：\n\n{snippet}", "Wrote bridge script: {}. Existing notify config detected in {}; please merge manually:\n\n{snippet}"; script_path.display(),
+                        config_path.display()));
             }
             // TOML 顶层键需放在首个 `[section]` 之前，否则会落入最后一个 section。
             let merged = if let Some(sec_pos) = existing.find("\n[") {
@@ -728,63 +597,17 @@ fn merge_codex_toml(
                 format!("{existing}{sep}{snippet}\n")
             };
             crate::paths::write_atomic(config_path, &merged, false).map_err(|e| {
-                if is_en() {
-                    format!("Failed to write {}: {e}", config_path.display())
-                } else if is_zh_hant() {
-                    format!("寫入 {} 失敗：{e}", config_path.display())
-                } else {
-                    format!("写入 {} 失败：{e}", config_path.display())
-                }
+                crate::i18n::tr_fmt!("写入 {} 失败：{e}", "寫入 {} 失敗：{e}", "Failed to write {}: {e}"; config_path.display())
             })?;
-            Ok(if is_en() {
-                format!(
-                    "Installed bridge script {} and updated {}",
-                    script_path.display(),
-                    config_path.display()
-                )
-            } else if is_zh_hant() {
-                format!(
-                    "已安裝橋接指令碼 {} 並更新 {}",
-                    script_path.display(),
-                    config_path.display()
-                )
-            } else {
-                format!(
-                    "已安装桥接脚本 {} 并更新 {}",
-                    script_path.display(),
-                    config_path.display()
-                )
-            })
+            Ok(crate::i18n::tr_fmt!("已安装桥接脚本 {} 并更新 {}", "已安裝橋接指令碼 {} 並更新 {}", "Installed bridge script {} and updated {}"; script_path.display(),
+                    config_path.display()))
         }
         Err(_) => {
             crate::paths::write_atomic(config_path, &format!("{snippet}\n"), false).map_err(|e| {
-                if is_en() {
-                    format!("Failed to create {}: {e}", config_path.display())
-                } else if is_zh_hant() {
-                    format!("建立 {} 失敗：{e}", config_path.display())
-                } else {
-                    format!("创建 {} 失败：{e}", config_path.display())
-                }
+                crate::i18n::tr_fmt!("创建 {} 失败：{e}", "建立 {} 失敗：{e}", "Failed to create {}: {e}"; config_path.display())
             })?;
-            Ok(if is_en() {
-                format!(
-                    "Installed bridge script {} and created {}",
-                    script_path.display(),
-                    config_path.display()
-                )
-            } else if is_zh_hant() {
-                format!(
-                    "已安裝橋接指令碼 {} 並建立 {}",
-                    script_path.display(),
-                    config_path.display()
-                )
-            } else {
-                format!(
-                    "已安装桥接脚本 {} 并创建 {}",
-                    script_path.display(),
-                    config_path.display()
-                )
-            })
+            Ok(crate::i18n::tr_fmt!("已安装桥接脚本 {} 并创建 {}", "已安裝橋接指令碼 {} 並建立 {}", "Installed bridge script {} and created {}"; script_path.display(),
+                    config_path.display()))
         }
     }
 }

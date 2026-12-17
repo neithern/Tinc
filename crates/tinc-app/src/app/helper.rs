@@ -1,6 +1,6 @@
 //! `winc-pty` 辅助进程生命周期、事件轮询、环境变量与终端主题同步。
 
-use crate::i18n::{is_en, is_zh_hant, tr};
+use crate::i18n::tr;
 use super::*;
 
 impl TincApp {
@@ -27,7 +27,7 @@ impl TincApp {
             Err(err) => {
                 self.show_notice_level(
                     NoticeLevel::Error,
-                    if is_en() { format!("Failed to launch winc-pty: {err}") } else if is_zh_hant() { format!("啟動 winc-pty 失敗：{err}") } else { format!("启动 winc-pty 失败：{err}") },
+                    crate::i18n::tr_fmt!("启动 winc-pty 失败：{err}", "啟動 winc-pty 失敗：{err}", "Failed to launch winc-pty: {err}"),
                 );
             }
         }
@@ -335,15 +335,7 @@ impl TincApp {
                             }
                             settings::Osc52Policy::Ask if !text.is_empty() => {
                                 let chars = text.chars().count();
-                                let msg = if is_en() {
-                                    format!(
-                                        "Program requested to write {chars} chars to clipboard"
-                                    )
-                                } else if is_zh_hant() {
-                                    format!("程式請求寫入系統剪貼簿（{chars} 字元）")
-                                } else {
-                                    format!("程序请求写入系统剪贴板（{chars} 字符）")
-                                };
+                                let msg = crate::i18n::tr_fmt!("程序请求写入系统剪贴板（{chars} 字符）", "程式請求寫入系統剪貼簿（{chars} 字元）", "Program requested to write {chars} chars to clipboard");
                                 self.show_notice_with_action(
                                     NoticeLevel::Info,
                                     msg,
@@ -586,13 +578,7 @@ impl TincApp {
                 self.close_pane_by_id(id);
                 self.show_notice_level(
                     NoticeLevel::Error,
-                    if is_en() {
-                        format!("Failed to start {program}: {error}")
-                    } else if is_zh_hant() {
-                        format!("啟動 {program} 失敗：{error}")
-                    } else {
-                        format!("启动 {program} 失败：{error}")
-                    },
+                    crate::i18n::tr_fmt!("启动 {program} 失败：{error}", "啟動 {program} 失敗：{error}", "Failed to start {program}: {error}"),
                 );
                 true
             }

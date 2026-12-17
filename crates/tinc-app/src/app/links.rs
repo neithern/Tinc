@@ -340,20 +340,8 @@ impl TincApp {
                                 .unwrap_or(crate::i18n::tr("可执行文件", "executable"))
                         });
                     self.open_confirm(
-                        if crate::i18n::is_en() {
-                            format!("Run executable \"{name}\"?")
-                        } else if crate::i18n::is_zh_hant() {
-                            format!("執行可執行檔「{name}」？")
-                        } else {
-                            format!("运行可执行文件“{name}”？")
-                        },
-                        if crate::i18n::is_en() {
-                            format!("{} will be executed by the system default terminal.", path.display())
-                        } else if crate::i18n::is_zh_hant() {
-                            format!("{} 將由系統預設終端機執行。", path.display())
-                        } else {
-                            format!("{} 将由系统默认终端执行。", path.display())
-                        },
+                        crate::i18n::tr_fmt!("运行可执行文件“{name}”？", "執行可執行檔「{name}」？", "Run executable \"{name}\"?"),
+                        crate::i18n::tr_fmt!("{} 将由系统默认终端执行。", "{} 將由系統預設終端機執行。", "{} will be executed by the system default terminal."; path.display()),
                         crate::i18n::tr("运行", "Run").to_owned(),
                         true,
                         ConfirmAction::OpenExecutable(path),
@@ -760,7 +748,7 @@ fn local_path_at_col_cached(
 }
 
 /// 复用共享 `terminal::locate::locations(line, true)` 在终端行内定位包含 `col` 的本地文件或目录路径。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 fn local_path_at_col(
     line: &winc_pty::protocol::Line,
     col: usize,

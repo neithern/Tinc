@@ -1,26 +1,14 @@
 //! 本地 IPC 窗格查询、控制、等待器及状态序列化辅助函数。
 
-use crate::i18n::{is_en, is_zh_hant, tr};
+use crate::i18n::tr;
 use super::*;
 
 fn pane_not_found_err(id: u16) -> String {
-    if is_en() {
-        format!("Pane {id} not found")
-    } else if is_zh_hant() {
-        format!("找不到窗格 {id}")
-    } else {
-        format!("未找到窗格 {id}")
-    }
+    crate::i18n::tr_fmt!("未找到窗格 {id}", "找不到窗格 {id}", "Pane {id} not found")
 }
 
 fn pane_locked_err(id: u16) -> String {
-    if is_en() {
-        format!("pane_locked: pane {id} is locked; external write rejected")
-    } else if is_zh_hant() {
-        format!("pane_locked: 窗格 {id} 已鎖定，拒絕外部寫入")
-    } else {
-        format!("pane_locked: 窗格 {id} 已锁定，拒绝外部写入")
-    }
+    crate::i18n::tr_fmt!("pane_locked: 窗格 {id} 已锁定，拒绝外部写入", "pane_locked: 窗格 {id} 已鎖定，拒絕外部寫入", "pane_locked: pane {id} is locked; external write rejected")
 }
 
 impl TincApp {
@@ -131,48 +119,41 @@ impl TincApp {
         Ok((target_id, self.active_tab_zoomed()))
     }
 
-    /// 序列化本窗口内所有标签与窗格的 JSON 对象列表（含 OSC 7501 状态、语义标签与启发式 Agent 识别）。
-    pub(crate) fn ipc_panes_json(&self, window_key: u32, window_focused: bool) -> Vec<String> {
-        use crate::ipc::json_string;
-        let mut out = Vec::new();
+    /// 将本窗口内所有标签与窗格直接写入流式 `JsonWriter` 数组（零中间 `Vec<String>` 分配）。
+    pub(crate) fn write_ipc_panes_json(
+        &self,
+        w: &mut crate::ipc::JsonWriter,
+        window_key: u32,
+        window_focused: bool,
+    ) {
         for (tab_idx, tab) in self.tabs.iter().enumerate() {
             let tab_active = tab_idx == self.active;
             let active_pane_id = tab.id;
             for pane in tab.split_order() {
                 let is_active = tab_active && pane.id == active_pane_id;
                 let cwd = String::from_utf8_lossy(&pane.cwd);
-                let mut obj = format!(
-                    r#"{{"window":{window_key},"tab":{tab_idx},"pane":{},"active":{},"focused":{},"title":{},"label":{},"cwd":{},"process":{},"cols":{},"rows":{},"ended":{}"#,
-                    pane.id,
-                    if is_active { "true" } else { "false" },
-                    if window_focused && is_active { "true" } else { "false" },
-                    json_string(&pane.title),
-                    json_string(pane.label()),
-                    json_string(&cwd),
-                    json_string(&pane.process),
-                    pane.size.cols,
-                    pane.size.rows,
-                    if pane.ended.is_some() { "true" } else { "false" },
-                );
-                obj.push_str(if self.locked_panes.contains(&pane.id) {
-                    r#","locked":true"#
-                } else {
-                    r#","locked":false"#
+                w.object(|w| {
+                    w.field_display("window", window_key);
+                    w.field_display("tab", tab_idx);
+                    w.field_display("pane", pane.id);
+                    w.field_bool("active", is_active);
+                    w.field_bool("focused", window_focused && is_active);
+                    w.field_str("title", &pane.title);
+                    w.field_str("label", pane.label());
+                    w.field_str("cwd", &cwd);
+                    w.field_str("process", &pane.process);
+                    w.field_display("cols", pane.size.cols);
+                    w.field_display("rows", pane.size.rows);
+                    w.field_bool("ended", pane.ended.is_some());
+                    w.field_bool("locked", self.locked_panes.contains(&pane.id));
+                    w.field_opt_str("tag", self.pane_tags.get(&pane.id).map(String::as_str));
+                    w.field_opt_str("agent", pane_agent_name(pane));
+                    if let Some((status, inferred)) = effective_status(pane) {
+                        w.field_object("status", |w| write_status_json(w, &status, inferred));
+                    }
                 });
-                if let Some(tag) = self.pane_tags.get(&pane.id) {
-                    obj.push_str(&format!(r#","tag":{}"#, json_string(tag)));
-                }
-                if let Some(agent) = pane_agent_name(pane) {
-                    obj.push_str(&format!(r#","agent":{}"#, json_string(agent)));
-                }
-                if let Some((status, inferred)) = effective_status(pane) {
-                    obj.push_str(&format!(r#","status":{}"#, status_to_json(&status, inferred)));
-                }
-                obj.push('}');
-                out.push(obj);
             }
         }
-        out
     }
 
     /// 通过 IPC 新建一个终端标签，返回新分配的窗格编号。
@@ -267,13 +248,7 @@ impl TincApp {
         if self.locked_panes.contains(&target_id) {
             self.show_notice_level(
                 NoticeLevel::Warning,
-                if is_en() {
-                    format!("Blocked external write: Pane {target_id} is locked (⇧⌘L to unlock)")
-                } else if is_zh_hant() {
-                    format!("已攔截外部寫入：窗格 {target_id} 已鎖定（按 ⇧⌘L 解鎖）")
-                } else {
-                    format!("已拦截外部写入：窗格 {target_id} 已锁定（按 ⇧⌘L 解锁）")
-                },
+                crate::i18n::tr_fmt!("已拦截外部写入：窗格 {target_id} 已锁定（按 ⇧⌘L 解锁）", "已攔截外部寫入：窗格 {target_id} 已鎖定（按 ⇧⌘L 解鎖）", "Blocked external write: Pane {target_id} is locked (⇧⌘L to unlock)"),
             );
             return Err(pane_locked_err(target_id));
         }
@@ -284,13 +259,7 @@ impl TincApp {
             (tab.modes, tab.ended.is_some())
         };
         if ended {
-            return Err(if is_en() {
-                format!("Pane {target_id} process has exited")
-            } else if is_zh_hant() {
-                format!("窗格 {target_id} 處理程序已結束")
-            } else {
-                format!("窗格 {target_id} 进程已退出")
-            });
+            return Err(crate::i18n::tr_fmt!("窗格 {target_id} 进程已退出", "窗格 {target_id} 處理程序已結束", "Pane {target_id} process has exited"));
         }
         let mut bytes = if paste {
             let mut buf = Vec::with_capacity(text.len() + 16);
@@ -356,7 +325,7 @@ impl TincApp {
         max_lines: usize,
         ansi: bool,
     ) -> Result<String, String> {
-        use crate::ipc::json_string;
+        use crate::ipc::JsonWriter;
         let target = self.resolve_target_pane(pane)?;
         let block = target
             .blocks
@@ -366,10 +335,14 @@ impl TincApp {
             .or_else(|| target.blocks.iter().rev().find(|b| b.output.is_some()));
         let Some(block) = block else {
             let (id, fallback) = self.ipc_capture(Some(target.id), max_lines, ansi)?;
-            return Ok(format!(
-                r#"{{"ok":true,"pane":{id},"has_block":false,"text":{}}}"#,
-                json_string(&fallback)
-            ));
+            let mut w = JsonWriter::with_capacity(fallback.len() + 64);
+            w.object(|w| {
+                w.field_bool("ok", true);
+                w.field_display("pane", id);
+                w.field_bool("has_block", false);
+                w.field_str("text", &fallback);
+            });
+            return Ok(w.into_string());
         };
         let limit = max_lines.clamp(1, 5000) as u64;
         let screen_end = target.history.1 + target.rows.len() as u64;
@@ -405,23 +378,21 @@ impl TincApp {
         } else {
             String::from_utf8_lossy(&target.cwd).into_owned()
         };
-        let exit_json = match block.exit {
-            Some(code) => code.to_string(),
-            None => "null".to_owned(),
-        };
-        let dur_json = match block.duration {
-            Some(ms) => ms.to_string(),
-            None => "null".to_owned(),
-        };
-        Ok(format!(
-            r#"{{"ok":true,"pane":{},"has_block":true,"block_id":{},"command":{},"cwd":{},"exit_code":{exit_json},"duration_ms":{dur_json},"running":{},"text":{}}}"#,
-            target.id,
-            block.id,
-            json_string(&command),
-            json_string(&cwd),
-            if block.running() { "true" } else { "false" },
-            json_string(&lines.join("\n")),
-        ))
+        let text = lines.join("\n");
+        let mut w = JsonWriter::with_capacity(command.len() + cwd.len() + text.len() + 128);
+        w.object(|w| {
+            w.field_bool("ok", true);
+            w.field_display("pane", target.id);
+            w.field_bool("has_block", true);
+            w.field_display("block_id", block.id);
+            w.field_str("command", &command);
+            w.field_str("cwd", &cwd);
+            w.field_opt_display_or_null("exit_code", block.exit);
+            w.field_opt_display_or_null("duration_ms", block.duration);
+            w.field_bool("running", block.running());
+            w.field_str("text", &text);
+        });
+        Ok(w.into_string())
     }
 
     /// 通过 IPC 切换到并聚焦指定窗格。
@@ -508,13 +479,7 @@ impl TincApp {
         if self.locked_panes.contains(&target_id) {
             self.show_notice_level(
                 NoticeLevel::Warning,
-                if is_en() {
-                    format!("Blocked external write: Pane {target_id} is locked (⇧⌘L to unlock)")
-                } else if is_zh_hant() {
-                    format!("已攔截外部寫入：窗格 {target_id} 已鎖定（按 ⇧⌘L 解鎖）")
-                } else {
-                    format!("已拦截外部写入：窗格 {target_id} 已锁定（按 ⇧⌘L 解锁）")
-                },
+                crate::i18n::tr_fmt!("已拦截外部写入：窗格 {target_id} 已锁定（按 ⇧⌘L 解锁）", "已攔截外部寫入：窗格 {target_id} 已鎖定（按 ⇧⌘L 解鎖）", "Blocked external write: Pane {target_id} is locked (⇧⌘L to unlock)"),
             );
             let _ = reply.send(crate::ipc::json_error(&pane_locked_err(target_id)));
             return;
@@ -1114,8 +1079,7 @@ pub(super) fn heuristic_press_enter_only(tab: &TermTab) -> bool {
     saw_press_enter
 }
 
-fn status_to_json(status: &ProgramStatus, inferred: bool) -> String {
-    use crate::ipc::json_string;
+fn write_status_json(w: &mut crate::ipc::JsonWriter, status: &ProgramStatus, inferred: bool) {
     let state_str = match status.state {
         StatusState::Idle => "idle",
         StatusState::Done => "done",
@@ -1123,32 +1087,22 @@ fn status_to_json(status: &ProgramStatus, inferred: bool) -> String {
         StatusState::Error => "error",
         StatusState::Blocked => "blocked",
     };
-    let mut out = format!("{{\"state\":\"{state_str}\"");
+    w.field_str("state", state_str);
     if let Some(kind) = status.kind {
         let kind_str = match kind {
             StatusKind::Permission => "permission",
             StatusKind::Question => "question",
             StatusKind::Auth => "auth",
         };
-        out.push_str(&format!(",\"kind\":\"{kind_str}\""));
+        w.field_str("kind", kind_str);
     }
-    if let Some(progress) = status.progress {
-        out.push_str(&format!(",\"progress\":{progress}"));
-    }
-    if let Some(app) = status.app.as_deref().filter(|s| !s.is_empty()) {
-        out.push_str(&format!(",\"app\":{}", json_string(app)));
-    }
-    if let Some(title) = status.title.as_deref().filter(|s| !s.is_empty()) {
-        out.push_str(&format!(",\"title\":{}", json_string(title)));
-    }
-    if let Some(msg) = status.msg.as_deref().filter(|s| !s.is_empty()) {
-        out.push_str(&format!(",\"msg\":{}", json_string(msg)));
-    }
+    w.field_opt_display("progress", status.progress);
+    w.field_opt_str("app", status.app.as_deref().filter(|s| !s.is_empty()));
+    w.field_opt_str("title", status.title.as_deref().filter(|s| !s.is_empty()));
+    w.field_opt_str("msg", status.msg.as_deref().filter(|s| !s.is_empty()));
     if inferred {
-        out.push_str(",\"inferred\":true");
+        w.field_bool("inferred", true);
     }
-    out.push('}');
-    out
 }
 
 fn last_finished_block_id(tab: &TermTab) -> Option<u32> {
@@ -1228,23 +1182,18 @@ fn wait_condition_matched_event(
 }
 
 fn wait_response_json(tab: &TermTab, event: &str) -> String {
-    let mut out = format!(
-        "{{\"ok\":true,\"pane\":{},\"event\":{},\"ended\":{}",
-        tab.id,
-        crate::ipc::json_string(event),
-        if tab.ended.is_some() { "true" } else { "false" },
-    );
-    if let Some(agent) = pane_agent_name(tab) {
-        out.push_str(&format!(",\"agent\":{}", crate::ipc::json_string(agent)));
-    }
-    if let Some((status, inferred)) = effective_status(tab) {
-        out.push_str(&format!(
-            ",\"status\":{}",
-            status_to_json(&status, inferred)
-        ));
-    }
-    out.push('}');
-    out
+    let mut w = crate::ipc::JsonWriter::with_capacity(128);
+    w.object(|w| {
+        w.field_bool("ok", true);
+        w.field_display("pane", tab.id);
+        w.field_str("event", event);
+        w.field_bool("ended", tab.ended.is_some());
+        w.field_opt_str("agent", pane_agent_name(tab));
+        if let Some((status, inferred)) = effective_status(tab) {
+            w.field_object("status", |w| write_status_json(w, &status, inferred));
+        }
+    });
+    w.into_string()
 }
 
 #[cfg(test)]

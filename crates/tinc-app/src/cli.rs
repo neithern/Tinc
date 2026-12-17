@@ -169,95 +169,47 @@ fn cmd_ls(args: &[String]) -> ExitCode {
 
 fn parse_u16_flag(cmd: &str, flag: &str, val: Option<&String>) -> Result<u16, ExitCode> {
     let Some(raw) = val else {
-        if crate::i18n::is_en() {
-            eprintln!("tinc {cmd}: {flag} requires an integer pane ID");
-        } else if crate::i18n::is_zh_hant() {
-            eprintln!("tinc {cmd}: {flag} 需要指定整數窗格編號");
-        } else {
-            eprintln!("tinc {cmd}: {flag} 需要指定整数窗格编号");
-        }
+        eprintln!("{}", crate::i18n::tr_fmt!("tinc {cmd}: {flag} 需要指定整数窗格编号", "tinc {cmd}: {flag} 需要指定整數窗格編號", "tinc {cmd}: {flag} requires an integer pane ID"));
         return Err(ExitCode::FAILURE);
     };
     raw.parse::<u16>().map_err(|_| {
-        if crate::i18n::is_en() {
-            eprintln!("tinc {cmd}: invalid {flag} value `{raw}`");
-        } else if crate::i18n::is_zh_hant() {
-            eprintln!("tinc {cmd}: 無效的 {flag} 參數值 `{raw}`");
-        } else {
-            eprintln!("tinc {cmd}: 无效的 {flag} 参数值 `{raw}`");
-        }
+        eprintln!("{}", crate::i18n::tr_fmt!("tinc {cmd}: 无效的 {flag} 参数值 `{raw}`", "tinc {cmd}: 無效的 {flag} 參數值 `{raw}`", "tinc {cmd}: invalid {flag} value `{raw}`"));
         ExitCode::FAILURE
     })
 }
 
 fn parse_u64_flag(cmd: &str, flag: &str, val: Option<&String>) -> Result<u64, ExitCode> {
     let Some(raw) = val else {
-        if crate::i18n::is_en() {
-            eprintln!("tinc {cmd}: {flag} requires a millisecond integer");
-        } else if crate::i18n::is_zh_hant() {
-            eprintln!("tinc {cmd}: {flag} 需要指定毫秒整數");
-        } else {
-            eprintln!("tinc {cmd}: {flag} 需要指定毫秒整数");
-        }
+        eprintln!("{}", crate::i18n::tr_fmt!("tinc {cmd}: {flag} 需要指定毫秒整数", "tinc {cmd}: {flag} 需要指定毫秒整數", "tinc {cmd}: {flag} requires a millisecond integer"));
         return Err(ExitCode::FAILURE);
     };
     raw.parse::<u64>().map_err(|_| {
-        if crate::i18n::is_en() {
-            eprintln!("tinc {cmd}: invalid {flag} value `{raw}`");
-        } else if crate::i18n::is_zh_hant() {
-            eprintln!("tinc {cmd}: 無效的 {flag} 參數值 `{raw}`");
-        } else {
-            eprintln!("tinc {cmd}: 无效的 {flag} 参数值 `{raw}`");
-        }
+        eprintln!("{}", crate::i18n::tr_fmt!("tinc {cmd}: 无效的 {flag} 参数值 `{raw}`", "tinc {cmd}: 無效的 {flag} 參數值 `{raw}`", "tinc {cmd}: invalid {flag} value `{raw}`"));
         ExitCode::FAILURE
     })
 }
 
 fn parse_usize_flag(cmd: &str, flag: &str, val: Option<&String>) -> Result<usize, ExitCode> {
     let Some(raw) = val else {
-        if crate::i18n::is_en() {
-            eprintln!("tinc {cmd}: {flag} requires a positive integer");
-        } else if crate::i18n::is_zh_hant() {
-            eprintln!("tinc {cmd}: {flag} 需要指定正整數");
-        } else {
-            eprintln!("tinc {cmd}: {flag} 需要指定正整数");
-        }
+        eprintln!("{}", crate::i18n::tr_fmt!("tinc {cmd}: {flag} 需要指定正整数", "tinc {cmd}: {flag} 需要指定正整數", "tinc {cmd}: {flag} requires a positive integer"));
         return Err(ExitCode::FAILURE);
     };
     raw.parse::<usize>().map_err(|_| {
-        if crate::i18n::is_en() {
-            eprintln!("tinc {cmd}: invalid {flag} value `{raw}`");
-        } else if crate::i18n::is_zh_hant() {
-            eprintln!("tinc {cmd}: 無效的 {flag} 參數值 `{raw}`");
-        } else {
-            eprintln!("tinc {cmd}: 无效的 {flag} 参数值 `{raw}`");
-        }
+        eprintln!("{}", crate::i18n::tr_fmt!("tinc {cmd}: 无效的 {flag} 参数值 `{raw}`", "tinc {cmd}: 無效的 {flag} 參數值 `{raw}`", "tinc {cmd}: invalid {flag} value `{raw}`"));
         ExitCode::FAILURE
     })
 }
 
 fn parse_str_flag(cmd: &str, flag: &str, val: Option<&String>) -> Result<String, ExitCode> {
     let Some(raw) = val else {
-        if crate::i18n::is_en() {
-            eprintln!("tinc {cmd}: {flag} requires a value");
-        } else if crate::i18n::is_zh_hant() {
-            eprintln!("tinc {cmd}: {flag} 需要指定參數值");
-        } else {
-            eprintln!("tinc {cmd}: {flag} 需要指定参数值");
-        }
+        eprintln!("{}", crate::i18n::tr_fmt!("tinc {cmd}: {flag} 需要指定参数值", "tinc {cmd}: {flag} 需要指定參數值", "tinc {cmd}: {flag} requires a value"));
         return Err(ExitCode::FAILURE);
     };
     Ok(raw.clone())
 }
 
 fn reject_unknown_arg(cmd: &str, arg: &str) -> ExitCode {
-    if crate::i18n::is_en() {
-        eprintln!("tinc {cmd}: unknown argument `{arg}`");
-    } else if crate::i18n::is_zh_hant() {
-        eprintln!("tinc {cmd}: 未知參數 `{arg}`");
-    } else {
-        eprintln!("tinc {cmd}: 未知参数 `{arg}`");
-    }
+    eprintln!("{}", crate::i18n::tr_fmt!("tinc {cmd}: 未知参数 `{arg}`", "tinc {cmd}: 未知參數 `{arg}`", "tinc {cmd}: unknown argument `{arg}`"));
     ExitCode::FAILURE
 }
 
@@ -411,13 +363,7 @@ fn cmd_split(args: &[String]) -> ExitCode {
                     return ExitCode::FAILURE;
                 };
                 let Some(dir) = SplitDirection::parse(val) else {
-                    if crate::i18n::is_en() {
-                        eprintln!("tinc split: unsupported split direction `{val}` (expected: h|v)");
-                    } else if crate::i18n::is_zh_hant() {
-                        eprintln!("tinc split: 不支援的分割方向 `{val}`（可選：h|v）");
-                    } else {
-                        eprintln!("tinc split: 不支持的拆分方向 `{val}`（可选：h|v）");
-                    }
+                    eprintln!("{}", crate::i18n::tr_fmt!("tinc split: 不支持的拆分方向 `{val}`（可选：h|v）", "tinc split: 不支援的分割方向 `{val}`（可選：h|v）", "tinc split: unsupported split direction `{val}` (expected: h|v)"));
                     return ExitCode::FAILURE;
                 };
                 direction = Some(dir);
@@ -650,13 +596,7 @@ fn cmd_wait(args: &[String]) -> ExitCode {
                     match part.parse::<u16>() {
                         Ok(id) => panes.push(id),
                         Err(_) => {
-                            if crate::i18n::is_en() {
-                                eprintln!("tinc wait: invalid pane ID `{part}`");
-                            } else if crate::i18n::is_zh_hant() {
-                                eprintln!("tinc wait: 無效的窗格編號 `{part}`");
-                            } else {
-                                eprintln!("tinc wait: 无效的窗格编号 `{part}`");
-                            }
+                            eprintln!("{}", crate::i18n::tr_fmt!("tinc wait: 无效的窗格编号 `{part}`", "tinc wait: 無效的窗格編號 `{part}`", "tinc wait: invalid pane ID `{part}`"));
                             return ExitCode::FAILURE;
                         }
                     }
@@ -698,13 +638,7 @@ fn cmd_wait(args: &[String]) -> ExitCode {
                     return ExitCode::FAILURE;
                 };
                 let Some(m) = WaitMode::parse(val) else {
-                    if crate::i18n::is_en() {
-                        eprintln!("tinc wait: unsupported wait mode `{val}` (expected: any|all)");
-                    } else if crate::i18n::is_zh_hant() {
-                        eprintln!("tinc wait: 不支援的等待模式 `{val}`（可選：any|all）");
-                    } else {
-                        eprintln!("tinc wait: 不支持的等待模式 `{val}`（可选：any|all）");
-                    }
+                    eprintln!("{}", crate::i18n::tr_fmt!("tinc wait: 不支持的等待模式 `{val}`（可选：any|all）", "tinc wait: 不支援的等待模式 `{val}`（可選：any|all）", "tinc wait: unsupported wait mode `{val}` (expected: any|all)"));
                     return ExitCode::FAILURE;
                 };
                 mode = Some(m);
@@ -722,19 +656,7 @@ fn cmd_wait(args: &[String]) -> ExitCode {
                     return ExitCode::FAILURE;
                 };
                 let Some(cond) = WaitCondition::parse(val) else {
-                    if crate::i18n::is_en() {
-                        eprintln!(
-                            "tinc wait: unsupported wait condition `{val}` (expected: done|blocked|error|idle|any)"
-                        );
-                    } else if crate::i18n::is_zh_hant() {
-                        eprintln!(
-                            "tinc wait: 不支援的等待條件 `{val}`（可選：done|blocked|error|idle|any）"
-                        );
-                    } else {
-                        eprintln!(
-                            "tinc wait: 不支持的等待条件 `{val}`（可选：done|blocked|error|idle|any）"
-                        );
-                    }
+                    eprintln!("{}", crate::i18n::tr_fmt!("tinc wait: 不支持的等待条件 `{val}`（可选：done|blocked|error|idle|any）", "tinc wait: 不支援的等待條件 `{val}`（可選：done|blocked|error|idle|any）", "tinc wait: unsupported wait condition `{val}` (expected: done|blocked|error|idle|any)"));
                     return ExitCode::FAILURE;
                 };
                 until = cond;
@@ -1185,13 +1107,7 @@ fn cmd_preview(args: &[String]) -> ExitCode {
             use std::io::Read;
             let mut buf = Vec::new();
             if let Err(err) = std::io::stdin().read_to_end(&mut buf) {
-                if crate::i18n::is_en() {
-                    eprintln!("tinc preview: failed to read stdin: {err}");
-                } else if crate::i18n::is_zh_hant() {
-                    eprintln!("tinc preview: 讀取標準輸入失敗：{err}");
-                } else {
-                    eprintln!("tinc preview: 读取标准输入失败：{err}");
-                }
+                eprintln!("{}", crate::i18n::tr_fmt!("tinc preview: 读取标准输入失败：{err}", "tinc preview: 讀取標準輸入失敗：{err}", "tinc preview: failed to read stdin: {err}"));
                 return ExitCode::FAILURE;
             }
             if buf.is_empty() {
@@ -1207,13 +1123,7 @@ fn cmd_preview(args: &[String]) -> ExitCode {
                 std::process::id()
             ));
             if let Err(err) = std::fs::write(&tmp, &buf) {
-                if crate::i18n::is_en() {
-                    eprintln!("tinc preview: failed to write temp image: {err}");
-                } else if crate::i18n::is_zh_hant() {
-                    eprintln!("tinc preview: 寫入暫存圖片失敗：{err}");
-                } else {
-                    eprintln!("tinc preview: 写入临时图片失败：{err}");
-                }
+                eprintln!("{}", crate::i18n::tr_fmt!("tinc preview: 写入临时图片失败：{err}", "tinc preview: 寫入暫存圖片失敗：{err}", "tinc preview: failed to write temp image: {err}"));
                 return ExitCode::FAILURE;
             }
             resolved.push(tmp.to_string_lossy().into_owned());
@@ -1223,13 +1133,7 @@ fn cmd_preview(args: &[String]) -> ExitCode {
         let path = if p.is_absolute() { p } else { cwd.join(p) };
         let canonical = std::fs::canonicalize(&path).unwrap_or(path);
         if !canonical.is_file() {
-            if crate::i18n::is_en() {
-                eprintln!("tinc preview: file not found: {}", canonical.display());
-            } else if crate::i18n::is_zh_hant() {
-                eprintln!("tinc preview: 檔案不存在：{}", canonical.display());
-            } else {
-                eprintln!("tinc preview: 文件不存在：{}", canonical.display());
-            }
+            eprintln!("{}", crate::i18n::tr_fmt!("tinc preview: 文件不存在：{}", "tinc preview: 檔案不存在：{}", "tinc preview: file not found: {}"; canonical.display()));
             return ExitCode::FAILURE;
         }
         resolved.push(canonical.to_string_lossy().into_owned());
@@ -1328,19 +1232,7 @@ fn cmd_hooks(args: &[String]) -> ExitCode {
             }
             "--print-remote" | "--remote" => print_remote = true,
             other => {
-                if crate::i18n::is_en() {
-                    eprintln!(
-                        "tinc hooks: unknown argument `{other}` (supported: --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote)"
-                    );
-                } else if crate::i18n::is_zh_hant() {
-                    eprintln!(
-                        "tinc hooks: 未知參數 `{other}`（支援 --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote）"
-                    );
-                } else {
-                    eprintln!(
-                        "tinc hooks: 未知参数 `{other}`（支持 --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote）"
-                    );
-                }
+                eprintln!("{}", crate::i18n::tr_fmt!("tinc hooks: 未知参数 `{other}`（支持 --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote）", "tinc hooks: 未知參數 `{other}`（支援 --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote）", "tinc hooks: unknown argument `{other}` (supported: --install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote)"));
                 return ExitCode::FAILURE;
             }
         }
@@ -1357,13 +1249,7 @@ fn cmd_hooks(args: &[String]) -> ExitCode {
             match agent_setup::install_hooks(kind) {
                 Ok(msg) => println!("[{}] {msg}", kind.display_name()),
                 Err(err) => {
-                    if crate::i18n::is_en() {
-                        eprintln!("[{}] Installation failed: {err}", kind.display_name());
-                    } else if crate::i18n::is_zh_hant() {
-                        eprintln!("[{}] 安裝失敗：{err}", kind.display_name());
-                    } else {
-                        eprintln!("[{}] 安装失败：{err}", kind.display_name());
-                    }
+                    eprintln!("{}", crate::i18n::tr_fmt!("[{}] 安装失败：{err}", "[{}] 安裝失敗：{err}", "[{}] Installation failed: {err}"; kind.display_name()));
                     all_ok = false;
                 }
             }
@@ -1444,19 +1330,7 @@ fn cmd_skill(args: &[String]) -> ExitCode {
                 install_targets.push(kind);
             }
         } else {
-            if crate::i18n::is_en() {
-                eprintln!(
-                    "tinc skill: unknown argument `{arg}` (supported: --install-<agent> or --install-all)"
-                );
-            } else if crate::i18n::is_zh_hant() {
-                eprintln!(
-                    "tinc skill: 未知參數 `{arg}`（支援 --install-<agent> 或 --install-all）"
-                );
-            } else {
-                eprintln!(
-                    "tinc skill: 未知参数 `{arg}`（支持 --install-<agent> 或 --install-all）"
-                );
-            }
+            eprintln!("{}", crate::i18n::tr_fmt!("tinc skill: 未知参数 `{arg}`（支持 --install-<agent> 或 --install-all）", "tinc skill: 未知參數 `{arg}`（支援 --install-<agent> 或 --install-all）", "tinc skill: unknown argument `{arg}` (supported: --install-<agent> or --install-all)"));
             return ExitCode::FAILURE;
         }
     }
@@ -1467,13 +1341,7 @@ fn cmd_skill(args: &[String]) -> ExitCode {
             match agent_setup::install_skill(kind) {
                 Ok(msg) => println!("[{}] {msg}", kind.display_name()),
                 Err(err) => {
-                    if crate::i18n::is_en() {
-                        eprintln!("[{}] Installation failed: {err}", kind.display_name());
-                    } else if crate::i18n::is_zh_hant() {
-                        eprintln!("[{}] 安裝失敗：{err}", kind.display_name());
-                    } else {
-                        eprintln!("[{}] 安装失败：{err}", kind.display_name());
-                    }
+                    eprintln!("{}", crate::i18n::tr_fmt!("[{}] 安装失败：{err}", "[{}] 安裝失敗：{err}", "[{}] Installation failed: {err}"; kind.display_name()));
                     all_ok = false;
                 }
             }

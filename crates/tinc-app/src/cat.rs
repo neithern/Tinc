@@ -55,19 +55,7 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
         Some(name) => match winc_syntax::find(name) {
             Some(lang) => Some(lang),
             None => {
-                if crate::i18n::is_en() {
-                    eprintln!(
-                        "tinc cat: unknown language `{name}` (use `tinc cat --list-languages`)"
-                    );
-                } else if crate::i18n::is_zh_hant() {
-                    eprintln!(
-                        "tinc cat: 不支援的語言 `{name}`（可執行 `tinc cat --list-languages` 檢視列表）"
-                    );
-                } else {
-                    eprintln!(
-                        "tinc cat: 不支持的语言 `{name}`（可执行 `tinc cat --list-languages` 查看列表）"
-                    );
-                }
+                eprintln!("{}", crate::i18n::tr_fmt!("tinc cat: 不支持的语言 `{name}`（可执行 `tinc cat --list-languages` 查看列表）", "tinc cat: 不支援的語言 `{name}`（可執行 `tinc cat --list-languages` 檢視列表）", "tinc cat: unknown language `{name}` (use `tinc cat --list-languages`)"));
                 return ExitCode::FAILURE;
             }
         },
@@ -263,35 +251,7 @@ fn list_languages() -> ExitCode {
 }
 
 fn print_help() {
-    if crate::i18n::is_en() {
-        println!(
-            "Usage: tinc cat [OPTIONS] [FILE...]\n\n\
-             Syntax-highlighted file viewer powered by Tinc's built-in themes and winc-syntax.\n\
-             Automatically disables color when stdout is not a TTY or NO_COLOR is set.\n\n\
-             Options:\n  \
-             -n, --number                 Show line numbers\n  \
-             -l, --language <LANG>        Override syntax language (e.g. rust, ts, py, yaml)\n  \
-             --color <auto|always|never>  When to emit ANSI colors (default: auto)\n  \
-             -p, --plain                  Disable colors and line numbers\n  \
-             --list-languages             List all built-in supported languages\n  \
-             -h, --help                   Show this help"
-        );
-    } else if crate::i18n::is_zh_hant() {
-        println!(
-            "用法: tinc cat [選項] [檔案...]\n\n\
-             內建語法突顯檢視器（複用 winc-syntax 與 Tinc 佈景主題配色）。\n\
-             輸出至管線或檔案、或設定 NO_COLOR 時自動關閉著色。\n\n\
-             選項:\n  \
-             -n, --number                 顯示行號\n  \
-             -l, --language <LANG>        手動指定語言（如 rust、ts、py、yaml）\n  \
-             --color <auto|always|never>  著色模式（預設 auto）\n  \
-             -p, --plain                  純文字模式（關閉顏色與行號）\n  \
-             --list-languages             列出全部內建支援的語言\n  \
-             -h, --help                   顯示此說明"
-        );
-    } else {
-        println!(
-            "用法: tinc cat [选项] [文件...]\n\n\
+    println!("{}", crate::i18n::tr_fmt!("用法: tinc cat [选项] [文件...]\n\n\
              内置语法高亮查看器（复用 winc-syntax 与 Tinc 主题配色）。\n\
              输出到管道或文件、或设置 NO_COLOR 时自动关闭着色。\n\n\
              选项:\n  \
@@ -300,9 +260,25 @@ fn print_help() {
              --color <auto|always|never>  着色模式（默认 auto）\n  \
              -p, --plain                  纯文本模式（关闭颜色与行号）\n  \
              --list-languages             列出全部内置支持的语言\n  \
-             -h, --help                   显示此帮助"
-        );
-    }
+             -h, --help                   显示此帮助", "用法: tinc cat [選項] [檔案...]\n\n\
+             內建語法突顯檢視器（複用 winc-syntax 與 Tinc 佈景主題配色）。\n\
+             輸出至管線或檔案、或設定 NO_COLOR 時自動關閉著色。\n\n\
+             選項:\n  \
+             -n, --number                 顯示行號\n  \
+             -l, --language <LANG>        手動指定語言（如 rust、ts、py、yaml）\n  \
+             --color <auto|always|never>  著色模式（預設 auto）\n  \
+             -p, --plain                  純文字模式（關閉顏色與行號）\n  \
+             --list-languages             列出全部內建支援的語言\n  \
+             -h, --help                   顯示此說明", "Usage: tinc cat [OPTIONS] [FILE...]\n\n\
+             Syntax-highlighted file viewer powered by Tinc's built-in themes and winc-syntax.\n\
+             Automatically disables color when stdout is not a TTY or NO_COLOR is set.\n\n\
+             Options:\n  \
+             -n, --number                 Show line numbers\n  \
+             -l, --language <LANG>        Override syntax language (e.g. rust, ts, py, yaml)\n  \
+             --color <auto|always|never>  When to emit ANSI colors (default: auto)\n  \
+             -p, --plain                  Disable colors and line numbers\n  \
+             --list-languages             List all built-in supported languages\n  \
+             -h, --help                   Show this help"));
 }
 
 fn resolve_cli_palette() -> Arc<Palette> {
