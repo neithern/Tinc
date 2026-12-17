@@ -940,9 +940,9 @@ pub(crate) enum HitEffect {
     None,
     /// 配置已修改，需要保存并广播。
     ConfigChanged,
-    /// `herdr-core` 独立配置已修改，需要写回 `hc.json`。
+    /// `herdr-core` 独立配置已修改，需要写回 `config.json` 的 `"tinc"."hc"` 子节。
     HcConfigChanged,
-    /// Tinc 独立偏好已修改，需要写回 `prefs.json`。
+    /// Tinc 独立偏好已修改，需要写回 `config.json` 的 `"tinc"` 节。
     PrefsChanged,
     /// 点击了左侧搜索框，需要将焦点切到 `Focus::SettingsSearch`。
     FocusSearch,
@@ -1451,7 +1451,7 @@ impl SettingsUi {
 
 
 mod actions;
-mod prefs;
+pub(crate) mod prefs;
 
 pub(crate) use actions::{
     apply_hit, apply_setting_choice, choose_primary_font, default_shell_menu_entries,
@@ -1604,6 +1604,10 @@ mod tests {
         assert!(json.contains("\"quickTerminalPosition\": \"right\""));
         assert!(json.contains("\"quickTerminalWidth\": 55"));
         assert!(json.contains("\"quickTerminalAnimate\": false"));
+        // 未偏离默认值的字段不应被写入（稀疏落盘）
+        assert!(!json.contains("\"clickToMoveCursor\""));
+        assert!(!json.contains("\"windowOpacity\""));
+        assert!(!json.contains("\"bellMode\""));
 
         let parsed = TincPrefs::from_json_str(&json);
         assert_eq!(parsed, prefs);
@@ -1611,9 +1615,10 @@ mod tests {
 
     #[test]
     fn prefs_roundtrips_sparse_shortcuts_and_legacy_quick_hotkey() {
-        // 默认 prefs 不输出空的 shortcuts 字段
+        // 全部为默认值的 prefs 仅输出空对象 `{}\n`
         let default_json = TincPrefs::default().to_json_string();
-        assert!(!default_json.contains("\"shortcuts\""));
+        assert_eq!(default_json, "{}\n");
+        assert_eq!(TincPrefs::from_json_str(&default_json), TincPrefs::default());
 
         let mut prefs = TincPrefs::default();
         prefs
@@ -1686,6 +1691,110 @@ mod tests {
         assert_eq!(effect, HitEffect::PrefsChanged);
         assert!(!is_changed(&config, &hc, &prefs, SettingKey::QuickTerminalHotkey));
         assert!(!prefs.shortcuts.contains_key(ShortcutAction::ToggleQuickTerminal.id()));
+    }
+
+    #[test]
+    fn merge_tinc_section_preserves_other_sections_comments_and_roundtrips_with_winc_config() {
+        use super::prefs::merge_tinc_section;
+
+        let base = "{\n  // 用户注释\n  \"appearance\": {\n    \"theme\": \"dark\"\n  }\n}\n";
+        let mut prefs = TincPrefs::default();
+        // 全默认且无 tinc 节时无需改写
+        assert_eq!(merge_tinc_section(base, &prefs), None);
+
+        // 插入 tinc 节：保留注释与 appearance 节
+        prefs.window_opacity = 85;
+        prefs
+            .shortcuts
+            .insert("tab.new".to_owned(), "Opt+Cmd+T".to_owned());
+        let inserted = merge_tinc_section(base, &prefs).expect("should insert tinc section");
+        assert!(inserted.contains("// 用户注释"));
+        assert!(inserted.contains("\"appearance\""));
+        assert!(inserted.contains("\"tinc\": {"));
+        assert_eq!(TincPrefs::from_config_json_str(&inserted), prefs);
+
+        // 原地更新 tinc 节
+        prefs.window_opacity = 90;
+        let updated = merge_tinc_section(&inserted, &prefs).expect("should update tinc section");
+        assert!(updated.contains("// 用户注释"));
+        assert!(updated.contains("\"windowOpacity\": 90"));
+        assert_eq!(TincPrefs::from_config_json_str(&updated), prefs);
+
+        // 恢复全默认时自动移除 tinc 节，剩余 JSON 合法且保留原节与注释
+        let removed = merge_tinc_section(&updated, &TincPrefs::default())
+            .expect("should remove tinc section");
+        assert!(removed.contains("// 用户注释"));
+        assert!(removed.contains("\"appearance\""));
+        assert!(!removed.contains("\"tinc\""));
+        assert!(super::prefs::parse_jsonc(&removed).is_some());
+        assert_eq!(TincPrefs::from_config_json_str(&removed), TincPrefs::default());
+
+        // 与 winc_config::Config::save_to 交替写入互不覆盖
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let mut cfg = winc_config::Config::default();
+        cfg.ui_zoom = Some(110);
+        let saved = cfg.save_to(&cfg_path, &winc_config::Config::default()).unwrap();
+        prefs.save_to_config(&cfg_path).unwrap();
+        let mut cfg2 = saved.config.clone();
+        cfg2.terminal_size = Some(15.0);
+        cfg2.save_to(&cfg_path, &saved.config).unwrap();
+        let final_text = std::fs::read_to_string(&cfg_path).unwrap();
+        assert_eq!(TincPrefs::from_config_json_str(&final_text), prefs);
+        let (reloaded_cfg, _) = winc_config::Config::parse(&final_text);
+        assert_eq!(reloaded_cfg.ui_zoom, Some(110));
+        assert_eq!(reloaded_cfg.terminal_size, Some(15.0));
+
+        // 1. 损坏的 JSONC 文件不会被静默清空或覆写
+        let broken = "{\n  \"appearance\": { \"theme\": \"dark\" \n";
+        assert_eq!(merge_tinc_section(broken, &prefs), None);
+        assert_eq!(merge_tinc_section(broken, &TincPrefs::default()), None);
+
+        // 2. 空对象内的注释在插入 tinc 节时完整保留
+        let comment_only = "{\n  // 仅含注释\n}\n";
+        let with_tinc = merge_tinc_section(comment_only, &prefs).expect("should insert");
+        assert!(with_tinc.contains("// 仅含注释"));
+        assert_eq!(TincPrefs::from_config_json_str(&with_tinc), prefs);
+
+        // 3. hc 子节与 prefs 交替写入 config.json 互不覆盖，恢复全默认时自动移除
+        let mut hc = crate::app::hc::HcConfig {
+            backend: crate::app::hc::TerminalBackend::HerdrCore,
+            hc_path: Some("/opt/bin/hc".to_owned()),
+            show_in_herdr: false,
+            env: vec!["TOKEN=secret".to_owned()],
+        };
+        hc.save_to_config(&cfg_path).unwrap();
+        let after_hc = std::fs::read_to_string(&cfg_path).unwrap();
+        assert_eq!(TincPrefs::from_config_json_str(&after_hc), prefs);
+        assert_eq!(crate::app::hc::HcConfig::from_config_json_str(&after_hc), hc);
+        // 含 hc.env 时自动以 0600 私有权限落盘，后续 prefs.save_to_config 也保持 0600 不降级
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        prefs.window_opacity = 80;
+        prefs.save_to_config(&cfg_path).unwrap();
+        let after_prefs = std::fs::read_to_string(&cfg_path).unwrap();
+        assert_eq!(TincPrefs::from_config_json_str(&after_prefs), prefs);
+        assert_eq!(crate::app::hc::HcConfig::from_config_json_str(&after_prefs), hc);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        // 两者都恢复默认后，tinc 节整体移除
+        hc = crate::app::hc::HcConfig::default();
+        hc.save_to_config(&cfg_path).unwrap();
+        TincPrefs::default().save_to_config(&cfg_path).unwrap();
+        let after_reset = std::fs::read_to_string(&cfg_path).unwrap();
+        assert!(!after_reset.contains("\"tinc\""));
+        assert_eq!(
+            crate::app::hc::HcConfig::from_config_json_str(&after_reset),
+            crate::app::hc::HcConfig::default()
+        );
     }
 
     #[test]

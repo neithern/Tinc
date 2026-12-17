@@ -1,4 +1,4 @@
-//! Tinc 独立交互偏好模型与 `prefs.json` 持久化（下拉终端热键/位置、Agent 通知、OSC 52、响铃等）。
+//! Tinc 独立交互偏好模型与 `config.json` 内 `"tinc"` 节稀疏持久化（下拉终端、快捷键、Agent 通知、OSC 52、响铃等）。
 
 use std::collections::BTreeMap;
 
@@ -195,7 +195,7 @@ impl BellMode {
     }
 }
 
-/// Tinc 独立交互与窗口偏好（持久化在 `prefs.json`，不侵入 `winc-config`）。
+/// Tinc 独立交互与窗口偏好（稀疏持久化在 `config.json` 的 `"tinc"` 顶层节，零侵入 `winc-config`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TincPrefs {
     /// 是否允许在普通 Shell 命令行内直接左键单击移动光标（默认开启）。
@@ -268,25 +268,45 @@ impl Default for TincPrefs {
 }
 
 impl TincPrefs {
-    /// 从 `prefs.json` 加载偏好；文件不存在或格式损坏时返回默认值。
+    /// 从 `config.json` 的 `"tinc"` 顶层节加载偏好；文件或节不存在、格式损坏时返回默认值。
     pub(crate) fn load() -> Self {
-        let Some(path) = crate::paths::prefs_path() else {
+        let Some(path) = crate::paths::config_path() else {
             return Self::default();
         };
         let Ok(text) = std::fs::read_to_string(&path) else {
             return Self::default();
         };
-        Self::from_json_str(&text)
+        Self::from_config_json_str(&text)
     }
 
-    /// 从 JSON 文本解析偏好；格式无效时返回默认值。
+    /// 从完整 `config.json` 文本解析 `"tinc"` 节偏好；缺失或格式无效时返回默认值。
+    pub(crate) fn from_config_json_str(text: &str) -> Self {
+        let Some(json) = parse_jsonc(text) else {
+            return Self::default();
+        };
+        let Some(tinc_obj) = json
+            .as_object()
+            .and_then(|root| root.get("tinc"))
+            .and_then(winc_config::Json::as_object)
+        else {
+            return Self::default();
+        };
+        Self::from_json_object(tinc_obj)
+    }
+
+    /// 从单个 JSON 对象文本解析偏好（供单测直接解析 `"tinc"` 节内容）。
+    #[cfg(test)]
     pub(crate) fn from_json_str(text: &str) -> Self {
-        let Some(json) = winc_config::Json::parse(text) else {
+        let Some(json) = parse_jsonc(text) else {
             return Self::default();
         };
         let Some(obj) = json.as_object() else {
             return Self::default();
         };
+        Self::from_json_object(obj)
+    }
+
+    fn from_json_object(obj: &BTreeMap<String, winc_config::Json>) -> Self {
         let click_to_move_cursor = obj
             .get("clickToMoveCursor")
             .and_then(winc_config::Json::as_bool)
@@ -416,29 +436,74 @@ impl TincPrefs {
         }
     }
 
-    /// 序列化为 `prefs.json` 文本（使用零中间分配流式 `JsonWriter`，`shortcuts` 仅在非空时输出）。
+    /// 序列化为 `"tinc"` 节 JSON 文本（稀疏写入：仅输出偏离默认值的字段，全部为默认时输出 `{}\n`）。
+    #[cfg(test)]
     pub(crate) fn to_json_string(&self) -> String {
-        let mut w = crate::ipc::JsonWriter::with_capacity_pretty(512 + self.shortcuts.len() * 32);
+        self.to_json_string_with_hc(&crate::app::hc::HcConfig::default())
+    }
+
+    /// 将当前偏好与 `hc` 子节一并序列化为 `"tinc"` 节 JSON 文本（稀疏写入）。
+    pub(crate) fn to_json_string_with_hc(&self, hc: &crate::app::hc::HcConfig) -> String {
+        let def = Self::default();
+        let mut w = crate::ipc::JsonWriter::with_capacity_pretty(128 + self.shortcuts.len() * 32);
         w.object(|w| {
-            w.field_bool("clickToMoveCursor", self.click_to_move_cursor);
-            w.field_display("windowOpacity", self.window_opacity);
-            w.field_bool("windowVibrancy", self.window_vibrancy);
-            w.field_str("quickTerminalHotkey", self.quick_terminal_hotkey.as_str());
-            w.field_str("quickTerminalPosition", self.quick_terminal_position.as_str());
-            w.field_display("quickTerminalWidth", self.quick_terminal_width);
-            w.field_display("quickTerminalHeight", self.quick_terminal_height);
-            w.field_bool("quickTerminalAnimate", self.quick_terminal_animate);
-            w.field_bool("quickTerminalHideOnBlur", self.quick_terminal_hide_on_blur);
-            w.field_str("agentNotify", self.agent_notify.as_str());
-            w.field_str("osc52Write", self.osc52_write.as_str());
-            w.field_str("bellMode", self.bell_mode.as_str());
-            w.field_bool("closeOnCleanExit", self.close_on_clean_exit);
-            w.field_bool("shiftEnterNewline", self.shift_enter_newline);
-            w.field_display("terminalLineHeight", self.terminal_line_height);
-            w.field_display("terminalPadding", self.terminal_padding);
-            w.field_bool("autoCheckUpdates", self.auto_check_updates);
-            w.field_display("lastUpdateCheck", self.last_update_check_secs);
-            w.field_bool("hcGuideDismissed", self.hc_guide_dismissed);
+            if self.click_to_move_cursor != def.click_to_move_cursor {
+                w.field_bool("clickToMoveCursor", self.click_to_move_cursor);
+            }
+            if self.window_opacity != def.window_opacity {
+                w.field_display("windowOpacity", self.window_opacity);
+            }
+            if self.window_vibrancy != def.window_vibrancy {
+                w.field_bool("windowVibrancy", self.window_vibrancy);
+            }
+            if self.quick_terminal_hotkey != def.quick_terminal_hotkey {
+                w.field_str("quickTerminalHotkey", self.quick_terminal_hotkey.as_str());
+            }
+            if self.quick_terminal_position != def.quick_terminal_position {
+                w.field_str("quickTerminalPosition", self.quick_terminal_position.as_str());
+            }
+            if self.quick_terminal_width != def.quick_terminal_width {
+                w.field_display("quickTerminalWidth", self.quick_terminal_width);
+            }
+            if self.quick_terminal_height != def.quick_terminal_height {
+                w.field_display("quickTerminalHeight", self.quick_terminal_height);
+            }
+            if self.quick_terminal_animate != def.quick_terminal_animate {
+                w.field_bool("quickTerminalAnimate", self.quick_terminal_animate);
+            }
+            if self.quick_terminal_hide_on_blur != def.quick_terminal_hide_on_blur {
+                w.field_bool("quickTerminalHideOnBlur", self.quick_terminal_hide_on_blur);
+            }
+            if self.agent_notify != def.agent_notify {
+                w.field_str("agentNotify", self.agent_notify.as_str());
+            }
+            if self.osc52_write != def.osc52_write {
+                w.field_str("osc52Write", self.osc52_write.as_str());
+            }
+            if self.bell_mode != def.bell_mode {
+                w.field_str("bellMode", self.bell_mode.as_str());
+            }
+            if self.close_on_clean_exit != def.close_on_clean_exit {
+                w.field_bool("closeOnCleanExit", self.close_on_clean_exit);
+            }
+            if self.shift_enter_newline != def.shift_enter_newline {
+                w.field_bool("shiftEnterNewline", self.shift_enter_newline);
+            }
+            if self.terminal_line_height != def.terminal_line_height {
+                w.field_display("terminalLineHeight", self.terminal_line_height);
+            }
+            if self.terminal_padding != def.terminal_padding {
+                w.field_display("terminalPadding", self.terminal_padding);
+            }
+            if self.auto_check_updates != def.auto_check_updates {
+                w.field_bool("autoCheckUpdates", self.auto_check_updates);
+            }
+            if self.last_update_check_secs != def.last_update_check_secs {
+                w.field_display("lastUpdateCheck", self.last_update_check_secs);
+            }
+            if self.hc_guide_dismissed != def.hc_guide_dismissed {
+                w.field_bool("hcGuideDismissed", self.hc_guide_dismissed);
+            }
             if !self.shortcuts.is_empty() {
                 w.field_object("shortcuts", |w| {
                     for (k, v) in &self.shortcuts {
@@ -446,16 +511,449 @@ impl TincPrefs {
                     }
                 });
             }
+            if !hc.is_default() {
+                w.field_object("hc", |w| {
+                    hc.write_json_fields(w);
+                });
+            }
         });
         w.into_string()
     }
 
-    /// 将当前偏好异步写回 `prefs.json`（由后台单写者线程合并落盘）。
+    /// 同步将当前偏好合并写回指定 `config.json` 路径的 `"tinc"` 顶层节（保留 `"hc"` 子节、其他节、注释与私有权限）。
+    pub(crate) fn save_to_config(&self, path: &std::path::Path) -> std::io::Result<()> {
+        let existing = read_existing_config(path)?;
+        let existing_hc = crate::app::hc::HcConfig::from_config_json_str(&existing);
+        let Some(merged) = merge_tinc_section_with_hc(&existing, self, &existing_hc) else {
+            return Ok(());
+        };
+        let private = should_write_private(path, &existing_hc);
+        crate::paths::write_atomic(path, &merged, private)
+    }
+
+    /// 将当前偏好异步合并写回 `config.json` 的 `"tinc"` 节（与 `Config::save_to` 共用同一后台单写者队列，零竞态）。
     pub(crate) fn save(&self) {
-        let Some(path) = crate::paths::prefs_path() else {
+        let Some(path) = crate::paths::config_path() else {
             return;
         };
-        crate::paths::enqueue_write_atomic(path, self.to_json_string(), false);
+        let prefs = self.clone();
+        crate::paths::enqueue_write_task(move || {
+            let _ = prefs.save_to_config(&path);
+        });
     }
+}
+
+/// 同步将 `hc` 配置合并写回指定 `config.json` 路径的 `"tinc"."hc"` 子节（保留 `TincPrefs`、其他节、注释与私有权限）。
+pub(crate) fn save_hc_to_config(
+    path: &std::path::Path,
+    hc: &crate::app::hc::HcConfig,
+) -> std::io::Result<()> {
+    let existing = read_existing_config(path)?;
+    let existing_prefs = TincPrefs::from_config_json_str(&existing);
+    let Some(merged) = merge_tinc_section_with_hc(&existing, &existing_prefs, hc) else {
+        return Ok(());
+    };
+    let private = should_write_private(path, hc);
+    crate::paths::write_atomic(path, &merged, private)
+}
+
+fn read_existing_config(path: &std::path::Path) -> std::io::Result<String> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(err),
+    }
+}
+
+fn should_write_private(path: &std::path::Path, hc: &crate::app::hc::HcConfig) -> bool {
+    file_is_private(path) || !hc.env.is_empty()
+}
+
+#[cfg(unix)]
+fn file_is_private(path: &std::path::Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|m| (m.permissions().mode() & 0o077) == 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn file_is_private(_path: &std::path::Path) -> bool {
+    false
+}
+
+/// 将 `prefs` 合并到现有 `config.json`（支持 JSONC 注释与尾逗号）的 `"tinc"` 顶层节；
+/// 若现有文件已无需改动（或非空但语法损坏）返回 `None`。
+#[cfg(test)]
+pub(crate) fn merge_tinc_section(existing: &str, prefs: &TincPrefs) -> Option<String> {
+    merge_tinc_section_with_hc(existing, prefs, &crate::app::hc::HcConfig::default())
+}
+
+/// 将 `prefs` 与 `hc` 一并合并到现有 `config.json`（支持 JSONC 注释与尾逗号）的 `"tinc"` 顶层节；
+/// 若现有文件已无需改动（或非空但语法损坏）返回 `None`。
+pub(crate) fn merge_tinc_section_with_hc(
+    existing: &str,
+    prefs: &TincPrefs,
+    hc: &crate::app::hc::HcConfig,
+) -> Option<String> {
+    let raw_obj = prefs.to_json_string_with_hc(hc);
+    let trimmed_obj = raw_obj.trim();
+    let is_empty = trimmed_obj == "{}";
+
+    let trimmed_existing = existing.trim();
+    if trimmed_existing.is_empty() {
+        if is_empty {
+            return None;
+        }
+        let indented = indent_block(trimmed_obj, "  ");
+        return Some(format!("{{\n  \"tinc\": {indented}\n}}\n"));
+    }
+    // 现有文件非空但无法解析为合法 JSON 对象（例如用户手改语法出错）时，拒绝覆写以保护原文件
+    parse_jsonc(existing)?.as_object()?;
+
+    if let Some(span) = find_top_level_key_span(existing, "tinc") {
+        if is_empty {
+            // 移除整条 `"tinc": { ... }` 及其关联逗号，保留其他节与注释
+            let mut out = String::with_capacity(existing.len());
+            let (cut_start, cut_end) = expand_removal_span(existing, span.key_start, span.val_end);
+            out.push_str(&existing[..cut_start]);
+            out.push_str(&existing[cut_end..]);
+            return Some(out);
+        }
+        let indented = indent_block(trimmed_obj, "  ");
+        let mut out = String::with_capacity(existing.len() + indented.len());
+        out.push_str(&existing[..span.val_start]);
+        out.push_str(&indented);
+        out.push_str(&existing[span.val_end..]);
+        return Some(out);
+    }
+
+    if is_empty {
+        return None;
+    }
+
+    // 在根对象闭合 `}` 之前插入 `"tinc": { ... }`
+    let close_brace = find_root_close_brace(existing)?;
+    let open_brace = find_root_open_brace(existing)?;
+    let inner = &existing[open_brace + 1..close_brace];
+    let has_prev = has_non_comment_content(inner);
+    let indented = indent_block(trimmed_obj, "  ");
+
+    let mut out = String::with_capacity(existing.len() + indented.len() + 32);
+    if !has_prev {
+        out.push_str(&existing[..open_brace + 1]);
+        if inner.contains('/') {
+            out.push_str(inner);
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("  \"tinc\": ");
+        } else {
+            out.push_str("\n  \"tinc\": ");
+        }
+        out.push_str(&indented);
+        out.push('\n');
+        out.push_str(&existing[close_brace..]);
+    } else {
+        let last_tok = last_non_trivia_byte(existing, open_brace + 1, close_brace);
+        if let Some(pos) = last_tok {
+            out.push_str(&existing[..=pos]);
+            if existing.as_bytes()[pos] != b',' {
+                out.push(',');
+            }
+            out.push_str(&existing[pos + 1..close_brace]);
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str("  \"tinc\": ");
+            out.push_str(&indented);
+            out.push('\n');
+            out.push_str(&existing[close_brace..]);
+        } else {
+            out.push_str(&existing[..close_brace]);
+            out.push_str("  \"tinc\": ");
+            out.push_str(&indented);
+            out.push('\n');
+            out.push_str(&existing[close_brace..]);
+        }
+    }
+    Some(out)
+}
+
+/// 解析 JSONC（允许 `//`、`/* */` 注释与 `}` / `]` 前尾逗号），供 `config.json` 读写复用。
+pub(crate) fn parse_jsonc(text: &str) -> Option<winc_config::Json> {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut cleaned = String::with_capacity(n);
+    let mut i = 0;
+    while i < n {
+        match bytes[i] {
+            b'"' => {
+                let end = skip_string(bytes, i)?;
+                cleaned.push_str(&text[i..end]);
+                i = end;
+            }
+            b'/' if i + 1 < n && bytes[i + 1] == b'/' => {
+                i += 2;
+                while i < n && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < n && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                if i + 1 >= n {
+                    return None;
+                }
+                i += 2;
+            }
+            b',' => {
+                let next = skip_trivia(bytes, i + 1);
+                if matches!(bytes.get(next), Some(b'}' | b']')) {
+                    i += 1;
+                } else {
+                    cleaned.push(',');
+                    i += 1;
+                }
+            }
+            _ => {
+                let start = i;
+                i += 1;
+                while i < n && !matches!(bytes[i], b'"' | b'/' | b',') {
+                    i += 1;
+                }
+                cleaned.push_str(&text[start..i]);
+            }
+        }
+    }
+    winc_config::Json::parse(&cleaned)
+}
+
+fn indent_block(s: &str, prefix: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 32);
+    for (i, line) in s.lines().enumerate() {
+        if i > 0 {
+            out.push('\n');
+            out.push_str(prefix);
+        }
+        out.push_str(line);
+    }
+    out
+}
+
+struct TopLevelSpan {
+    key_start: usize,
+    val_start: usize,
+    val_end: usize,
+}
+
+fn skip_trivia(bytes: &[u8], mut i: usize) -> usize {
+    let n = bytes.len();
+    while i < n {
+        match bytes[i] {
+            b' ' | b'\t' | b'\r' | b'\n' => i += 1,
+            b'/' if i + 1 < n && bytes[i + 1] == b'/' => {
+                i += 2;
+                while i < n && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < n && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < n && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(n);
+            }
+            _ => break,
+        }
+    }
+    i
+}
+
+fn skip_string(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'"') {
+        return None;
+    }
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return Some(i + 1),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+fn skip_value(bytes: &[u8], start: usize) -> Option<usize> {
+    let i = skip_trivia(bytes, start);
+    let b = *bytes.get(i)?;
+    match b {
+        b'"' => skip_string(bytes, i),
+        b'{' | b'[' => {
+            let mut depth = 0usize;
+            let mut j = i;
+            while j < bytes.len() {
+                match bytes[j] {
+                    b'"' => j = skip_string(bytes, j)?,
+                    b'/' if j + 1 < bytes.len() && bytes[j + 1] == b'/' => {
+                        j += 2;
+                        while j < bytes.len() && bytes[j] != b'\n' {
+                            j += 1;
+                        }
+                    }
+                    b'/' if j + 1 < bytes.len() && bytes[j + 1] == b'*' => {
+                        j += 2;
+                        while j + 1 < bytes.len() && !(bytes[j] == b'*' && bytes[j + 1] == b'/') {
+                            j += 1;
+                        }
+                        j = (j + 2).min(bytes.len());
+                    }
+                    b'{' | b'[' => {
+                        depth += 1;
+                        j += 1;
+                    }
+                    b'}' | b']' => {
+                        depth -= 1;
+                        j += 1;
+                        if depth == 0 {
+                            return Some(j);
+                        }
+                    }
+                    _ => j += 1,
+                }
+            }
+            None
+        }
+        _ => {
+            let mut j = i;
+            while j < bytes.len()
+                && !matches!(
+                    bytes[j],
+                    b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n' | b'/'
+                )
+            {
+                j += 1;
+            }
+            (j > i).then_some(j)
+        }
+    }
+}
+
+fn find_root_open_brace(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let i = skip_trivia(bytes, 0);
+    (bytes.get(i) == Some(&b'{')).then_some(i)
+}
+
+fn find_root_close_brace(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let open = find_root_open_brace(text)?;
+    let end = skip_value(bytes, open)?;
+    (end > open && bytes.get(end - 1) == Some(&b'}')).then_some(end - 1)
+}
+
+fn find_top_level_key_span(text: &str, target: &str) -> Option<TopLevelSpan> {
+    let bytes = text.as_bytes();
+    let open = find_root_open_brace(text)?;
+    let mut i = open + 1;
+    loop {
+        i = skip_trivia(bytes, i);
+        if i >= bytes.len() || bytes[i] == b'}' {
+            return None;
+        }
+        if bytes[i] == b',' {
+            i += 1;
+            continue;
+        }
+        let key_start = i;
+        let key_end = skip_string(bytes, key_start)?;
+        let key_raw = &text[key_start + 1..key_end - 1];
+        let colon = skip_trivia(bytes, key_end);
+        if bytes.get(colon) != Some(&b':') {
+            return None;
+        }
+        let val_start = skip_trivia(bytes, colon + 1);
+        let val_end = skip_value(bytes, val_start)?;
+        if key_raw == target {
+            return Some(TopLevelSpan {
+                key_start,
+                val_start,
+                val_end,
+            });
+        }
+        i = val_end;
+    }
+}
+
+fn has_non_comment_content(slice: &str) -> bool {
+    let bytes = slice.as_bytes();
+    skip_trivia(bytes, 0) < bytes.len()
+}
+
+fn last_non_trivia_byte(text: &str, start: usize, end: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = start;
+    let mut last = None;
+    while i < end {
+        let next = skip_trivia(bytes, i);
+        if next >= end {
+            break;
+        }
+        if bytes[next] == b'"' {
+            let s_end = skip_string(bytes, next)?;
+            last = Some(s_end - 1);
+            i = s_end;
+        } else {
+            last = Some(next);
+            i = next + 1;
+        }
+    }
+    last
+}
+
+fn expand_removal_span(text: &str, key_start: usize, val_end: usize) -> (usize, usize) {
+    let bytes = text.as_bytes();
+    let after = skip_trivia(bytes, val_end);
+    // 优先吞掉后置逗号与行尾换行
+    if bytes.get(after) == Some(&b',') {
+        let mut cut_start = key_start;
+        while cut_start > 0 && matches!(bytes[cut_start - 1], b' ' | b'\t') {
+            cut_start -= 1;
+        }
+        let mut cut_end = after + 1;
+        if bytes.get(cut_end) == Some(&b'\r') {
+            cut_end += 1;
+        }
+        if bytes.get(cut_end) == Some(&b'\n') {
+            cut_end += 1;
+        }
+        return (cut_start, cut_end);
+    }
+    // 否则为末项：若前一项逗号与本行之间无注释，则一并移除前置逗号并保留行尾换行
+    let mut cut_start = key_start;
+    while cut_start > 0 && matches!(bytes[cut_start - 1], b' ' | b'\t') {
+        cut_start -= 1;
+    }
+    if let Some(open) = find_root_open_brace(text)
+        && let Some(prev_pos) = last_non_trivia_byte(text, open + 1, cut_start)
+        && bytes[prev_pos] == b','
+        && bytes[prev_pos + 1..cut_start]
+            .iter()
+            .all(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        return (prev_pos, val_end);
+    }
+    let mut cut_end = val_end;
+    if bytes.get(cut_end) == Some(&b'\r') {
+        cut_end += 1;
+    }
+    if bytes.get(cut_end) == Some(&b'\n') {
+        cut_end += 1;
+    }
+    (cut_start, cut_end)
 }
 

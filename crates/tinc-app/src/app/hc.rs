@@ -7,7 +7,6 @@
 //!   并在关闭窗格、关闭窗口、异常断线及 `Ctrl+\` 时做好生命周期桥接。
 
 use crate::i18n::{is_en, is_zh_hant, tr};
-use crate::ipc::json_string;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -47,7 +46,7 @@ pub(crate) enum TerminalBackend {
     HerdrCore,
 }
 
-/// Tinc 独立的 `herdr-core` 配置（持久化在 `hc.json`，不侵入 `winc-config`）。
+/// Tinc 独立的 `herdr-core` 配置（持久化在 `config.json` 的 `"tinc"."hc"` 子节，不侵入 `winc-config`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HcConfig {
     /// 当前启用的终端后端。
@@ -72,20 +71,40 @@ impl Default for HcConfig {
 }
 
 impl HcConfig {
-    /// 从 Tinc 独立配置目录下的 `hc.json` 加载配置；不存在或损坏时返回默认值。
+    /// 当前配置是否与默认值完全一致（稀疏写入时用于省略 `"hc"` 子节）。
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// 从 Tinc 独立配置目录下的 `config.json` 的 `"tinc"."hc"` 子节加载配置；不存在或损坏时返回默认值。
     pub(crate) fn load() -> Self {
-        let Some(path) = crate::paths::hc_config_path() else {
+        let Some(path) = crate::paths::config_path() else {
             return Self::default();
         };
         let Ok(text) = std::fs::read_to_string(&path) else {
             return Self::default();
         };
-        let Some(json) = Json::parse(&text) else {
+        Self::from_config_json_str(&text)
+    }
+
+    /// 从完整 `config.json` 文本解析 `"tinc"."hc"` 子节；缺失或格式无效时返回默认值。
+    pub(crate) fn from_config_json_str(text: &str) -> Self {
+        let Some(json) = crate::app::settings::prefs::parse_jsonc(text) else {
             return Self::default();
         };
-        let Some(obj) = json.as_object() else {
+        let Some(obj) = json
+            .as_object()
+            .and_then(|root| root.get("tinc"))
+            .and_then(Json::as_object)
+            .and_then(|tinc| tinc.get("hc"))
+            .and_then(Json::as_object)
+        else {
             return Self::default();
         };
+        Self::from_json_object(obj)
+    }
+
+    fn from_json_object(obj: &BTreeMap<String, Json>) -> Self {
         let backend = match obj.get("backend").and_then(Json::as_str) {
             Some("hc") => TerminalBackend::HerdrCore,
             _ => TerminalBackend::Local,
@@ -120,36 +139,45 @@ impl HcConfig {
         }
     }
 
-    /// 将当前配置写回 `hc.json`。
+    /// 将偏离默认值的字段稀疏写入 `JsonWriter` 的 `"hc"` 对象体。
+    pub(crate) fn write_json_fields(&self, w: &mut crate::ipc::JsonWriter) {
+        let def = Self::default();
+        if self.backend != def.backend {
+            let backend = match self.backend {
+                TerminalBackend::Local => "local",
+                TerminalBackend::HerdrCore => "hc",
+            };
+            w.field_str("backend", backend);
+        }
+        if let Some(p) = &self.hc_path {
+            w.field_str("hcPath", p);
+        }
+        if self.show_in_herdr != def.show_in_herdr {
+            w.field_bool("showInHerdr", self.show_in_herdr);
+        }
+        if !self.env.is_empty() {
+            w.field_array("env", |w| {
+                for kv in &self.env {
+                    w.val_str(kv);
+                }
+            });
+        }
+    }
+
+    /// 同步将当前 `herdr-core` 配置合并写回指定 `config.json` 路径的 `"tinc"."hc"` 子节。
+    pub(crate) fn save_to_config(&self, path: &Path) -> std::io::Result<()> {
+        crate::app::settings::prefs::save_hc_to_config(path, self)
+    }
+
+    /// 将当前配置异步合并写回 `config.json` 的 `"tinc"."hc"` 子节（共用单写者队列）。
     pub(crate) fn save(&self) {
-        let Some(path) = crate::paths::hc_config_path() else {
+        let Some(path) = crate::paths::config_path() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let backend = match self.backend {
-            TerminalBackend::Local => "local",
-            TerminalBackend::HerdrCore => "hc",
-        };
-        let mut out = String::from("{\n");
-        out.push_str(&format!("  \"backend\": {},\n", json_string(backend)));
-        if let Some(p) = &self.hc_path {
-            out.push_str(&format!("  \"hcPath\": {},\n", json_string(p)));
-        }
-        out.push_str(&format!("  \"showInHerdr\": {}", self.show_in_herdr));
-        if !self.env.is_empty() {
-            out.push_str(",\n  \"env\": [\n");
-            for (i, kv) in self.env.iter().enumerate() {
-                let comma = if i + 1 < self.env.len() { "," } else { "" };
-                out.push_str(&format!("    {}{comma}\n", json_string(kv)));
-            }
-            out.push_str("  ]\n");
-        } else {
-            out.push('\n');
-        }
-        out.push_str("}\n");
-        crate::paths::enqueue_write_atomic(path, out, true);
+        let cfg = self.clone();
+        crate::paths::enqueue_write_task(move || {
+            let _ = cfg.save_to_config(&path);
+        });
     }
 }
 

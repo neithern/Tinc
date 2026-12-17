@@ -242,16 +242,6 @@ pub fn state_path() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("state.json"))
 }
 
-/// 返回 Tinc 独立 `herdr-core` 后端配置文件 `hc.json` 的完整路径。
-pub fn hc_config_path() -> Option<PathBuf> {
-    config_dir().map(|dir| dir.join("hc.json"))
-}
-
-/// 返回 Tinc 独立交互偏好配置文件 `prefs.json` 的完整路径。
-pub fn prefs_path() -> Option<PathBuf> {
-    config_dir().map(|dir| dir.join("prefs.json"))
-}
-
 /// 返回 Tinc 自定义主题目录 `themes/` 的完整路径。
 pub fn themes_dir() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("themes"))

@@ -629,7 +629,7 @@ impl JsonWriter {
         }
     }
 
-    /// 构造带 2 空格缩进与换行的格式化 JSON 构造器（用于 `prefs.json` 等可读配置文件）。
+    /// 构造带 2 空格缩进与换行的格式化 JSON 构造器（用于 `config.json` 等可读配置文件）。
     #[inline]
     pub(crate) fn with_capacity_pretty(cap: usize) -> Self {
         Self {
@@ -788,7 +788,14 @@ impl JsonWriter {
         self.buf.push('[');
         let prev = self.need_comma;
         self.need_comma = false;
+        self.depth += 1;
         f(self);
+        let had_items = self.need_comma;
+        self.depth -= 1;
+        if self.pretty && had_items {
+            self.buf.push('\n');
+            self.write_indent();
+        }
         self.buf.push(']');
         self.need_comma = prev;
     }

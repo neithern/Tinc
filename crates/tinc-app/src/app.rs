@@ -219,7 +219,7 @@ const BLINK: Duration = Duration::from_millis(530);
 const FRAME_SETTLE: Duration = Duration::from_millis(500);
 /// 会话状态变更后延迟防抖写回 `state.json` 的时长（防强杀/断电丢失工作区）。
 const STATE_SAVE_DELAY: Duration = Duration::from_millis(1500);
-/// 配置与偏好变更后延迟防抖写回 `config.json` / `prefs.json` 的时长（合并连续缩放/步进点击）。
+/// 配置与偏好变更后延迟防抖写回 `config.json` 的时长（合并连续缩放/步进点击）。
 const CONFIG_SAVE_DELAY: Duration = Duration::from_millis(400);
 /// 按钮悬停工具提示淡入淡出时长（与 Winc 一致）。
 pub(crate) const TOOLTIP_FADE: Duration = Duration::from_millis(120);
@@ -641,7 +641,7 @@ pub struct TincApp {
     state_save_due: Option<Instant>,
     /// 配置变更后的防抖写回 `config.json` 截止时刻。
     config_save_due: Option<Instant>,
-    /// 偏好变更后的防抖写回 `prefs.json` 截止时刻。
+    /// 偏好变更后的防抖写回 `config.json` 截止时刻。
     prefs_save_due: Option<Instant>,
     /// 当前鼠标位置（逻辑像素）。
     pub mouse: (f32, f32),
@@ -773,9 +773,9 @@ pub struct TincApp {
     pub(crate) bell_flashes: HashMap<u16, Instant>,
     /// Agent 状态总览面板状态。
     pub(crate) agent_panel: agent_panel::AgentPanelUi,
-    /// Tinc 独立 `herdr-core` 后端配置（`hc.json`）。
+    /// Tinc 独立 `herdr-core` 后端配置（`config.json` 的 `"tinc"."hc"` 子节）。
     pub(crate) hc_config: hc::HcConfig,
-    /// Tinc 独立交互偏好（`prefs.json`）。
+    /// Tinc 独立交互偏好（`config.json` 的 `"tinc"` 节）。
     pub(crate) prefs: settings::TincPrefs,
     /// 当前生效的快捷键查找表（`Arc` 共享，仅占 8 字节内联空间）。
     pub(crate) shortcuts: Arc<shortcuts::ShortcutMap>,
@@ -1631,12 +1631,12 @@ impl TincApp {
         (self.notify_config)();
     }
 
-    /// 标记 Tinc 独立偏好已变更，延迟防抖写回 `prefs.json`。
+    /// 标记 Tinc 独立偏好已变更，延迟防抖写回 `config.json`。
     pub(super) fn schedule_prefs_save(&mut self) {
         self.prefs_save_due = Some(Instant::now() + CONFIG_SAVE_DELAY);
     }
 
-    /// 立即将挂起的防抖配置（`config.json`）与偏好（`prefs.json`）写回磁盘，并排空异步写盘队列。
+    /// 立即将挂起的防抖配置与 Tinc 偏好写回 `config.json`，并排空异步写盘队列。
     pub(crate) fn flush_pending_config_saves(&mut self) {
         crate::paths::flush_async_writes();
         if self.config_save_due.take().is_some()
@@ -1645,9 +1645,10 @@ impl TincApp {
         {
             *self.saved_config = saved.config;
         }
-        if self.prefs_save_due.take().is_some() {
-            self.prefs.save();
-            crate::paths::flush_async_writes();
+        if self.prefs_save_due.take().is_some()
+            && let Some(path) = crate::paths::config_path()
+        {
+            let _ = self.prefs.save_to_config(&path);
         }
     }
 

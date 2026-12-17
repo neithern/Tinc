@@ -4,7 +4,7 @@
 //! - `KeyChord` 为 4 字节紧凑值类型（`Copy + Eq + Ord + Hash`）；
 //! - `ShortcutMap` 通过 `Arc<ShortcutMap>` 挂载在 `TincApp`（仅占 8 字节内联空间），
 //!   热路径采用排序数组二分查找，零堆分配完成路由与展示标签读取；
-//! - 持久化采用稀疏 diff 映射存入 `prefs.json`（仅记录相对默认值的变更，显式禁绑记为 `""`）。
+//! - 持久化采用稀疏 diff 映射存入 `config.json` 的 `"tinc"."shortcuts"`（仅记录相对默认值的变更，显式禁绑记为 `""`）。
 
 use std::collections::BTreeMap;
 
@@ -233,7 +233,7 @@ impl KeySpec {
         })
     }
 
-    /// 序列化为持久化规范名（写入 `prefs.json`）。
+    /// 序列化为持久化规范名（写入 `config.json` 的 `"tinc"."shortcuts"`）。
     pub(crate) fn write_canonical(self, out: &mut String) {
         use std::fmt::Write as _;
         match self {
