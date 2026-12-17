@@ -541,7 +541,7 @@ impl SettingKey {
             SettingKey::Zoom => (
                 Page::Appearance,
                 t!("settings-ui-zoom"),
-                Some(t!("settings-ui-zoom-desc")),
+                None,
                 "zoom scale 界面 缩放 比例",
             ),
             SettingKey::UiFont => (
@@ -583,69 +583,69 @@ impl SettingKey {
             SettingKey::CursorStyle => (
                 Page::Appearance,
                 t!("settings-cursor-style"),
-                Some(t!("settings-terminal-cursor-style-desc")),
+                None,
                 "cursor style block line underline 形状 方块 竖线 下划线",
             ),
             SettingKey::CursorBlinking => (
                 Page::Appearance,
                 t!("settings-terminal-cursor-blinking"),
-                Some(t!("settings-terminal-cursor-blinking-desc")),
+                None,
                 "cursor blinking 闪烁",
             ),
             SettingKey::TermLineHeight => (
                 Page::Appearance,
                 tr("终端行高", "Terminal Line Height"),
-                Some(tr("按默认行高的百分比调节行距", "Scale line height as a percentage of font default")),
+                None,
                 "line height spacing terminal 行高 行距 间距",
             ),
             SettingKey::TermPadding => (
                 Page::Appearance,
                 tr("窗格内边距", "Pane Padding"),
-                Some(tr("终端内容区域四周的留白像素", "Padding around the terminal grid in pixels")),
+                None,
                 "padding margin inset pane 内边距 边距 留白",
             ),
             SettingKey::Scrollback => (
                 Page::Terminal,
                 tr("回滚行数", "Scrollback Lines"),
-                Some(tr("保留的历史输出行数", "History lines kept in buffer")),
+                None,
                 "scrollback history 缓冲 历史 回滚",
             ),
             SettingKey::Contrast => (
                 Page::Appearance,
                 tr("最低对比度", "Minimum Contrast"),
-                Some(tr("自动提高低对比度文字可读性", "Boost low-contrast text")),
+                None,
                 "contrast minimum 保护 对比度 可读性",
             ),
             SettingKey::BoldBright => (
                 Page::Appearance,
                 tr("粗体显示为亮色", "Bold as Bright"),
-                Some(tr("粗体同时使用亮色", "Use bright colors for bold")),
+                None,
                 "bold bright ansi 粗体 亮色",
             ),
             SettingKey::DefaultShell => (
                 Page::Terminal,
                 t!("settings-terminal-shell"),
-                Some(t!("settings-terminal-shell-desc")),
+                None,
                 "shell zsh bash fish 默认 shell 终端",
             ),
             SettingKey::StartFolder => (
                 Page::Terminal,
                 t!("settings-terminal-start-folder"),
-                Some(t!("settings-terminal-start-folder-desc")),
+                None,
                 "start folder cwd directory 启动 目录 工作目录",
             ),
             SettingKey::OptionAsMeta => (
                 Page::Interaction,
                 t!("settings-terminal-option-as-meta"),
-                Some(t!("settings-terminal-option-as-meta-desc")),
+                None,
                 "option alt meta key esc 键 左侧 右侧",
             ),
             SettingKey::ShiftEnterNewline => (
                 Page::Interaction,
                 tr("Shift+Enter 换行序列", "Shift+Enter Newline Sequence"),
                 Some(tr(
-                    "在普通模式下发送 CSI 13;2u，便于 Claude Code / Codex 等多行输入",
-                    "Send CSI 13;2u outside Kitty mode for multi-line input in Claude Code / Codex",
+                    "在普通模式下发送 CSI 13;2u，便于 Agent 多行输入",
+                    "Send CSI 13;2u outside Kitty mode for multi-line input in Agents",
                 )),
                 "shift enter newline kitty csi 13 2u claude codex 换行 多行",
             ),
@@ -658,13 +658,13 @@ impl SettingKey {
             SettingKey::CopyOnSelect => (
                 Page::Interaction,
                 t!("settings-terminal-copy-on-select"),
-                Some(t!("settings-terminal-copy-on-select-desc")),
+                None,
                 "copy select clipboard 选中即复制 复制 剪贴板",
             ),
             SettingKey::ShellIntegration => (
                 Page::Integration,
-                t!("settings-terminal-shell-integration"),
-                Some(tr("按命令分块并追踪目录", "Command blocks and directory tracking")),
+                tr("按命令分块并追踪目录", "Command blocks and directory tracking"),
+                None,
                 "shell integration block 命令块 目录 集成",
             ),
             SettingKey::Prompt => (
@@ -681,33 +681,30 @@ impl SettingKey {
             ),
             SettingKey::WheelZoom => (
                 Page::Interaction,
-                t!("settings-wheel-zoom"),
-                Some(if cfg!(target_os = "macos") {
-                    tr("按住 ⌘ 滚轮缩放字号", "Hold ⌘ + scroll to zoom")
+                if cfg!(target_os = "macos") {
+                    tr("按住 ⌘ 滚轮缩放字号", "Hold ⌘ + Scroll to Zoom")
                 } else {
-                    tr("按住 Ctrl 滚轮缩放字号", "Hold Ctrl + scroll to zoom")
-                }),
+                    tr("按住 Ctrl 滚轮缩放字号", "Hold Ctrl + Scroll to Zoom")
+                },
+                None,
                 "wheel zoom scroll font size pinch 滚轮 缩放 字号 触控板",
             ),
             SettingKey::RestoreSession => (
                 Page::Terminal,
-                t!("settings-terminal-restore-session"),
-                Some(tr(
-                    "启动时恢复上次的窗口、标签页和工作目录",
-                    "Restore previous windows, tabs, and working directories on startup",
-                )),
+                tr("启动时恢复上次会话", "Restore Previous Session"),
+                None,
                 "terminal.restoreSession restore session tabs panes restart startup 恢复 会话 标签 窗格 启动 重启",
             ),
             SettingKey::RestoreOutput => (
                 Page::Terminal,
                 tr("异常退出后恢复输出", "Restore Output After Crash"),
-                Some(tr("仅异常退出后恢复最近输出，正常退出不保存", "Restore recent output only after a crash")),
+                None,
                 "restore output history restart crash 恢复 输出 重启 崩溃 异常 退出 会话",
             ),
             SettingKey::ConfirmClose => (
                 Page::Terminal,
-                t!("settings-terminal-confirm-close"),
-                Some(t!("settings-terminal-confirm-close-desc")),
+                tr("关闭运行中终端前确认", "Confirm Before Closing Active Terminal"),
+                None,
                 "confirm close 关闭 确认",
             ),
             SettingKey::CloseOnCleanExit => (
@@ -731,10 +728,7 @@ impl SettingKey {
             SettingKey::BellMode => (
                 Page::Interaction,
                 tr("响铃提醒", "Terminal Bell"),
-                Some(tr(
-                    "程序输出响铃字符（BEL）时的提示方式",
-                    "Feedback when a program sends a BEL character",
-                )),
+                None,
                 "bell alert sound flash visual 响铃 铃声 闪烁 提示音",
             ),
             SettingKey::TerminalBackend => (
@@ -751,62 +745,62 @@ impl SettingKey {
             ),
             SettingKey::HcShowInHerdr => (
                 Page::Integration,
-                tr("在 Herdr 中显示", "Show in Herdr"),
-                Some(tr("将新建终端同步显示到 Herdr", "Sync new terminals to Herdr")),
+                tr("同步显示到 Herdr", "Sync to Herdr"),
+                None,
                 "herdr space app sync 同步 显示 集成",
             ),
             SettingKey::WindowOpacity => (
                 Page::Appearance,
                 tr("背景不透明度", "Background Opacity"),
-                Some(tr("调节窗口透明程度", "Adjust window transparency")),
+                None,
                 "opacity transparent alpha 透明 不透明度 背景 窗口",
             ),
             SettingKey::WindowVibrancy => (
                 Page::Appearance,
                 tr("毛玻璃背景", "Background Vibrancy"),
-                Some(tr("启用窗口背景模糊", "Enable background blur")),
+                None,
                 "vibrancy blur glass frosted 毛玻璃 模糊 透明 背景 macos",
             ),
             SettingKey::QuickTerminalHotkey => (
                 Page::QuickTerminal,
-                tr("全局下拉终端快捷键", "Quick Terminal Shortcut"),
-                Some(tr("全局呼出或隐藏下拉终端", "Toggle Quick Terminal globally")),
+                tr("全局呼出快捷键", "Global Shortcut"),
+                None,
                 "quick terminal quake dropdown shortcut hotkey 下拉 终端 全局 快捷键 热键",
             ),
             SettingKey::QuickTerminalPosition => (
                 Page::QuickTerminal,
-                tr("下拉终端位置", "Quick Terminal Position"),
-                Some(tr("选择停靠屏幕边缘或居中弹出", "Dock edge or center placement on screen")),
+                tr("停靠位置", "Position"),
+                None,
                 "quick terminal position dock edge top bottom left right center 下拉 终端 位置 顶部 底部 左侧 右侧 居中",
             ),
             SettingKey::QuickTerminalWidth => (
                 Page::QuickTerminal,
-                tr("下拉终端宽度", "Quick Terminal Width"),
-                Some(tr("展开时占屏幕宽度的比例", "Expanded width as screen percentage")),
+                tr("屏幕宽度占比", "Width"),
+                None,
                 "quick terminal width size 下拉 终端 宽度 比例",
             ),
             SettingKey::QuickTerminalHeight => (
                 Page::QuickTerminal,
-                tr("下拉终端高度", "Quick Terminal Height"),
-                Some(tr("展开时占屏幕高度的比例", "Expanded height as screen percentage")),
+                tr("屏幕高度占比", "Height"),
+                None,
                 "quick terminal height size 下拉 终端 高度 比例",
             ),
             SettingKey::QuickTerminalAnimate => (
                 Page::QuickTerminal,
-                tr("下拉终端动画", "Quick Terminal Animation"),
-                Some(tr("呼出时播放滑入或淡入过渡动画", "Play slide or fade transition when showing")),
+                tr("过渡动画", "Transition Animation"),
+                None,
                 "quick terminal animate animation slide fade 下拉 终端 动画 滑入 淡入",
             ),
             SettingKey::QuickTerminalHideOnBlur => (
                 Page::QuickTerminal,
                 tr("失焦自动隐藏", "Hide on Blur"),
-                Some(tr("切换窗口时自动收起并保持会话", "Auto-hide on focus loss, keep sessions alive")),
+                None,
                 "quick terminal blur hide focus 下拉 终端 失焦 自动 隐藏",
             ),
             SettingKey::AgentNotify => (
                 Page::Integration,
-                tr("Agent 通知", "Agent Notifications"),
-                Some(tr("Agent 完成、出错或等待确认时提醒", "Alert on Agent done, error, or input")),
+                tr("Agent 完成、出错或等待确认时提醒", "Alert on Agent done, error, or input"),
+                None,
                 "agent notify notification sound alert 通知 提醒 提示音 系统通知 不通知",
             ),
         };
