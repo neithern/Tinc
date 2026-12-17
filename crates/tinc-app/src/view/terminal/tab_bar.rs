@@ -140,7 +140,7 @@ pub(super) fn draw_header_tabs(
         };
         let label = match app.rename.as_deref() {
             Some((id, field)) if *id == tab.id => field.text(),
-            _ => tab.label(),
+            _ => tab_display_heading(app, tab),
         };
         (measure_cached(app, frame, ui_size, label) + 46.0 + icon_extra).ceil()
     }));
@@ -314,7 +314,7 @@ pub(super) fn draw_terminal_tab(
         frame,
         rect,
         clip,
-        tab.label(),
+        tab_display_heading(app, tab),
         color,
         cutout_bg,
         agent_badges,
@@ -591,6 +591,18 @@ pub(in crate::view) fn draw_agent_icon_with_status(
 
 /// 标签名称（可选左侧并排 Agent 徽标，每个图标各自携带方案 3 微流光条 / 右上角标状态）：
 /// 路径中间省略，命令和进程名末尾截断（与 Winc 一致）。
+/// 返回顶部标签页展示标题（优先保留用户手动重命名 `tab.name`，否则复用与 Agent 面板、
+/// 多窗格浮窗及关闭确认框完全一致的 `resolve_agent_pane_heading` 规则，零堆分配）。
+fn tab_display_heading<'a>(app: &'a App, tab: &'a TermTab) -> &'a str {
+    if !tab.name.is_empty() {
+        return &tab.name;
+    }
+    let agent = app
+        .pane_agent_snapshot(tab.id)
+        .and_then(|s| s.agent_name.as_deref());
+    crate::app::agent_panel::resolve_agent_pane_heading(agent, &tab.title, tab.label())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_tab_label(
     app: &App,

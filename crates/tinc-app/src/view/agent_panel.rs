@@ -900,7 +900,12 @@ fn draw_popover_cell(
 
     let avail_w = (right_limit - tx).max(0.0);
     if cell.w >= 46.0 && avail_w >= 18.0 && top_row.h >= 14.0 {
-        let label = truncate_end(frame, pane.label(), app.fonts.ui_small, avail_w);
+        let heading = crate::app::agent_panel::resolve_agent_pane_heading(
+            snap.and_then(|s| s.agent_name.as_deref()),
+            &pane.title,
+            pane.label(),
+        );
+        let label = truncate_end(frame, heading, app.fonts.ui_small, avail_w);
         ui_text_small(frame, app, tx, top_row, &label, fg, cell_clip);
     }
 

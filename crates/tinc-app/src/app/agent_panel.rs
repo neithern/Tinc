@@ -80,6 +80,24 @@ pub(crate) fn agent_state_dot_color(
     }
 }
 
+/// 统一解析 Agent 面板、顶部标签页、多窗格悬停浮窗与关闭确认框的窗格标题（零堆分配）：
+/// - 有非空 OSC 标题时直接返回 OSC 标题；
+/// - 无 OSC 标题时优先返回已识别的 Agent 名称，否则回退 `fallback_label`。
+pub(crate) fn resolve_agent_pane_heading<'a>(
+    agent: Option<&'a str>,
+    osc_title: &'a str,
+    fallback_label: &'a str,
+) -> &'a str {
+    let title = osc_title.trim();
+    if !title.is_empty() {
+        title
+    } else if let Some(a) = agent {
+        a
+    } else {
+        fallback_label
+    }
+}
+
 /// 统一的 Agent 状态副标题配色（供 Agent 面板行与多窗格浮窗格子共用）。
 pub(crate) fn agent_state_text_color(
     p: &crate::theme::Palette,
@@ -695,14 +713,7 @@ impl TincApp {
             AgentVisualState::Idle | AgentVisualState::Ended => 0,
         };
         let summary = snap.map_or("", |s| s.summary.as_str());
-        let tag = self.pane_tags.get(&pane.id).map(String::as_str);
-        let label = pane.label();
-        let heading = match (agent, tag) {
-            (Some(a), Some(t)) => format!("{a} #{t}"),
-            (Some(a), None) => format!("{a} · {label}"),
-            (None, Some(t)) => format!("#{t} · {label}"),
-            (None, None) => label.to_owned(),
-        };
+        let heading = resolve_agent_pane_heading(agent, &pane.title, pane.label()).to_owned();
         // 第二行去掉状态文字前缀（状态由左上角动态图标表达），有 Hook/OSC 7501 摘要时展示摘要，否则展示工作目录。
         let subtitle = if !summary.is_empty() {
             summary.to_owned()

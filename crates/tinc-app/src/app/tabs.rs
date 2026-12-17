@@ -177,7 +177,7 @@ impl TincApp {
 
     /// 关闭除 `keep_index` 与已固定标签外的所有其他标签。
     pub(crate) fn close_other_tabs(&mut self, keep_index: usize) {
-        let busy: Vec<&str> = if self.crashed {
+        let busy: Vec<String> = if self.crashed {
             Vec::new()
         } else {
             self.tabs
@@ -191,7 +191,7 @@ impl TincApp {
                         .get(&p.id)
                         .is_some_and(|hp| hp.mode == hc::HcMode::Attached)
                 })
-                .filter_map(|p| p.busy())
+                .filter_map(|p| self.busy_pane_confirm_title(p))
                 .collect()
         };
         let mut ids = Vec::new();
@@ -847,6 +847,16 @@ impl TincApp {
     }
 
 
+    /// 返回正在运行的窗格用于关闭确认提示的统一标题（复用 `resolve_agent_pane_heading`）。
+    fn busy_pane_confirm_title(&self, pane: &TermTab) -> Option<String> {
+        let proc_name = pane.busy()?;
+        let agent = self
+            .pane_agent_snapshot(pane.id)
+            .and_then(|s| s.agent_name.as_deref())
+            .or_else(|| ipc_ops::pane_agent_info(pane).map(|(_, name)| name));
+        Some(agent_panel::resolve_agent_pane_heading(agent, &pane.title, proc_name).to_owned())
+    }
+
     /// 请求关闭当前窗口；若仍有程序在运行且启用了关闭前确认，则弹出窗口内确认浮层。
     pub fn request_close_window(&mut self) {
         if self.is_settings_window {
@@ -875,7 +885,7 @@ impl TincApp {
                 self.tabs
                     .iter()
                     .flat_map(|t| t.panes())
-                    .map(|p| (self.hc_panes.contains_key(&p.id), p.busy())),
+                    .map(|p| (self.hc_panes.contains_key(&p.id), self.busy_pane_confirm_title(p))),
             )
         };
         if !local_busy.is_empty() && self.config.terminal_confirm_close != Some(false) {
@@ -942,7 +952,9 @@ impl TincApp {
         if !self.crashed
             && !is_attached_hc
             && self.config.terminal_confirm_close != Some(false)
-            && let Some(name) = self.pane_by_id(id).and_then(|p| p.busy())
+            && let Some(name) = self
+                .pane_by_id(id)
+                .and_then(|p| self.busy_pane_confirm_title(p))
         {
             let title = t!("terminal-close-confirm", name = name);
             self.open_confirm(
@@ -963,7 +975,7 @@ impl TincApp {
             return;
         };
         let ids: Vec<u16> = tab.panes().map(|p| p.id).collect();
-        let busy: Vec<&str> = if self.crashed {
+        let busy: Vec<String> = if self.crashed {
             Vec::new()
         } else {
             tab.panes()
@@ -973,7 +985,7 @@ impl TincApp {
                         .get(&p.id)
                         .is_some_and(|hp| hp.mode == hc::HcMode::Attached)
                 })
-                .filter_map(|p| p.busy())
+                .filter_map(|p| self.busy_pane_confirm_title(p))
                 .collect()
         };
         if !busy.is_empty() && self.config.terminal_confirm_close != Some(false) {
@@ -1834,9 +1846,9 @@ pub(crate) fn should_use_hc_for_spawn(use_hc_backend: bool, has_shell: bool, has
 /// 按窗格是否由 `herdr-core` 托管拆分忙碌窗格：返回（本地前台进程名列表, `hc` 忙碌窗格数）。
 ///
 /// 仅本地窗格会在关窗时被终止；`hc` 窗格会在后台继续保活。
-pub(crate) fn split_busy_panes<'a>(
-    panes: impl IntoIterator<Item = (bool, Option<&'a str>)>,
-) -> (Vec<&'a str>, usize) {
+pub(crate) fn split_busy_panes<T>(
+    panes: impl IntoIterator<Item = (bool, Option<T>)>,
+) -> (Vec<T>, usize) {
     let mut local = Vec::new();
     let mut hc_busy = 0;
     for (is_hc, busy) in panes {
