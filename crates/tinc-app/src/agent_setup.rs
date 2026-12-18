@@ -205,31 +205,6 @@ impl AgentKind {
     pub(crate) const fn bit(self) -> u32 {
         1u32 << (self as u32)
     }
-
-    /// 对应宿主配置根目录。
-    pub fn config_dir(self, home: &Path) -> PathBuf {
-        match self {
-            Self::Claude => home.join(".claude"),
-            Self::Codex => home.join(".codex"),
-            Self::Agy => home.join(".gemini"),
-            Self::OpenCode => home.join(".config").join("opencode"),
-            Self::Copilot => home.join(".copilot"),
-            Self::GrokBuild => home.join(".grok"),
-            Self::Qwen => home.join(".qwen"),
-            Self::Kimi => home.join(".kimi"),
-            Self::Aider => home.join(".aider"),
-            Self::Goose => home.join(".config").join("goose"),
-            Self::Amp => home.join(".config").join("amp"),
-            Self::Crush => home.join(".config").join("crush"),
-            Self::Droid => home.join(".factory"),
-            Self::Cline => home.join(".cline"),
-            Self::Kiro => home.join(".kiro"),
-            Self::OpenHands => home.join(".openhands"),
-            Self::Dsh => home.join(".dsh"),
-            Self::Pi => home.join(".pi"),
-            Self::Pig => home.join(".pig"),
-        }
-    }
 }
 
 /// 单个 Agent 在当前用户主目录中的集成状态。
@@ -296,14 +271,11 @@ fn search_path_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
-/// 检测指定 Agent 是否已安装在本机（可执行文件存在 || 对应配置目录存在）。
+/// 检测指定 Agent 是否已安装在本机：只检查搜索目录中是否存在候选可执行文件。
+///
+/// 不以配置目录（如 `~/.claude`）作为安装依据，避免软件卸载残留导致误判。
 pub fn is_agent_installed(kind: AgentKind) -> bool {
     let home = home_dir().ok();
-    if let Some(ref h) = home
-        && kind.config_dir(h).is_dir()
-    {
-        return true;
-    }
     let dirs = search_path_dirs(home.as_deref());
     resolve_agent_binary_in_dirs(kind, &dirs).is_some()
 }
@@ -1576,6 +1548,36 @@ mod tests {
             Some("grok".to_owned())
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_agent_binary_in_dirs_requires_an_executable_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("tinc-exec-only-installed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("pi")).unwrap();
+        // 同名目录 / 不可执行文件都不算已安装。
+        assert_eq!(
+            resolve_agent_binary_in_dirs(AgentKind::Pi, std::slice::from_ref(&dir)),
+            None
+        );
+        std::fs::remove_dir(dir.join("pi")).unwrap();
+        let path = dir.join("pi");
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            resolve_agent_binary_in_dirs(AgentKind::Pi, std::slice::from_ref(&dir)),
+            None
+        );
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            resolve_agent_binary_in_dirs(AgentKind::Pi, std::slice::from_ref(&dir)),
+            Some("pi".to_owned())
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
