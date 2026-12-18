@@ -51,6 +51,46 @@ pub(in crate::view) mod editor {
     use crate::app::App;
     use crate::view::shaped::{self, SHAPED_RUN};
 
+    /// 一段连字最多的字符数（与上游 `winc-app/src/view/editor/glyphs.rs` 保持一致）。
+    const LIGATURE_RUN: usize = 128;
+    /// 标签连字方括号内最多的字符数（如 `[INFO]`、`[FIXME]`）。
+    const LIGATURE_TAG: usize = 7;
+
+    /// 返回从 `col` 起的一段连字的末尾（不含），供零拷贝挂载的 `terminal/grid.rs` 调用。
+    pub(in crate::view) fn ligature_at(
+        chars: &[char],
+        col: usize,
+        (limit, symbol_limit): (usize, usize),
+    ) -> Option<usize> {
+        ligature_tag(chars, col, limit)
+            .or_else(|| ligature_run(chars, col, limit.min(symbol_limit)))
+    }
+
+    fn ligature_run(chars: &[char], col: usize, limit: usize) -> Option<usize> {
+        let limit = limit.min(chars.len()).min(col + LIGATURE_RUN);
+        let len = (col..limit)
+            .take_while(|&i| {
+                chars[i].is_ascii_punctuation()
+                    && (i == col || ligature_tag(chars, i, limit).is_none())
+            })
+            .count();
+        (len >= 2).then_some(col + len)
+    }
+
+    fn ligature_tag(chars: &[char], col: usize, limit: usize) -> Option<usize> {
+        if chars.get(col) != Some(&'[') {
+            return None;
+        }
+        let limit = limit.min(chars.len()).min(col + LIGATURE_TAG + 2);
+        let inner = chars.get(col + 1..limit)?;
+        let len = inner
+            .iter()
+            .take_while(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            .count();
+        let closed = inner.get(len) == Some(&']');
+        (closed && len >= 2 && inner[0].is_ascii_uppercase()).then_some(col + len + 2)
+    }
+
     /// 返回 `chars` 中各字符在等宽网格上占的格数，用于输入法组字预览。
     pub(in crate::view) fn loose_cells(chars: &[char], tab_width: usize) -> Vec<usize> {
         let mut behind = text::Behind::default();

@@ -532,6 +532,7 @@ mod files;
 use files::ns_string;
 
 /// 直接零拷贝挂载 `winc-app` 的 macOS 输入法与字符面板挂钩模块（通过符号链接支持 `text_input/tests.rs` 解析）。
+#[allow(dead_code)]
 mod text_input;
 
 pub use text_input::with_inserted_text;
@@ -666,9 +667,11 @@ pub fn hook_text_input(
     if let Some(view) = ns_view(window) {
         install_selected_range_hook(view.class());
     }
-    text_input::hook_text_input(
+    let _ = text_input::hook_text_input(
         window,
-        crate::winc::WindowProxy::new(move |crate::app::UserEvent::NativeText(text)| on_text(text)),
+        Some(crate::winc::WindowProxy::new(
+            move |crate::app::UserEvent::NativeText(text)| on_text(text),
+        )),
     );
 }
 

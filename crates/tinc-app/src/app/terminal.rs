@@ -12,6 +12,36 @@ pub(crate) mod images;
 #[allow(dead_code)]
 pub(crate) mod locate;
 
+/// 供零拷贝挂载的 `locate.rs` 引用的终端路径解析辅助模块（纯本地模式）。
+#[allow(dead_code)]
+pub(super) mod helper {
+    use std::path::{Path, PathBuf};
+
+    #[cfg(unix)]
+    pub(super) fn bytes_path(bytes: &[u8]) -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn bytes_path(bytes: &[u8]) -> PathBuf {
+        PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+    }
+
+    /// 过滤跨主机网络/虚拟路径后返回终端报告的路径。
+    pub(super) fn reported_path(root: Option<&Path>, path: PathBuf) -> Option<PathBuf> {
+        if winc_backend::is_remote(&path) {
+            return None;
+        }
+        if path.to_str().is_some_and(winc_backend::names_host)
+            && !root.is_some_and(|r| path.starts_with(r))
+        {
+            return None;
+        }
+        Some(path)
+    }
+}
+
 /// 直接零拷贝挂载 `winc-app` 的终端标签状态与选区/回滚/命令块/拆分数据结构（通过符号链接支持 `cargo test` 解析 `tab/tests.rs`）。
 #[allow(dead_code)]
 pub(crate) mod tab;

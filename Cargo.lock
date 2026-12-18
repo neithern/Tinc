@@ -2019,6 +2019,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-core-foundation",
  "resvg",
+ "ropey",
  "roxmltree 0.20.0",
  "tempfile",
  "tinc-stub-backend",
