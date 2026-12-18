@@ -771,6 +771,7 @@ impl TincApp {
             .animations_enabled()
             .then(|| (from, Instant::now()));
         self.settle_focus();
+        self.restore_inline_agent_for_active_pane();
         self.sync_terminal_sizes();
         self.mark_state_dirty();
         self.update_cursor_icon();

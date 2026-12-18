@@ -836,9 +836,9 @@ impl SettingKey {
             ),
             SettingKey::InlineAgentEnabled => (
                 Page::Agent,
-                tr("终端问号快捷指令", "Terminal Question (?) Commands"),
+                tr("终端快捷指令", "Inline Commands"),
                 Some(tr(
-                    "在空命令行输入 ? 或 ？ 直接呼出无交互 Agent 执行单次任务",
+                    "在空命令行输入 ? 或 ？ 呼出无交互 Agent 执行单次任务",
                     "Start a line with ? or ？ to run a one-shot headless Agent",
                 )),
                 "agent inline command question prompt headless 快捷指令 问号 行内 指令 ? ？ 呼出",
@@ -846,8 +846,11 @@ impl SettingKey {
             SettingKey::DefaultAgent => (
                 Page::Agent,
                 tr("默认 Agent", "Default Agent"),
-                None,
-                "default agent claude codex agy opencode grok copilot 默认 自动选择 快捷指令",
+                Some(tr(
+                    "点击徽标或按 Tab 切换 Agent",
+                    "Click the badge or press Tab to switch Agent",
+                )),
+                "default agent claude codex agy opencode grok copilot tab badge 默认 自动选择 快捷指令 徽标 切换",
             ),
             SettingKey::InlineAgentPermissionMode => (
                 Page::Agent,

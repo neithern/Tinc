@@ -292,24 +292,41 @@ fn setting_desc(key: SettingKey) -> Option<&'static str> {
     key.spec().desc
 }
 
-/// 返回设置项当前应显示的说明文字（部分项会随当前选项动态切换）。
-fn setting_desc_for(app: &App, key: SettingKey) -> Option<&'static str> {
+/// 返回设置项当前应显示的说明文字（部分项会随当前选项或自定义快捷键动态切换）。
+fn setting_desc_for(app: &App, key: SettingKey) -> Option<std::borrow::Cow<'static, str>> {
+    use std::borrow::Cow;
     match key {
         SettingKey::RightClick => match app
             .config
             .terminal_right_click
             .unwrap_or(TerminalRightClick::Menu)
         {
-            TerminalRightClick::Menu => Some(tr(
+            TerminalRightClick::Menu => Some(Cow::Borrowed(tr(
                 "右键单击时打开终端上下文菜单",
                 "Open the terminal context menu",
-            )),
-            TerminalRightClick::CopyOrPaste => Some(tr(
+            ))),
+            TerminalRightClick::CopyOrPaste => Some(Cow::Borrowed(tr(
                 "有选中内容时复制，否则粘贴；按住 ⌥ 显示菜单",
                 "Copy selection, or paste if none; hold ⌥ for menu",
-            )),
+            ))),
         },
-        _ => setting_desc(key),
+        SettingKey::InlineAgentEnabled => {
+            if let Some(chord) = app
+                .shortcuts
+                .chord(crate::app::shortcuts::ShortcutAction::OpenInlineAgent)
+            {
+                let key_str = chord.format_display(cfg!(target_os = "macos"));
+                let prefix = tr("按 ", "Press ");
+                let suffix = tr(
+                    " 呼出无交互 Agent 执行单次任务",
+                    " to run a one-shot headless Agent",
+                );
+                Some(Cow::Owned(format!("{prefix}{key_str}{suffix}")))
+            } else {
+                setting_desc(key).map(Cow::Borrowed)
+            }
+        }
+        _ => setting_desc(key).map(Cow::Borrowed),
     }
 }
 
@@ -406,7 +423,7 @@ fn draw_label_with_reset(
     let reset_hit = key
         .filter(|&k| is_changed(&app.config, &app.hc_config, &app.prefs, k))
         .map(Hit::Reset);
-    draw_row_label(app, frame, row, label, desc, reset_hit, control_x, clip);
+    draw_row_label(app, frame, row, label, desc.as_deref(), reset_hit, control_x, clip);
 }
 
 /// 绘制一组设置项：组标题 + 圆角卡片 + 行间分隔线。
@@ -465,13 +482,14 @@ fn draw_setting_row(
             draw_popup_row(app, frame, row, label, key, current, "", Hit::SettingMenu(key), clip);
         }
         SettingKey::QuickTerminalHotkey => {
+            let desc = setting_desc_for(app, key);
             draw_shortcut_row(
                 app,
                 frame,
                 row,
                 crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal,
                 Some(label),
-                setting_desc_for(app, key),
+                desc.as_deref(),
                 clip,
             );
         }

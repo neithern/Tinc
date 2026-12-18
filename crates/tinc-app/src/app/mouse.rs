@@ -1383,11 +1383,32 @@ impl TincApp {
                 return;
             }
             self.finish_rename(true);
-            if self.inline_agent.active.is_some() {
-                self.blur_inline_agent_keep_draft();
-            }
+            let clicked_other_pane = self.tabs.get(self.active).is_some_and(|tab| {
+                let rects = self.pane_rects_opt(self.active, tab);
+                rects
+                    .iter()
+                    .position(|r| r.is_some_and(|r| r.contains(x, y)))
+                    .is_some_and(|at| at != tab.pane_at())
+            });
+            let active_pane_has_inline = self.tabs.get(self.active).is_some_and(|tab| {
+                self.inline_agent
+                    .active
+                    .as_ref()
+                    .is_some_and(|p| p.pane_id == tab.id)
+            });
             if self.focus == Focus::Find {
                 self.set_focus(Focus::Terminal);
+            }
+            if active_pane_has_inline && !clicked_other_pane {
+                if self.focus != Focus::InlineAgent
+                    || self.inline_agent.is_recent_window_focus(now)
+                {
+                    self.restore_inline_agent_for_active_pane();
+                } else {
+                    self.blur_inline_agent_keep_draft();
+                }
+            } else if self.inline_agent.active.is_some() && !clicked_other_pane {
+                self.blur_inline_agent_keep_draft();
             }
             if let Some(idx) = self.split_at(x, y) {
                 if count == 2 {

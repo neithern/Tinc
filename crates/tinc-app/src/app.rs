@@ -1939,10 +1939,16 @@ impl TincApp {
         }
         self.reset_blink();
         if focused {
+            self.inline_agent.last_window_focus_at = Some(Instant::now());
             if let Some(pane_id) = self.tabs.get(self.active).map(|t| t.id) {
                 self.mark_pane_seen(pane_id);
             }
+            if matches!(self.focus, Focus::Terminal | Focus::InlineAgent) {
+                self.restore_inline_agent_for_active_pane();
+            }
             self.mark_state_dirty();
+        } else {
+            self.inline_agent.last_window_focus_at = None;
         }
         if let (Some(client), Some(tab)) = (&self.client, self.tabs.get(self.active)) {
             let mut bytes = Vec::new();

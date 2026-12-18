@@ -73,7 +73,7 @@
   - `app/terminal.rs` & `app/terminal/`：终端窗格状态、OSC 133/7501 解析、链接定位、搜索（`app/find.rs`）。
   - `app/helper.rs` / `app/output.rs`：`winc-pty` 辅助进程通信与崩溃/重启输出录制回放。
   - `app/hc.rs` / `app/hc_ops.rs`：`herdr-core` 双后端集成、生命周期桥接与断线重连。
-  - `app/agent_panel.rs`：Agent 识别、状态汇总与边栏交互；`app/inline_agent.rs`：终端行首 `?` / `？` 无交互 Agent 指令状态机、触发守卫、历史管理与 OSC 133 失败命令上下文拼装。
+  - `app/agent_panel.rs`：Agent 识别、状态汇总与边栏交互；`app/inline_agent.rs`：终端行内无交互 Agent 快捷指令状态机、Shell Vi 模式 `Esc` 抑制与自定义快捷键（`agent.inlinePrompt`）互斥守卫、历史管理与 OSC 133 失败命令上下文拼装。
   - `app/paste.rs` / `app/ssh_config.rs`：剪贴板文件/截图处理与 SSH 远端流式上传。
   - `app/settings.rs` & `app/settings/{actions,prefs}.rs`：设置页元信息、变更/动作分发（`apply_hit`）与 `TincPrefs` 偏好模型/持久化；`app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs`：输入路由、菜单命令与 IPC 请求分发。
 - **渲染视图层（`view.rs` & `view/`）**：

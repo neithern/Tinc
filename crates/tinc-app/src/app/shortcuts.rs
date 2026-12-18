@@ -975,6 +975,7 @@ pub(crate) enum ShortcutAction {
     ToggleAgentPanel,
     SendToAgent,
     NextAttention,
+    OpenInlineAgent,
     LinkHintMode,
     // 编辑、查找与回滚
     Copy,
@@ -1003,7 +1004,7 @@ pub(crate) enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub(crate) const COUNT: usize = 51;
+    pub(crate) const COUNT: usize = 52;
 
     pub(crate) const ALL: [Self; Self::COUNT] = [
         Self::OpenSettings,
@@ -1035,6 +1036,7 @@ impl ShortcutAction {
         Self::ToggleAgentPanel,
         Self::SendToAgent,
         Self::NextAttention,
+        Self::OpenInlineAgent,
         Self::LinkHintMode,
         Self::Copy,
         Self::Paste,
@@ -1096,6 +1098,7 @@ impl ShortcutAction {
             Self::ToggleAgentPanel => "agent.togglePanel",
             Self::SendToAgent => "agent.send",
             Self::NextAttention => "agent.nextAttention",
+            Self::OpenInlineAgent => "agent.inlinePrompt",
             Self::LinkHintMode => "terminal.linkHints",
             Self::Copy => "edit.copy",
             Self::Paste => "edit.paste",
@@ -1180,6 +1183,7 @@ impl ShortcutAction {
             Self::ToggleAgentPanel => Some(KeyChord::new(cmd_shift, K::Char(b'a'))),
             Self::SendToAgent => Some(KeyChord::new(cmd_shift, K::Char(b'e'))),
             Self::NextAttention => Some(KeyChord::new(cmd_shift, K::Char(b'.'))),
+            Self::OpenInlineAgent => None,
             Self::LinkHintMode => Some(KeyChord::new(cmd_shift, K::Char(b'u'))),
             Self::Copy => Some(KeyChord::new(cmd, K::Char(b'c'))),
             Self::Paste => Some(KeyChord::new(cmd, K::Char(b'v'))),
@@ -1276,6 +1280,7 @@ impl ShortcutAction {
             | Self::ResizePaneRight
             | Self::ResizePaneUp
             | Self::ResizePaneDown
+            | Self::OpenInlineAgent
             | Self::LinkHintMode
             | Self::UseSelectionForFind
             | Self::ScrollPageUp
@@ -1366,6 +1371,7 @@ impl ShortcutAction {
             Self::ToggleAgentPanel => (G::TabsAndPanes, tr("切换 Agent 面板", "Toggle Agent Panel"), "agent panel sidebar 面板 侧栏"),
             Self::SendToAgent => (G::TabsAndPanes, tr("发送选区 / 命令给 Agent", "Send Selection / Command to Agent"), "send agent selection command 发送 选区 命令"),
             Self::NextAttention => (G::TabsAndPanes, tr("跳到需要关注的终端", "Jump to Terminal Needing Attention"), "attention jump alert 关注 跳转 通知"),
+            Self::OpenInlineAgent => (G::TabsAndPanes, tr("呼出行内 Agent 快捷指令", "Open Inline Agent Prompt"), "agent inline prompt question bang 问号 快捷指令 行内"),
             Self::LinkHintMode => (G::FindAndNavigation, tr("键盘选择链接 / 路径", "Link / Path Hint Mode"), "link hint url path 链接 路径 键盘"),
             Self::Copy => (G::FindAndNavigation, tr("复制", "Copy"), "copy clipboard 复制 剪贴板"),
             Self::Paste => (G::FindAndNavigation, tr("粘贴", "Paste"), "paste clipboard 粘贴 剪贴板"),
@@ -2037,6 +2043,52 @@ mod tests {
                 OptionAsMeta::Left
             ),
             BindingCheck::Warning(BindingWarningReason::SystemAppMenuKey)
+        );
+    }
+
+    #[test]
+    fn open_inline_agent_shortcut_defaults_unbound_and_supports_custom_roundtrip() {
+        let mut prefs = TincPrefs::default();
+        let def_mac = ShortcutMap::from_prefs_for(&prefs, true);
+        let def_other = ShortcutMap::from_prefs_for(&prefs, false);
+        assert_eq!(ShortcutAction::OpenInlineAgent.id(), "agent.inlinePrompt");
+        assert_eq!(ShortcutAction::OpenInlineAgent.scope(), ShortcutScope::Terminal);
+        assert_eq!(ShortcutAction::OpenInlineAgent.menu_cmd(), None);
+        assert_eq!(def_mac.chord(ShortcutAction::OpenInlineAgent), None);
+        assert_eq!(def_other.chord(ShortcutAction::OpenInlineAgent), None);
+
+        // 自定义绑定 Cmd+/：校验无冲突并可持久化往返
+        let cmd_slash = KeyChord::new(ModMask::SUPER, KeySpec::Char(b'/'));
+        assert_eq!(
+            validate_binding(
+                &def_mac,
+                ShortcutAction::OpenInlineAgent,
+                cmd_slash,
+                OptionAsMeta::Left
+            ),
+            BindingCheck::Ok
+        );
+        // 与已占用的 Cmd+T 冲突检测正常
+        assert_eq!(
+            validate_binding(
+                &def_mac,
+                ShortcutAction::OpenInlineAgent,
+                KeyChord::new(ModMask::SUPER, KeySpec::Char(b't')),
+                OptionAsMeta::Left
+            ),
+            BindingCheck::Conflict(ShortcutAction::NewTab)
+        );
+
+        let canonical = cmd_slash.to_canonical_string();
+        assert_eq!(KeyChord::parse(&canonical), Some(cmd_slash));
+        prefs
+            .shortcuts
+            .insert(ShortcutAction::OpenInlineAgent.id().to_owned(), canonical);
+        let custom = ShortcutMap::from_prefs_for(&prefs, true);
+        assert_eq!(custom.chord(ShortcutAction::OpenInlineAgent), Some(cmd_slash));
+        assert_eq!(
+            custom.lookup(cmd_slash, ShortcutScope::Terminal),
+            Some(ShortcutAction::OpenInlineAgent)
         );
     }
 

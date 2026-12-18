@@ -680,9 +680,9 @@ fn draw_inline_agent_capsule(
         );
         let mut placeholder = std::mem::take(&mut *app.scratch_text.borrow_mut());
         placeholder.clear();
-        placeholder.push_str(tr("问 ", "Ask "));
+        placeholder.push_str(tr("告诉 ", "Tell "));
         placeholder.push_str(kind.display_name());
-        placeholder.push_str(tr("…（Tab 切换 Agent）", "… (Tab to switch Agent)"));
+        placeholder.push_str(tr(" 要做什么…", " what to do…"));
         let caret = draw_bar_field(app, frame, field_rect, &mut prompt.field, &placeholder, focused);
         *app.scratch_text.borrow_mut() = placeholder;
         if caret.is_some() {

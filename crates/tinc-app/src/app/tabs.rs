@@ -284,6 +284,7 @@ impl TincApp {
             for old_id in old_ids {
                 self.cleanup_pane_metadata(old_id);
             }
+            self.clear_all_inline_agents();
             self.hc_panes.clear();
             self.tabs.clear();
             self.split_layouts.clear();
@@ -377,6 +378,7 @@ impl TincApp {
         self.pane_command_titles.remove(&old_id);
         self.hc_panes.remove(&old_id);
         self.pane_ssh.remove(&old_id);
+        self.discard_inline_agent_for_pane(old_id);
         self.external_writes.remove(&old_id);
         self.bell_flashes.remove(&old_id);
         self.requests.retain(|_, &mut (tid, _)| tid != old_id);

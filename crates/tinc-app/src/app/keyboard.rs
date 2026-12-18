@@ -496,6 +496,7 @@ impl TincApp {
                     self.cancel_agent_pick();
                 } else {
                     self.set_focus(Focus::Terminal);
+                    self.restore_inline_agent_for_active_pane();
                 }
             } else {
                 self.on_key_agent_panel(event);
@@ -604,6 +605,23 @@ impl TincApp {
             self.open_inline_agent();
             return;
         }
+        // Shell Vi 模式空提示符 `Esc` 状态分类（仅终端焦点、无弹窗且非 IME 组字态时跟踪，不阻断按键透传 PTY）。
+        let vi_action = if self.focus == Focus::Terminal
+            && !self.settings.open
+            && self.confirm.is_none()
+            && self.preedit.is_empty()
+        {
+            super::inline_agent::classify_vi_esc_key(
+                &event.logical_key,
+                key_base_char(event, m),
+                m.control_key(),
+                m.alt_key(),
+                m.super_key(),
+                m.shift_key(),
+            )
+        } else {
+            super::inline_agent::ViEscAction::Keep
+        };
         // 拦截 `Ctrl+\`：避免 `hc attach` 将其解释为 detach，改用 `hc keys` 透传给目标终端。
         if m.control_key()
             && !m.super_key()
@@ -628,6 +646,11 @@ impl TincApp {
             let mut sent = false;
             for (pane_id, modes, keyboard) in targets {
                 if let Some(bytes) = encode_key(event, m, option_meta, shift_enter_newline, modes, keyboard) {
+                    self.inline_agent.apply_vi_esc_action(
+                        pane_id,
+                        modes.has(Modes::ALT_SCREEN),
+                        vi_action,
+                    );
                     if !sent {
                         self.reset_blink();
                         self.rect_select = None;
@@ -643,8 +666,13 @@ impl TincApp {
                 self.request_redraw_with(perf::RedrawCause::Input);
             }
         } else {
-            let (modes, keyboard) = (tab.modes, tab.keyboard);
+            let (pane_id, modes, keyboard) = (tab.id, tab.modes, tab.keyboard);
             if let Some(bytes) = encode_key(event, m, option_meta, shift_enter_newline, modes, keyboard) {
+                self.inline_agent.apply_vi_esc_action(
+                    pane_id,
+                    modes.has(Modes::ALT_SCREEN),
+                    vi_action,
+                );
                 self.rect_select = None;
                 if let Some(tab) = self.tabs.get_mut(self.active) {
                     tab.selection = None;
@@ -707,6 +735,12 @@ impl TincApp {
             ShortcutAction::SendToAgent => self.send_to_agent_auto(),
             ShortcutAction::NextAttention => {
                 let _ = self.jump_next_attention();
+            }
+            ShortcutAction::OpenInlineAgent => {
+                if !self.can_open_inline_agent_via_shortcut() {
+                    return false;
+                }
+                self.open_inline_agent();
             }
             ShortcutAction::LinkHintMode => self.enter_link_hint_mode(),
             ShortcutAction::Copy => self.copy_selection(false),
@@ -1512,7 +1546,9 @@ impl TincApp {
                     .active
                     .as_ref()
                     .is_some_and(|p| p.field.text().is_empty());
-                if super::inline_agent::should_escape_with_question(empty, true, text) {
+                if !self.has_custom_inline_agent_shortcut()
+                    && super::inline_agent::should_escape_with_question(empty, true, text)
+                {
                     self.escape_inline_agent_with_question();
                 } else if let Some(prompt) = self.inline_agent.active.as_mut() {
                     prompt.field.insert(text);
@@ -1527,6 +1563,13 @@ impl TincApp {
                     {
                         self.open_inline_agent();
                         return;
+                    }
+                    if self.confirm.is_none()
+                        && super::inline_agent::is_vi_insert_trigger_text(text)
+                        && let Some(tab) = self.tabs.get(self.active)
+                        && !tab.modes.has(Modes::ALT_SCREEN)
+                    {
+                        self.inline_agent.clear_vi_esc(tab.id);
                     }
                     self.rect_select = None;
                     if let Some(tab) = self.tabs.get_mut(self.active) {
@@ -1555,11 +1598,15 @@ impl TincApp {
         {
             return;
         }
-        // `Esc`（无修饰）或 `Ctrl+C` 取消行内指令模式。
-        if (event.logical_key == Key::Named(NamedKey::Escape)
-            && !m.control_key()
-            && !m.alt_key()
-            && !m.super_key())
+        // `Esc`（无修饰）、`Ctrl+C` 或再次按下自定义呼出快捷键，取消行内指令模式。
+        let matches_custom_toggle = self.ime.field_preedit.is_empty()
+            && shortcuts::KeyChord::from_winit(event, m)
+                .is_some_and(|c| self.shortcuts.matches(ShortcutAction::OpenInlineAgent, c));
+        if matches_custom_toggle
+            || (event.logical_key == Key::Named(NamedKey::Escape)
+                && !m.control_key()
+                && !m.alt_key()
+                && !m.super_key())
             || (m.control_key()
                 && !m.alt_key()
                 && !m.super_key()
@@ -1585,8 +1632,9 @@ impl TincApp {
             self.cancel_inline_agent();
             return;
         }
-        // 空内容态连按第 2 个 `?` / `？`：逃逸并向 PTY 透传原样 `?`。
-        if is_empty
+        // 空内容态连按第 2 个 `?` / `？`（仅默认问号触发模式下）：逃逸并向 PTY 透传原样 `?`。
+        if !self.has_custom_inline_agent_shortcut()
+            && is_empty
             && self.ime.field_preedit.is_empty()
             && !m.control_key()
             && !m.alt_key()

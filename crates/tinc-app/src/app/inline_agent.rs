@@ -40,6 +40,123 @@ pub(crate) struct InlineAgentState {
     pub stashed: Vec<InlineAgentPrompt>,
     /// 窗口内共享的 `?` 快捷指令历史记录（最多 20 条，供跨次呼出 `↑`/`↓` 翻阅）。
     pub history: Vec<String>,
+    /// 当前处于 Shell Vi 模式 `Esc` 后抑制态的 `pane_id` 集合（空提示符按 `Esc` 后屏蔽单字符 `?`，
+    /// 避免截获 `Esc -> ?` Vi 反向搜索历史；回到插入态或提交/中止命令时自动清除）。
+    pub vi_esc_panes: Vec<u16>,
+    /// 窗口最近一次获得系统焦点的时间戳，用于识别「点击终端激活窗口」时不误收起/失焦行内输入框。
+    pub last_window_focus_at: Option<std::time::Instant>,
+}
+
+/// 终端按键对 Shell Vi 模式 `Esc` 抑制态的状态转移动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViEscAction {
+    /// 按下裸 `Esc`：置位抑制态（不阻断 `Esc` 透传 PTY）。
+    Suppress,
+    /// 按下回到插入态或提交/中止命令行的按键：清除抑制态。
+    Clear,
+    /// 其他按键：维持当前抑制态不变。
+    Keep,
+}
+
+impl InlineAgentState {
+    /// 判断指定窗格当前是否处于 `Esc` 后 Vi Normal 抑制态。
+    #[inline]
+    pub(crate) fn is_vi_esc_suppressed(&self, pane_id: u16) -> bool {
+        self.vi_esc_panes.contains(&pane_id)
+    }
+
+    /// 判断当前点击是否紧随窗口获得焦点（200ms 内），避免点击终端切回窗口时误失焦行内输入框。
+    #[inline]
+    pub(crate) fn is_recent_window_focus(&self, now: std::time::Instant) -> bool {
+        self.last_window_focus_at
+            .is_some_and(|at| now.saturating_duration_since(at) <= std::time::Duration::from_millis(200))
+    }
+
+    /// 将指定窗格标记为 `Esc` 后 Vi Normal 抑制态（幂等，典型 1–9 窗格线性查重零额外开销）。
+    #[inline]
+    pub(crate) fn mark_vi_esc(&mut self, pane_id: u16) {
+        if !self.vi_esc_panes.contains(&pane_id) {
+            self.vi_esc_panes.push(pane_id);
+        }
+    }
+
+    /// 清除指定窗格的 `Esc` 后 Vi Normal 抑制态。
+    #[inline]
+    pub(crate) fn clear_vi_esc(&mut self, pane_id: u16) {
+        self.vi_esc_panes.retain(|&id| id != pane_id);
+    }
+
+    /// 按终端按键分类结果更新指定窗格的 Vi `Esc` 抑制态；替代屏幕下不置位也不改写。
+    pub(crate) fn apply_vi_esc_action(
+        &mut self,
+        pane_id: u16,
+        alt_screen: bool,
+        action: ViEscAction,
+    ) {
+        if alt_screen {
+            return;
+        }
+        match action {
+            ViEscAction::Suppress => self.mark_vi_esc(pane_id),
+            ViEscAction::Clear => self.clear_vi_esc(pane_id),
+            ViEscAction::Keep => {}
+        }
+    }
+}
+
+/// 判断字符是否属于典型离开 Vi Normal 回到插入态的单个触发字母。
+#[inline]
+pub(crate) const fn is_vi_insert_trigger_char(ch: char) -> bool {
+    matches!(ch, 'i' | 'a' | 'o' | 'I' | 'A' | 'O' | 's' | 'S' | 'c' | 'C')
+}
+
+/// 判断 IME 提交文本是否为离开 Vi Normal 回到插入态的单字符（如 `i`/`a`/`o`/`s`/`c` 及其大写）。
+#[inline]
+pub(crate) fn is_vi_insert_trigger_text(text: &str) -> bool {
+    let mut chars = text.chars();
+    matches!(
+        (chars.next(), chars.next()),
+        (Some(ch), None) if is_vi_insert_trigger_char(ch)
+    )
+}
+
+/// 根据终端键盘事件计算 Shell Vi 模式 `Esc` 抑制态的状态转移：
+/// - 裸 `Esc`（无 `Ctrl`/`Alt`/`Super`/`Shift`）-> `Suppress`
+/// - 裸 `Enter`、`Ctrl+C`/`Ctrl+D`/`Ctrl+U`（无 `Alt`/`Super`），或无 `Ctrl`/`Alt`/`Super` 时的
+///   `i`/`a`/`o`/`I`/`A`/`O`/`s`/`S`/`c`/`C` -> `Clear`
+/// - 其他按键 -> `Keep`
+pub(crate) fn classify_vi_esc_key(
+    key: &winit::keyboard::Key,
+    base_char: Option<char>,
+    ctrl: bool,
+    alt: bool,
+    super_key: bool,
+    shift: bool,
+) -> ViEscAction {
+    use winit::keyboard::{Key, NamedKey};
+    if !ctrl && !alt && !super_key && !shift {
+        match key {
+            Key::Named(NamedKey::Escape) => return ViEscAction::Suppress,
+            Key::Named(NamedKey::Enter) => return ViEscAction::Clear,
+            _ => {}
+        }
+    }
+    if ctrl && !alt && !super_key && !shift && matches!(base_char, Some('c' | 'd' | 'u')) {
+        return ViEscAction::Clear;
+    }
+    if !ctrl && !alt && !super_key {
+        if let Key::Character(s) = key
+            && is_vi_insert_trigger_text(s.as_str())
+        {
+            return ViEscAction::Clear;
+        }
+        if let Some(ch) = base_char
+            && is_vi_insert_trigger_char(ch)
+        {
+            return ViEscAction::Clear;
+        }
+    }
+    ViEscAction::Keep
 }
 
 /// 全部 19 种 Agent 对应的全量位掩码（远端窗格允许在全部 19 种 Agent 间自由切换）。
@@ -337,10 +454,11 @@ fn extract_last_failed_block_context(tab: &TermTab) -> Option<String> {
     Some(format_failed_command_context(&command, exit_code, &lines))
 }
 
-/// 终端 `?` / `？` 行内 Agent 快捷指令触发守卫。
+/// 终端 `?` / `？` 行内 Agent 快捷指令触发守卫（若用户已绑定自定义快捷键，行首 `?` 自动失效）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn should_trigger_inline_agent(
     inline_agent_enabled: bool,
+    has_custom_shortcut: bool,
     focus: Focus,
     settings_open: bool,
     confirm_open: bool,
@@ -349,6 +467,33 @@ pub(crate) fn should_trigger_inline_agent(
     command_running: bool,
     is_active_agent_pane: bool,
     on_empty_prompt: bool,
+    vi_esc_suppressed: bool,
+) -> bool {
+    inline_agent_enabled
+        && !has_custom_shortcut
+        && focus == Focus::Terminal
+        && !settings_open
+        && !confirm_open
+        && tab_alive
+        && !alt_screen
+        && !command_running
+        && !is_active_agent_pane
+        && on_empty_prompt
+        && !vi_esc_suppressed
+}
+
+/// 自定义快捷键直接唤起行内 Agent 快捷指令的守卫：
+/// 受总开关 `inline_agent_enabled` 控制，但不要求 `on_empty_prompt` 或 `!vi_esc_suppressed`。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn should_open_inline_agent_via_shortcut(
+    inline_agent_enabled: bool,
+    focus: Focus,
+    settings_open: bool,
+    confirm_open: bool,
+    tab_alive: bool,
+    alt_screen: bool,
+    command_running: bool,
+    is_active_agent_pane: bool,
 ) -> bool {
     inline_agent_enabled
         && focus == Focus::Terminal
@@ -358,7 +503,6 @@ pub(crate) fn should_trigger_inline_agent(
         && !alt_screen
         && !command_running
         && !is_active_agent_pane
-        && on_empty_prompt
 }
 
 impl TincApp {
@@ -374,11 +518,8 @@ impl TincApp {
             | crate::agent_setup::installed_agents_mask(&self.settings.installed_agents)
     }
 
-    /// 判断当前终端状态是否满足呼出行内 `?` / `？` Agent 快捷指令的全部守卫条件。
-    pub(crate) fn can_trigger_inline_agent(&self) -> bool {
-        let Some(tab) = self.tabs.get(self.active) else {
-            return false;
-        };
+    /// 提取当前活动窗格的前台状态（存活、替代屏幕、前台命令运行、活跃 Agent 窗格）。
+    fn active_pane_inline_agent_flags(&self, tab: &TermTab) -> (bool, bool, bool, bool) {
         let tab_alive = tab.ended.is_none() && !self.crashed;
         let alt_screen = tab.modes.has(Modes::ALT_SCREEN);
         let is_remote = super::ipc_ops::is_remote_or_container_pane(tab);
@@ -393,6 +534,24 @@ impl TincApp {
             (snap.agent_kind.is_some() || snap.agent_name.is_some())
                 && snap.visual_state != super::agent_panel::AgentVisualState::Ended
         });
+        (tab_alive, alt_screen, command_running, is_active_agent_pane)
+    }
+
+    /// 判断用户是否为「呼出行内 Agent 快捷指令」绑定了自定义快捷键。
+    #[inline]
+    pub(crate) fn has_custom_inline_agent_shortcut(&self) -> bool {
+        self.shortcuts
+            .chord(super::shortcuts::ShortcutAction::OpenInlineAgent)
+            .is_some()
+    }
+
+    /// 判断当前终端状态是否满足呼出行内 `?` / `？` Agent 快捷指令的全部守卫条件。
+    pub(crate) fn can_trigger_inline_agent(&self) -> bool {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return false;
+        };
+        let (tab_alive, alt_screen, command_running, is_active_agent_pane) =
+            self.active_pane_inline_agent_flags(tab);
         let cursor_abs_line = tab.history.1 + u64::from(tab.cursor.row);
         let has_osc133_prompt = tab.blocks.last().is_some_and(|b| {
             (b.prompt == cursor_abs_line || b.command == cursor_abs_line)
@@ -409,8 +568,11 @@ impl TincApp {
             usize::from(tab.cursor.col),
             has_osc133_prompt,
         );
+        let has_custom_shortcut = self.has_custom_inline_agent_shortcut();
+        let vi_esc_suppressed = self.inline_agent.is_vi_esc_suppressed(tab.id);
         should_trigger_inline_agent(
             self.prefs.inline_agent_enabled,
+            has_custom_shortcut,
             self.focus,
             self.settings.open,
             self.confirm.is_some(),
@@ -419,6 +581,26 @@ impl TincApp {
             command_running,
             is_active_agent_pane,
             on_empty_prompt,
+            vi_esc_suppressed,
+        )
+    }
+
+    /// 判断当前终端状态是否允许通过自定义快捷键直接唤起行内 Agent 快捷指令。
+    pub(crate) fn can_open_inline_agent_via_shortcut(&self) -> bool {
+        let Some(tab) = self.tabs.get(self.active) else {
+            return false;
+        };
+        let (tab_alive, alt_screen, command_running, is_active_agent_pane) =
+            self.active_pane_inline_agent_flags(tab);
+        should_open_inline_agent_via_shortcut(
+            self.prefs.inline_agent_enabled,
+            self.focus,
+            self.settings.open,
+            self.confirm.is_some(),
+            tab_alive,
+            alt_screen,
+            command_running,
+            is_active_agent_pane,
         )
     }
 
@@ -478,6 +660,7 @@ impl TincApp {
                 is_remote,
             }
         };
+        self.inline_agent.clear_vi_esc(pane_id);
         self.inline_agent.active = Some(prompt);
         self.preedit.clear();
         self.preedit_cursor = None;
@@ -577,6 +760,14 @@ impl TincApp {
             .as_ref()
             .is_some_and(|p| p.pane_id == pane_id)
         {
+            if self.focus != Focus::InlineAgent {
+                self.preedit.clear();
+                self.preedit_cursor = None;
+                self.ime.field_preedit.clear();
+                self.set_focus(Focus::InlineAgent);
+                self.reset_blink();
+                self.request_redraw();
+            }
             return;
         }
         let Some(idx) = self
@@ -597,8 +788,9 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 窗格关闭或进程退出时彻底清理该窗格挂载/暂存的行内指令。
+    /// 窗格关闭或进程退出时彻底清理该窗格挂载/暂存的行内指令与 Vi `Esc` 抑制态。
     pub(crate) fn discard_inline_agent_for_pane(&mut self, pane_id: u16) {
+        self.inline_agent.clear_vi_esc(pane_id);
         self.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
         if self
             .inline_agent
@@ -615,8 +807,9 @@ impl TincApp {
         }
     }
 
-    /// 后端崩溃时清空全部窗格的活动与暂存行内指令。
+    /// 后端崩溃时清空全部窗格的活动与暂存行内指令及 Vi `Esc` 抑制态。
     pub(crate) fn clear_all_inline_agents(&mut self) {
+        self.inline_agent.vi_esc_panes.clear();
         self.inline_agent.stashed.clear();
         if self.inline_agent.active.take().is_some() {
             self.ime.field_preedit.clear();
@@ -740,6 +933,7 @@ mod tests {
         // 全部条件满足：允许触发
         assert!(should_trigger_inline_agent(
             true,
+            false,
             Focus::Terminal,
             false,
             false,
@@ -747,11 +941,13 @@ mod tests {
             false,
             false,
             false,
-            true
+            true,
+            false
         ));
-        // 禁用快捷指令
+        // 禁用快捷指令总开关
         assert!(!should_trigger_inline_agent(
             false,
+            false,
             Focus::Terminal,
             false,
             false,
@@ -759,11 +955,27 @@ mod tests {
             false,
             false,
             false,
-            true
+            true,
+            false
+        ));
+        // 已绑定自定义快捷键时，行首 `?` 自动失效
+        assert!(!should_trigger_inline_agent(
+            true,
+            true,
+            Focus::Terminal,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            true,
+            false
         ));
         // 焦点不在终端
         assert!(!should_trigger_inline_agent(
             true,
+            false,
             Focus::Find,
             false,
             false,
@@ -771,11 +983,13 @@ mod tests {
             false,
             false,
             false,
-            true
+            true,
+            false
         ));
         // 替代屏幕（vim / less / htop / TUI）禁止触发
         assert!(!should_trigger_inline_agent(
             true,
+            false,
             Focus::Terminal,
             false,
             false,
@@ -783,11 +997,13 @@ mod tests {
             true,
             false,
             false,
-            true
+            true,
+            false
         ));
         // 前台命令正在运行（如 python3 REPL / cat）禁止触发
         assert!(!should_trigger_inline_agent(
             true,
+            false,
             Focus::Terminal,
             false,
             false,
@@ -795,28 +1011,217 @@ mod tests {
             false,
             true,
             false,
-            true
+            true,
+            false
         ));
         // 活跃 Agent 窗格（如 Claude Code）禁止劫持内置 `!`
         assert!(!should_trigger_inline_agent(
             true,
+            false,
             Focus::Terminal,
             false,
             false,
             true,
+            false,
+            false,
+            true,
+            true,
+            false
+        ));
+        // 非空命令行中间禁止误触发
+        assert!(!should_trigger_inline_agent(
+            true,
+            false,
+            Focus::Terminal,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false
+        ));
+        // Shell Vi 模式刚按过 Esc（抑制态）禁止单字符 `?` 触发，透传给 Shell 执行 `Esc -> ?` 反向搜索
+        assert!(!should_trigger_inline_agent(
+            true,
+            false,
+            Focus::Terminal,
+            false,
+            false,
+            true,
+            false,
             false,
             false,
             true,
             true
         ));
-        // 非空命令行中间禁止误触发
+    }
+
+    #[test]
+    fn vi_esc_suppression_state_machine_handles_esc_reset_and_alt_screen() {
+        use winit::keyboard::{Key, NamedKey};
+        let mut state = InlineAgentState::default();
+        let pane_id = 7u16;
+
+        // 1. 替代屏幕下按 Esc 绝不置位抑制态
+        let esc_action =
+            classify_vi_esc_key(&Key::Named(NamedKey::Escape), None, false, false, false, false);
+        assert_eq!(esc_action, ViEscAction::Suppress);
+        state.apply_vi_esc_action(pane_id, true, esc_action);
+        assert!(!state.is_vi_esc_suppressed(pane_id));
+
+        // 2. 普通终端下按裸 Esc 置位，屏蔽 `?` 触发
+        state.apply_vi_esc_action(pane_id, false, esc_action);
+        assert!(state.is_vi_esc_suppressed(pane_id));
         assert!(!should_trigger_inline_agent(
+            true,
+            false,
+            Focus::Terminal,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            true,
+            state.is_vi_esc_suppressed(pane_id),
+        ));
+
+        // 3. 在 Vi Normal 下按 `?` 或 `j`/`k` 保持抑制态不误清
+        let q_action = classify_vi_esc_key(
+            &Key::Character("?".into()),
+            Some('/'),
+            false,
+            false,
+            false,
+            true,
+        );
+        assert_eq!(q_action, ViEscAction::Keep);
+        state.apply_vi_esc_action(pane_id, false, q_action);
+        assert!(state.is_vi_esc_suppressed(pane_id));
+
+        // 4. 按 `i` / `a` / `Enter` / `Ctrl+C` / `Ctrl+D` / `Ctrl+U` 均正确复位并恢复 `?`
+        for (key, base, ctrl, shift) in [
+            (Key::Character("i".into()), Some('i'), false, false),
+            (Key::Character("a".into()), Some('a'), false, false),
+            (Key::Character("I".into()), Some('i'), false, true),
+            (Key::Named(NamedKey::Enter), None, false, false),
+            (Key::Character("c".into()), Some('c'), true, false),
+            (Key::Character("d".into()), Some('d'), true, false),
+            (Key::Character("u".into()), Some('u'), true, false),
+        ] {
+            state.mark_vi_esc(pane_id);
+            let act = classify_vi_esc_key(&key, base, ctrl, false, false, shift);
+            assert_eq!(act, ViEscAction::Clear);
+            state.apply_vi_esc_action(pane_id, false, act);
+            assert!(!state.is_vi_esc_suppressed(pane_id));
+            assert!(should_trigger_inline_agent(
+                true,
+                false,
+                Focus::Terminal,
+                false,
+                false,
+                true,
+                false,
+                false,
+                false,
+                true,
+                state.is_vi_esc_suppressed(pane_id),
+            ));
+        }
+
+        // 5. Ctrl+Shift+C 不应误判为裸 Ctrl+C 复位
+        assert_eq!(
+            classify_vi_esc_key(
+                &Key::Character("C".into()),
+                Some('c'),
+                true,
+                false,
+                false,
+                true
+            ),
+            ViEscAction::Keep
+        );
+
+        // 6. IME 单字符提交安全复位（`i`/`a`/`o`/`s`/`c` 及大写），多字符或不相关字符不误清
+        assert!(is_vi_insert_trigger_text("i"));
+        assert!(is_vi_insert_trigger_text("A"));
+        assert!(!is_vi_insert_trigger_text("?"));
+        assert!(!is_vi_insert_trigger_text("in"));
+    }
+
+    #[test]
+    fn shortcut_open_guard_respects_master_switch_and_bypasses_empty_prompt_and_vi_esc() {
+        // 总开关开启时，即使不在空行或处于 vi_esc 抑制态，自定义快捷键仍可唤起
+        assert!(should_open_inline_agent_via_shortcut(
             true,
             Focus::Terminal,
             false,
             false,
             true,
             false,
+            false,
+            false
+        ));
+        // 总开关关闭时，自定义快捷键同步停用
+        assert!(!should_open_inline_agent_via_shortcut(
+            false,
+            Focus::Terminal,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false
+        ));
+        // 替代屏幕、前台命令运行中、活跃 Agent 窗格、设置页/确认弹窗打开时仍禁止唤起
+        assert!(!should_open_inline_agent_via_shortcut(
+            true,
+            Focus::Terminal,
+            false,
+            false,
+            true,
+            true,
+            false,
+            false
+        ));
+        assert!(!should_open_inline_agent_via_shortcut(
+            true,
+            Focus::Terminal,
+            false,
+            false,
+            true,
+            false,
+            true,
+            false
+        ));
+        assert!(!should_open_inline_agent_via_shortcut(
+            true,
+            Focus::Terminal,
+            false,
+            false,
+            true,
+            false,
+            false,
+            true
+        ));
+        assert!(!should_open_inline_agent_via_shortcut(
+            true,
+            Focus::Terminal,
+            true,
+            false,
+            true,
+            false,
+            false,
+            false
+        ));
+        assert!(!should_open_inline_agent_via_shortcut(
+            true,
+            Focus::Find,
+            false,
+            false,
+            true,
             false,
             false,
             false
