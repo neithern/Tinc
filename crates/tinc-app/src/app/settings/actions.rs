@@ -69,12 +69,6 @@ pub(crate) fn is_changed(
         SettingKey::HcShowInHerdr => !hc.show_in_herdr,
         SettingKey::WindowOpacity => prefs.window_opacity != 75,
         SettingKey::WindowVibrancy => !prefs.window_vibrancy,
-        SettingKey::QuickTerminalHotkey => {
-            prefs
-                .shortcuts
-                .contains_key(crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal.id())
-                || prefs.quick_terminal_hotkey != QuickTerminalHotkey::platform_default()
-        }
         SettingKey::QuickTerminalPosition => {
             prefs.quick_terminal_position != QuickTerminalPosition::Top
         }
@@ -431,15 +425,6 @@ pub(crate) fn apply_hit(
                 }
                 SettingKey::WindowVibrancy => {
                     prefs.window_vibrancy = true;
-                    return HitEffect::PrefsChanged;
-                }
-                SettingKey::QuickTerminalHotkey => {
-                    crate::app::shortcuts::apply_shortcut_override(
-                        prefs,
-                        crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal,
-                        crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal.default_chord(),
-                        cfg!(target_os = "macos"),
-                    );
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::QuickTerminalPosition => {

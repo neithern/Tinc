@@ -73,17 +73,15 @@ const COMMON_MONO_FONTS: &[&str] = &[
     "Ubuntu Mono",
 ];
 
-/// 设置页分类（macOS 8 页 / 非 macOS 7 页）。
+/// 设置页分类（全平台 7 页）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
     /// 外观、字体排版与配色主题。
     Appearance,
-    /// Shell、启动目录、显示缓冲与会话生命周期。
+    /// Shell、启动目录、显示缓冲、会话生命周期与下拉终端（macOS）。
     Terminal,
     /// 键盘输入、鼠标触控、剪贴板与提示。
     Interaction,
-    /// 全局下拉终端（macOS）。
-    QuickTerminal,
     /// 终端行内 Agent 快捷指令、通知与 AI Agent 集成。
     Agent,
     /// Shell 集成、`herdr-core` 后端与 macOS 系统集成。
@@ -95,34 +93,16 @@ pub(crate) enum Page {
 }
 
 impl Page {
-    /// 全部设置分类页（按左侧栏顺序，非 macOS 隐藏下拉终端页）。
-    pub(crate) const ALL: &'static [Page] = Self::all_for_platform(cfg!(target_os = "macos"));
-
-    /// 返回指定平台下左侧栏展示的全部设置分类页（零堆分配）。
-    pub(crate) const fn all_for_platform(is_macos: bool) -> &'static [Page] {
-        if is_macos {
-            &[
-                Page::Appearance,
-                Page::Terminal,
-                Page::Interaction,
-                Page::QuickTerminal,
-                Page::Agent,
-                Page::Integration,
-                Page::Shortcuts,
-                Page::About,
-            ]
-        } else {
-            &[
-                Page::Appearance,
-                Page::Terminal,
-                Page::Interaction,
-                Page::Agent,
-                Page::Integration,
-                Page::Shortcuts,
-                Page::About,
-            ]
-        }
-    }
+    /// 全部设置分类页（按左侧栏顺序）。
+    pub(crate) const ALL: &'static [Page] = &[
+        Page::Appearance,
+        Page::Terminal,
+        Page::Interaction,
+        Page::Agent,
+        Page::Integration,
+        Page::Shortcuts,
+        Page::About,
+    ];
 
     /// 页面标题。
     pub(crate) fn title(self) -> &'static str {
@@ -130,7 +110,6 @@ impl Page {
             Page::Appearance => tr("外观", "Appearance"),
             Page::Terminal => tr("终端", "Terminal"),
             Page::Interaction => tr("交互", "Interaction"),
-            Page::QuickTerminal => tr("下拉终端", "Quick Terminal"),
             Page::Agent => "Agent",
             Page::Integration => tr("集成", "Integration"),
             Page::Shortcuts => tr("快捷键", "Shortcuts"),
@@ -222,21 +201,37 @@ impl Page {
             },
         ];
 
-        const TERMINAL_SECTIONS: &[SettingSection] = &[
+        const TERMINAL_SHELL_SECTION: SettingSection = SettingSection {
+            title: SectionTitle::Tr("Shell 与启动", "Shell & Startup"),
+            items: &[K::DefaultShell, K::StartFolder],
+        };
+        const TERMINAL_SESSION_SECTION: SettingSection = SettingSection {
+            title: SectionTitle::Tr("会话与缓冲", "Session & Buffer"),
+            items: &[
+                K::Scrollback,
+                K::RestoreSession,
+                K::RestoreOutput,
+                K::ConfirmClose,
+                K::CloseOnCleanExit,
+            ],
+        };
+        const TERMINAL_SECTIONS_MAC: &[SettingSection] = &[
+            TERMINAL_SHELL_SECTION,
+            TERMINAL_SESSION_SECTION,
             SettingSection {
-                title: SectionTitle::Tr("Shell 与启动", "Shell & Startup"),
-                items: &[K::DefaultShell, K::StartFolder],
-            },
-            SettingSection {
-                title: SectionTitle::Tr("会话与缓冲", "Session & Buffer"),
+                title: SectionTitle::Tr("下拉终端", "Quick Terminal"),
                 items: &[
-                    K::Scrollback,
-                    K::RestoreSession,
-                    K::RestoreOutput,
-                    K::ConfirmClose,
-                    K::CloseOnCleanExit,
+                    K::QuickTerminalHideOnBlur,
+                    K::QuickTerminalPosition,
+                    K::QuickTerminalWidth,
+                    K::QuickTerminalHeight,
+                    K::QuickTerminalAnimate,
                 ],
             },
+        ];
+        const TERMINAL_SECTIONS_OTHER: &[SettingSection] = &[
+            TERMINAL_SHELL_SECTION,
+            TERMINAL_SESSION_SECTION,
         ];
 
         const INTERACTION_SECTIONS_MAC: &[SettingSection] = &[
@@ -265,22 +260,6 @@ impl Page {
             SettingSection {
                 title: SectionTitle::Tr("剪贴板与提示", "Clipboard & Alerts"),
                 items: &[K::CopyOnSelect, K::Osc52Write, K::BellMode],
-            },
-        ];
-
-        const QUICK_TERMINAL_SECTIONS: &[SettingSection] = &[
-            SettingSection {
-                title: SectionTitle::Tr("呼出与隐藏", "Show & Hide"),
-                items: &[K::QuickTerminalHotkey, K::QuickTerminalHideOnBlur],
-            },
-            SettingSection {
-                title: SectionTitle::Tr("位置与尺寸", "Position & Size"),
-                items: &[
-                    K::QuickTerminalPosition,
-                    K::QuickTerminalWidth,
-                    K::QuickTerminalHeight,
-                    K::QuickTerminalAnimate,
-                ],
             },
         ];
 
@@ -319,19 +298,18 @@ impl Page {
                     APPEARANCE_SECTIONS_OTHER
                 }
             }
-            Page::Terminal => TERMINAL_SECTIONS,
+            Page::Terminal => {
+                if is_macos {
+                    TERMINAL_SECTIONS_MAC
+                } else {
+                    TERMINAL_SECTIONS_OTHER
+                }
+            }
             Page::Interaction => {
                 if is_macos {
                     INTERACTION_SECTIONS_MAC
                 } else {
                     INTERACTION_SECTIONS_OTHER
-                }
-            }
-            Page::QuickTerminal => {
-                if is_macos {
-                    QUICK_TERMINAL_SECTIONS
-                } else {
-                    &[]
                 }
             }
             Page::Agent => AGENT_SECTIONS,
@@ -456,8 +434,6 @@ pub(crate) enum SettingKey {
     WindowOpacity,
     /// macOS 毛玻璃背景（Vibrancy）。
     WindowVibrancy,
-    /// 全局下拉终端热键。
-    QuickTerminalHotkey,
     /// 下拉终端停靠位置（顶部 / 底部 / 左侧 / 右侧 / 居中）。
     QuickTerminalPosition,
     /// 下拉终端占屏幕宽度比例（30%–100%）。
@@ -483,7 +459,7 @@ pub(crate) enum SettingKey {
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 49] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 48] = [
     SettingKey::Language,
     SettingKey::ThemeMode,
     SettingKey::Zoom,
@@ -521,7 +497,6 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 49] = [
     SettingKey::CloseOnCleanExit,
     SettingKey::Osc52Write,
     SettingKey::BellMode,
-    SettingKey::QuickTerminalHotkey,
     SettingKey::QuickTerminalPosition,
     SettingKey::QuickTerminalWidth,
     SettingKey::QuickTerminalHeight,
@@ -550,7 +525,6 @@ impl SettingKey {
                 self,
                 Self::WindowVibrancy
                     | Self::OptionAsMeta
-                    | Self::QuickTerminalHotkey
                     | Self::QuickTerminalPosition
                     | Self::QuickTerminalWidth
                     | Self::QuickTerminalHeight
@@ -798,38 +772,32 @@ impl SettingKey {
                 None,
                 "vibrancy blur glass frosted 毛玻璃 模糊 透明 背景 macos",
             ),
-            SettingKey::QuickTerminalHotkey => (
-                Page::QuickTerminal,
-                tr("全局呼出快捷键", "Global Shortcut"),
-                None,
-                "quick terminal quake dropdown shortcut hotkey 下拉 终端 全局 快捷键 热键",
-            ),
             SettingKey::QuickTerminalPosition => (
-                Page::QuickTerminal,
+                Page::Terminal,
                 tr("停靠位置", "Position"),
                 None,
                 "quick terminal position dock edge top bottom left right center 下拉 终端 位置 顶部 底部 左侧 右侧 居中",
             ),
             SettingKey::QuickTerminalWidth => (
-                Page::QuickTerminal,
+                Page::Terminal,
                 tr("屏幕宽度占比", "Width"),
                 None,
                 "quick terminal width size 下拉 终端 宽度 比例",
             ),
             SettingKey::QuickTerminalHeight => (
-                Page::QuickTerminal,
+                Page::Terminal,
                 tr("屏幕高度占比", "Height"),
                 None,
                 "quick terminal height size 下拉 终端 高度 比例",
             ),
             SettingKey::QuickTerminalAnimate => (
-                Page::QuickTerminal,
+                Page::Terminal,
                 tr("过渡动画", "Transition Animation"),
                 None,
                 "quick terminal animate animation slide fade 下拉 终端 动画 滑入 淡入",
             ),
             SettingKey::QuickTerminalHideOnBlur => (
-                Page::QuickTerminal,
+                Page::Terminal,
                 tr("失焦自动隐藏", "Hide on Blur"),
                 None,
                 "quick terminal blur hide focus 下拉 终端 失焦 自动 隐藏",
@@ -1602,12 +1570,10 @@ mod tests {
 
     #[test]
     fn settings_sections_cover_all_settings_consistently_on_all_platforms() {
+        assert_eq!(Page::ALL.len(), 7);
         for is_macos in [true, false] {
-            let pages = Page::all_for_platform(is_macos);
-            assert_eq!(pages.len(), if is_macos { 8 } else { 7 });
-
             let mut seen = Vec::new();
-            for &page in pages {
+            for &page in Page::ALL {
                 for section in page.sections_for_platform(is_macos) {
                     assert!(
                         !section.items.is_empty(),
@@ -1653,6 +1619,7 @@ mod tests {
                     key
                 );
             }
+            assert_eq!(SettingKey::QuickTerminalPosition.spec().page, Page::Terminal);
             assert_eq!(SettingKey::AgentNotify.spec().page, Page::Agent);
             assert_eq!(SettingKey::DefaultAgent.spec().page, Page::Agent);
         }
@@ -1802,44 +1769,6 @@ mod tests {
             map_bad.chord(crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal),
             crate::app::shortcuts::KeyChord::parse("Ctrl+`")
         );
-    }
-
-    #[test]
-    fn quick_terminal_hotkey_setting_syncs_bidirectionally_with_shortcuts() {
-        use super::{Hit, HitEffect, SettingKey, SettingsUi, apply_hit, is_changed};
-        use crate::app::hc::HcConfig;
-        use crate::app::shortcuts::{KeyChord, ShortcutAction, apply_shortcut_override};
-        use crate::theme::Themes;
-
-        let mut config = winc_config::Config::default();
-        let mut hc = HcConfig::default();
-        let mut prefs = TincPrefs::default();
-        let themes = Themes::built_in();
-        let mut ui = SettingsUi::default();
-
-        assert!(!is_changed(&config, &hc, &prefs, SettingKey::QuickTerminalHotkey));
-
-        // 通过快捷键覆盖修改 ToggleQuickTerminal 后，SettingKey::QuickTerminalHotkey 同步显示已修改
-        apply_shortcut_override(
-            &mut prefs,
-            ShortcutAction::ToggleQuickTerminal,
-            KeyChord::parse("Ctrl+Opt+Space"),
-            cfg!(target_os = "macos"),
-        );
-        assert!(is_changed(&config, &hc, &prefs, SettingKey::QuickTerminalHotkey));
-
-        // 通过 SettingKey::QuickTerminalHotkey 重置后，稀疏覆盖与旧字段同步恢复默认
-        let effect = apply_hit(
-            &mut ui,
-            Hit::Reset(SettingKey::QuickTerminalHotkey),
-            &mut config,
-            &mut hc,
-            &mut prefs,
-            &themes,
-        );
-        assert_eq!(effect, HitEffect::PrefsChanged);
-        assert!(!is_changed(&config, &hc, &prefs, SettingKey::QuickTerminalHotkey));
-        assert!(!prefs.shortcuts.contains_key(ShortcutAction::ToggleQuickTerminal.id()));
     }
 
     #[test]

@@ -38,12 +38,12 @@ pub(super) fn draw_agent_page(
         SettingKey::InlineAgentPermissionMode,
         SettingKey::InlineAgentExtraArgs,
     ];
-    let rows_h: f32 = keys.iter().map(|&k| setting_row_height_for(app, k)).sum();
+    let rows_h: f32 = keys.iter().map(|&k| setting_row_height(k)).sum();
     let group1 = Rect::new(x, y, w, rows_h + PREVIEW_ROW_H);
     frame.rect_clipped(group1, RADIUS_CARD, p.group_bg, clip);
     let mut ry = y;
     for (i, &key) in keys.iter().enumerate() {
-        let h = setting_row_height_for(app, key);
+        let h = setting_row_height(key);
         let row = Rect::new(x, ry, w, h);
         if i > 0 {
             draw_separator(frame, p, x, row.y, w, clip);

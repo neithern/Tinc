@@ -13,21 +13,52 @@ use crate::app::settings::Hit;
 const PENDING_BANNER_H: f32 = 34.0;
 
 /// 返回某条快捷键当前渲染所需总高度（含可能展开的录制内联提示条）。
-pub(super) fn shortcut_row_height(app: &App, action: ShortcutAction, has_desc: bool) -> f32 {
-    let base = if has_desc {
-        SETTINGS_ROW_TALL
-    } else {
-        SETTINGS_ROW
-    };
+fn shortcut_row_height(app: &App, action: ShortcutAction) -> f32 {
     let has_pending = app
         .settings
         .recorder
         .is_some_and(|r| r.action == action && r.pending.is_some());
     if has_pending {
-        base + PENDING_BANNER_H
+        SETTINGS_ROW + PENDING_BANNER_H
     } else {
-        base
+        SETTINGS_ROW
     }
+}
+
+/// 绘制一组快捷键的卡片容器与逐行分隔线（供「快捷键」页与搜索结果共用）。
+fn draw_shortcut_card(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    clip: Rect,
+    x: f32,
+    w: f32,
+    y: f32,
+    actions: &[ShortcutAction],
+) -> f32 {
+    let total_h: f32 = actions
+        .iter()
+        .map(|&a| shortcut_row_height(app, a))
+        .sum();
+    if total_h <= 0.0 {
+        return y;
+    }
+
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let card = Rect::new(x, y, w, total_h);
+    frame.rect_clipped(card, RADIUS_CARD, p.group_bg, clip);
+
+    let mut ry = y;
+    for (i, &action) in actions.iter().enumerate() {
+        let h = shortcut_row_height(app, action);
+        let row = Rect::new(x, ry, w, h);
+        if i > 0 {
+            draw_separator(frame, p, x, row.y, w, clip);
+        }
+        draw_shortcut_row(app, frame, row, action, clip);
+        ry += h;
+    }
+    card.bottom()
 }
 
 /// 动态「快捷键」设置页：按 `ShortcutGroup` 分组渲染，支持点击录制、单项恢复与顶部「全部恢复默认」。
@@ -59,36 +90,15 @@ pub(super) fn draw_shortcuts_page(
         }
         first_group = false;
 
-        let total_h: f32 = ShortcutAction::ALL
-            .into_iter()
-            .filter(|a| a.spec().group == group)
-            .map(|a| shortcut_row_height(app, a, false))
-            .sum();
-        if total_h <= 0.0 {
-            continue;
-        }
-
-        let palette = std::sync::Arc::clone(&app.palette);
-        let p = &*palette;
-        let card = Rect::new(x, y, w, total_h);
-        frame.rect_clipped(card, RADIUS_CARD, p.group_bg, clip);
-
-        let mut ry = y;
-        let mut idx = 0usize;
+        let mut actions = [ShortcutAction::OpenSettings; ShortcutAction::COUNT];
+        let mut count = 0usize;
         for action in ShortcutAction::ALL {
-            if action.spec().group != group {
-                continue;
+            if action.spec().group == group {
+                actions[count] = action;
+                count += 1;
             }
-            let h = shortcut_row_height(app, action, false);
-            let row_rect = Rect::new(x, ry, w, h);
-            if idx > 0 {
-                draw_separator(frame, p, x, row_rect.y, w, clip);
-            }
-            draw_shortcut_row(app, frame, row_rect, action, None, None, clip);
-            ry += h;
-            idx += 1;
         }
-        y = card.bottom();
+        y = draw_shortcut_card(app, frame, clip, x, w, y, &actions[..count]);
     }
     y
 }
@@ -129,15 +139,12 @@ fn draw_reset_all_button(
     }
 }
 
-/// 供「快捷键」页、「下拉终端」页（`QuickTerminalHotkey`）与搜索结果共用的单行快捷键录制组件。
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw_shortcut_row(
+/// 供「快捷键」页与搜索结果共用的单行快捷键录制组件。
+fn draw_shortcut_row(
     app: &mut App,
     frame: &mut Frame<'_>,
     full_row: Rect,
     action: ShortcutAction,
-    override_title: Option<&str>,
-    desc: Option<&str>,
     clip: Rect,
 ) {
     let is_macos = cfg!(target_os = "macos");
@@ -166,13 +173,13 @@ pub(super) fn draw_shortcut_row(
         clip,
     );
 
-    // 2. 左侧标题、偏离默认时的「恢复默认」小链接与可选说明行
-    let title = override_title.unwrap_or_else(|| action.spec().title);
+    // 2. 左侧标题与偏离默认时的「恢复默认」小链接
+    let title = action.spec().title;
     let reset_hit = app
         .shortcuts
         .is_customized(action, is_macos)
         .then_some(Hit::ResetShortcut(action));
-    draw_row_label(app, frame, row, title, desc, reset_hit, pill_left, clip);
+    draw_row_label(app, frame, row, title, None, reset_hit, pill_left, clip);
 
     // 3. 若处于录制态且存在冲突/警告/拒绝提示，在行底绘制内联提示条与操作按钮
     if let Some(pending) = recording.and_then(|r| r.pending) {
@@ -478,13 +485,12 @@ pub(super) fn draw_shortcut_search_group(
     w: f32,
     mut y: f32,
     q: &str,
-    skip_quick_hotkey: bool,
 ) -> (f32, bool) {
     let is_macos = cfg!(target_os = "macos");
     let mut matched = [ShortcutAction::OpenSettings; ShortcutAction::COUNT];
     let mut count = 0usize;
     for action in ShortcutAction::ALL {
-        if action == ShortcutAction::ToggleQuickTerminal && (!is_macos || skip_quick_hotkey) {
+        if action == ShortcutAction::ToggleQuickTerminal && !is_macos {
             continue;
         }
         let spec = action.spec();
@@ -501,24 +507,6 @@ pub(super) fn draw_shortcut_search_group(
         return (y, false);
     }
 
-    let palette = std::sync::Arc::clone(&app.palette);
-    let p = &*palette;
     y = draw_heading(app, frame, x, y, w, Page::Shortcuts.title(), clip);
-    let total_h: f32 = matched[..count]
-        .iter()
-        .map(|&a| shortcut_row_height(app, a, false))
-        .sum();
-    let group = Rect::new(x, y, w, total_h);
-    frame.rect_clipped(group, RADIUS_CARD, p.group_bg, clip);
-    let mut ry = y;
-    for (i, &action) in matched[..count].iter().enumerate() {
-        let h = shortcut_row_height(app, action, false);
-        let row = Rect::new(x, ry, w, h);
-        if i > 0 {
-            draw_separator(frame, p, x, row.y, w, clip);
-        }
-        draw_shortcut_row(app, frame, row, action, None, None, clip);
-        ry += h;
-    }
-    (group.bottom(), true)
+    (draw_shortcut_card(app, frame, clip, x, w, y, &matched[..count]), true)
 }

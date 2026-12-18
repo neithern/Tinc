@@ -1227,12 +1227,6 @@ impl ShortcutAction {
         }
     }
 
-    /// 返回当前编译目标平台的默认绑定。
-    #[inline]
-    pub(crate) const fn default_chord(self) -> Option<KeyChord> {
-        self.default_chord_for(cfg!(target_os = "macos"))
-    }
-
     /// 返回动作对应的 `MenuCommand`（若有）。
     #[allow(dead_code)] // Phase 2 菜单同步使用
     pub(crate) const fn menu_cmd(self) -> Option<MenuCommand> {

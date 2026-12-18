@@ -124,7 +124,6 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
             Page::Appearance => icons::appearance(frame, icon, p.text, nav),
             Page::Terminal => icons::console(frame, icon, p.text, nav),
             Page::Interaction => icons::sliders(frame, icon, p.text, nav),
-            Page::QuickTerminal => icons::float_window(frame, icon, p.text, nav),
             Page::Agent => icons::sparkle(frame, icon, p.text, nav),
             Page::Integration => icons::stroke(frame, icons::Icon::Plug, icon, p.text, nav),
             Page::Shortcuts => icons::keyboard(frame, icon, p.text, nav),
@@ -229,7 +228,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         } else {
             match app.settings.page {
                 Page::Appearance => draw_appearance(app, frame, body, x, w, start_y),
-                Page::Terminal | Page::Interaction | Page::QuickTerminal => {
+                Page::Terminal | Page::Interaction => {
                     draw_page_sections(app, frame, body, x, w, start_y, app.settings.page)
                 }
                 Page::Agent => draw_agent_page(app, frame, body, x, w, start_y),
@@ -339,18 +338,6 @@ fn setting_row_height(key: SettingKey) -> f32 {
     }
 }
 
-/// 返回设置项一行的动态高度（下拉终端热键行按需计入录制内联提示条高度）。
-fn setting_row_height_for(app: &App, key: SettingKey) -> f32 {
-    if key == SettingKey::QuickTerminalHotkey {
-        return shortcut_row_height(
-            app,
-            crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal,
-            true,
-        );
-    }
-    setting_row_height(key)
-}
-
 /// 返回两行高的设置行中，名称所在的行和下方说明所在的行（对齐 Winc `two_lines`）。
 fn two_lines(row: Rect) -> (Rect, Rect) {
     let top = Rect::new(row.x, row.y + 5.0, row.w, 26.0);
@@ -441,12 +428,12 @@ fn draw_setting_group(
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     y = draw_heading(app, frame, x, y, w, title, clip);
-    let total_h: f32 = keys.iter().map(|&k| setting_row_height_for(app, k)).sum();
+    let total_h: f32 = keys.iter().map(|&k| setting_row_height(k)).sum();
     let group = Rect::new(x, y, w, total_h);
     frame.rect_clipped(group, RADIUS_CARD, p.group_bg, clip);
     let mut ry = y;
     for (i, &key) in keys.iter().enumerate() {
-        let h = setting_row_height_for(app, key);
+        let h = setting_row_height(key);
         let row = Rect::new(x, ry, w, h);
         if i > 0 {
             draw_separator(frame, p, x, row.y, w, clip);
@@ -480,18 +467,6 @@ fn draw_setting_row(
         | SettingKey::BellMode => {
             let current = crate::app::settings::setting_choice_label(key, &app.config, &app.prefs);
             draw_popup_row(app, frame, row, label, key, current, "", Hit::SettingMenu(key), clip);
-        }
-        SettingKey::QuickTerminalHotkey => {
-            let desc = setting_desc_for(app, key);
-            draw_shortcut_row(
-                app,
-                frame,
-                row,
-                crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal,
-                Some(label),
-                desc.as_deref(),
-                clip,
-            );
         }
         SettingKey::Zoom => {
             let cur = app.config.ui_zoom.unwrap_or(100);
@@ -997,9 +972,7 @@ use agent::{draw_agent_extra_args_row, draw_agent_page, draw_default_agent_row};
 use integration::{
     draw_default_shell_row, draw_hc_path_row, draw_integration_page, draw_start_folder_row,
 };
-use shortcuts::{
-    draw_shortcut_row, draw_shortcut_search_group, draw_shortcuts_page, shortcut_row_height,
-};
+use shortcuts::{draw_shortcut_search_group, draw_shortcuts_page};
 use widgets::{
     draw_font_row, draw_popup_row, draw_search_results, draw_segmented_row, draw_separator,
     draw_stepper_row, draw_switch_row, draw_theme_section,
