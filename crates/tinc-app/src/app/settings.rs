@@ -944,8 +944,6 @@ pub(crate) enum Hit {
     AgentExtraArgsInput,
     /// 切换附带上一条失败命令上下文（OSC 133）。
     InlineAgentAttachErrorContext,
-    /// 在 Agent 集成列表中将指定 Agent 设为默认 Agent。
-    SetDefaultAgent(crate::agent_setup::AgentKind),
     /// 将某项设置恢复默认。
     Reset(SettingKey),
     /// 切换是否将 Tinc 设为 macOS 默认终端。

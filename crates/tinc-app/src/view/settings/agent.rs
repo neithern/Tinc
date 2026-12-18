@@ -10,7 +10,7 @@ const PREVIEW_ROW_H: f32 = 34.0;
 /// 绘制独立「Agent」设置页：
 /// 1. 快捷指令（`?` / `？`）+ 命令模板预览；
 /// 2. 上下文与通知；
-/// 3. Agent 集成（MCP Server、远程 Hooks 与已安装 Agent 列表，支持设为默认）。
+/// 3. Agent 集成（MCP Server、远程 Hooks 与已安装 Agent 列表）。
 pub(super) fn draw_agent_page(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -69,7 +69,7 @@ pub(super) fn draw_agent_page(
         &[SettingKey::InlineAgentAttachErrorContext, SettingKey::AgentNotify],
     );
 
-    // 3. Agent 集成（MCP Server、远程 Hooks 与本机已检测到的 Agent，支持刷新与设为默认）。
+    // 3. Agent 集成（MCP Server、远程 Hooks 与本机已检测到的 Agent，支持刷新）。
     let y = y + SETTINGS_GROUP_GAP;
     let heading_rect = Rect::new(
         x + SETTINGS_INSET,
@@ -343,7 +343,7 @@ fn draw_command_preview_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, cli
     }
 }
 
-/// 绘制单个 AI Agent 集成行（含「默认 / 设为默认」标记按钮与「一键配置 / 更新配置」按钮）。
+/// 绘制单个 AI Agent 集成行（含「一键配置 / 更新配置」按钮）。
 fn draw_agent_integration_row(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -398,50 +398,11 @@ fn draw_agent_integration_row(
         SETTINGS_CONTROL_H,
     );
 
-    // 「设为默认」切换/标记按钮（位于配置按钮左侧）。
-    let is_default = app.prefs.default_agent == Some(kind);
-    let default_label = if is_default {
-        tr("默认", "Default")
-    } else {
-        tr("设为默认", "Set Default")
-    };
-    let default_w = pill_button_width(frame, app, default_label, 16.0, 0.0);
-    let default_btn = Rect::new(
-        install_btn.x - 8.0 - default_w,
-        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
-        default_w,
-        SETTINGS_CONTROL_H,
-    );
-
     let hint_x = title_end + 10.0;
-    let hint_max_w = (default_btn.x - 10.0 - hint_x).max(0.0);
+    let hint_max_w = (install_btn.x - 10.0 - hint_x).max(0.0);
     if hint_max_w > 12.0 {
         let shown = truncate_end(frame, &hint, app.fonts.ui_small, hint_max_w);
         ui_text_small(frame, app, hint_x, row, &shown, hint_color, clip);
-    }
-
-    if is_default {
-        frame.rect_clipped(default_btn, RADIUS_ROW, p.accent.alpha(0.16), clip);
-        let tw = frame.measure(Font::ui(app.fonts.ui_small), default_label);
-        let tx = (default_btn.x + (default_btn.w - tw) / 2.0).round();
-        ui_text_small(frame, app, tx, default_btn, default_label, p.accent, clip);
-    } else {
-        let def_hit = Hit::SetDefaultAgent(kind);
-        let def_hovered = app.settings.hover == Some(def_hit);
-        draw_pill_button(
-            app,
-            frame,
-            default_btn,
-            default_label,
-            PillButtonRole::Secondary,
-            def_hovered,
-            true,
-            clip,
-        );
-        let hit_rect = default_btn.intersect(clip);
-        if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
-            app.settings.hits.push((hit_rect, def_hit));
-        }
     }
 
     let install_hit = Hit::InstallAgent(kind);

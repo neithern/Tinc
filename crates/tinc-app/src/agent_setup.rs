@@ -377,11 +377,12 @@ impl AgentKind {
 
 /// 构造单次无交互（headless）Agent 执行命令。
 ///
-/// 严格对齐 19 种 Agent 的官方无交互 CLI 参数约定：
+/// 严格对齐 19 种 Agent 的官方无交互 CLI 参数约定，并统一将 `<prompt>`（含其前置选项）
+/// 置于命令最末尾，避免部分 CLI 解析器在遇到位置参数后吞掉或拒绝后续权限参数与 `extra_args`：
 /// - `prompt` 始终经 [`crate::paths::shell_quote_single`] 安全单引号转义；
 /// - `bin` 经 [`crate::paths::shell_quote_path`] 安全处理；
 /// - `permission` 控制权限模式：`Safe`（默认安全）、`WorkspaceWrite`（允许修改工作区）或 `AllowAll`（全部允许）；
-/// - `extra_args` 去除首尾空白并将换行替换为空格后安全追加。
+/// - `extra_args` 去除首尾空白并将换行替换为空格后置于 `<prompt>` 之前。
 pub fn build_headless_command(
     kind: AgentKind,
     bin: &str,
@@ -397,7 +398,7 @@ pub fn build_headless_command(
     let quoted_prompt = crate::paths::shell_quote_single(prompt);
     let allow_write = permission != AgentPermissionMode::Safe;
 
-    let mut cmd = match kind {
+    let (prefix_args, prompt_flag): (Option<&'static str>, Option<&'static str>) = match kind {
         AgentKind::Claude
         | AgentKind::Agy
         | AgentKind::Copilot
@@ -405,23 +406,29 @@ pub fn build_headless_command(
         | AgentKind::Qwen
         | AgentKind::Kimi
         | AgentKind::Pi
-        | AgentKind::Pig => format!("{bin_token} -p {quoted_prompt}"),
-        AgentKind::Codex | AgentKind::Droid => format!("{bin_token} exec {quoted_prompt}"),
-        AgentKind::OpenCode | AgentKind::Crush => format!("{bin_token} run {quoted_prompt}"),
-        AgentKind::Aider => format!("{bin_token} -m {quoted_prompt} --yes"),
-        AgentKind::Goose => {
-            if allow_write {
-                format!("GOOSE_MODE=auto {bin_token} run -t {quoted_prompt}")
-            } else {
-                format!("{bin_token} run -t {quoted_prompt}")
-            }
-        }
-        AgentKind::Amp => format!("{bin_token} -x {quoted_prompt}"),
-        AgentKind::Cline => format!("{bin_token} -y {quoted_prompt}"),
-        AgentKind::Kiro => format!("{bin_token} chat --no-interactive {quoted_prompt}"),
-        AgentKind::OpenHands => format!("{bin_token} --headless -t {quoted_prompt}"),
-        AgentKind::Dsh => format!("{bin_token} --profile headless {quoted_prompt}"),
+        | AgentKind::Pig => (None, Some("-p")),
+        AgentKind::Codex | AgentKind::Droid => (Some("exec"), None),
+        AgentKind::OpenCode => (Some("run"), None),
+        AgentKind::Crush => (None, Some("run")),
+        AgentKind::Aider => (Some("--yes"), Some("-m")),
+        AgentKind::Goose => (Some("run"), Some("-t")),
+        AgentKind::Amp => (None, Some("-x")),
+        AgentKind::Cline => (Some("-y"), None),
+        AgentKind::Kiro => (Some("chat --no-interactive"), None),
+        AgentKind::OpenHands => (Some("--headless"), Some("-t")),
+        AgentKind::Dsh => (Some("--profile headless"), None),
     };
+
+    let mut cmd = if kind == AgentKind::Goose && allow_write {
+        format!("GOOSE_MODE=auto {bin_token}")
+    } else {
+        bin_token
+    };
+
+    if let Some(prefix) = prefix_args {
+        cmd.push(' ');
+        cmd.push_str(prefix);
+    }
 
     if let Some(flag) = kind.headless_permission_flag(permission) {
         cmd.push(' ');
@@ -447,6 +454,13 @@ pub fn build_headless_command(
             cmd.pop();
         }
     }
+
+    if let Some(flag) = prompt_flag {
+        cmd.push(' ');
+        cmd.push_str(flag);
+    }
+    cmd.push(' ');
+    cmd.push_str(&quoted_prompt);
 
     cmd
 }
@@ -1374,17 +1388,17 @@ mod tests {
             (
                 AgentKind::Claude,
                 "claude -p 'fix bug'",
-                r#"claude -p 'fix bug' --allowedTools "Read,Edit,Bash""#,
+                r#"claude --allowedTools "Read,Edit,Bash" -p 'fix bug'"#,
             ),
             (
                 AgentKind::Codex,
                 "codex exec 'fix bug'",
-                "codex exec 'fix bug' --sandbox workspace-write",
+                "codex exec --sandbox workspace-write 'fix bug'",
             ),
             (
                 AgentKind::Agy,
                 "agy -p 'fix bug'",
-                "agy -p 'fix bug' --dangerously-skip-permissions",
+                "agy --dangerously-skip-permissions -p 'fix bug'",
             ),
             (
                 AgentKind::OpenCode,
@@ -1394,23 +1408,23 @@ mod tests {
             (
                 AgentKind::Copilot,
                 "copilot -p 'fix bug'",
-                "copilot -p 'fix bug' --allow-all-tools",
+                "copilot --allow-all-tools -p 'fix bug'",
             ),
             (
                 AgentKind::GrokBuild,
                 "grok -p 'fix bug'",
-                "grok -p 'fix bug' --always-approve",
+                "grok --always-approve -p 'fix bug'",
             ),
             (AgentKind::Qwen, "qwen -p 'fix bug'", "qwen -p 'fix bug'"),
             (
                 AgentKind::Kimi,
                 "kimi -p 'fix bug'",
-                "kimi -p 'fix bug' --yolo",
+                "kimi --yolo -p 'fix bug'",
             ),
             (
                 AgentKind::Aider,
-                "aider -m 'fix bug' --yes",
-                "aider -m 'fix bug' --yes",
+                "aider --yes -m 'fix bug'",
+                "aider --yes -m 'fix bug'",
             ),
             (
                 AgentKind::Goose,
@@ -1426,13 +1440,13 @@ mod tests {
             (
                 AgentKind::Droid,
                 "droid exec 'fix bug'",
-                "droid exec 'fix bug' --auto medium",
+                "droid exec --auto medium 'fix bug'",
             ),
             (AgentKind::Cline, "cline -y 'fix bug'", "cline -y 'fix bug'"),
             (
                 AgentKind::Kiro,
                 "kiro-cli chat --no-interactive 'fix bug'",
-                "kiro-cli chat --no-interactive 'fix bug' --trust-all-tools",
+                "kiro-cli chat --no-interactive --trust-all-tools 'fix bug'",
             ),
             (
                 AgentKind::OpenHands,
@@ -1442,7 +1456,7 @@ mod tests {
             (
                 AgentKind::Dsh,
                 "dsh --profile headless 'fix bug'",
-                "dsh --profile headless 'fix bug' --permission-mode workspace-write",
+                "dsh --profile headless --permission-mode workspace-write 'fix bug'",
             ),
             (AgentKind::Pi, "pi -p 'fix bug'", "pi -p 'fix bug'"),
             (AgentKind::Pig, "pig -p 'fix bug'", "pig -p 'fix bug'"),
@@ -1469,19 +1483,19 @@ mod tests {
         }
         assert_eq!(
             build_headless_command(AgentKind::Claude, "claude", "fix bug", AgentPermissionMode::AllowAll, ""),
-            "claude -p 'fix bug' --dangerously-skip-permissions"
+            "claude --dangerously-skip-permissions -p 'fix bug'"
         );
         assert_eq!(
             build_headless_command(AgentKind::Codex, "codex", "fix bug", AgentPermissionMode::AllowAll, ""),
-            "codex exec 'fix bug' --dangerously-bypass-approvals-and-sandbox"
+            "codex exec --dangerously-bypass-approvals-and-sandbox 'fix bug'"
         );
         assert_eq!(
             build_headless_command(AgentKind::Copilot, "copilot", "fix bug", AgentPermissionMode::AllowAll, ""),
-            "copilot -p 'fix bug' --allow-all"
+            "copilot --allow-all -p 'fix bug'"
         );
         assert_eq!(
             build_headless_command(AgentKind::Droid, "droid", "fix bug", AgentPermissionMode::AllowAll, ""),
-            "droid exec 'fix bug' --skip-permissions-unsafe"
+            "droid exec --skip-permissions-unsafe 'fix bug'"
         );
     }
 
@@ -1496,7 +1510,7 @@ mod tests {
         );
         assert_eq!(
             cmd,
-            r#"'/opt/my bin/claude' -p 'don'\''t run $(rm -rf /) `ls`' --allowedTools "Read,Edit,Bash" --model sonnet --max-turns 5"#
+            r#"'/opt/my bin/claude' --allowedTools "Read,Edit,Bash" --model sonnet --max-turns 5 -p 'don'\''t run $(rm -rf /) `ls`'"#
         );
         assert_eq!(
             headless_command_preview(
@@ -1504,7 +1518,15 @@ mod tests {
                 AgentPermissionMode::AllowAll,
                 "--model grok-3"
             ),
-            "grok -p '<prompt>' --always-approve --model grok-3"
+            "grok --always-approve --model grok-3 -p '<prompt>'"
+        );
+        assert_eq!(
+            headless_command_preview(
+                AgentKind::Crush,
+                AgentPermissionMode::Safe,
+                "--debug"
+            ),
+            "crush --debug run '<prompt>'"
         );
     }
 

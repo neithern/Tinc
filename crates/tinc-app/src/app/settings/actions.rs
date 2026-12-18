@@ -346,11 +346,6 @@ pub(crate) fn apply_hit(
             prefs.inline_agent_attach_error_context = !prefs.inline_agent_attach_error_context;
             HitEffect::PrefsChanged
         }
-        Hit::SetDefaultAgent(kind) => {
-            prefs.default_agent = Some(kind);
-            ui.command_preview_copied = false;
-            HitEffect::PrefsChanged
-        }
         Hit::Reset(key) => {
             match key {
                 SettingKey::Language => config.language = None,
