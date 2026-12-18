@@ -84,7 +84,14 @@ impl TincApp {
         use shortcuts::ShortcutAction as A;
         Some(match hit {
             HeaderHit::New => (tr("新建终端", "New Terminal"), self.shortcut_tip(A::NewTab)),
-            HeaderHit::ConnectMenu => (tr("连接到 SSH 主机", "Connect to SSH Host"), None),
+            HeaderHit::ConnectMenu => (
+                if self.hc_available {
+                    tr("连接到 SSH / herdr-core", "Connect to SSH / herdr-core")
+                } else {
+                    tr("连接到 SSH 主机", "Connect to SSH Host")
+                },
+                None,
+            ),
             HeaderHit::AgentPanel => (
                 if self.agent_panel.open {
                     tr("隐藏 Agent 面板", "Hide Agent Panel")

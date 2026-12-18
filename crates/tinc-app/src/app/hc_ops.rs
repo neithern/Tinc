@@ -267,6 +267,7 @@ impl TincApp {
                                 new_gen,
                                 cwd,
                                 None,
+                                self.config.terminal_shell_integration != Some(false),
                                 self.window_key,
                                 self.hc_tx.clone(),
                                 Arc::clone(&self.wake),
@@ -732,44 +733,23 @@ impl TincApp {
     #[cfg(not(target_os = "macos"))]
     pub(super) fn show_hc_machines_menu(&mut self, _anchor: Option<(f32, f32)>) {}
 
-    /// 在指定的远程 `herdr-core` 机器上新建一个持久化托管终端标签。
-    pub(super) fn new_hc_tab_on_machine(&mut self, machine: String) {
+    /// 创建并激活一个 `HcMode::Owned` 托管终端标签壳（供本地/远端/SSH `herdr-core` 入口共用）。
+    fn create_hc_owned_tab(
+        &mut self,
+        cwd: Vec<u8>,
+        fallback_ssh: Option<Vec<String>>,
+    ) -> (u16, u64) {
         self.finish_rename(true);
-        self.start_helper();
-        let id = self.alloc_pane_id();
-        let size = self.default_grid_size();
-        let tab = TermTab::new(id, size);
-        self.tabs.push(tab);
-        self.split_layouts.push(TabLayout::single(id));
-        self.active = self.tabs.len() - 1;
-        self.set_focus(Focus::Terminal);
-        let generation = self.next_hc_generation();
-        self.hc_panes
-            .insert(id, hc::HcPane::starting(hc::HcMode::Owned, generation));
-        hc::spawn_start(
-            self.hc_config.clone(),
-            id,
-            generation,
-            String::new(),
-            Some(machine),
-            self.window_key,
-            self.hc_tx.clone(),
-            Arc::clone(&self.wake),
-        );
-        self.invalidate_agent_panel_cache();
-        self.sync_terminal_sizes();
-        self.request_redraw();
-    }
-
-    /// 通过 `herdr-core` 打开 `ssh://` 链接：自动确保远端机器已注册并在其上创建持久化终端，失败时回退本地 `ssh`。
-    pub(super) fn open_hc_ssh_url(&mut self, spec: SshUrlSpec) {
-        self.finish_rename(true);
+        self.stash_inline_agent_for_switch();
+        if self.agent_panel.pending_payload.is_some() {
+            self.cancel_agent_pick();
+        }
         self.start_helper();
         let id = self.alloc_pane_id();
         let size = self.default_grid_size();
         let mut tab = TermTab::new(id, size);
-        if !spec.cwd.is_empty() {
-            tab.cwd = spec.cwd.as_bytes().to_vec();
+        if !cwd.is_empty() {
+            tab.cwd = cwd;
         }
         self.tabs.push(tab);
         self.split_layouts.push(TabLayout::single(id));
@@ -777,8 +757,73 @@ impl TincApp {
         self.set_focus(Focus::Terminal);
         let generation = self.next_hc_generation();
         let mut hp = hc::HcPane::starting(hc::HcMode::Owned, generation);
-        hp.fallback_ssh = Some(spec.ssh_args);
+        hp.fallback_ssh = fallback_ssh;
         self.hc_panes.insert(id, hp);
+        (id, generation)
+    }
+
+    fn finish_hc_tab_creation(&mut self) {
+        self.invalidate_agent_panel_cache();
+        self.sync_terminal_sizes();
+        self.mark_state_dirty();
+        self.request_redraw();
+    }
+
+    /// 临时新建一个本地 `herdr-core` 持久化托管终端标签（不修改默认终端后端设置）。
+    pub(super) fn new_hc_tab(&mut self) {
+        self.hc_available = hc::is_available(&self.hc_config);
+        if !self.hc_available {
+            self.show_notice_level(
+                NoticeLevel::Warning,
+                tr(
+                    "未找到 hc（herdr-core）可执行文件，请在设置 → 集成中安装或填写路径",
+                    "hc (herdr-core) binary not found; install or set path in Settings → Integration",
+                )
+                .to_owned(),
+            );
+            return;
+        }
+        let mut cwd_bytes = self.active_cwd();
+        if cwd_bytes.is_empty() {
+            cwd_bytes = self.terminal_start_dir();
+        }
+        let cwd = String::from_utf8_lossy(&cwd_bytes).into_owned();
+        let (id, generation) = self.create_hc_owned_tab(cwd_bytes, None);
+        hc::spawn_start(
+            self.hc_config.clone(),
+            id,
+            generation,
+            cwd,
+            None,
+            self.config.terminal_shell_integration != Some(false),
+            self.window_key,
+            self.hc_tx.clone(),
+            Arc::clone(&self.wake),
+        );
+        self.finish_hc_tab_creation();
+    }
+
+    /// 在指定的远程 `herdr-core` 机器上新建一个持久化托管终端标签。
+    pub(super) fn new_hc_tab_on_machine(&mut self, machine: String) {
+        let (id, generation) = self.create_hc_owned_tab(Vec::new(), None);
+        hc::spawn_start(
+            self.hc_config.clone(),
+            id,
+            generation,
+            String::new(),
+            Some(machine),
+            false,
+            self.window_key,
+            self.hc_tx.clone(),
+            Arc::clone(&self.wake),
+        );
+        self.finish_hc_tab_creation();
+    }
+
+    /// 通过 `herdr-core` 打开 `ssh://` 链接：自动确保远端机器已注册并在其上创建持久化终端，失败时回退本地 `ssh`。
+    pub(super) fn open_hc_ssh_url(&mut self, spec: SshUrlSpec) {
+        let cwd_bytes = spec.cwd.as_bytes().to_vec();
+        let (id, generation) = self.create_hc_owned_tab(cwd_bytes, Some(spec.ssh_args));
         hc::spawn_start_ssh(
             self.hc_config.clone(),
             id,
@@ -790,8 +835,6 @@ impl TincApp {
             self.hc_tx.clone(),
             Arc::clone(&self.wake),
         );
-        self.invalidate_agent_panel_cache();
-        self.sync_terminal_sizes();
-        self.request_redraw();
+        self.finish_hc_tab_creation();
     }
 }

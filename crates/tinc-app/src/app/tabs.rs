@@ -1582,7 +1582,7 @@ impl TincApp {
     }
 
     /// 解析 `terminal.start_folder` 配置的默认启动目录（无效或不存在时返回空，回退为主目录）。
-    fn terminal_start_dir(&self) -> Vec<u8> {
+    pub(super) fn terminal_start_dir(&self) -> Vec<u8> {
         let Some(raw) = self
             .config
             .terminal_start_folder
@@ -1638,6 +1638,7 @@ impl TincApp {
                     generation,
                     String::from_utf8_lossy(&cwd).into_owned(),
                     None,
+                    self.config.terminal_shell_integration != Some(false),
                     self.window_key,
                     self.hc_tx.clone(),
                     Arc::clone(&self.wake),

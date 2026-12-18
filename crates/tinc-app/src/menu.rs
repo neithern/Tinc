@@ -131,6 +131,8 @@ pub enum MenuCommand {
     StartFolderDefault,
     /// 弹出系统目录选择器以设置终端启动目录。
     StartFolderChoose,
+    /// 临时新建一个本地 `herdr-core` 托管终端标签（不改变默认终端后端）。
+    NewHcTab,
     /// 弹出可附加的运行中 `herdr-core` 终端列表菜单。
     AttachHcMenu,
     /// 附加到最近一次列表缓存中指定下标的 `herdr-core` 终端。
@@ -235,6 +237,7 @@ impl MenuCommand {
             Self::AttachHcMenu => 31,
             Self::RemoteHcMachinesMenu => 32,
             Self::DefaultAgentAuto => 53,
+            Self::NewHcTab => 54,
             Self::RenameTab(i) => RENAME_BASE + i as isize,
             Self::CloseTab(i) => CLOSE_BASE + i as isize,
             Self::NewTabWithShell(i) => SHELL_BASE + i as isize,
@@ -415,6 +418,7 @@ impl MenuCommand {
             51 => Self::DetachPane,
             52 => Self::GlobalFind,
             53 => Self::DefaultAgentAuto,
+            54 => Self::NewHcTab,
             _ => return None,
         })
     }

@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// 绘制集成设置页：Shell 集成、后端配置（选择 `herdr-core` 时自动展示检测状态与安装按钮），以及 macOS 下的系统集成。
+/// 绘制集成设置页：Shell 集成、后端配置（含 `herdr-core` 状态、路径与同步开关），以及 macOS 下的系统集成。
 pub(super) fn draw_integration_page(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -26,19 +26,19 @@ pub(super) fn draw_integration_page(
         &[SettingKey::Prompt, SettingKey::ShellIntegration],
     );
 
-    // 2. 后端分组：选中 herdr-core 时联动展示安装状态、hc 路径与「在 Herdr 中显示」开关。
+    // 2. 后端分组：常驻展示默认终端后端与 herdr-core 安装状态、hc 路径、「同步显示到 Herdr」开关
+    // （即使用户默认使用本地 PTY，仍可通过菜单临时新建 herdr-core 终端，需要独立配置这些选项）。
     let y = y + SETTINGS_GROUP_GAP;
     let y = draw_heading(app, frame, x, y, w, tr("后端", "Backend"), clip);
-    let use_hc = app.hc_config.backend == TerminalBackend::HerdrCore;
     let backend_h = setting_row_height(SettingKey::TerminalBackend);
     let hc_path_h = setting_row_height(SettingKey::HcPath);
     let show_in_herdr_h = setting_row_height(SettingKey::HcShowInHerdr);
-    let extra_h = if use_hc {
-        SETTINGS_ROW + hc_path_h + show_in_herdr_h
-    } else {
-        0.0
-    };
-    let backend_group = Rect::new(x, y, w, backend_h + extra_h);
+    let backend_group = Rect::new(
+        x,
+        y,
+        w,
+        backend_h + SETTINGS_ROW + hc_path_h + show_in_herdr_h,
+    );
     frame.rect_clipped(backend_group, RADIUS_CARD, p.group_bg, clip);
 
     let mut ry = y;
@@ -46,21 +46,19 @@ pub(super) fn draw_integration_page(
     draw_setting_row(app, frame, r_backend, SettingKey::TerminalBackend, clip);
     ry += backend_h;
 
-    if use_hc {
-        draw_separator(frame, p, x, ry, w, clip);
-        let r_status = Rect::new(x, ry, w, SETTINGS_ROW);
-        draw_hc_status_row(app, frame, r_status, clip);
-        ry += SETTINGS_ROW;
+    draw_separator(frame, p, x, ry, w, clip);
+    let r_status = Rect::new(x, ry, w, SETTINGS_ROW);
+    draw_hc_status_row(app, frame, r_status, clip);
+    ry += SETTINGS_ROW;
 
-        draw_separator(frame, p, x, ry, w, clip);
-        let r_path = Rect::new(x, ry, w, hc_path_h);
-        draw_setting_row(app, frame, r_path, SettingKey::HcPath, clip);
-        ry += hc_path_h;
+    draw_separator(frame, p, x, ry, w, clip);
+    let r_path = Rect::new(x, ry, w, hc_path_h);
+    draw_setting_row(app, frame, r_path, SettingKey::HcPath, clip);
+    ry += hc_path_h;
 
-        draw_separator(frame, p, x, ry, w, clip);
-        let r_show = Rect::new(x, ry, w, show_in_herdr_h);
-        draw_setting_row(app, frame, r_show, SettingKey::HcShowInHerdr, clip);
-    }
+    draw_separator(frame, p, x, ry, w, clip);
+    let r_show = Rect::new(x, ry, w, show_in_herdr_h);
+    draw_setting_row(app, frame, r_show, SettingKey::HcShowInHerdr, clip);
     let y = backend_group.bottom();
 
     // 3. 系统分组（macOS：默认终端与 tinc 命令）。

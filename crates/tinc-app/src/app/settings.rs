@@ -770,9 +770,9 @@ impl SettingKey {
             ),
             SettingKey::TerminalBackend => (
                 Page::Integration,
-                tr("终端后端", "Terminal Backend"),
+                tr("默认终端后端", "Default Terminal Backend"),
                 Some(tr("通过 herdr-core 托管终端，支持保活与远程接入", "Host via herdr-core for persistence & remote access")),
-                "backend herdr core hc pty 后端 保活 远程 集成",
+                "default backend herdr core hc pty 默认 后端 保活 远程 集成",
             ),
             SettingKey::HcPath => (
                 Page::Integration,

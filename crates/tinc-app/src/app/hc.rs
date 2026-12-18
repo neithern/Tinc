@@ -617,6 +617,7 @@ pub(crate) fn spawn_start(
     generation: u64,
     cwd: String,
     machine: Option<String>,
+    shell_integration: bool,
     window_key: u32,
     tx: Sender<HcEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -624,8 +625,8 @@ pub(crate) fn spawn_start(
     let _ = std::thread::Builder::new()
         .name(format!("tinc-hc-start-{pane_id}"))
         .spawn(move || {
-            let result =
-                run_start(&cfg, &cwd, machine.as_deref(), window_key).map_err(|e| e.message);
+            let result = run_start(&cfg, &cwd, machine.as_deref(), shell_integration, window_key)
+                .map_err(|e| e.message);
             let _ = tx.send(HcEvent::Started {
                 pane_id,
                 generation,
@@ -801,10 +802,83 @@ pub(crate) fn resolve_machine_target(cfg: &HcConfig, machine_name: &str) -> Opti
         .map(|m| if !m.target.is_empty() { m.target } else { m.name })
 }
 
+/// `herdr-core` 本地 `zsh` 包装脚本：复用 `winc-pty` 的 OSC 133 / OSC 7 集成，并在 `PS1` 开头补齐
+/// `OSC 133;A;redraw=1`，确保 `hc attach` 首次重绘与窗口/侧栏缩放时 `winc-pty` 识别提示符行，
+/// 避免对右侧 `RPROMPT` 误折行产生多余空行。
+#[cfg(unix)]
+const HC_ZSH_ZSHENV: &str = r#"# Tinc herdr-core local zsh integration (OSC 133 redraw=1 + winc.zsh)
+builtin typeset -g _tinc_hc_zdotdir=${${(%):-%x}:A:h}
+[[ -f "$_tinc_hc_zdotdir/../zsh/.zshenv" ]] && builtin source -- "$_tinc_hc_zdotdir/../zsh/.zshenv"
+if [[ -o interactive ]]; then
+  _tinc_hc_mark_ps1() {
+    if [[ ${precmd_functions[-1]} != _tinc_hc_mark_ps1 ]]; then
+      precmd_functions=(${precmd_functions:#_tinc_hc_mark_ps1} _tinc_hc_mark_ps1)
+    fi
+    [[ $PS1 == *$'\e]133;A;'* ]] || PS1=$'%{\e]133;A;redraw=1\a%}'$PS1
+  }
+  (( ${precmd_functions[(Ie)_tinc_hc_mark_ps1]} )) || precmd_functions+=(_tinc_hc_mark_ps1)
+fi
+builtin unset _tinc_hc_zdotdir
+"#;
+
+#[cfg(unix)]
+fn write_file_if_changed(path: &Path, content: &str) -> bool {
+    if let Ok(existing) = std::fs::read_to_string(path)
+        && existing == content
+    {
+        return true;
+    }
+    if let Some(parent) = path.parent()
+        && std::fs::create_dir_all(parent).is_err()
+    {
+        return false;
+    }
+    std::fs::write(path, content).is_ok()
+}
+
+/// 为本地 `herdr-core` 终端准备带 OSC 133 `redraw=1` 集成的 `zsh` 启动参数；
+/// 非 `zsh` 或目录不可写时返回 `None`（回退 `hc run` 默认启动行为）。
+#[cfg(unix)]
+fn prepare_local_hc_zsh_argv() -> Option<Vec<String>> {
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "/bin/zsh".to_owned());
+    let is_zsh = Path::new(&shell)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == "zsh");
+    if !is_zsh {
+        return None;
+    }
+    let shell_dir = crate::paths::shell_dir()?;
+    for &(rel, body) in winc_pty::scripts::ZSH {
+        if !write_file_if_changed(&shell_dir.join(rel), body) {
+            return None;
+        }
+    }
+    let hc_zdotdir = shell_dir.join("hc-zsh");
+    if !write_file_if_changed(&hc_zdotdir.join(".zshenv"), HC_ZSH_ZSHENV) {
+        return None;
+    }
+    let mut argv = vec!["/usr/bin/env".to_owned()];
+    if let Ok(old_zdotdir) = std::env::var("ZDOTDIR")
+        && !old_zdotdir.is_empty()
+        && Path::new(&old_zdotdir) != hc_zdotdir
+    {
+        argv.push(format!("WINC_ZDOTDIR={old_zdotdir}"));
+    }
+    argv.push(format!("ZDOTDIR={}", hc_zdotdir.to_string_lossy()));
+    argv.push(shell);
+    argv.push("-l".to_owned());
+    Some(argv)
+}
+
 fn run_start(
     cfg: &HcConfig,
     cwd: &str,
     machine: Option<&str>,
+    shell_integration: bool,
     window_key: u32,
 ) -> Result<String, HcError> {
     let win_label = format!("tinc.window={window_key}");
@@ -830,6 +904,16 @@ fn run_start(
         args.push("--label".to_owned());
         args.push(herdr_space_label(scope));
     }
+    #[cfg(unix)]
+    if machine.is_none()
+        && shell_integration
+        && let Some(shell_argv) = prepare_local_hc_zsh_argv()
+    {
+        args.push("--".to_owned());
+        args.extend(shell_argv);
+    }
+    #[cfg(not(unix))]
+    let _ = shell_integration;
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let out = hc_run(cfg, &arg_refs)?;
     let parsed = Json::parse(&out).ok_or_else(|| HcError {
@@ -1025,7 +1109,7 @@ fn run_start_ssh(
     window_key: u32,
 ) -> Result<String, HcError> {
     let machine = ensure_machine(cfg, target, host_name)?;
-    run_start(cfg, cwd, Some(&machine), window_key)
+    run_start(cfg, cwd, Some(&machine), false, window_key)
 }
 
 fn hc_run(cfg: &HcConfig, args: &[&str]) -> Result<String, HcError> {

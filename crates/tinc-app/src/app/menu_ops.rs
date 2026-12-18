@@ -278,6 +278,7 @@ impl TincApp {
                     }
                 }
             }
+            MenuCommand::NewHcTab => self.new_hc_tab(),
             MenuCommand::AttachHcMenu => self.open_hc_attach_picker(None),
             MenuCommand::AttachHcTerminal(i) => {
                 if let Some(item) = self.hc_live_cache.get(i).cloned() {
@@ -523,6 +524,11 @@ impl TincApp {
             if !entries.is_empty() {
                 entries.push(PopupEntry::Separator);
             }
+            entries.push(PopupEntry::item(
+                tr("新建 herdr-core 终端", "New herdr-core Terminal"),
+                MenuCommand::NewHcTab,
+                true,
+            ));
             entries.push(PopupEntry::item(
                 tr("附加 herdr-core 终端…", "Attach herdr-core Terminal…"),
                 MenuCommand::AttachHcMenu,

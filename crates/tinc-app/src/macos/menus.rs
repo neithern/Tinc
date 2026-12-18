@@ -728,6 +728,13 @@ unsafe fn build_main_menu(shortcuts: &ShortcutMap) {
             if let Some(hc_menu) = new_menu("herdr-core") {
                 add_mapped_cmd_item(
                     &hc_menu,
+                    tr("新建 herdr-core 终端", "New herdr-core Terminal"),
+                    MenuCommand::NewHcTab,
+                    shortcuts,
+                    delegate,
+                );
+                add_mapped_cmd_item(
+                    &hc_menu,
                     tr("附加到运行中终端…", "Attach to Running Terminal…"),
                     MenuCommand::AttachHcMenu,
                     shortcuts,
