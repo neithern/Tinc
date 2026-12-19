@@ -57,7 +57,11 @@ const HISTORY_CHUNK: usize = 8 << 20;
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(200);
 #[cfg(unix)]
 const HANGUP_GRACE: Duration = Duration::from_millis(500);
-const DEFAULT_IDLE_EXIT: Duration = Duration::from_secs(60);
+/// 曾有客户端接入后，只要不再存在任何存活会话或活跃客户端即立即退出（零空载滞留）。
+const DEFAULT_IDLE_EXIT: Duration = Duration::ZERO;
+/// 守护进程刚启动、首个客户端尚未连入时的启动宽限期。
+#[cfg(unix)]
+const STARTUP_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(unix)]
 static SIGNAL_STOP: AtomicBool = AtomicBool::new(false);
@@ -522,7 +526,7 @@ struct DaemonServer {
     buf: Vec<u8>,
     idle_since: Option<Instant>,
     idle_timeout: Duration,
-    exit_when_idle: bool,
+    had_client: bool,
     last_process_poll: Option<Instant>,
 }
 
@@ -539,7 +543,7 @@ impl DaemonServer {
             buf: vec![0u8; READ_CHUNK],
             idle_since: None,
             idle_timeout,
-            exit_when_idle: false,
+            had_client: false,
             last_process_poll: None,
         }
     }
@@ -558,6 +562,7 @@ impl DaemonServer {
                     if stream.set_nonblocking(true).is_ok() {
                         let cid = self.next_client_id;
                         self.next_client_id += 1;
+                        self.had_client = true;
                         self.clients.insert(cid, ClientConn::new(stream));
                     }
                 }
@@ -749,7 +754,6 @@ impl DaemonServer {
                 }
                 sess.attached = Some((client_id, tab));
                 sess.credit = true;
-                self.exit_when_idle = false;
                 if cols > 0 && rows > 0 && (cols != sess.cols || rows != sess.rows) {
                     let size = Size {
                         cols,
@@ -859,15 +863,6 @@ impl DaemonServer {
                     });
                 }
             }
-            CtrlRequest::ShutdownIfIdle => {
-                self.exit_when_idle = true;
-                if let Some(c) = self.clients.get_mut(&client_id) {
-                    c.queue_ctrl(&CtrlResponse::Ack {
-                        ok: true,
-                        reason: None,
-                    });
-                }
-            }
         }
     }
 
@@ -948,7 +943,6 @@ impl DaemonServer {
                             .filter(|r| !r.is_empty())
                             .map(|r| PathBuf::from(std::ffi::OsStr::from_bytes(&r)));
                         let record_save = record_path.is_some();
-                        self.exit_when_idle = false;
                         self.sessions.insert(
                             sid.clone(),
                             Session {
@@ -1506,11 +1500,13 @@ fn run_server(cfg: ServerConfig, external_stop: Option<Arc<AtomicBool>>) -> Resu
         server.drop_closed_clients();
 
         if server.sessions.is_empty() && server.clients.is_empty() {
-            if server.exit_when_idle {
-                break;
-            }
+            let limit = if server.had_client {
+                server.idle_timeout
+            } else {
+                server.idle_timeout.max(STARTUP_WAIT_TIMEOUT)
+            };
             let since = *server.idle_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= server.idle_timeout {
+            if since.elapsed() >= limit {
                 break;
             }
         } else {
@@ -2092,22 +2088,21 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_if_idle_exits_daemon_immediately_after_last_session_killed() {
+    fn daemon_exits_immediately_after_last_session_killed_and_client_dropped() {
         let tmp_dir = std::env::temp_dir().join(format!(
-            "tinc-pty-shutdown-idle-{}",
+            "tinc-pty-auto-exit-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&tmp_dir);
         std::fs::create_dir_all(&tmp_dir).unwrap();
-        let sock = tmp_dir.join("test-shutdown-idle.sock");
+        let sock = tmp_dir.join("test-auto-exit.sock");
 
         let srv_sock = sock.clone();
         let srv_handle = std::thread::spawn(move || {
             let cfg = ServerConfig {
                 socket_path: Some(srv_sock),
                 foreground: true,
-                // 设置极长空闲超时，验证 ShutdownIfIdle 会在清理完会话并断开客户端后立即退出。
-                idle_timeout: Duration::from_secs(60),
+                ..ServerConfig::default()
             };
             run_server(cfg, None).expect("daemon server ok");
         });
@@ -2151,19 +2146,14 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         };
 
-        client
-            .send_ctrl(&CtrlRequest::Kill { session_id: sid })
-            .expect("kill");
-        client
-            .send_ctrl(&CtrlRequest::ShutdownIfIdle)
-            .expect("shutdown_if_idle");
+        client.kill(&sid, Duration::from_secs(2)).expect("kill");
         drop(client);
 
         let wait_start = Instant::now();
         srv_handle.join().expect("daemon should exit immediately");
         assert!(
             wait_start.elapsed() < Duration::from_secs(3),
-            "daemon should exit well before 60s idle timeout"
+            "daemon should exit immediately once empty and disconnected"
         );
         assert!(!sock.exists(), "daemon socket should be removed on exit");
         let _ = std::fs::remove_dir_all(&tmp_dir);

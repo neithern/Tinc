@@ -1,6 +1,6 @@
-//! 终端最近输出的异常退出恢复（复用 Winc `winc-pty`、`winc-config` 与 `winc-i18n` 机制）：
+//! 终端最近输出的异常退出恢复（与 `tinc-pty` 录制协议及 `winc-config` / `winc-i18n` 对齐）：
 //! 每个内置 PTY 窗格对应 `state.json` 旁 `terminals/` 目录中的一个文件；仅在主进程异常崩溃
-//! （管道意外断开、未走正常退出路径）时，由辅助进程 `winc-pty` 在 `Helper::finish` 自动原子写入
+//! （管道意外断开、未走正常退出路径）时，由辅助进程 `tinc-pty` 在退出收尾时自动原子写入
 //! 最近输出（上限 1 MiB）供下次启动回放；正常关闭窗口或退出应用时会丢弃记录，不再恢复上次命令输出。
 
 use std::collections::HashSet;
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 
-/// 上次的输出最多读入的字节数（1 MiB），与 `winc-pty` 辅助进程保存的上限一致。
+/// 上次的输出最多读入的字节数（1 MiB），与 `tinc-pty` 辅助进程保存的上限一致。
 const REPLAY_BYTES: u64 = 1 << 20;
 
 /// 新建或恢复终端窗格时的输出记录参数。
@@ -18,7 +18,7 @@ pub(super) struct OutputStart {
     pub name: String,
     /// 先写回终端的上次输出；新建窗格或文件不存在时为空。
     pub replay: Vec<u8>,
-    /// 交给 `winc-pty` 辅助进程的记录文件路径字节。
+    /// 交给 `tinc-pty` 辅助进程的记录文件路径字节。
     pub record: Vec<u8>,
 }
 
@@ -37,8 +37,8 @@ impl TincApp {
         Some(start_output(&dir, saved))
     }
 
-    /// 清除所有窗格的输出记录标记，并通知 `winc-pty` 取消保存且删掉旧文件，
-    /// 避免正常关窗或退出时多余落盘（仅异常崩溃退出时由 `winc-pty::Helper::finish` 自动落盘恢复）。
+    /// 清除所有窗格的输出记录标记，并通知 `tinc-pty` 取消保存且删掉旧文件，
+    /// 避免正常关窗或退出时多余落盘（仅异常崩溃退出时由 `tinc-pty` 自动落盘恢复）。
     pub(crate) fn discard_terminal_outputs(&mut self) {
         let mut to_discard = Vec::new();
         for tab in &mut self.tabs {

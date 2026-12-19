@@ -742,11 +742,11 @@ pub struct TincApp {
     wheel_zooming: bool,
     /// 双指捏合缩放字号的累积相对缩放量。
     pinch_acc: f32,
-    /// `winc-pty` 客户端传输层（直连管道或本地保活守护进程）。
+    /// `tinc-pty` 客户端传输层（直连管道或本地保活守护进程）。
     pub(crate) client: Option<helper::PtyTransport>,
     /// 同窗混排与跨版本守护进程连接池（装箱仅占 8 字节）。
     pub(crate) daemon_pool: Box<helper::DaemonPool>,
-    /// `winc-pty` 握手是否完成。
+    /// `tinc-pty` 握手是否完成。
     pub ready: bool,
     /// 辅助进程是否意外退出（展示重启按钮）。
     pub(crate) crashed: bool,
@@ -1196,7 +1196,7 @@ impl TincApp {
         }
     }
 
-    /// 绑定系统窗口并初始化渲染器与 `winc-pty`；`show_background` 为真时以不抢焦方式显示（供多窗口错峰恢复）。
+    /// 绑定系统窗口并初始化渲染器与 `tinc-pty`；`show_background` 为真时以不抢焦方式显示（供多窗口错峰恢复）。
     pub fn attach_window(&mut self, window: Arc<Window>, show_background: bool) {
         if let Some(theme) = window.theme() {
             self.apply_system_theme(theme);

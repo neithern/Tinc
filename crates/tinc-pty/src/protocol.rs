@@ -33,7 +33,6 @@ mod req_tag {
     pub const DETACH: u8 = 4;
     pub const KILL: u8 = 5;
     pub const PRUNE_DETACHED: u8 = 6;
-    pub const SHUTDOWN_IF_IDLE: u8 = 7;
 }
 
 /// 控制响应类型号。
@@ -80,8 +79,6 @@ pub enum CtrlRequest {
     Kill { session_id: String },
     /// 清理所有已退出且未附加的孤儿会话。
     PruneDetached,
-    /// 通知守护进程：当所有客户端断开且不再有存活会话时立即退出（无需等待 60s 空闲超时）。
-    ShutdownIfIdle,
 }
 
 /// 单个受管终端会话摘要。
@@ -391,9 +388,6 @@ pub fn encode_ctrl_request(
         CtrlRequest::PruneDetached => {
             payload.push(req_tag::PRUNE_DETACHED);
         }
-        CtrlRequest::ShutdownIfIdle => {
-            payload.push(req_tag::SHUTDOWN_IF_IDLE);
-        }
     }
     encode_frame(FRAME_CTRL, &payload, out)
 }
@@ -422,7 +416,6 @@ pub fn decode_ctrl_request(payload: &[u8]) -> Result<CtrlRequest, ProtocolError>
             session_id: r.string()?,
         },
         req_tag::PRUNE_DETACHED => CtrlRequest::PruneDetached,
-        req_tag::SHUTDOWN_IF_IDLE => CtrlRequest::ShutdownIfIdle,
         _ => return Err(ProtocolError("unknown control request tag")),
     };
     r.finish()?;

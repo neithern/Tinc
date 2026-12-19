@@ -32,7 +32,7 @@ pub(crate) enum DeferredPaneSpawn {
 pub(crate) struct DeferredTabSpawn {
     /// 该标签页内包含的窗格 ID 列表（用于切换标签时按需精准匹配并优先拉起）。
     pub pane_ids: Vec<u16>,
-    /// 该标签页需要发送给 `winc-pty` / `hc` 的窗格启动任务。
+    /// 该标签页需要发送给 `tinc-pty` / `hc` 的窗格启动任务。
     pub panes: Vec<DeferredPaneSpawn>,
 }
 

@@ -3,7 +3,7 @@
 //! 采用「PTY 套壳 `hc attach`」双后端方案：
 //! - 无需重写 `winc-pty` 的 VT 解析与渲染层；
 //! - `herdr-core` 负责托管真实 Shell / Agent 进程并跨窗口重启与远程保活；
-//! - Tinc 通过 `winc-pty` 在窗格中运行 `hc attach [--history 1000] <addr>`，
+//! - Tinc 通过 `tinc-pty` 在窗格中运行 `hc attach [--history 1000] <addr>`，
 //!   并在关闭窗格、关闭窗口、异常断线及 `Ctrl+\` 时做好生命周期桥接。
 
 use crate::i18n::{is_en, is_zh_hant, tr};

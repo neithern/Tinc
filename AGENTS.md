@@ -17,7 +17,7 @@
   - **语义协议支持**：支持 OSC 133 命令块结构化提取（命令文本、CWD、退出码、耗时、输出）以及 OSC 7501 任务状态/进度通知（关闭 / 系统通知 / 仅提示音）。
 - **会话保活与终端后端**
   - **独立零 GUI 辅助进程 `crates/tinc-pty/`（`tinc-pty`）**：不引入任何 GUI 框架，默认进入直连 stdio 管道模式，传入 `--daemon` 进入本地后台保活守护进程模式（Unix Domain Socket，复用 `winc-pty` 协议帧与 `winc_pty::Terminal` 状态机）。
-  - **本地后台保活（`LocalKeepAlive`: `Off` / `BusyOnly`（默认） / `All`）**：默认「仅活跃（`BusyOnly`）」仅在关窗/退出时保活运行中命令或 Agent 并自动结束空闲 Shell 与已退出窗格；「全部（`All`）」无损保活全部本地终端；守护进程自动回收已退出且未附加的空壳会话以保障 60s 空闲自退，支持跨版本共存与设置页一键清理后台会话。
+  - **本地后台保活（`LocalKeepAlive`: `Off` / `BusyOnly`（默认） / `All`）**：默认「仅活跃（`BusyOnly`）」仅在关窗/退出时保活运行中命令或 Agent 并自动结束空闲 Shell 与已退出窗格；「全部（`All`）」无损保活全部本地终端；守护进程自动回收已退出且未附加的空壳会话，并在无存活会话且无客户端时自动立即退出（首次启动保留 5s 宽限），支持跨版本共存与设置页一键清理后台会话。
   - **`herdr-core`（`hc`）后端（正交 `TerminalBackend` 开关）**：采用「PTY 套壳 `hc attach`」方案（严格直连 `Pipe` 永不嵌套进 `tinc-pty --daemon`），提供远程机器托管、外部终端附加及跨端协同能力。
   - **统一标签标题与克制后端微染色**：顶栏标签与多窗格悬停浮窗统一标题优先级（`tab.name` > 活跃 Agent > OSC 0/2 > `tab.label()`），移除多余后端前缀与圆点；普通本地与本地保活保持 0% 主题原色，仅在顶栏胶囊与多窗格缩略格子对 Herdr 本机（`p.git_added` 5%/10%）、Herdr 远程（`p.warning` 7%/13%）与断线（`p.error` 8%/14%）叠低透明度主题语义色（混合分屏按 `Lost > HerdrRemote > HerdrLocal > None` 聚合），后端归属统一收进悬停 Tooltip 右侧副行。
 - **macOS 原生体验**

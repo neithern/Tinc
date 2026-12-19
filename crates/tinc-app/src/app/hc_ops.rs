@@ -18,7 +18,7 @@ impl TincApp {
         self.hc_available
     }
 
-    /// 在现有窗格内通过直连 `winc-pty` 管道启动 `hc attach`（严禁嵌套进 `tinc pty-daemon`）。
+    /// 在现有窗格内通过直连 `tinc-pty` 管道启动 `hc attach`（严禁嵌套进 `tinc-pty --daemon`）。
     pub(super) fn spawn_hc_attach(&mut self, pane_id: u16, addr: &str, with_history: bool) -> bool {
         let Some(hc_bin) = hc::resolve_hc_bin(&self.hc_config) else {
             return false;

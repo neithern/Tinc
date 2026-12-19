@@ -1,4 +1,4 @@
-//! `winc-pty` 辅助进程生命周期、事件轮询、环境变量与终端主题同步。
+//! `tinc-pty` 辅助进程生命周期、事件轮询、环境变量与终端主题同步。
 
 use crate::i18n::tr;
 use tinc_pty::client::DaemonClient;
@@ -8,7 +8,7 @@ use super::*;
 /// 单个窗格应使用的底层传输路由。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PaneRoute {
-    /// 直连 `winc-pty` 管道（普通本地窗格，以及所有 `herdr-core` 窗格——严格不嵌套进 `pty-daemon`）。
+    /// 直连 `tinc-pty` 管道（普通本地窗格，以及所有 `herdr-core` 窗格——严格不嵌套进 `tinc-pty --daemon`）。
     Pipe,
     /// 走 `tinc pty-daemon` 保活连接（`socket` 为 `Some` 时优先回连历史 daemon，否则连当前活跃 daemon）。
     Daemon { socket: Option<String> },
@@ -67,7 +67,7 @@ pub(crate) struct DaemonPool {
     pub(crate) pane_routes: HashMap<u16, Option<PathBuf>>,
 }
 
-/// 终端辅助进程通信传输层：直连管道（`winc-pty` 子进程）或常驻守护进程（`tinc pty-daemon`）。
+/// 终端辅助进程通信传输层：直连管道（`tinc-pty` 子进程）或常驻守护进程（`tinc-pty --daemon`）。
 pub(crate) enum PtyTransport {
     /// 直连子进程 stdio 管道（默认模式，零额外开销）。
     Pipe(Client),
@@ -391,47 +391,32 @@ impl TincApp {
 
     /// 优雅关窗或 `⌘Q` 退出时（在 `save_state()` 之后调用）：按 `LocalKeepAlive` 策略清理无需保留的空闲/已退出 daemon 会话。
     ///
-    /// 当 `force_kill_all` 为真（例如多窗口模式下仅关闭单个窗口且该窗口不会写入 `state.json`）或关闭了会话恢复时，
-    /// 彻底终止该窗口的全部 daemon 会话，避免产生永远无法回连的孤儿后台会话；
-    /// 若本窗口已无任何需要保活的会话且处于应用退出/关闭最后窗口路径（`!force_kill_all`），
-    /// 同步等待 `ShutdownIfIdle` 确认并主动断开 daemon 连接，确保 `tinc-pty --daemon` 在无会话无客户端时立即退出。
+    /// 逐条确认 `Kill` 后直接释放空闲连接；`tinc-pty --daemon` 在无存活会话且无活跃客户端时会自动立即退出。
     pub(crate) fn cleanup_daemon_sessions_on_close(&mut self, force_kill_all: bool) {
         self.drain_daemon_ctrl_events();
         let kill_all = force_kill_all || self.config.terminal_restore_session == Some(false);
-        let mut to_kill: Vec<u16> = Vec::new();
-        for &pane_id in self.daemon_pool.pane_sessions.keys() {
-            let keep = !kill_all
-                && self
-                    .pane_by_id(pane_id)
-                    .is_some_and(|p| self.should_keep_daemon_pane_on_close(p));
-            if !keep {
-                to_kill.push(pane_id);
-            }
-        }
+        let to_kill: Vec<u16> = self
+            .daemon_pool
+            .pane_sessions
+            .keys()
+            .copied()
+            .filter(|&pane_id| {
+                kill_all
+                    || !self
+                        .pane_by_id(pane_id)
+                        .is_some_and(|p| self.should_keep_daemon_pane_on_close(p))
+            })
+            .collect();
         for pane_id in to_kill {
             if let Some((session_id, sock_str)) = self.daemon_pool.pane_sessions.remove(&pane_id) {
                 let sock = PathBuf::from(&sock_str);
                 if let Some(dc) = self.daemon_client_for_socket(&sock) {
-                    let _ = dc.send_ctrl(&CtrlRequest::Kill { session_id });
+                    let _ = dc.kill(&session_id, Duration::from_millis(200));
                 }
                 self.daemon_pool.pane_routes.remove(&pane_id);
             }
         }
-        if !force_kill_all && self.daemon_pool.pane_sessions.is_empty() {
-            if let Some(PtyTransport::Daemon(dc)) = &self.client {
-                let _ = dc.send_ctrl_and_wait_matching(
-                    &CtrlRequest::ShutdownIfIdle,
-                    |r| matches!(r, CtrlResponse::Ack { .. }),
-                    Duration::from_millis(200),
-                );
-            }
-            for dc in self.daemon_pool.aux_daemons.values() {
-                let _ = dc.send_ctrl_and_wait_matching(
-                    &CtrlRequest::ShutdownIfIdle,
-                    |r| matches!(r, CtrlResponse::Ack { .. }),
-                    Duration::from_millis(200),
-                );
-            }
+        if !force_kill_all {
             if matches!(self.client, Some(PtyTransport::Daemon(_))) {
                 self.client = None;
                 self.ready = false;
@@ -440,8 +425,7 @@ impl TincApp {
         }
     }
 
-    /// 释放已不再持有任何保活会话的空闲 daemon 连接（例如关闭所有保活标签或切换为关闭/herdr-core 时），
-    /// 并通知对应的 `tinc-pty --daemon` 在无会话无客户端时立即退出。
+    /// 释放已不再持有任何保活会话或待创建路由的空闲 daemon 连接；连接断开后无会话的 `tinc-pty --daemon` 将自动退出。
     pub(crate) fn release_idle_daemon_transports(&mut self) {
         self.drain_daemon_ctrl_events();
         let active_sockets: HashSet<&str> = self
@@ -450,27 +434,25 @@ impl TincApp {
             .values()
             .map(|(_, sock)| sock.as_str())
             .collect();
-        let idle_aux: Vec<PathBuf> = self
-            .daemon_pool
-            .aux_daemons
-            .keys()
-            .filter(|sock| !active_sockets.contains(sock.to_string_lossy().as_ref()))
-            .cloned()
-            .collect();
-        for sock in idle_aux {
-            if let Some(dc) = self.daemon_pool.aux_daemons.remove(&sock) {
-                let _ = dc.send_ctrl(&CtrlRequest::ShutdownIfIdle);
-            }
-        }
-        let daemon_needed = self.hc_config.backend == hc::TerminalBackend::Local
-            && self.hc_config.local_keep_alive != hc::LocalKeepAlive::Off;
-        if !daemon_needed
-            && self.daemon_pool.pane_sessions.is_empty()
+        let has_route_on = |sock: Option<&Path>| {
+            self.tabs.iter().flat_map(|t| t.panes()).any(|p| {
+                p.ended.is_none()
+                    && !self.hc_panes.contains_key(&p.id)
+                    && match (sock, self.daemon_pool.pane_routes.get(&p.id)) {
+                        (Some(target), Some(Some(r))) => r.as_path() == target,
+                        (None, Some(Some(_))) => true,
+                        _ => false,
+                    }
+            })
+        };
+        self.daemon_pool.aux_daemons.retain(|sock, _| {
+            active_sockets.contains(sock.to_string_lossy().as_ref()) || has_route_on(Some(sock))
+        });
+        if self.daemon_pool.pane_sessions.is_empty()
+            && !has_route_on(None)
             && matches!(self.client, Some(PtyTransport::Daemon(_)))
         {
-            if let Some(PtyTransport::Daemon(dc)) = self.client.take() {
-                let _ = dc.send_ctrl(&CtrlRequest::ShutdownIfIdle);
-            }
+            self.client = None;
             self.ready = false;
         }
     }
@@ -1298,7 +1280,7 @@ fn pty_msg_meta(msg: &FromHelper) -> Option<(u16, bool)> {
 }
 
 pub(crate) fn helper_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("TINC_PTY").or_else(|| std::env::var_os("WINC_PTY")) {
+    if let Some(path) = std::env::var_os("TINC_PTY") {
         return Some(path.into());
     }
     let exe = std::env::current_exe().ok()?;
@@ -1346,7 +1328,7 @@ pub(super) fn local_env(config: &Config, window_key: u32, pane_id: u16) -> Vec<(
                 && !(matches!(k.as_slice(), b"LANG" | b"LC_ALL" | b"LC_CTYPE") && v.is_empty())
         });
         // 从图形界面启动（或清除 `LC_CTYPE=UTF-8`）后若无有效区域设置，补跨平台通用的
-        // UTF-8 `LANG`，防止 `winc-pty` 辅助进程兜底再次注入 macOS 专用的 `LC_CTYPE=UTF-8`。
+        // UTF-8 `LANG`，防止子 Shell 兜底回退 macOS 专用的 `LC_CTYPE=UTF-8`。
         if !env
             .iter()
             .any(|(k, _)| matches!(k.as_slice(), b"LANG" | b"LC_ALL" | b"LC_CTYPE"))

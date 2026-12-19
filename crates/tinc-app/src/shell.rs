@@ -23,7 +23,7 @@ const VISIBLE_MARGIN: f64 = 128.0;
 /// 发往 Tinc 事件循环的自定义事件。
 #[derive(Debug)]
 pub(crate) enum TincEvent {
-    /// 指定窗口的终端辅助进程 `winc-pty` 有新消息到达。
+    /// 指定窗口的终端辅助进程 `tinc-pty` 有新消息到达。
     Terminal(u32),
     /// 请求新建一个独立终端窗口（`⌘N`）。
     NewWindow,
@@ -1713,6 +1713,21 @@ impl TincShell {
             let _ = self.windows[idx].app.jump_next_attention();
         }
     }
+    /// 统一应用退出收尾（`exiting` 与更新重启 `RelaunchApp` 共用，可幂等重复调用）：
+    /// 刷盘配置/会话状态 → 清理非保活 daemon 会话并释放连接 → 排空异步写队列 → 标记正常退出。
+    fn prepare_app_exit(&mut self) {
+        for slot in &mut self.windows {
+            slot.app.flush_pending_config_saves();
+        }
+        self.save_all_windows_for_close();
+        for slot in &mut self.windows {
+            slot.app.cleanup_daemon_sessions_on_close(false);
+        }
+        crate::paths::flush_async_writes();
+        if let Some(marker) = self.running_marker.take() {
+            crate::app::output::mark_clean_exit(&marker);
+        }
+    }
 }
 
 impl ApplicationHandler<TincEvent> for TincShell {
@@ -1927,17 +1942,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 });
             }
             TincEvent::RelaunchApp(app_path) => {
-                for slot in &mut self.windows {
-                    slot.app.flush_pending_config_saves();
-                }
-                self.save_all_windows_for_close();
-                for slot in &mut self.windows {
-                    slot.app.cleanup_daemon_sessions_on_close(false);
-                }
-                crate::paths::flush_async_writes();
-                if let Some(marker) = &self.running_marker {
-                    crate::app::output::mark_clean_exit(marker);
-                }
+                self.prepare_app_exit();
                 #[cfg(target_os = "macos")]
                 if let Some(path_str) = app_path.to_str() {
                     let _ = std::process::Command::new("sh")
@@ -2162,17 +2167,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        for slot in &mut self.windows {
-            slot.app.flush_pending_config_saves();
-        }
-        self.save_all_windows_for_close();
-        for slot in &mut self.windows {
-            slot.app.cleanup_daemon_sessions_on_close(false);
-        }
-        crate::paths::flush_async_writes();
-        if let Some(marker) = &self.running_marker {
-            crate::app::output::mark_clean_exit(marker);
-        }
+        self.prepare_app_exit();
     }
 }
 

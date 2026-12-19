@@ -220,7 +220,7 @@ fn authorized_command(placement: &Placement, installing: bool) -> String {
     format!("/bin/mkdir -p {dir} && /bin/ln -sfn {target} {link}")
 }
 
-/// 通过符号链接启动 GUI 时切换到真实路径重新执行，确保 `.app` 资源与同目录 `winc-pty` 解析正确。
+/// 通过符号链接启动 GUI 时切换到真实路径重新执行，确保 `.app` 资源与同目录 `tinc-pty` 解析正确。
 pub fn enter_real_path() {
     #[cfg(target_os = "macos")]
     {

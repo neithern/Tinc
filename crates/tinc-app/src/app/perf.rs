@@ -108,7 +108,7 @@ impl PerfStats {
         }
     }
 
-    /// 记录一条 `winc-pty` 辅助进程消息（区分活动标签页与后台标签页）。
+    /// 记录一条 `tinc-pty` 辅助进程消息（区分活动标签页与后台标签页）。
     pub(crate) fn record_pty_msg(&mut self, is_frame: bool, is_active_tab: bool) {
         if is_active_tab {
             self.pty_msgs_active += 1;
