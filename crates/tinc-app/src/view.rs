@@ -33,6 +33,7 @@ pub(crate) mod agent_icons;
 pub(in crate::view) mod agent_panel;
 pub(in crate::view) mod confirm;
 pub(in crate::view) mod settings;
+pub(crate) use settings::clear_about_logo_caches;
 pub(crate) mod terminal;
 pub(in crate::view) mod tooltip;
 
@@ -845,6 +846,14 @@ impl TextLayoutCache {
     pub(crate) fn clear(&mut self) {
         self.measure_cache.clear();
         self.fit_cache.clear();
+    }
+
+    /// 清空并收缩哈希表容量（窗口隐藏、最小化或完全遮挡时回收堆内存）。
+    pub(crate) fn release(&mut self) {
+        self.measure_cache.clear();
+        self.measure_cache.shrink_to_fit();
+        self.fit_cache.clear();
+        self.fit_cache.shrink_to_fit();
     }
 
     fn quantize_max(max: f32) -> i32 {

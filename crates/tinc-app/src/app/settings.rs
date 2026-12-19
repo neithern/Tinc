@@ -951,7 +951,7 @@ pub(crate) enum Hit {
     /// 切换 OSC 52 剪贴板写入策略（允许 / 询问 / 禁止）。
     Osc52Write(Osc52Policy),
     /// 切换行内 Agent 快捷指令权限模式（安全 / 工作区 / 全部）。
-    InlineAgentPermissionMode(crate::agent_setup::AgentPermissionMode),
+    InlineAgentPermissionMode(crate::agent::AgentPermissionMode),
     /// 切换 Agent 任务通知方式（不通知 / 系统通知 / 提示音）。
     AgentNotify(AgentNotifyMode),
     /// 调节下拉终端宽度 `-` / `+`。
@@ -983,7 +983,7 @@ pub(crate) enum Hit {
     /// 安装或更新 `herdr-core`（`hc`）命令行工具。
     InstallHerdrCore,
     /// 一键安装或更新指定 AI Agent 的 Skill 与 Hooks。
-    InstallAgent(crate::agent_setup::AgentKind),
+    InstallAgent(crate::agent::AgentKind),
     /// 重新检测本机已安装的 AI Agent 及其集成状态。
     RefreshAgents,
     /// 复制内置 MCP Server JSON 配置到剪贴板。
@@ -1053,7 +1053,7 @@ pub(crate) enum HitEffect {
     /// 点击了「安装 / 更新 herdr-core」。
     InstallHerdrCore,
     /// 点击了「一键配置 / 更新配置」安装指定 AI Agent 集成。
-    InstallAgent(crate::agent_setup::AgentKind),
+    InstallAgent(crate::agent::AgentKind),
     /// 点击了「复制配置」复制 MCP Server JSON 配置。
     CopyMcpConfig,
     /// 点击了「复制脚本」复制远程 Hooks 安装脚本。
@@ -1085,7 +1085,7 @@ pub(crate) enum HitEffect {
 /// 设置「集成」页后台探测的结果快照（避免在 UI 线程同步阻塞文件系统 / PATH / `LaunchServices`）。
 pub(crate) struct SettingsProbeResult {
     pub hc_bin_path: Option<String>,
-    pub installed_agents: Vec<(crate::agent_setup::AgentKind, crate::agent_setup::AgentStatus)>,
+    pub installed_agents: Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>,
     #[cfg(target_os = "macos")]
     pub default_terminal: bool,
     #[cfg(target_os = "macos")]
@@ -1096,9 +1096,9 @@ pub(crate) struct SettingsProbeResult {
 /// 设置页异步交互动作结果（避免安装 Agent Hooks/Skill 或切换默认终端阻塞主线程）。
 pub(crate) enum SettingsActionResult {
     AgentInstalled {
-        kind: crate::agent_setup::AgentKind,
+        kind: crate::agent::AgentKind,
         result: Result<(), String>,
-        installed_agents: Vec<(crate::agent_setup::AgentKind, crate::agent_setup::AgentStatus)>,
+        installed_agents: Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>,
     },
     #[cfg(target_os = "macos")]
     DefaultTerminalToggled(bool),
@@ -1178,9 +1178,9 @@ pub(crate) struct SettingsUi {
     /// 最近一次安装 `herdr-core` 的结果提示（文案，是否错误）。
     pub hc_install_notice: Option<(String, bool)>,
     /// 本机已检测到的 AI Coding Agent（Claude / Codex / Antigravity / OpenCode）及其本地集成状态。
-    pub installed_agents: Vec<(crate::agent_setup::AgentKind, crate::agent_setup::AgentStatus)>,
+    pub installed_agents: Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>,
     /// 最近一次点击安装某个 AI Agent 的简短反馈（目标 Agent，文案，是否错误）。
-    pub agent_notice: Option<(crate::agent_setup::AgentKind, String, bool)>,
+    pub agent_notice: Option<(crate::agent::AgentKind, String, bool)>,
     /// MCP Server JSON 配置刚被复制的反馈提示。
     pub mcp_copied: bool,
     /// 远程 Agent Hooks 安装脚本刚被复制的反馈提示。
@@ -1194,7 +1194,7 @@ pub(crate) struct SettingsUi {
     /// 后台设置操作持久化结果接收端。
     action_rx: mpsc::Receiver<SettingsActionResult>,
     /// 正在执行「一键配置」的 AI Agent 集合（防止重复并发触发）。
-    pub installing_agents: std::collections::HashSet<crate::agent_setup::AgentKind>,
+    pub installing_agents: std::collections::HashSet<crate::agent::AgentKind>,
     /// 是否正在后台切换系统默认终端。
     #[cfg(target_os = "macos")]
     pub toggling_default_terminal: bool,
@@ -1331,7 +1331,7 @@ impl SettingsUi {
                 crate::app::hc::invalidate_hc_bin_cache();
                 let result = SettingsProbeResult {
                     hc_bin_path: crate::app::hc::resolve_hc_bin(&hc),
-                    installed_agents: crate::agent_setup::detect_installed_agents(),
+                    installed_agents: crate::agent::detect_installed_agents(),
                     #[cfg(target_os = "macos")]
                     default_terminal: crate::macos::is_default_terminal(),
                     #[cfg(target_os = "macos")]
@@ -1389,7 +1389,7 @@ impl SettingsUi {
     /// 在后台线程执行 AI Agent Hooks/Skill 安装并刷新状态，完成后通过 `wake` 通知主线程。
     pub(crate) fn spawn_install_agent(
         &mut self,
-        kind: crate::agent_setup::AgentKind,
+        kind: crate::agent::AgentKind,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) {
         if !self.installing_agents.insert(kind) {
@@ -1404,9 +1404,9 @@ impl SettingsUi {
         let _ = std::thread::Builder::new()
             .name("tinc-agent-install".to_owned())
             .spawn(move || {
-                let result = crate::agent_setup::install_all_for(kind).map(|_| ());
+                let result = crate::agent::install_all_for(kind).map(|_| ());
                 let installed_agents = if result.is_ok() {
-                    crate::agent_setup::detect_installed_agents()
+                    crate::agent::detect_installed_agents()
                 } else {
                     Vec::new()
                 };
@@ -1507,6 +1507,7 @@ impl SettingsUi {
         self.search.set_text("");
         self.about_logo_at = None;
         self.invalidate_backdrop();
+        crate::view::clear_about_logo_caches();
         self.remote_hooks_copied = false;
         self.command_preview_copied = false;
     }
@@ -1655,7 +1656,7 @@ mod tests {
 
     #[test]
     fn prefs_roundtrips_inline_agent_fields() {
-        use crate::agent_setup::{AgentKind, AgentPermissionMode};
+        use crate::agent::{AgentKind, AgentPermissionMode};
 
         let mut prefs = TincPrefs::default();
         assert!(prefs.inline_agent_enabled);

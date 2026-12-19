@@ -79,7 +79,7 @@ pub(crate) fn is_changed(
         SettingKey::InlineAgentEnabled => !prefs.inline_agent_enabled,
         SettingKey::DefaultAgent => prefs.default_agent.is_some(),
         SettingKey::InlineAgentPermissionMode => {
-            prefs.inline_agent_permission != crate::agent_setup::AgentPermissionMode::Safe
+            prefs.inline_agent_permission != crate::agent::AgentPermissionMode::Safe
         }
         SettingKey::InlineAgentExtraArgs => !prefs.inline_agent_extra_args.trim().is_empty(),
         SettingKey::InlineAgentAttachErrorContext => !prefs.inline_agent_attach_error_context,
@@ -122,6 +122,9 @@ pub(crate) fn apply_hit(
             let was_searching = ui.searching();
             ui.search.set_text("");
             if ui.page != page || was_searching {
+                if ui.page == Page::About && page != Page::About {
+                    crate::view::clear_about_logo_caches();
+                }
                 ui.page = page;
                 ui.scroll = 0.0;
                 ui.about_logo_at = (page == Page::About).then(Instant::now);
@@ -339,7 +342,7 @@ pub(crate) fn apply_hit(
             if prefs.inline_agent_permission == mode {
                 return HitEffect::None;
             }
-            if mode == crate::agent_setup::AgentPermissionMode::AllowAll {
+            if mode == crate::agent::AgentPermissionMode::AllowAll {
                 return HitEffect::ConfirmAgentAllowAll;
             }
             prefs.inline_agent_permission = mode;
@@ -497,7 +500,7 @@ pub(crate) fn apply_hit(
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::InlineAgentPermissionMode => {
-                    prefs.inline_agent_permission = crate::agent_setup::AgentPermissionMode::Safe;
+                    prefs.inline_agent_permission = crate::agent::AgentPermissionMode::Safe;
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::InlineAgentExtraArgs => {
@@ -703,10 +706,10 @@ pub(crate) fn default_shell_menu_entries(
 fn append_agent_menu_entries(
     menu: &mut Vec<PopupEntry>,
     mask: u32,
-    current: Option<crate::agent_setup::AgentKind>,
+    current: Option<crate::agent::AgentKind>,
     make_cmd: impl Fn(usize) -> MenuCommand,
 ) {
-    for (idx, &kind) in crate::agent_setup::AgentKind::ALL.iter().enumerate() {
+    for (idx, &kind) in crate::agent::AgentKind::ALL.iter().enumerate() {
         if (mask & kind.bit()) != 0 {
             menu.push(
                 PopupEntry::checked(
@@ -724,8 +727,8 @@ fn append_agent_menu_entries(
 /// 构造「默认 Agent」原生弹出菜单（自动选择 + 已安装 Agent；若配置值未检测到则额外标注）。
 #[cfg(target_os = "macos")]
 pub(crate) fn default_agent_menu_entries(
-    installed: &[(crate::agent_setup::AgentKind, crate::agent_setup::AgentStatus)],
-    current: Option<crate::agent_setup::AgentKind>,
+    installed: &[(crate::agent::AgentKind, crate::agent::AgentStatus)],
+    current: Option<crate::agent::AgentKind>,
 ) -> Vec<PopupEntry> {
     let mut menu = vec![PopupEntry::checked(
         tr("自动选择（首个已安装）", "Auto (First Installed)"),
@@ -733,7 +736,7 @@ pub(crate) fn default_agent_menu_entries(
         true,
         current.is_none(),
     )];
-    let mask = crate::agent_setup::installed_agents_mask(installed);
+    let mask = crate::agent::installed_agents_mask(installed);
     let missing_current = current.filter(|c| (mask & c.bit()) == 0);
     if mask != 0 || missing_current.is_some() {
         menu.push(PopupEntry::Separator);
@@ -745,7 +748,7 @@ pub(crate) fn default_agent_menu_entries(
             "{} (Not Detected)";
             kind.display_name()
         );
-        let idx = crate::agent_setup::AgentKind::ALL
+        let idx = crate::agent::AgentKind::ALL
             .iter()
             .position(|k| *k == kind)
             .unwrap_or(0);
@@ -762,7 +765,7 @@ pub(crate) fn default_agent_menu_entries(
 #[cfg(target_os = "macos")]
 pub(crate) fn agent_menu_entries(
     mask: u32,
-    current: Option<crate::agent_setup::AgentKind>,
+    current: Option<crate::agent::AgentKind>,
     make_cmd: impl Fn(usize) -> MenuCommand,
 ) -> Vec<PopupEntry> {
     let mut menu = Vec::new();

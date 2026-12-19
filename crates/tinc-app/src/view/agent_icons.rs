@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use cpui_render::{Color, Frame, Rect};
 
-use crate::agent_setup::AgentKind;
+use crate::agent::AgentKind;
 
 include!(concat!(env!("OUT_DIR"), "/agent_icons_data.rs"));
 
@@ -19,6 +19,15 @@ type RgbaIconCache = HashMap<(AgentKind, u32, [u8; 4]), Box<[u8]>>;
 
 thread_local! {
     static RGBA_CACHE: RefCell<RgbaIconCache> = RefCell::new(HashMap::new());
+}
+
+/// 释放线程局部解码缩放后的 Agent RGBA 图标缓存（全部窗口进入隐藏/遮挡态时回收）。
+pub(crate) fn clear_rgba_cache() {
+    RGBA_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        cache.clear();
+        cache.shrink_to_fit();
+    });
 }
 
 /// 为原生菜单项光栅化指定 `AgentKind` 的预乘 RGBA 图标像素，返回 `(premultiplied_rgba, is_template)`。

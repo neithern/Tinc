@@ -76,17 +76,6 @@ impl HcConfig {
         *self == Self::default()
     }
 
-    /// 从 Tinc 独立配置目录下的 `config.json` 的 `"tinc"."hc"` 子节加载配置；不存在或损坏时返回默认值。
-    pub(crate) fn load() -> Self {
-        let Some(path) = crate::paths::config_path() else {
-            return Self::default();
-        };
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Self::default();
-        };
-        Self::from_config_json_str(&text)
-    }
-
     /// 从完整 `config.json` 文本解析 `"tinc"."hc"` 子节；缺失或格式无效时返回默认值。
     pub(crate) fn from_config_json_str(text: &str) -> Self {
         let Some(json) = crate::app::settings::prefs::parse_jsonc(text) else {
@@ -104,7 +93,7 @@ impl HcConfig {
         Self::from_json_object(obj)
     }
 
-    fn from_json_object(obj: &BTreeMap<String, Json>) -> Self {
+    pub(crate) fn from_json_object(obj: &BTreeMap<String, Json>) -> Self {
         let backend = match obj.get("backend").and_then(Json::as_str) {
             Some("hc") => TerminalBackend::HerdrCore,
             _ => TerminalBackend::Local,

@@ -65,7 +65,7 @@ pub(crate) enum TincEvent {
     /// 后台异步探测完成后的完整本地 Shell 列表。
     ShellsDetected(Vec<crate::app::terminal::ShellChoice>),
     /// 后台异步探测完成后的本机已安装 AI Agent 及其集成状态列表。
-    InstalledAgentsDetected(Vec<(crate::agent_setup::AgentKind, crate::agent_setup::AgentStatus)>),
+    InstalledAgentsDetected(Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>),
     /// 后台异步探测完成后的 `herdr-core` (`hc`) 可用性结果。
     HcAvailabilityProbed(bool),
     /// 后台异步加载完成后的完整主题列表（含自定义主题目录）。
@@ -161,7 +161,7 @@ pub struct TincShell {
     hc_probed: bool,
     shells: Option<Vec<crate::app::terminal::ShellChoice>>,
     shells_probing: bool,
-    installed_agents: Option<Vec<(crate::agent_setup::AgentKind, crate::agent_setup::AgentStatus)>>,
+    installed_agents: Option<Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>>,
     agents_probing: bool,
     fonts_warmed: bool,
     ssh_hosts_refreshed: bool,
@@ -247,7 +247,7 @@ impl TincShell {
         let pending_windows = state.windows;
         let quick_saved = state.quick_terminal;
         let search_history = state.search_history;
-        let hc_config = crate::app::hc::HcConfig::load();
+        let (prefs, hc_config) = crate::app::settings::TincPrefs::load_with_hc();
         let probe_hc_now =
             should_probe_hc_on_startup(&hc_config, &pending_windows, quick_saved.as_ref());
         let hc_available = if probe_hc_now {
@@ -266,7 +266,6 @@ impl TincShell {
             .map(|client| (prewarmed_key, client))
         });
         let next_key = if prewarmed_client.is_some() { 1 } else { 0 };
-        let prefs = crate::app::settings::TincPrefs::load();
         let shortcuts = Arc::new(crate::app::shortcuts::ShortcutMap::from_prefs(&prefs));
         Self {
             proxy,
@@ -608,7 +607,7 @@ impl TincShell {
                     let _ = proxy.send_event(TincEvent::ShellsDetected(shells));
                 }
                 if need_agents {
-                    let agents = crate::agent_setup::detect_installed_agents();
+                    let agents = crate::agent::detect_installed_agents();
                     let _ = proxy.send_event(TincEvent::InstalledAgentsDetected(agents));
                 }
                 if let Some(cfg) = hc_config {
@@ -936,6 +935,13 @@ impl TincShell {
                 self.prefs.quick_terminal_position,
                 self.prefs.quick_terminal_animate,
             );
+            if let Some(slot) = self.windows.iter_mut().find(|s| s.key == qkey) {
+                slot.app.release_offscreen_caches();
+            }
+            if !other_visible {
+                crate::view::agent_icons::clear_rgba_cache();
+                crate::view::clear_about_logo_caches();
+            }
             if self.focused_key == Some(qkey) {
                 self.focused_key = None;
             }
@@ -1949,6 +1955,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
         if matches!(event, WindowEvent::Focused(true)) {
             self.focused_key = Some(key);
         }
+        let mut check_all_hidden = false;
         let app = &mut self.windows[pos].app;
         if app.should_close {
             return;
@@ -1965,6 +1972,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
             }
             WindowEvent::Occluded(occluded) => {
                 app.on_occluded(occluded);
+                check_all_hidden = occluded;
             }
             WindowEvent::ThemeChanged(theme) => {
                 app.apply_system_theme(theme);
@@ -1988,6 +1996,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                         self.prefs.quick_terminal_position,
                         self.prefs.quick_terminal_animate,
                     );
+                    app.release_offscreen_caches();
                     if self.focused_key == Some(key) {
                         self.focused_key = None;
                     }
@@ -2037,6 +2046,15 @@ impl ApplicationHandler<TincEvent> for TincShell {
             _ => {}
         }
         app.settle_focus();
+        if check_all_hidden
+            && self
+                .windows
+                .iter()
+                .all(|s| s.app.should_close || s.app.is_hidden())
+        {
+            crate::view::agent_icons::clear_rgba_cache();
+            crate::view::clear_about_logo_caches();
+        }
         self.drop_closed(event_loop);
     }
 
@@ -2049,6 +2067,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 && !self.windows.iter().any(|slot| slot.key == skey)
             {
                 self.settings_key = None;
+                crate::view::clear_about_logo_caches();
             }
             if let Some(qkey) = self.quick_key
                 && !self.windows.iter().any(|slot| slot.key == qkey)
@@ -2089,9 +2108,9 @@ fn spawn_post_upgrade_sync(proxy: EventLoopProxy<TincEvent>) {
     let _ = std::thread::Builder::new()
         .name("tinc-post-upgrade".to_owned())
         .spawn(move || {
-            for (kind, status) in crate::agent_setup::detect_installed_agents() {
+            for (kind, status) in crate::agent::detect_installed_agents() {
                 if status.hooks_installed || status.skill_installed {
-                    let _ = crate::agent_setup::install_all_for(kind);
+                    let _ = crate::agent::install_all_for(kind);
                 }
             }
             #[cfg(target_os = "macos")]

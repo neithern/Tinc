@@ -280,10 +280,44 @@ pub(super) fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: 
     );
 }
 
+type LogoCache = std::sync::Mutex<Option<(u32, Vec<u8>)>>;
+
+struct MorphLogoCache {
+    size: u32,
+    bucket: u32,
+    pixels: Vec<u8>,
+}
+
+static CACHE_MAIN: std::sync::OnceLock<LogoCache> = std::sync::OnceLock::new();
+static CACHE_TI: std::sync::OnceLock<LogoCache> = std::sync::OnceLock::new();
+static CACHE_MORPH: std::sync::OnceLock<std::sync::Mutex<MorphLogoCache>> =
+    std::sync::OnceLock::new();
+
+/// 释放「关于」页常驻的高分 Logo RGBA 位图缓存（在独立设置窗口关闭时调用）。
+pub(crate) fn clear_logo_caches() {
+    if let Some(c) = CACHE_MAIN.get()
+        && let Ok(mut g) = c.lock()
+    {
+        *g = None;
+    }
+    if let Some(c) = CACHE_TI.get()
+        && let Ok(mut g) = c.lock()
+    {
+        *g = None;
+    }
+    if let Some(c) = CACHE_MORPH.get()
+        && let Ok(mut g) = c.lock()
+    {
+        g.size = 0;
+        g.bucket = u32::MAX;
+        g.pixels = Vec::new();
+    }
+}
+
 /// 按 Tinc 自身图标 `assets/icon.svg`（90° `>` + 光标横条 + 圆点，各前景元素独立 85% 透明度）绘制，
 /// 支持「主图标 → Ti → 停顿 0.5 秒 → 主图标 → 停顿 0.5 秒」循环变形动效。
 pub(super) fn draw_tinc_logo(frame: &mut Frame<'_>, rect: Rect, clip: Rect, elapsed_ms: Option<f32>) {
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::Mutex;
     use crate::app::settings::{ABOUT_LOGO_CYCLE_MS, ABOUT_LOGO_INTRO_MS};
 
     let size = (rect.w * frame.scale()).round().max(1.0) as u32;
@@ -303,9 +337,6 @@ pub(super) fn draw_tinc_logo(frame: &mut Frame<'_>, rect: Rect, clip: Rect, elap
     };
 
     if let Some(static_morph) = plateau {
-        type LogoCache = Mutex<Option<(u32, Vec<u8>)>>;
-        static CACHE_MAIN: OnceLock<LogoCache> = OnceLock::new();
-        static CACHE_TI: OnceLock<LogoCache> = OnceLock::new();
         let cache = if static_morph > 0.5 {
             &CACHE_MAIN
         } else {
@@ -329,12 +360,6 @@ pub(super) fn draw_tinc_logo(frame: &mut Frame<'_>, rect: Rect, clip: Rect, elap
     };
     let (bucket, quantized_ms) = quantize_about_logo_frame(ms);
 
-    struct MorphLogoCache {
-        size: u32,
-        bucket: u32,
-        pixels: Vec<u8>,
-    }
-    static CACHE_MORPH: OnceLock<Mutex<MorphLogoCache>> = OnceLock::new();
     let cache = CACHE_MORPH.get_or_init(|| {
         Mutex::new(MorphLogoCache {
             size: 0,

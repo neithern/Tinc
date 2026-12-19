@@ -10,6 +10,8 @@ use winc_i18n::t;
 
 use crate::i18n::{is_en, tr};
 
+pub(crate) use about::clear_logo_caches as clear_about_logo_caches;
+
 use super::*;
 use crate::app::settings::{
     ALL_SETTINGS, DEFAULT_FONT_WEIGHT, Hit, Page, SettingKey, ZOOM_STEPS, is_changed,
@@ -530,7 +532,7 @@ fn draw_setting_row(
             );
         }
         SettingKey::InlineAgentPermissionMode => {
-            use crate::agent_setup::AgentPermissionMode as M;
+            use crate::agent::AgentPermissionMode as M;
             let choices = [
                 (M::Safe, tr("安全", "Safe")),
                 (M::WorkspaceWrite, tr("工作区", "Workspace")),

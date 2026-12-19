@@ -277,9 +277,9 @@ pub(crate) struct TincPrefs {
     /// 是否启用终端行首 `?` / `？` 无交互 Agent 快捷指令（默认 `true`）。
     pub inline_agent_enabled: bool,
     /// 行内快捷指令默认使用的 AI Agent（`None` 表示自动选择首个已安装 Agent）。
-    pub default_agent: Option<crate::agent_setup::AgentKind>,
+    pub default_agent: Option<crate::agent::AgentKind>,
     /// 行内快捷指令权限模式（默认安全 / 允许修改工作区 / 全部允许）。
-    pub inline_agent_permission: crate::agent_setup::AgentPermissionMode,
+    pub inline_agent_permission: crate::agent::AgentPermissionMode,
     /// 行内快捷指令附加给 Agent CLI 的额外参数（默认 `""`）。
     pub inline_agent_extra_args: String,
     /// 上一条命令失败（OSC 133 非零退出）时是否自动附带失败上下文（默认 `true`）。
@@ -314,7 +314,7 @@ impl Default for TincPrefs {
             hc_guide_dismissed: false,
             inline_agent_enabled: true,
             default_agent: None,
-            inline_agent_permission: crate::agent_setup::AgentPermissionMode::Safe,
+            inline_agent_permission: crate::agent::AgentPermissionMode::Safe,
             inline_agent_extra_args: String::new(),
             inline_agent_attach_error_context: true,
             inline_agent_continue: true,
@@ -324,15 +324,34 @@ impl Default for TincPrefs {
 }
 
 impl TincPrefs {
-    /// 从 `config.json` 的 `"tinc"` 顶层节加载偏好；文件或节不存在、格式损坏时返回默认值。
-    pub(crate) fn load() -> Self {
+    /// 单次读取并解析 `config.json`，同时提取 `TincPrefs`（`"tinc"` 节）与 `HcConfig`（`"tinc"."hc"` 子节），
+    /// 避免冷启动阶段重复读盘与重复 JSONC 解析。
+    pub(crate) fn load_with_hc() -> (Self, crate::app::hc::HcConfig) {
         let Some(path) = crate::paths::config_path() else {
-            return Self::default();
+            return (Self::default(), crate::app::hc::HcConfig::default());
         };
         let Ok(text) = std::fs::read_to_string(&path) else {
-            return Self::default();
+            return (Self::default(), crate::app::hc::HcConfig::default());
         };
-        Self::from_config_json_str(&text)
+        let Some(json) = parse_jsonc(&text) else {
+            return (Self::default(), crate::app::hc::HcConfig::default());
+        };
+        let Some(tinc_obj) = json
+            .as_object()
+            .and_then(|root| root.get("tinc"))
+            .and_then(winc_config::Json::as_object)
+        else {
+            return (Self::default(), crate::app::hc::HcConfig::default());
+        };
+        let prefs = Self::from_json_object(tinc_obj);
+        let hc = tinc_obj
+            .get("hc")
+            .and_then(winc_config::Json::as_object)
+            .map_or_else(
+                crate::app::hc::HcConfig::default,
+                crate::app::hc::HcConfig::from_json_object,
+            );
+        (prefs, hc)
     }
 
     /// 从完整 `config.json` 文本解析 `"tinc"` 节偏好；缺失或格式无效时返回默认值。
@@ -459,20 +478,20 @@ impl TincPrefs {
             .and_then(winc_config::Json::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .and_then(crate::agent_setup::AgentKind::from_cli_flag);
+            .and_then(crate::agent::AgentKind::from_cli_flag);
         let inline_agent_permission = obj
             .get("inlineAgentPermissionMode")
             .and_then(winc_config::Json::as_str)
-            .map(crate::agent_setup::AgentPermissionMode::parse)
+            .map(crate::agent::AgentPermissionMode::parse)
             .unwrap_or_else(|| {
                 if obj
                     .get("inlineAgentAllowWrite")
                     .and_then(winc_config::Json::as_bool)
                     .unwrap_or(false)
                 {
-                    crate::agent_setup::AgentPermissionMode::WorkspaceWrite
+                    crate::agent::AgentPermissionMode::WorkspaceWrite
                 } else {
-                    crate::agent_setup::AgentPermissionMode::Safe
+                    crate::agent::AgentPermissionMode::Safe
                 }
             });
         let inline_agent_extra_args = obj

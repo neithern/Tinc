@@ -485,16 +485,29 @@ unsafe fn app_is_dark_appearance() -> bool {
     }
 }
 
-/// 将 `AgentKind` 光栅化为 16×16 pt（32×32 px `@2x`）原生 `NSImage` 供 `NSMenuItem.image` 使用。
+/// 将 `AgentKind` 光栅化为 16×16 pt（32×32 px `@2x`）原生 `NSImage` 供 `NSMenuItem.image` 使用，
+/// 并按 `(AgentKind, dark)` 在主线程缓存，避免每次弹出菜单重复解码与面积滤波降采样。
 unsafe fn make_agent_menu_image(
-    kind: crate::agent_setup::AgentKind,
+    kind: crate::agent::AgentKind,
     dark: bool,
 ) -> Option<Retained<AnyObject>> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        static MENU_ICON_CACHE: RefCell<HashMap<(crate::agent::AgentKind, bool), Retained<AnyObject>>> =
+            RefCell::new(HashMap::new());
+    }
+
+    if let Some(cached) = MENU_ICON_CACHE.with(|c| c.borrow().get(&(kind, dark)).cloned()) {
+        return Some(cached);
+    }
+
     const PX: isize = 32;
     const PT: f64 = 16.0;
     let (rgba, is_template) = crate::view::agent_icons::rasterize_menu_icon(kind, PX as u32, dark);
     // SAFETY: 主线程通过 AppKit `NSBitmapImageRep` + `NSImage` 构造位图并拷贝像素数据。
-    unsafe {
+    let img = unsafe {
         let color_space = ns_string("NSDeviceRGBColorSpace")?;
         let rep_alloc: *mut AnyObject = msg_send![class!(NSBitmapImageRep), alloc];
         if rep_alloc.is_null() {
@@ -530,8 +543,12 @@ unsafe fn make_agent_menu_image(
         let img = Retained::from_raw(img)?;
         let () = msg_send![&*img, addRepresentation: &*rep];
         let () = msg_send![&*img, setTemplate: is_template];
-        Some(img)
-    }
+        img
+    };
+    MENU_ICON_CACHE.with(|c| {
+        c.borrow_mut().insert((kind, dark), img.clone());
+    });
+    Some(img)
 }
 
 unsafe fn populate_popup_menu(

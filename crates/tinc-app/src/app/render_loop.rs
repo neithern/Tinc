@@ -92,17 +92,27 @@ impl TincApp {
     }
 
     /// 窗口是否完全不可见（最小化或被其他窗口完全遮挡）。
-    pub(super) fn is_hidden(&self) -> bool {
+    pub(crate) fn is_hidden(&self) -> bool {
         self.is_minimized() || self.cached_occluded
     }
 
-    /// 响应系统窗口遮挡状态变化：完全遮挡时立即停止 `DisplayLink`（0 FPS），重新可见时按需重绘。
+    /// 回收当前窗口的渲染离屏与排版临时缓存（窗口完全遮挡、最小化或下拉终端收起时调用）。
+    pub(crate) fn release_offscreen_caches(&mut self) {
+        self.settings.invalidate_backdrop();
+        self.text_cache.borrow_mut().release();
+        if self.is_settings_window || self.settings.open {
+            crate::view::clear_about_logo_caches();
+        }
+    }
+
+    /// 响应系统窗口遮挡状态变化：完全遮挡时立即停止 `DisplayLink`（0 FPS）并回收离屏缓存，重新可见时按需重绘。
     pub(crate) fn on_occluded(&mut self, occluded: bool) {
         let was_occluded = self.cached_occluded;
         self.cached_occluded = occluded;
         self.refresh_minimized();
         if occluded {
             self.set_display_link_running(false);
+            self.release_offscreen_caches();
         } else if should_redraw_on_unoccluded(
             was_occluded,
             self.is_minimized(),
