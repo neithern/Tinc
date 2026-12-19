@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// 无 Agent 图标的普通终端标签左侧状态圆点直径（对齐 Winc `TAB_DOT`）。
+const TAB_DOT: f32 = 6.0;
+/// 普通标签文字基准左起点（无前置状态点）。
+const TAB_TEXT_LEFT: f32 = 12.0;
+/// 普通标签带左侧状态点时的额外预留宽度（左缘 10 + 直径 6 + 间距 6 - 基准 12 = 10）。
+const TAB_DOT_EXTRA_W: f32 = 10.0;
+
 /// 顶栏：最左侧固定边栏开关按钮（对齐 Winc）、中间自适应胶囊标签栏（横向滚动、状态点、
 /// 圆底关闭按钮、内联重命名）紧跟「+」新建按钮，右侧依次排列「连接至…」与查找按钮。
 pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
@@ -122,7 +129,7 @@ pub(super) fn draw_header_tabs(
                 .is_some_and(|vs| crate::app::agent_panel::agent_state_dot_color(p, vs).is_some())
                 || tab.group_mark().is_some()
                 || app.tab_hc_badge(tab).is_some();
-            if has_leading_dot { 3.5 } else { 0.0 }
+            if has_leading_dot { TAB_DOT_EXTRA_W } else { 0.0 }
         };
         let label = match app.rename.as_deref() {
             Some((id, field)) if *id == tab.id => field.text(),
@@ -165,7 +172,7 @@ pub(super) fn draw_header_tabs(
     let track_w = (total + 2.0 * TRACK_PAD).min(area.w);
     let track = Rect::new(area.x, y - TRACK_PAD, track_w, TAB_PILL_HEIGHT + 2.0 * TRACK_PAD);
     if track.w > 0.0 {
-        frame.rect_clipped(track, RADIUS_ISLAND, track_bg, area);
+        frame.rect_clipped(track, TAB_CORNER_RADIUS + TRACK_PAD, track_bg, area);
     }
     let tabs_clip = Rect::new(
         track.x + TRACK_PAD,
@@ -208,9 +215,9 @@ pub(super) fn draw_header_tabs(
         let drag_x = (app.mouse.0 - grab_offset)
             .clamp(tabs_clip.x, (tabs_clip.right() - orig.w).max(tabs_clip.x));
         let drag_rect = Rect::new(drag_x, y, orig.w, TAB_PILL_HEIGHT);
-        let covered = frame.covered(drag_rect, RADIUS_TAB);
+        let covered = frame.covered(drag_rect, TAB_CORNER_RADIUS);
         frame.within(tabs_clip, |frame| {
-            frame.shadow(drag_rect, RADIUS_TAB, 6.0, 0.0, p.shadow, Some(covered));
+            frame.shadow(drag_rect, TAB_CORNER_RADIUS, 6.0, 0.0, p.shadow, Some(covered));
         });
         let _ = draw_terminal_tab(app, frame, idx, drag_rect, tabs_clip, hits, rename.as_deref_mut());
     }
@@ -279,11 +286,11 @@ pub(super) fn draw_terminal_tab(
     };
     let hc_badge = app.tab_hc_badge(tab);
 
-    // 无 Agent 图标的普通终端标签：把状态点（含运行中小灰圆点）画在左上角，
-    // 与有 Agent 标签的徽章左上角小圆点保持完全一致的坐标（x + 7.0, cy - 7.5）与半径（2.375）。
+    // 无 Agent 图标的普通终端标签：对齐 Winc，将状态圆点垂直居中放在名字左侧（左缘 x + 10.0，直径 6.0）。
     let mut non_agent_leading_dot = false;
     if agent_badges.is_empty() {
-        let dot_center = (rect.x + 7.0, rect.y + TAB_PILL_HEIGHT / 2.0 - 7.5);
+        let dot_r = TAB_DOT / 2.0;
+        let dot_center = (rect.x + 10.0 + dot_r, rect.y + TAB_PILL_HEIGHT / 2.0);
         if let Some(vs) = header_meta.and_then(|m| m.visual_state)
             && let Some(dot_color) = crate::app::agent_panel::agent_state_dot_color(p, vs)
         {
@@ -303,8 +310,7 @@ pub(super) fn draw_terminal_tab(
             .map(|mark| mark_color(p, mark))
             .or_else(|| hc_badge.map(|badge| hc_badge_color(p, badge)))
         {
-            let dot_r = 2.375;
-            let at = Rect::new(dot_center.0 - dot_r, dot_center.1 - dot_r, dot_r * 2.0, dot_r * 2.0);
+            let at = Rect::new(dot_center.0 - dot_r, dot_center.1 - dot_r, TAB_DOT, TAB_DOT);
             frame.rect_clipped(at, dot_r, dot, clip);
             non_agent_leading_dot = true;
         }
@@ -572,7 +578,7 @@ pub(in crate::view) fn draw_agent_icon_with_status(
         }
     }
 
-    // 3. DoneUnread / Error 左上角静态镂空角标（0 FPS）
+    // 3. DoneUnread / Error 右上角静态镂空角标（0 FPS）
     let corner_color = match state {
         AgentVisualState::DoneUnread => Some(p.git_added),
         AgentVisualState::Error => Some(p.error),
@@ -581,7 +587,7 @@ pub(in crate::view) fn draw_agent_icon_with_status(
     if let Some(dot_color) = corner_color {
         let dot_r = (icon_size * 0.19).clamp(2.2, 3.1);
         let cutout_r = dot_r + (icon_size * 0.08).clamp(1.0, 1.35);
-        let dx = cx - icon_size * 0.44 - 1.0;
+        let dx = cx + icon_size * 0.44 + 2.0;
         let dy = cy - icon_size * 0.44 - 2.0;
         let cutout = Rect::new(
             dx - cutout_r,
@@ -626,7 +632,11 @@ pub(super) fn draw_tab_label(
     const FIRST_CX: f32 = 13.5;
 
     let text_left = if badges.is_empty() {
-        if has_leading_dot { 15.5 } else { 12.0 }
+        if has_leading_dot {
+            TAB_TEXT_LEFT + TAB_DOT_EXTRA_W
+        } else {
+            TAB_TEXT_LEFT
+        }
     } else {
         // 标签被挤压变窄时优先保留最高优先级徽标，避免与右侧关闭按钮或标题碰撞。
         let usable = (rect.w - 24.0 - 20.0 - 26.0).max(0.0);

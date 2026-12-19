@@ -1115,6 +1115,49 @@ impl TincApp {
     }
 }
 
+/// 统一处理 `StatusState::Idle` 的未读完成态跃迁（原生与启发式路径共用）：
+/// - 刚从 `Working` 结束且窗格不在视野内时跃迁为 `DoneUnread`（首次置 `became_done_unread = true`）；
+/// - 处于未读完成态且窗格切入视野时立即熄灭为 `Idle`。
+fn resolve_idle_unread(
+    tracker: &mut HeuristicPaneState,
+    just_finished: bool,
+    is_viewed: bool,
+) -> VisualTransition {
+    if just_finished {
+        if !is_viewed {
+            let newly_done = !tracker.inferred_done_unread;
+            tracker.inferred_done_unread = true;
+            return VisualTransition {
+                visual_state: AgentVisualState::DoneUnread,
+                raw_state: Some(StatusState::Done),
+                became_done_unread: newly_done,
+            };
+        }
+        tracker.inferred_done_unread = false;
+        return VisualTransition {
+            visual_state: AgentVisualState::Idle,
+            raw_state: Some(StatusState::Idle),
+            became_done_unread: false,
+        };
+    }
+    if tracker.inferred_done_unread {
+        if is_viewed {
+            tracker.inferred_done_unread = false;
+        } else {
+            return VisualTransition {
+                visual_state: AgentVisualState::DoneUnread,
+                raw_state: Some(StatusState::Done),
+                became_done_unread: false,
+            };
+        }
+    }
+    VisualTransition {
+        visual_state: AgentVisualState::Idle,
+        raw_state: Some(StatusState::Idle),
+        became_done_unread: false,
+    }
+}
+
 /// 根据窗格退出状态、有效状态 `(state, inferred)`、已读标志与视野状态，
 /// 推进单窗格启发式滞回状态机并返回统一 `AgentVisualState`。
 pub(crate) fn resolve_pane_visual_state(
@@ -1158,13 +1201,27 @@ pub(crate) fn resolve_pane_visual_state(
     };
 
     if !inferred {
+        let prev_state = tracker.last_state;
         tracker.last_state = Some(raw_state);
-        tracker.last_working_at = None;
         tracker.hysteresis_until = None;
+        if raw_state == StatusState::Working {
+            // 保留最近一次原生 Working 时间：OpenCode 默认关闭 `terminal-results` 时任务结束会发送
+            // `state=clear` 退回启发式 Idle，借此仍能经由滞回平滑跃迁为 `DoneUnread`。
+            tracker.last_working_at = Some(now);
+            tracker.inferred_done_unread = false;
+            return VisualTransition {
+                visual_state: AgentVisualState::Working,
+                raw_state: Some(StatusState::Working),
+                became_done_unread: false,
+            };
+        }
+        tracker.last_working_at = None;
+        if raw_state == StatusState::Idle {
+            return resolve_idle_unread(tracker, prev_state == Some(StatusState::Working), is_viewed);
+        }
         tracker.inferred_done_unread = false;
         let visual_state = match raw_state {
             StatusState::Blocked => AgentVisualState::Blocked,
-            StatusState::Working => AgentVisualState::Working,
             StatusState::Error => {
                 if status_seen {
                     AgentVisualState::Idle
@@ -1179,7 +1236,7 @@ pub(crate) fn resolve_pane_visual_state(
                     AgentVisualState::DoneUnread
                 }
             }
-            StatusState::Idle => AgentVisualState::Idle,
+            StatusState::Working | StatusState::Idle => unreachable!(),
         };
         return VisualTransition {
             visual_state,
@@ -1269,46 +1326,11 @@ pub(crate) fn resolve_pane_visual_state(
                 tracker.last_working_at = None;
                 tracker.hysteresis_until = None;
                 tracker.last_state = Some(StatusState::Idle);
-                if !is_viewed {
-                    let newly_done = !tracker.inferred_done_unread;
-                    tracker.inferred_done_unread = true;
-                    return VisualTransition {
-                        visual_state: AgentVisualState::DoneUnread,
-                        raw_state: Some(StatusState::Done),
-                        became_done_unread: newly_done,
-                    };
-                }
-                tracker.inferred_done_unread = false;
-                return VisualTransition {
-                    visual_state: AgentVisualState::Idle,
-                    raw_state: Some(StatusState::Idle),
-                    became_done_unread: false,
-                };
+                return resolve_idle_unread(tracker, true, is_viewed);
             }
             tracker.hysteresis_until = None;
             tracker.last_state = Some(StatusState::Idle);
-            if tracker.inferred_done_unread {
-                if is_viewed {
-                    tracker.inferred_done_unread = false;
-                    VisualTransition {
-                        visual_state: AgentVisualState::Idle,
-                        raw_state: Some(StatusState::Idle),
-                        became_done_unread: false,
-                    }
-                } else {
-                    VisualTransition {
-                        visual_state: AgentVisualState::DoneUnread,
-                        raw_state: Some(StatusState::Done),
-                        became_done_unread: false,
-                    }
-                }
-            } else {
-                VisualTransition {
-                    visual_state: AgentVisualState::Idle,
-                    raw_state: Some(StatusState::Idle),
-                    became_done_unread: false,
-                }
-            }
+            resolve_idle_unread(tracker, false, is_viewed)
         }
     }
 }
@@ -1643,6 +1665,73 @@ mod tests {
             &mut tracker,
         );
         assert_eq!(r5.visual_state, AgentVisualState::Blocked);
+    }
+
+    #[test]
+    fn native_working_then_cleared_or_idle_transitions_to_done_unread() {
+        let t0 = Instant::now();
+        let mut tracker = HeuristicPaneState::default();
+
+        // 1) OpenCode 默认配置：原生 OSC 7501 Working -> 完成后 state=clear 退回启发式 Idle。
+        let w = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Working, false)),
+            false,
+            false,
+            t0,
+            &mut tracker,
+        );
+        assert_eq!(w.visual_state, AgentVisualState::Working);
+        let done = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Idle, true)),
+            false,
+            false,
+            t0 + HEURISTIC_HYSTERESIS,
+            &mut tracker,
+        );
+        assert_eq!(done.visual_state, AgentVisualState::DoneUnread);
+        assert!(done.became_done_unread);
+
+        let seen = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Idle, true)),
+            true,
+            true,
+            t0 + HEURISTIC_HYSTERESIS + Duration::from_millis(50),
+            &mut tracker,
+        );
+        assert_eq!(seen.visual_state, AgentVisualState::Idle);
+
+        // 2) 原生 Working -> 原生 Idle（后台窗格）也应跃迁为 DoneUnread，查看后熄灭。
+        let mut tracker2 = HeuristicPaneState::default();
+        let _ = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Working, false)),
+            false,
+            false,
+            t0,
+            &mut tracker2,
+        );
+        let done2 = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Idle, false)),
+            false,
+            false,
+            t0 + Duration::from_millis(200),
+            &mut tracker2,
+        );
+        assert_eq!(done2.visual_state, AgentVisualState::DoneUnread);
+        assert!(done2.became_done_unread);
+        let seen2 = resolve_pane_visual_state(
+            false,
+            Some((StatusState::Idle, false)),
+            true,
+            true,
+            t0 + Duration::from_millis(300),
+            &mut tracker2,
+        );
+        assert_eq!(seen2.visual_state, AgentVisualState::Idle);
     }
 
     #[test]

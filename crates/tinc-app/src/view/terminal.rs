@@ -29,7 +29,7 @@ use crate::field::TextField;
 use crate::icons;
 use crate::theme::{
     BUTTON, BUTTON_GAP, BUTTON_SMALL, ISLAND_MARGIN, Palette, RADIUS_BAR, RADIUS_CARD,
-    RADIUS_ISLAND, RADIUS_ROW, RADIUS_TAB, TOGGLE_W, TOP_BAR,
+    RADIUS_ROW, RADIUS_TAB, TOGGLE_W, TOP_BAR,
 };
 use grid::{Colors, draw_cursor, draw_images, draw_line, draw_preedit, preedit_x, width_at};
 

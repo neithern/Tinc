@@ -764,7 +764,10 @@ pub(in crate::view) fn draw_raised_surface(
     }
 }
 
-/// 分段标签的底：激活项在轨道内凸起成带 0.5px 细边的高亮卡片（圆角与外层 `RADIUS_ISLAND` 同心，
+/// 顶部标签页的圆角半径（与终端窗格 `RADIUS_ISLAND` 保持一致，外层标签轨道按 `+ TRACK_PAD` 同心放大）。
+pub(in crate::view) const TAB_CORNER_RADIUS: f32 = RADIUS_ISLAND;
+
+/// 分段标签的底：激活项在轨道内凸起成带 0.5px 细边的高亮卡片（圆角与外层轨道同心，
 /// 配色与描边厚度对齐设置页 `controls::segment_track`），悬停项叠柔和同心圆角高亮。
 pub(in crate::view) fn draw_tab_fill(
     frame: &mut Frame<'_>,
@@ -774,7 +777,7 @@ pub(in crate::view) fn draw_tab_fill(
     hovered: bool,
     clip: Rect,
 ) {
-    let radius = RADIUS_TAB;
+    let radius = TAB_CORNER_RADIUS;
     if active {
         draw_raised_surface(frame, p, tab, radius, clip);
     } else if hovered {
