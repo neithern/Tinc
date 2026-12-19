@@ -184,7 +184,6 @@ impl TincApp {
                     None,
                 )
             }
-            HeaderHit::InlineAgentOpenSettings => (tr("前往 Agent 设置", "Open Agent Settings"), None),
             HeaderHit::Tab(_)
             | HeaderHit::Restart
             | HeaderHit::FindBar
@@ -620,7 +619,6 @@ impl TincApp {
                     | HeaderHit::InlineAgentField
                     | HeaderHit::InlineAgentCycle
                     | HeaderHit::InlineAgentContinue
-                    | HeaderHit::InlineAgentOpenSettings
                     | HeaderHit::InlineAgentCard
             )
         );
@@ -857,10 +855,6 @@ impl TincApp {
             }
             HeaderHit::InlineAgentContinue => {
                 self.toggle_inline_agent_continue();
-            }
-            HeaderHit::InlineAgentOpenSettings => {
-                self.cancel_inline_agent();
-                (self.open_settings_cb)(Some(settings::Page::Agent));
             }
             HeaderHit::Tab(_)
             | HeaderHit::NewAgentTab
@@ -1340,7 +1334,6 @@ impl TincApp {
                         HeaderHit::InlineAgentField
                             | HeaderHit::InlineAgentCycle
                             | HeaderHit::InlineAgentContinue
-                            | HeaderHit::InlineAgentOpenSettings
                             | HeaderHit::InlineAgentCard
                             | HeaderHit::Tab(_)
                     )

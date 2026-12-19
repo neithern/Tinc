@@ -2,13 +2,12 @@
 
 use winc_pty::protocol::Modes;
 
-use super::{Focus, NoticeLevel, TincApp};
+use super::{Focus, TincApp};
 use crate::agent::{
     AgentKind, extra_args_has_session_flag, first_agent_in_mask, resolve_headless_command,
 };
 use crate::app::terminal::TermTab;
 use crate::field::TextField;
-use crate::i18n::tr;
 
 /// 行内 `?` 指令历史最大保留条数。
 pub(crate) const INLINE_AGENT_HISTORY_LIMIT: usize = 20;
@@ -1065,15 +1064,7 @@ impl TincApp {
         let is_remote = prompt.is_remote;
         let Some(kind) = target else {
             self.cancel_inline_agent();
-            self.show_notice_level(
-                NoticeLevel::Info,
-                tr(
-                    "未检测到已安装的 AI Agent，请先在设置中安装或配置",
-                    "No installed AI Agent detected; configure one in Settings",
-                )
-                .to_owned(),
-            );
-            (self.open_settings_cb)(Some(super::settings::Page::Agent));
+            self.notify_no_installed_agent();
             return;
         };
         let failed_ctx = if attach_error_ctx && self.prefs.inline_agent_attach_error_context {

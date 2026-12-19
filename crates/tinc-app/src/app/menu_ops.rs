@@ -529,6 +529,14 @@ impl TincApp {
         self.cycle_inline_agent_target();
     }
 
+    /// 未检测到本机可用 AI Agent 时的统一提示。
+    pub(super) fn notify_no_installed_agent(&mut self) {
+        self.show_notice_level(
+            super::NoticeLevel::Info,
+            tr("未检测到已安装的 AI Agent", "No installed AI Agents detected").to_owned(),
+        );
+    }
+
     /// 点击顶栏「新建 Agent 终端」按钮时，复用同款原生 Agent 菜单选择已安装 Agent 并新建终端运行。
     #[cfg(target_os = "macos")]
     pub(super) fn show_new_agent_tab_menu(&mut self, rect: Rect) {
@@ -538,15 +546,7 @@ impl TincApp {
             MenuCommand::NewAgentTab,
         );
         if entries.is_empty() {
-            self.show_notice_level(
-                super::NoticeLevel::Info,
-                tr(
-                    "未检测到已安装的 AI Agent，请先在设置中安装或配置",
-                    "No installed AI Agent detected; configure one in Settings",
-                )
-                .to_owned(),
-            );
-            (self.open_settings_cb)(Some(settings::Page::Agent));
+            self.notify_no_installed_agent();
             return;
         }
         self.popup_menu_below_right(rect, &entries);

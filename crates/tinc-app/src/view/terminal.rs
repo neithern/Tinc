@@ -983,19 +983,13 @@ fn draw_inline_agent_capsule(
             push_inline_hit(&mut app.header_hits, field_rect, HeaderHit::InlineAgentField);
         }
     } else {
-        // 本机未检测到任何已安装 Agent：纯 TUI 警示行，点击直达 Agent 设置页。
+        // 本机未检测到任何已安装 Agent：纯提示行（Agent 需由用户自行安装）。
         let dot = Rect::new(card.x + 8.0, card.y + (card.h - 5.0) * 0.5, 5.0, 5.0);
         frame.rect_clipped(dot, 2.5, p.warning, card);
-        let label = tr(
-            "未检测到已安装 Agent · 点击配置",
-            "No installed Agent detected · Click to configure",
-        );
-        let btn = Rect::new(card.x + 16.0, card.y, (card.w - 20.0).max(40.0), card.h);
-        let hovered = app.hover == Some(HeaderHit::InlineAgentOpenSettings);
-        let shown = truncate_end(frame, label, app.fonts.ui_small, btn.w.max(20.0));
-        let fg = if hovered { p.accent } else { p.text_muted };
-        ui_text_small(frame, app, btn.x, btn, &shown, fg, card);
-        push_inline_hit(&mut app.header_hits, btn, HeaderHit::InlineAgentOpenSettings);
+        let label = tr("未检测到已安装的 AI Agent", "No installed AI Agents detected");
+        let text_rect = Rect::new(card.x + 16.0, card.y, (card.w - 20.0).max(40.0), card.h);
+        let shown = truncate_end(frame, label, app.fonts.ui_small, text_rect.w.max(20.0));
+        ui_text_small(frame, app, text_rect.x, text_rect, &shown, p.text_muted, card);
     }
 
     push_inline_hit(&mut app.header_hits, bounds, HeaderHit::InlineAgentCard);
