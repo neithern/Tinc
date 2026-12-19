@@ -275,7 +275,11 @@ impl Page {
             },
             SettingSection {
                 title: SectionTitle::Tr("上下文与通知", "Context & Notifications"),
-                items: &[K::InlineAgentAttachErrorContext, K::AgentNotify],
+                items: &[
+                    K::InlineAgentContinue,
+                    K::InlineAgentAttachErrorContext,
+                    K::AgentNotify,
+                ],
             },
         ];
 
@@ -454,12 +458,14 @@ pub(crate) enum SettingKey {
     InlineAgentExtraArgs,
     /// 自动附带上一条失败命令上下文（OSC 133）。
     InlineAgentAttachErrorContext,
+    /// 同窗格同目录连续追问时自动续接对话。
+    InlineAgentContinue,
     /// Agent 任务完成或需要关注时的通知方式。
     AgentNotify,
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 48] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 49] = [
     SettingKey::Language,
     SettingKey::ThemeMode,
     SettingKey::Zoom,
@@ -506,6 +512,7 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 48] = [
     SettingKey::DefaultAgent,
     SettingKey::InlineAgentPermissionMode,
     SettingKey::InlineAgentExtraArgs,
+    SettingKey::InlineAgentContinue,
     SettingKey::InlineAgentAttachErrorContext,
     SettingKey::AgentNotify,
 ];
@@ -806,8 +813,8 @@ impl SettingKey {
                 Page::Agent,
                 tr("终端快捷指令", "Inline Commands"),
                 Some(tr(
-                    "在空命令行输入 ? 或 ？ 呼出无交互 Agent 执行单次任务",
-                    "Start a line with ? or ？ to run a one-shot headless Agent",
+                    "在空命令行输入问号呼出无交互 Agent 执行单次任务",
+                    "Start a line with ? to run a one-shot headless Agent",
                 )),
                 "agent inline command question prompt headless 快捷指令 问号 行内 指令 ? ？ 呼出",
             ),
@@ -831,6 +838,15 @@ impl SettingKey {
                 tr("附加 CLI 参数", "Extra CLI Arguments"),
                 None,
                 "agent extra args flags model cli 附加 参数 命令 模板 预览 快捷指令",
+            ),
+            SettingKey::InlineAgentContinue => (
+                Page::Agent,
+                tr("自动续接同窗格对话", "Auto-Continue Session"),
+                Some(tr(
+                    "同一窗格在同一目录连续追问时自动续接上次对话，切换目录或新开窗格自动重置",
+                    "Continue the last session on follow-up prompts in the same pane & folder",
+                )),
+                "agent continue resume session follow up 自动 续接 对话 上下文 --continue",
             ),
             SettingKey::InlineAgentAttachErrorContext => (
                 Page::Agent,
@@ -952,6 +968,8 @@ pub(crate) enum Hit {
     DefaultAgentMenu,
     /// 点击「附加 CLI 参数」输入框。
     AgentExtraArgsInput,
+    /// 切换同窗格同目录自动续接对话。
+    InlineAgentContinue,
     /// 切换附带上一条失败命令上下文（OSC 133）。
     InlineAgentAttachErrorContext,
     /// 将某项设置恢复默认。
@@ -1540,6 +1558,7 @@ pub(crate) mod prefs;
 
 pub(crate) use actions::{
     apply_hit, apply_setting_choice, choose_primary_font, default_agent_menu_entries,
+    inline_agent_menu_entries,
     default_shell_menu_entries, format_shell_command, is_changed, setting_choice_label,
     setting_menu_entries, start_folder_menu_entries, term_font_menu_entries, toggle_fallback_font,
     ui_font_menu_entries,

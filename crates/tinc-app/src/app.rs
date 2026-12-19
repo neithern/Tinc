@@ -345,6 +345,8 @@ pub(crate) enum HeaderHit {
     InlineAgentField,
     /// 终端行内 Agent 快捷指令胶囊：点击 Agent 图标/标识切换下一个已安装 Agent。
     InlineAgentCycle,
+    /// 终端行内 Agent 快捷指令胶囊：在「续接上次对话」与「新对话」间切换。
+    InlineAgentContinue,
     /// 终端行内 Agent 快捷指令胶囊：未检测到已安装 Agent 时点击跳转 Agent 设置页。
     InlineAgentOpenSettings,
     /// 终端行内 Agent 快捷指令胶囊：卡片本体（吞掉点击避免穿透）。

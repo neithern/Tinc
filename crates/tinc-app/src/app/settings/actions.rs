@@ -83,6 +83,7 @@ pub(crate) fn is_changed(
         }
         SettingKey::InlineAgentExtraArgs => !prefs.inline_agent_extra_args.trim().is_empty(),
         SettingKey::InlineAgentAttachErrorContext => !prefs.inline_agent_attach_error_context,
+        SettingKey::InlineAgentContinue => !prefs.inline_agent_continue,
         SettingKey::AgentNotify => prefs.agent_notify != AgentNotifyMode::Sound,
     }
 }
@@ -387,6 +388,10 @@ pub(crate) fn apply_hit(
             prefs.inline_agent_attach_error_context = !prefs.inline_agent_attach_error_context;
             HitEffect::PrefsChanged
         }
+        Hit::InlineAgentContinue => {
+            prefs.inline_agent_continue = !prefs.inline_agent_continue;
+            HitEffect::PrefsChanged
+        }
         Hit::Reset(key) => {
             match key {
                 SettingKey::Language => config.language = None,
@@ -502,6 +507,10 @@ pub(crate) fn apply_hit(
                 }
                 SettingKey::InlineAgentAttachErrorContext => {
                     prefs.inline_agent_attach_error_context = true;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::InlineAgentContinue => {
+                    prefs.inline_agent_continue = true;
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::AgentNotify => {
@@ -689,6 +698,29 @@ pub(crate) fn default_shell_menu_entries(
     menu
 }
 
+/// 按位掩码向弹出菜单追加带官方图标的 Agent 选项（供设置页「默认 Agent」与行内快捷指令菜单共用）。
+#[cfg(target_os = "macos")]
+fn append_agent_menu_entries(
+    menu: &mut Vec<PopupEntry>,
+    mask: u32,
+    current: Option<crate::agent_setup::AgentKind>,
+    make_cmd: impl Fn(usize) -> MenuCommand,
+) {
+    for (idx, &kind) in crate::agent_setup::AgentKind::ALL.iter().enumerate() {
+        if (mask & kind.bit()) != 0 {
+            menu.push(
+                PopupEntry::checked(
+                    kind.display_name(),
+                    make_cmd(idx),
+                    true,
+                    current == Some(kind),
+                )
+                .with_agent_icon(kind),
+            );
+        }
+    }
+}
+
 /// 构造「默认 Agent」原生弹出菜单（自动选择 + 已安装 Agent；若配置值未检测到则额外标注）。
 #[cfg(target_os = "macos")]
 pub(crate) fn default_agent_menu_entries(
@@ -701,8 +733,9 @@ pub(crate) fn default_agent_menu_entries(
         true,
         current.is_none(),
     )];
-    let missing_current = current.filter(|c| !installed.iter().any(|(k, _)| k == c));
-    if !installed.is_empty() || missing_current.is_some() {
+    let mask = crate::agent_setup::installed_agents_mask(installed);
+    let missing_current = current.filter(|c| (mask & c.bit()) == 0);
+    if mask != 0 || missing_current.is_some() {
         menu.push(PopupEntry::Separator);
     }
     if let Some(kind) = missing_current {
@@ -721,22 +754,18 @@ pub(crate) fn default_agent_menu_entries(
                 .with_agent_icon(kind),
         );
     }
-    for &(kind, _) in installed {
-        if let Some(idx) = crate::agent_setup::AgentKind::ALL
-            .iter()
-            .position(|k| *k == kind)
-        {
-            menu.push(
-                PopupEntry::checked(
-                    kind.display_name(),
-                    MenuCommand::DefaultAgent(idx),
-                    true,
-                    current == Some(kind),
-                )
-                .with_agent_icon(kind),
-            );
-        }
-    }
+    append_agent_menu_entries(&mut menu, mask, current, MenuCommand::DefaultAgent);
+    menu
+}
+
+/// 构造终端行内快捷指令的原生 Agent 选择菜单（复用与设置页相同的图标与选中态样式）。
+#[cfg(target_os = "macos")]
+pub(crate) fn inline_agent_menu_entries(
+    mask: u32,
+    current: Option<crate::agent_setup::AgentKind>,
+) -> Vec<PopupEntry> {
+    let mut menu = Vec::new();
+    append_agent_menu_entries(&mut menu, mask, current, MenuCommand::InlineAgentTarget);
     menu
 }
 

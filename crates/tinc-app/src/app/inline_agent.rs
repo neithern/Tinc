@@ -4,7 +4,8 @@ use winc_pty::protocol::Modes;
 
 use super::{Focus, NoticeLevel, TincApp};
 use crate::agent_setup::{
-    AgentKind, build_headless_command, first_agent_in_mask, resolve_agent_binary,
+    AgentKind, build_headless_command, extra_args_has_session_flag, first_agent_in_mask,
+    resolve_agent_binary,
 };
 use crate::app::terminal::TermTab;
 use crate::field::TextField;
@@ -27,8 +28,26 @@ pub(crate) struct InlineAgentPrompt {
     pub target_agent: Option<AgentKind>,
     /// 本次提交是否附带上一条失败命令（OSC 133 非零退出）上下文。
     pub attach_error_ctx: bool,
+    /// 当前目标 Agent 是否支持无交互续接且无附加参数冲突（决定行内是否展示「🔗 / ✨」切换胶囊）。
+    pub continue_available: bool,
+    /// 本次提交是否追加续接参数（如 `--continue`）；同窗格同目录后续提问在偏好开启时默认自动置真，也可手动随时切换。
+    pub continue_session: bool,
     /// 当前窗格是否为 SSH / 容器 / `herdr-core` 等远端环境（展示「远端」徽标且不按本机 PATH 解析二进制）。
     pub is_remote: bool,
+}
+
+impl InlineAgentPrompt {
+    /// 按最新的可切换与默认续接状态同步 `continue_available` / `continue_session`：
+    /// 不可切换时一并关闭；由不可切换变为可切换时采用 `default_on`，已有状态保持用户手动选择不被覆盖。
+    fn sync_continue_state(&mut self, available: bool, default_on: bool) {
+        if !available {
+            self.continue_available = false;
+            self.continue_session = false;
+        } else if !self.continue_available {
+            self.continue_available = true;
+            self.continue_session = default_on;
+        }
+    }
 }
 
 /// 窗口级行内 `?` Agent 状态容器（整体装箱挂载于 `TincApp`，仅占 8 字节）。
@@ -40,6 +59,8 @@ pub(crate) struct InlineAgentState {
     pub stashed: Vec<InlineAgentPrompt>,
     /// 窗口内共享的 `?` 快捷指令历史记录（最多 20 条，供跨次呼出 `↑`/`↓` 翻阅）。
     pub history: Vec<String>,
+    /// 每个窗格最近一次通过快捷指令提交的 `(pane_id, agent_kind, cwd)`，用于同窗格同目录自动续接对话。
+    pub pane_sessions: Vec<(u16, AgentKind, Vec<u8>)>,
     /// 当前处于 Shell Vi 模式 `Esc` 后抑制态的 `pane_id` 集合（空提示符按 `Esc` 后屏蔽单字符 `?`，
     /// 避免截获 `Esc -> ?` Vi 反向搜索历史；回到插入态或提交/中止命令时自动清除）。
     pub vi_esc_panes: Vec<u16>,
@@ -84,6 +105,30 @@ impl InlineAgentState {
     #[inline]
     pub(crate) fn clear_vi_esc(&mut self, pane_id: u16) {
         self.vi_esc_panes.retain(|&id| id != pane_id);
+    }
+
+    /// 判断指定窗格在当前 `(agent_kind, cwd)` 下是否存在可续接的上一轮快捷指令会话。
+    pub(crate) fn can_continue_pane(&self, pane_id: u16, kind: AgentKind, cwd: &[u8]) -> bool {
+        kind.supports_headless_continue()
+            && self
+                .pane_sessions
+                .iter()
+                .any(|(id, k, c)| *id == pane_id && *k == kind && c.as_slice() == cwd)
+    }
+
+    /// 记录指定窗格最近一次通过快捷指令提交的 `(agent_kind, cwd)`（同一窗格仅保留最新一条）。
+    pub(crate) fn record_pane_session(&mut self, pane_id: u16, kind: AgentKind, cwd: Vec<u8>) {
+        if let Some(entry) = self.pane_sessions.iter_mut().find(|(id, _, _)| *id == pane_id) {
+            entry.1 = kind;
+            entry.2 = cwd;
+        } else {
+            self.pane_sessions.push((pane_id, kind, cwd));
+        }
+    }
+
+    /// 清除指定窗格记录的快捷指令续接上下文。
+    pub(crate) fn clear_pane_session(&mut self, pane_id: u16) {
+        self.pane_sessions.retain(|(id, _, _)| *id != pane_id);
     }
 
     /// 按终端按键分类结果更新指定窗格的 Vi `Esc` 抑制态；替代屏幕下不置位也不改写。
@@ -604,6 +649,34 @@ impl TincApp {
         )
     }
 
+    /// 判断指定目标 Agent 当前是否允许展示并切换「续接 / 新对话」按钮（支持无交互续接且 `extra_args` 无冲突参数）。
+    fn can_toggle_continue(&self, target: Option<AgentKind>) -> bool {
+        !extra_args_has_session_flag(&self.prefs.inline_agent_extra_args)
+            && target.is_some_and(AgentKind::supports_headless_continue)
+    }
+
+    /// 判断指定窗格在当前偏好、附加参数与 `(agent_kind, cwd)` 下是否应默认开启续接对话。
+    fn default_continue_session(
+        &self,
+        pane_id: u16,
+        target: Option<AgentKind>,
+        cwd: &[u8],
+    ) -> bool {
+        self.prefs.inline_agent_continue
+            && self.can_toggle_continue(target)
+            && target.is_some_and(|k| self.inline_agent.can_continue_pane(pane_id, k, cwd))
+    }
+
+    /// 清理残余组合输入状态并将焦点切换至行内 Agent 输入框。
+    fn focus_inline_agent(&mut self) {
+        self.preedit.clear();
+        self.preedit_cursor = None;
+        self.ime.field_preedit.clear();
+        self.set_focus(Focus::InlineAgent);
+        self.reset_blink();
+        self.request_redraw();
+    }
+
     /// 在当前活动窗格的光标处打开行内 `?` / `？` Agent 快捷指令输入框；
     /// 若该窗格此前有未提交的非空草稿，则直接恢复该草稿。
     pub(crate) fn open_inline_agent(&mut self) {
@@ -616,6 +689,7 @@ impl TincApp {
             return;
         };
         let pane_id = tab.id;
+        let cwd = tab.cwd.clone();
         let is_remote = super::ipc_ops::is_remote_or_container_pane(tab);
         let has_recent_failed_block = self.prefs.inline_agent_attach_error_context
             && tab
@@ -630,8 +704,11 @@ impl TincApp {
             .take()
             .filter(|p| p.pane_id == pane_id)
         {
+            let avail = self.can_toggle_continue(active.target_agent);
+            let default_on = self.default_continue_session(pane_id, active.target_agent, &cwd);
             active.is_remote = is_remote;
             active.attach_error_ctx = has_recent_failed_block;
+            active.sync_continue_state(avail, default_on);
             active
         } else if let Some(idx) = self
             .inline_agent
@@ -640,8 +717,11 @@ impl TincApp {
             .position(|p| p.pane_id == pane_id)
         {
             let mut restored = self.inline_agent.stashed.remove(idx);
+            let avail = self.can_toggle_continue(restored.target_agent);
+            let default_on = self.default_continue_session(pane_id, restored.target_agent, &cwd);
             restored.is_remote = is_remote;
             restored.attach_error_ctx = has_recent_failed_block;
+            restored.sync_continue_state(avail, default_on);
             restored
         } else {
             let mask = self.effective_installed_agents_mask();
@@ -650,6 +730,8 @@ impl TincApp {
             } else {
                 resolve_initial_target_agent(self.prefs.default_agent, mask)
             };
+            let continue_available = self.can_toggle_continue(target_agent);
+            let continue_session = self.default_continue_session(pane_id, target_agent, &cwd);
             let mut field = TextField::default();
             field.set_history(self.inline_agent.history.iter().cloned());
             InlineAgentPrompt {
@@ -657,17 +739,14 @@ impl TincApp {
                 field,
                 target_agent,
                 attach_error_ctx: has_recent_failed_block,
+                continue_available,
+                continue_session,
                 is_remote,
             }
         };
         self.inline_agent.clear_vi_esc(pane_id);
         self.inline_agent.active = Some(prompt);
-        self.preedit.clear();
-        self.preedit_cursor = None;
-        self.ime.field_preedit.clear();
-        self.set_focus(Focus::InlineAgent);
-        self.reset_blink();
-        self.request_redraw();
+        self.focus_inline_agent();
     }
 
     /// 显式取消并清空当前活动窗格的行内 Agent 快捷指令输入框，恢复终端焦点。
@@ -754,19 +833,21 @@ impl TincApp {
             return;
         }
         let pane_id = tab.id;
-        if self
+        let cwd = tab.cwd.clone();
+        if let Some(target) = self
             .inline_agent
             .active
             .as_ref()
-            .is_some_and(|p| p.pane_id == pane_id)
+            .filter(|p| p.pane_id == pane_id)
+            .map(|p| p.target_agent)
         {
+            let avail = self.can_toggle_continue(target);
+            let default_on = self.default_continue_session(pane_id, target, &cwd);
+            if let Some(active) = self.inline_agent.active.as_mut() {
+                active.sync_continue_state(avail, default_on);
+            }
             if self.focus != Focus::InlineAgent {
-                self.preedit.clear();
-                self.preedit_cursor = None;
-                self.ime.field_preedit.clear();
-                self.set_focus(Focus::InlineAgent);
-                self.reset_blink();
-                self.request_redraw();
+                self.focus_inline_agent();
             }
             return;
         }
@@ -778,19 +859,18 @@ impl TincApp {
         else {
             return;
         };
-        let prompt = self.inline_agent.stashed.remove(idx);
+        let mut prompt = self.inline_agent.stashed.remove(idx);
+        let avail = self.can_toggle_continue(prompt.target_agent);
+        let default_on = self.default_continue_session(pane_id, prompt.target_agent, &cwd);
+        prompt.sync_continue_state(avail, default_on);
         self.inline_agent.active = Some(prompt);
-        self.preedit.clear();
-        self.preedit_cursor = None;
-        self.ime.field_preedit.clear();
-        self.set_focus(Focus::InlineAgent);
-        self.reset_blink();
-        self.request_redraw();
+        self.focus_inline_agent();
     }
 
-    /// 窗格关闭或进程退出时彻底清理该窗格挂载/暂存的行内指令与 Vi `Esc` 抑制态。
+    /// 窗格关闭或进程退出时彻底清理该窗格挂载/暂存的行内指令、续接记录与 Vi `Esc` 抑制态。
     pub(crate) fn discard_inline_agent_for_pane(&mut self, pane_id: u16) {
         self.inline_agent.clear_vi_esc(pane_id);
+        self.inline_agent.clear_pane_session(pane_id);
         self.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
         if self
             .inline_agent
@@ -807,9 +887,10 @@ impl TincApp {
         }
     }
 
-    /// 后端崩溃时清空全部窗格的活动与暂存行内指令及 Vi `Esc` 抑制态。
+    /// 后端崩溃时清空全部窗格的活动与暂存行内指令、续接记录及 Vi `Esc` 抑制态。
     pub(crate) fn clear_all_inline_agents(&mut self) {
         self.inline_agent.vi_esc_panes.clear();
+        self.inline_agent.pane_sessions.clear();
         self.inline_agent.stashed.clear();
         if self.inline_agent.active.take().is_some() {
             self.ime.field_preedit.clear();
@@ -826,10 +907,9 @@ impl TincApp {
         self.send_input(b"?".to_vec());
     }
 
-    /// 在目标 Agent 列表中循环切换本次行内指令的 Agent（`Tab` 或点击图标）。
-    /// 远端窗格允许在全部 19 种 Agent 间自由切换；本地窗格仅在已安装 Agent 间切换。
-    pub(crate) fn cycle_inline_agent_target(&mut self) {
-        let mask = if self
+    /// 返回当前活动行内快捷指令可选的目标 Agent 位掩码（远端窗格为全部 19 种，本地为已安装集合）。
+    pub(crate) fn inline_agent_target_mask(&self) -> u32 {
+        if self
             .inline_agent
             .active
             .as_ref()
@@ -838,13 +918,57 @@ impl TincApp {
             ALL_AGENTS_MASK
         } else {
             self.effective_installed_agents_mask()
-        };
-        let Some(prompt) = self.inline_agent.active.as_mut() else {
+        }
+    }
+
+    /// 将当前活动行内快捷指令的目标 Agent 切换为 `next`，并按新 Agent 重算续接切换状态。
+    pub(crate) fn set_inline_agent_target(&mut self, next: AgentKind) {
+        let Some(pane_id) = self.inline_agent.active.as_ref().map(|p| p.pane_id) else {
             return;
         };
-        if let Some(next) = next_installed_agent(mask, prompt.target_agent) {
+        let cwd = self
+            .pane_by_id(pane_id)
+            .map(|t| t.cwd.clone())
+            .unwrap_or_default();
+        let avail = self.can_toggle_continue(Some(next));
+        let default_on = self.default_continue_session(pane_id, Some(next), &cwd);
+        if let Some(prompt) = self.inline_agent.active.as_mut() {
             prompt.target_agent = Some(next);
-            self.request_redraw();
+            prompt.continue_available = avail;
+            prompt.continue_session = default_on;
+            if self.focus != Focus::InlineAgent {
+                self.focus_inline_agent();
+            } else {
+                self.request_redraw();
+            }
+        }
+    }
+
+    /// 在目标 Agent 列表中循环切换本次行内指令的 Agent（`Tab`）。
+    /// 远端窗格允许在全部 19 种 Agent 间自由切换；本地窗格仅在已安装 Agent 间切换。
+    pub(crate) fn cycle_inline_agent_target(&mut self) {
+        let mask = self.inline_agent_target_mask();
+        let current_target = match self.inline_agent.active.as_ref() {
+            Some(p) => p.target_agent,
+            None => return,
+        };
+        let Some(next) = next_installed_agent(mask, current_target) else {
+            return;
+        };
+        self.set_inline_agent_target(next);
+    }
+
+    /// 在行内快捷指令中一键切换本次提交是「续接上次对话」还是「新对话」。
+    pub(crate) fn toggle_inline_agent_continue(&mut self) {
+        if let Some(prompt) = self.inline_agent.active.as_mut()
+            && prompt.continue_available
+        {
+            prompt.continue_session = !prompt.continue_session;
+            if self.focus != Focus::InlineAgent {
+                self.focus_inline_agent();
+            } else {
+                self.request_redraw();
+            }
         }
     }
 
@@ -877,6 +1001,7 @@ impl TincApp {
         let pane_id = prompt.pane_id;
         let target = prompt.target_agent;
         let attach_error_ctx = prompt.attach_error_ctx;
+        let continue_session = prompt.continue_session;
         let is_remote = prompt.is_remote;
         let Some(kind) = target else {
             self.cancel_inline_agent();
@@ -905,20 +1030,24 @@ impl TincApp {
             resolve_agent_binary(kind).unwrap_or_else(|| kind.default_binary_name().to_owned())
         };
         push_inline_agent_history(&mut self.inline_agent.history, &text);
+        let pane_ctx = self
+            .pane_by_id(pane_id)
+            .map(|t| (t.cwd.clone(), t.modes.has(Modes::BRACKETED_PASTE)));
         let cmd = build_headless_command(
             kind,
             &bin,
             &final_prompt,
             self.prefs.inline_agent_permission,
             &self.prefs.inline_agent_extra_args,
+            continue_session,
         );
-        let bracketed_paste = self
-            .pane_by_id(pane_id)
-            .is_some_and(|t| t.modes.has(Modes::BRACKETED_PASTE));
         self.cancel_inline_agent();
-        let bytes = encode_inline_submit_bytes(&cmd, bracketed_paste);
         // 始终定向发送到绑定窗格，避免广播模式下将单窗格 `?` 指令误群发到其他分屏。
-        if self.pane_by_id(pane_id).is_some() {
+        if let Some((cwd, bracketed_paste)) = pane_ctx {
+            let bytes = encode_inline_submit_bytes(&cmd, bracketed_paste);
+            if kind.supports_headless_continue() {
+                self.inline_agent.record_pane_session(pane_id, kind, cwd);
+            }
             self.send_bytes_to_pane(pane_id, bytes);
         }
     }
@@ -1343,6 +1472,57 @@ mod tests {
         push_inline_agent_history(&mut hist, "cmd-10");
         assert_eq!(hist.len(), INLINE_AGENT_HISTORY_LIMIT);
         assert_eq!(hist.last().map(String::as_str), Some("cmd-10"));
+    }
+
+    #[test]
+    fn pane_session_continue_tracks_agent_and_cwd() {
+        let mut state = InlineAgentState::default();
+        assert!(!state.can_continue_pane(1, AgentKind::Claude, b"/tmp/a"));
+
+        state.record_pane_session(1, AgentKind::Claude, b"/tmp/a".to_vec());
+        assert!(state.can_continue_pane(1, AgentKind::Claude, b"/tmp/a"));
+        // 切换目录、Agent 或窗格后不续接
+        assert!(!state.can_continue_pane(1, AgentKind::Claude, b"/tmp/b"));
+        assert!(!state.can_continue_pane(1, AgentKind::Codex, b"/tmp/a"));
+        assert!(!state.can_continue_pane(2, AgentKind::Claude, b"/tmp/a"));
+
+        // 不支持无交互续接的 Agent 即使记录也不返回可续接
+        state.record_pane_session(1, AgentKind::Crush, b"/tmp/a".to_vec());
+        assert!(!state.can_continue_pane(1, AgentKind::Crush, b"/tmp/a"));
+
+        // 清除窗格后失效
+        state.record_pane_session(1, AgentKind::Codex, b"/tmp/b".to_vec());
+        assert!(state.can_continue_pane(1, AgentKind::Codex, b"/tmp/b"));
+        state.clear_pane_session(1);
+        assert!(!state.can_continue_pane(1, AgentKind::Codex, b"/tmp/b"));
+    }
+
+    #[test]
+    fn sync_continue_state_preserves_manual_choice_and_clears_when_unavailable() {
+        let mut prompt = InlineAgentPrompt {
+            pane_id: 1,
+            field: TextField::default(),
+            target_agent: Some(AgentKind::Claude),
+            attach_error_ctx: false,
+            continue_available: true,
+            continue_session: false,
+            is_remote: false,
+        };
+        // 手动从 ✨ 切换到 🔗 后，在持续可用时同步不应覆盖用户的选择
+        prompt.continue_session = true;
+        prompt.sync_continue_state(true, false);
+        assert!(prompt.continue_available);
+        assert!(prompt.continue_session);
+
+        // 不可用（例如 extra_args 出现冲突参数）时双清
+        prompt.sync_continue_state(false, false);
+        assert!(!prompt.continue_available);
+        assert!(!prompt.continue_session);
+
+        // 重新变为可用时采用 default_on
+        prompt.sync_continue_state(true, true);
+        assert!(prompt.continue_available);
+        assert!(prompt.continue_session);
     }
 
     #[test]

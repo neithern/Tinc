@@ -261,6 +261,11 @@ impl TincApp {
                     self.apply_prefs_change(false);
                 }
             }
+            MenuCommand::InlineAgentTarget(i) => {
+                if let Some(&kind) = crate::agent_setup::AgentKind::ALL.get(i) {
+                    self.set_inline_agent_target(kind);
+                }
+            }
             MenuCommand::SettingChoice(idx) => {
                 if let Some(key) = self.settings.active_popup_key.take() {
                     match settings::apply_setting_choice(
@@ -420,6 +425,10 @@ impl TincApp {
             min_width * zoom,
             entries,
         );
+        // 原生 NSMenu 嵌套事件循环会吞掉松键与离开事件，关闭后主动清悬停态避免按钮高亮卡住。
+        if self.hover.take().is_some() || self.settings.hover.take().is_some() {
+            self.request_redraw();
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -486,6 +495,21 @@ impl TincApp {
 
     #[cfg(not(target_os = "macos"))]
     pub(super) fn show_default_agent_menu(&mut self) {}
+
+    /// 点击行内快捷指令的 Agent 图标时，在图标下方弹出与设置页同款的原生 Agent 选择菜单。
+    #[cfg(target_os = "macos")]
+    pub(super) fn show_inline_agent_menu(&mut self, rect: Rect) {
+        let current = self.inline_agent.active.as_ref().and_then(|p| p.target_agent);
+        let entries = settings::inline_agent_menu_entries(self.inline_agent_target_mask(), current);
+        if !entries.is_empty() {
+            self.popup_menu_at(rect.x, rect.bottom() + MENU_BELOW_OFFSET, &entries);
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn show_inline_agent_menu(&mut self, _rect: Rect) {
+        self.cycle_inline_agent_target();
+    }
 
     #[cfg(target_os = "macos")]
     pub(super) fn show_setting_menu(&mut self, key: settings::SettingKey) {

@@ -284,6 +284,8 @@ pub(crate) struct TincPrefs {
     pub inline_agent_extra_args: String,
     /// 上一条命令失败（OSC 133 非零退出）时是否自动附带失败上下文（默认 `true`）。
     pub inline_agent_attach_error_context: bool,
+    /// 同窗格同目录连续使用快捷指令追问时，是否自动附带续接参数（如 `--continue`，默认 `true`）。
+    pub inline_agent_continue: bool,
     /// 相对默认值的稀疏快捷键覆盖表（`action_id -> canonical_chord`，显式禁绑为 `""`）。
     pub shortcuts: BTreeMap<String, String>,
 }
@@ -315,6 +317,7 @@ impl Default for TincPrefs {
             inline_agent_permission: crate::agent_setup::AgentPermissionMode::Safe,
             inline_agent_extra_args: String::new(),
             inline_agent_attach_error_context: true,
+            inline_agent_continue: true,
             shortcuts: BTreeMap::new(),
         }
     }
@@ -481,6 +484,10 @@ impl TincPrefs {
             .get("inlineAgentAttachErrorContext")
             .and_then(winc_config::Json::as_bool)
             .unwrap_or(true);
+        let inline_agent_continue = obj
+            .get("inlineAgentContinue")
+            .and_then(winc_config::Json::as_bool)
+            .unwrap_or(true);
         let mut shortcuts = BTreeMap::new();
         if let Some(map) = obj.get("shortcuts").and_then(winc_config::Json::as_object) {
             for (k, v) in map {
@@ -530,6 +537,7 @@ impl TincPrefs {
             inline_agent_permission,
             inline_agent_extra_args,
             inline_agent_attach_error_context,
+            inline_agent_continue,
             shortcuts,
         }
     }
@@ -633,6 +641,9 @@ impl TincPrefs {
                     "inlineAgentAttachErrorContext",
                     self.inline_agent_attach_error_context,
                 );
+            }
+            if self.inline_agent_continue != def.inline_agent_continue {
+                w.field_bool("inlineAgentContinue", self.inline_agent_continue);
             }
             if !self.shortcuts.is_empty() {
                 w.field_object("shortcuts", |w| {

@@ -377,11 +377,71 @@ impl AgentKind {
 
 /// 构造单次无交互（headless）Agent 执行命令。
 ///
+/// 检查用户自定义的 `extra_args` 是否已包含会话续接/隔离类参数（避免与自动续接参数冲突）。
+pub fn extra_args_has_session_flag(extra_args: &str) -> bool {
+    const CONFLICT_FLAGS: &[&str] = &[
+        "--continue",
+        "-c",
+        "--resume",
+        "-r",
+        "--resume-id",
+        "--session",
+        "-s",
+        "--session-id",
+        "--conversation",
+        "--fork",
+        "--fork-session",
+        "--worktree",
+        "-w",
+        "--no-session",
+        "--restore-chat-history",
+        "--connect",
+        "--trust-folder",
+    ];
+    extra_args.split_whitespace().any(|tok| {
+        let name = tok.split('=').next().unwrap_or(tok);
+        CONFLICT_FLAGS.contains(&name)
+    })
+}
+
+impl AgentKind {
+    /// 返回当前 Agent 在无交互模式下是否支持续接上一轮对话（与 [`Self::headless_continue_flag`] 及子命令改写保持单一数据源）。
+    pub const fn supports_headless_continue(self) -> bool {
+        self.headless_continue_flag().is_some() || matches!(self, Self::Codex | Self::Amp)
+    }
+
+    /// 返回追加在子命令之后、权限参数之前的无交互续接参数（`Codex` / `Amp` 改写子命令本身，不走此项）。
+    pub const fn headless_continue_flag(self) -> Option<&'static str> {
+        match self {
+            Self::Claude
+            | Self::Agy
+            | Self::OpenCode
+            | Self::Copilot
+            | Self::GrokBuild
+            | Self::Qwen
+            | Self::Kimi
+            | Self::Pi
+            | Self::Pig => Some("--continue"),
+            Self::Kiro => Some("--resume"),
+            Self::Aider => Some("--restore-chat-history"),
+            Self::Goose => Some("-r"),
+            Self::Codex
+            | Self::Amp
+            | Self::Crush
+            | Self::Droid
+            | Self::Cline
+            | Self::OpenHands
+            | Self::Dsh => None,
+        }
+    }
+}
+
 /// 严格对齐 19 种 Agent 的官方无交互 CLI 参数约定，并统一将 `<prompt>`（含其前置选项）
 /// 置于命令最末尾，避免部分 CLI 解析器在遇到位置参数后吞掉或拒绝后续权限参数与 `extra_args`：
 /// - `prompt` 始终经 [`crate::paths::shell_quote_single`] 安全单引号转义；
 /// - `bin` 经 [`crate::paths::shell_quote_path`] 安全处理；
 /// - `permission` 控制权限模式：`Safe`（默认安全）、`WorkspaceWrite`（允许修改工作区）或 `AllowAll`（全部允许）；
+/// - `continue_session` 为真且 `extra_args` 未自带会话类参数时，按 Agent 映射对应续接参数/子命令；
 /// - `extra_args` 去除首尾空白并将换行替换为空格后置于 `<prompt>` 之前。
 pub fn build_headless_command(
     kind: AgentKind,
@@ -389,6 +449,7 @@ pub fn build_headless_command(
     prompt: &str,
     permission: AgentPermissionMode,
     extra_args: &str,
+    continue_session: bool,
 ) -> String {
     let bin_token = if bin.trim().is_empty() {
         kind.default_binary_name().to_owned()
@@ -397,6 +458,9 @@ pub fn build_headless_command(
     };
     let quoted_prompt = crate::paths::shell_quote_single(prompt);
     let allow_write = permission != AgentPermissionMode::Safe;
+    let should_continue = continue_session
+        && kind.supports_headless_continue()
+        && !extra_args_has_session_flag(extra_args);
 
     let (prefix_args, prompt_flag): (Option<&'static str>, Option<&'static str>) = match kind {
         AgentKind::Claude
@@ -407,12 +471,27 @@ pub fn build_headless_command(
         | AgentKind::Kimi
         | AgentKind::Pi
         | AgentKind::Pig => (None, Some("-p")),
-        AgentKind::Codex | AgentKind::Droid => (Some("exec"), None),
+        AgentKind::Codex => (
+            Some(if should_continue {
+                "exec resume --last"
+            } else {
+                "exec"
+            }),
+            None,
+        ),
+        AgentKind::Droid => (Some("exec"), None),
         AgentKind::OpenCode => (Some("run"), None),
         AgentKind::Crush => (None, Some("run")),
         AgentKind::Aider => (Some("--yes"), Some("-m")),
         AgentKind::Goose => (Some("run"), Some("-t")),
-        AgentKind::Amp => (None, Some("-x")),
+        AgentKind::Amp => (
+            if should_continue {
+                Some("threads continue")
+            } else {
+                None
+            },
+            Some("-x"),
+        ),
         AgentKind::Cline => (Some("-y"), None),
         AgentKind::Kiro => (Some("chat --no-interactive"), None),
         AgentKind::OpenHands => (Some("--headless"), Some("-t")),
@@ -428,6 +507,13 @@ pub fn build_headless_command(
     if let Some(prefix) = prefix_args {
         cmd.push(' ');
         cmd.push_str(prefix);
+    }
+
+    if should_continue
+        && let Some(flag) = kind.headless_continue_flag()
+    {
+        cmd.push(' ');
+        cmd.push_str(flag);
     }
 
     if let Some(flag) = kind.headless_permission_flag(permission) {
@@ -471,7 +557,14 @@ pub fn headless_command_preview(
     permission: AgentPermissionMode,
     extra_args: &str,
 ) -> String {
-    build_headless_command(kind, kind.default_binary_name(), "<prompt>", permission, extra_args)
+    build_headless_command(
+        kind,
+        kind.default_binary_name(),
+        "<prompt>",
+        permission,
+        extra_args,
+        false,
+    )
 }
 
 fn hooks_dir(home: &Path) -> PathBuf {
@@ -1465,7 +1558,7 @@ mod tests {
         for &(kind, expected_safe, expected_write) in cases {
             let bin = kind.default_binary_name();
             assert_eq!(
-                build_headless_command(kind, bin, "fix bug", AgentPermissionMode::Safe, ""),
+                build_headless_command(kind, bin, "fix bug", AgentPermissionMode::Safe, "", false),
                 expected_safe,
                 "safe mode mismatch for {kind:?}"
             );
@@ -1475,27 +1568,70 @@ mod tests {
                     bin,
                     "fix bug",
                     AgentPermissionMode::WorkspaceWrite,
-                    ""
+                    "",
+                    false,
                 ),
                 expected_write,
                 "write mode mismatch for {kind:?}"
             );
         }
         assert_eq!(
-            build_headless_command(AgentKind::Claude, "claude", "fix bug", AgentPermissionMode::AllowAll, ""),
+            build_headless_command(AgentKind::Claude, "claude", "fix bug", AgentPermissionMode::AllowAll, "", false),
             "claude --dangerously-skip-permissions -p 'fix bug'"
         );
         assert_eq!(
-            build_headless_command(AgentKind::Codex, "codex", "fix bug", AgentPermissionMode::AllowAll, ""),
+            build_headless_command(AgentKind::Codex, "codex", "fix bug", AgentPermissionMode::AllowAll, "", false),
             "codex exec --dangerously-bypass-approvals-and-sandbox 'fix bug'"
         );
         assert_eq!(
-            build_headless_command(AgentKind::Copilot, "copilot", "fix bug", AgentPermissionMode::AllowAll, ""),
+            build_headless_command(AgentKind::Copilot, "copilot", "fix bug", AgentPermissionMode::AllowAll, "", false),
             "copilot --allow-all -p 'fix bug'"
         );
         assert_eq!(
-            build_headless_command(AgentKind::Droid, "droid", "fix bug", AgentPermissionMode::AllowAll, ""),
+            build_headless_command(AgentKind::Droid, "droid", "fix bug", AgentPermissionMode::AllowAll, "", false),
             "droid exec --skip-permissions-unsafe 'fix bug'"
+        );
+    }
+
+    #[test]
+    fn build_headless_command_continue_session_and_conflict_guard() {
+        assert_eq!(
+            build_headless_command(AgentKind::Claude, "claude", "follow up", AgentPermissionMode::Safe, "", true),
+            "claude --continue -p 'follow up'"
+        );
+        assert_eq!(
+            build_headless_command(AgentKind::OpenCode, "opencode", "follow up", AgentPermissionMode::Safe, "", true),
+            "opencode run --continue 'follow up'"
+        );
+        assert_eq!(
+            build_headless_command(AgentKind::Codex, "codex", "follow up", AgentPermissionMode::Safe, "", true),
+            "codex exec resume --last 'follow up'"
+        );
+        assert_eq!(
+            build_headless_command(AgentKind::Kiro, "kiro-cli", "follow up", AgentPermissionMode::Safe, "", true),
+            "kiro-cli chat --no-interactive --resume 'follow up'"
+        );
+        assert_eq!(
+            build_headless_command(AgentKind::Goose, "goose", "follow up", AgentPermissionMode::Safe, "", true),
+            "goose run -r -t 'follow up'"
+        );
+        assert_eq!(
+            build_headless_command(AgentKind::Amp, "amp", "follow up", AgentPermissionMode::Safe, "", true),
+            "amp threads continue -x 'follow up'"
+        );
+        // 不支持续接的 Agent 静默跳过。
+        assert_eq!(
+            build_headless_command(AgentKind::Dsh, "dsh", "follow up", AgentPermissionMode::Safe, "", true),
+            "dsh --profile headless 'follow up'"
+        );
+        // extra_args 已含会话/隔离参数时不再注入 --continue，避免冲突。
+        assert_eq!(
+            build_headless_command(AgentKind::Claude, "claude", "follow up", AgentPermissionMode::Safe, "--resume abc", true),
+            "claude --resume abc -p 'follow up'"
+        );
+        assert_eq!(
+            build_headless_command(AgentKind::OpenCode, "opencode", "follow up", AgentPermissionMode::Safe, "--session=s1", true),
+            "opencode run --session=s1 'follow up'"
         );
     }
 
@@ -1507,6 +1643,7 @@ mod tests {
             "don't run $(rm -rf /) `ls`",
             AgentPermissionMode::WorkspaceWrite,
             "  --model sonnet\n--max-turns 5  ",
+            false,
         );
         assert_eq!(
             cmd,

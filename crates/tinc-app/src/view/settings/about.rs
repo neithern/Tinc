@@ -125,8 +125,8 @@ pub(super) fn draw_about_page(
         std::borrow::Cow::Owned(format!("{}{key_str}{suffix}", tr("按 ", "Press ")))
     } else {
         std::borrow::Cow::Borrowed(tr(
-            "空行输入 ? / ？ 呼出无交互 Agent（支持 19 种）",
-            "Type ? / ？ on empty prompt for 19 headless Agents",
+            "空行输入问号呼出无交互 Agent（支持 19 种）",
+            "Type ? on empty prompt for 19 headless Agents",
         ))
     };
     let ai_rows: [(&str, &str); 10] = [

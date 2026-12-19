@@ -164,6 +164,21 @@ impl TincApp {
             HeaderHit::GlobalFindWord => (tr("全字匹配", "Whole Word"), None),
             HeaderHit::GlobalFindRegex => (tr("使用正则表达式", "Use Regular Expression"), None),
             HeaderHit::InlineAgentCycle => (tr("切换 Agent", "Switch Agent"), Some(Cow::Borrowed("Tab"))),
+            HeaderHit::InlineAgentContinue => {
+                let continuing = self
+                    .inline_agent
+                    .active
+                    .as_ref()
+                    .is_some_and(|p| p.continue_session);
+                (
+                    if continuing {
+                        tr("新建对话", "New Session")
+                    } else {
+                        tr("续接对话", "Continue Session")
+                    },
+                    None,
+                )
+            }
             HeaderHit::InlineAgentOpenSettings => (tr("前往 Agent 设置", "Open Agent Settings"), None),
             HeaderHit::Tab(_)
             | HeaderHit::Restart
@@ -598,6 +613,7 @@ impl TincApp {
                     | HeaderHit::GlobalFindBackdrop
                     | HeaderHit::InlineAgentField
                     | HeaderHit::InlineAgentCycle
+                    | HeaderHit::InlineAgentContinue
                     | HeaderHit::InlineAgentOpenSettings
                     | HeaderHit::InlineAgentCard
             )
@@ -706,6 +722,7 @@ impl TincApp {
                 | HeaderHit::Toast
                 | HeaderHit::GlobalFindField
                 | HeaderHit::GlobalFindCard
+                | HeaderHit::InlineAgentCycle
                 | HeaderHit::InlineAgentField
                 | HeaderHit::InlineAgentCard
         )
@@ -831,8 +848,8 @@ impl TincApp {
             HeaderHit::GlobalFindRow(idx) => {
                 self.jump_to_global_find_hit(idx);
             }
-            HeaderHit::InlineAgentCycle => {
-                self.cycle_inline_agent_target();
+            HeaderHit::InlineAgentContinue => {
+                self.toggle_inline_agent_continue();
             }
             HeaderHit::InlineAgentOpenSettings => {
                 self.cancel_inline_agent();
@@ -845,6 +862,7 @@ impl TincApp {
             | HeaderHit::Toast
             | HeaderHit::GlobalFindField
             | HeaderHit::GlobalFindCard
+            | HeaderHit::InlineAgentCycle
             | HeaderHit::InlineAgentField
             | HeaderHit::InlineAgentCard => {}
         }
@@ -1307,6 +1325,7 @@ impl TincApp {
                         hit,
                         HeaderHit::InlineAgentField
                             | HeaderHit::InlineAgentCycle
+                            | HeaderHit::InlineAgentContinue
                             | HeaderHit::InlineAgentOpenSettings
                             | HeaderHit::InlineAgentCard
                             | HeaderHit::Tab(_)
@@ -1361,6 +1380,9 @@ impl TincApp {
                     HeaderHit::GlobalFindField => {
                         self.set_focus(Focus::GlobalFind);
                         self.click_field(x, y, count);
+                    }
+                    HeaderHit::InlineAgentCycle => {
+                        self.show_inline_agent_menu(rect);
                     }
                     HeaderHit::InlineAgentField => {
                         self.set_focus(Focus::InlineAgent);

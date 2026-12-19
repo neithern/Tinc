@@ -361,7 +361,21 @@ struct PaneDrawResult {
     inline_anchor: Option<Rect>,
 }
 
-/// 在窗格右上角绘制复用单个激活标签外框样式（`draw_tab_fill`，实色不透明 + 0.5px 细边）的浮动工具栏：
+/// 窗格右上角浮动工具栏与行内快捷指令浮动工具栏共用的胶囊内边距与按钮间距。
+const FLOATING_TOOLBAR_PAD: f32 = 2.0;
+const FLOATING_TOOLBAR_GAP: f32 = 2.0;
+
+/// 绘制浮动胶囊工具栏底板（极轻微内浮阴影 + 与工具提示一致的 `draw_popup_border` 细边与不透明底色），
+/// 供窗格右上角与行内快捷指令浮动工具栏共用。
+fn draw_floating_toolbar_surface(frame: &mut Frame<'_>, p: &Palette, bar: Rect, clip: Rect) {
+    let radius = bar.h / 2.0;
+    let covered = frame.covered(bar, radius);
+    frame.shadow(bar, radius, 2.5, 0.5, p.shadow.alpha(0.12), Some(covered));
+    draw_popup_border(frame, p, bar, radius, covered);
+    frame.rect_clipped(bar, radius, p.popup_bg.alpha(1.0), clip);
+}
+
+/// 在窗格右上角绘制复用弹出浮层样式（`draw_raised_surface`，实色不透明 + 柔影细边）的浮动工具栏：
 /// - 若工具栏区域会覆盖当前可见的终端光标（含输入法组字区）或行内 `?` Agent 输入条，直接隐藏且不注册命中区；
 /// - 悬停窗格时展示：关闭窗格（仅多窗格时显示）、放大/还原（仅多窗格时显示）、向右拆分、向下拆分、锁定/解锁；
 /// - 未悬停但窗格处于锁定状态时，仅保留同风格的锁定状态按钮常驻提示。
@@ -383,8 +397,6 @@ fn draw_pane_toolbar(
     dy: f32,
     cursor_rect: Option<Rect>,
 ) -> Option<Rect> {
-    const PAD: f32 = 2.0;
-    const GAP: f32 = 2.0;
     let btn = BUTTON_SMALL;
     let mut items = Vec::with_capacity(5);
     if expanded {
@@ -399,8 +411,10 @@ fn draw_pane_toolbar(
         items.push(HeaderHit::LockPane(pane_id));
     }
     let count = items.len() as f32;
-    let bar_w = count * btn + (count - 1.0).max(0.0) * GAP + 2.0 * PAD;
-    let bar_h = btn + 2.0 * PAD;
+    let bar_w = count * btn
+        + (count - 1.0).max(0.0) * FLOATING_TOOLBAR_GAP
+        + 2.0 * FLOATING_TOOLBAR_PAD;
+    let bar_h = btn + 2.0 * FLOATING_TOOLBAR_PAD;
     let bar_x = pane_rect.right() - 8.0 - bar_w;
     let base_bar = Rect::new(bar_x, bar_y, bar_w, bar_h);
     if cursor_rect.is_some_and(|cursor| rects_overlap(base_bar, cursor)) {
@@ -408,11 +422,11 @@ fn draw_pane_toolbar(
     }
     let bar = Rect::new(bar_x, (bar_y + dy).round(), bar_w, bar_h);
     frame.with_opacity(opacity, |frame| {
-        draw_raised_surface(frame, p, bar, bar.h / 2.0, pane_rect);
+        draw_floating_toolbar_surface(frame, p, bar, pane_rect);
 
         for (idx, &hit_kind) in items.iter().enumerate() {
-            let bx = bar.x + PAD + idx as f32 * (btn + GAP);
-            let btn_rect = Rect::new(bx, bar.y + PAD, btn, btn);
+            let bx = bar.x + FLOATING_TOOLBAR_PAD + idx as f32 * (btn + FLOATING_TOOLBAR_GAP);
+            let btn_rect = Rect::new(bx, bar.y + FLOATING_TOOLBAR_PAD, btn, btn);
             let hovered = interactive && app.hover == Some(hit_kind);
             let active = matches!(hit_kind, HeaderHit::PaneZoom(_)) && is_zoomed;
             let disabled = matches!(
@@ -793,38 +807,121 @@ fn draw_inline_agent_capsule(
     // 纯 TUI 样式：贴合终端色相但保持实色不透明（不透出底层文字与窗外背景）。
     frame.rect_clipped(card, 0.0, p.editor_bg.alpha(1.0), pane_rect);
 
-    if let Some(kind) = prompt.target_agent {
-        // 左侧紧凑 Agent 图标（点击或按 Tab 切换；附带失败上下文时带琥珀色小圆点）。
-        let icon_size = 13.0_f32.min((card.h - 4.0).max(10.0));
-        let badge_w = if prompt.attach_error_ctx { 25.0 } else { 18.0 };
-        let badge = Rect::new(card.x, card.y + 1.0, badge_w, (card.h - 2.0).max(12.0));
-        if app.hover == Some(HeaderHit::InlineAgentCycle) {
-            frame.rect_clipped(badge, 3.0, p.hover, card);
+    let push_inline_hit = |hits: &mut Vec<(Rect, HeaderHit)>, rect: Rect, kind: HeaderHit| {
+        let hit = rect.intersect(pane_rect);
+        if hit.w > 0.0 && hit.h > 0.0 {
+            hits.push((hit, kind));
         }
+    };
+
+    let mut bounds = card;
+    if let Some(kind) = prompt.target_agent {
+        // 将 Agent 图标与「↩ / +」会话切换合并为一枚浮动胶囊工具栏，复用窗格浮动工具栏同款
+        // `draw_raised_surface` + `draw_button` 外观与间距。
+        let btn_h = (card.h - 2.0 * FLOATING_TOOLBAR_PAD).clamp(14.0, BUTTON_SMALL);
+        let bar_h = btn_h + 2.0 * FLOATING_TOOLBAR_PAD;
+        let bar_y = (card.y + (card.h - bar_h) * 0.5)
+            .round()
+            .clamp(pane_rect.y + 1.0, (pane_rect.bottom() - bar_h - 1.0).max(pane_rect.y + 1.0));
+        let icon_size = 13.0_f32.min((btn_h - 2.0).max(10.0));
+        let agent_btn_w = if prompt.attach_error_ctx {
+            (icon_size + 11.0).ceil().max(btn_h)
+        } else {
+            btn_h
+        };
+        let toggle_tag = if prompt.continue_session { "↩" } else { "+" };
+        let toggle_btn_w = if prompt.continue_available {
+            let tw = frame.measure(Font::ui(app.fonts.ui_small), toggle_tag);
+            (tw + 6.0).ceil().max(btn_h)
+        } else {
+            0.0
+        };
+        let bar_w = 2.0 * FLOATING_TOOLBAR_PAD
+            + agent_btn_w
+            + if prompt.continue_available {
+                FLOATING_TOOLBAR_GAP + toggle_btn_w
+            } else {
+                0.0
+            };
+        let bar = Rect::new(card.x, bar_y, bar_w, bar_h);
+        let top = bounds.y.min(bar.y);
+        let bottom = bounds.bottom().max(bar.bottom());
+        bounds = Rect::new(bounds.x, top, bounds.w, bottom - top);
+
+        draw_floating_toolbar_surface(frame, p, bar, pane_rect);
+
+        // 1. Agent 图标按钮（点击或按 Tab 切换；附带失败上下文时右侧带琥珀色小圆点）。
+        let badge = Rect::new(
+            bar.x + FLOATING_TOOLBAR_PAD,
+            bar.y + FLOATING_TOOLBAR_PAD,
+            agent_btn_w,
+            btn_h,
+        );
+        draw_button(
+            frame,
+            p,
+            badge,
+            pane_rect,
+            app.hover == Some(HeaderHit::InlineAgentCycle),
+            false,
+        );
+        let icon_x = if prompt.attach_error_ctx {
+            badge.x + 3.0
+        } else {
+            badge.x + (badge.w - icon_size) * 0.5
+        };
         let icon_rect = Rect::new(
-            badge.x + 2.0,
+            icon_x,
             badge.y + (badge.h - icon_size) * 0.5,
             icon_size,
             icon_size,
         );
-        agent_icons::draw(frame, kind, icon_rect, p.text, card);
+        agent_icons::draw(frame, kind, icon_rect, p.text, pane_rect);
         if prompt.attach_error_ctx {
             let dot_r = 2.0;
             let dot = Rect::new(
-                badge.right() - dot_r * 2.0 - 2.0,
+                badge.right() - dot_r * 2.0 - 3.0,
                 badge.y + (badge.h - dot_r * 2.0) * 0.5,
                 dot_r * 2.0,
                 dot_r * 2.0,
             );
-            frame.rect_clipped(dot, dot_r, p.warning, card);
+            frame.rect_clipped(dot, dot_r, p.warning, pane_rect);
         }
-        let badge_hit = badge.intersect(pane_rect);
-        if badge_hit.w > 0.0 && badge_hit.h > 0.0 {
-            app.header_hits.push((badge_hit, HeaderHit::InlineAgentCycle));
+        push_inline_hit(&mut app.header_hits, badge, HeaderHit::InlineAgentCycle);
+
+        // 2. 会话切换按钮（当前 Agent 支持无交互续接且无附加参数冲突时常显单色「↩ / +」）。
+        if prompt.continue_available {
+            let pill = Rect::new(
+                badge.right() + FLOATING_TOOLBAR_GAP,
+                bar.y + FLOATING_TOOLBAR_PAD,
+                toggle_btn_w,
+                btn_h,
+            );
+            let toggle_hovered = app.hover == Some(HeaderHit::InlineAgentContinue);
+            draw_button(frame, p, pill, pane_rect, toggle_hovered, false);
+            let toggle_fg = if prompt.continue_session {
+                p.accent
+            } else if toggle_hovered {
+                p.text
+            } else {
+                p.text_muted
+            };
+            if let Some(hit) = draw_text_button(
+                app,
+                frame,
+                pill,
+                toggle_tag,
+                pill.h / 2.0,
+                None,
+                toggle_fg,
+                pane_rect,
+            ) {
+                push_inline_hit(&mut app.header_hits, hit, HeaderHit::InlineAgentContinue);
+            }
         }
 
-        // 远端 SSH/容器窗格时在图标旁以 TUI 文字样式标注 `[远端]`。
-        let mut field_x = badge.right() + 4.0;
+        // 远端 SSH/容器窗格时在浮动工具栏旁以 TUI 文字样式标注「远端」。
+        let mut field_x = bar.right() + 6.0;
         if prompt.is_remote {
             let remote_label = tr("远端", "Remote");
             let end = ui_text_small(frame, app, field_x, card, remote_label, p.accent, card);
@@ -835,22 +932,21 @@ fn draw_inline_agent_capsule(
         let field_rect = Rect::new(
             field_x,
             card.y,
-            (card.right() - 4.0 - field_x).max(24.0),
+            (card.right() - 4.0 - field_x).max(0.0),
             card.h,
         );
-        let mut placeholder = std::mem::take(&mut *app.scratch_text.borrow_mut());
-        placeholder.clear();
-        placeholder.push_str(tr("告诉 ", "Tell "));
-        placeholder.push_str(kind.display_name());
-        placeholder.push_str(tr(" 要做什么…", " what to do…"));
-        let caret = draw_bar_field(app, frame, field_rect, &mut prompt.field, &placeholder, focused);
-        *app.scratch_text.borrow_mut() = placeholder;
-        if caret.is_some() {
-            app.ime_cursor = caret;
-        }
-        let field_hit = field_rect.intersect(pane_rect);
-        if field_hit.w > 0.0 && field_hit.h > 0.0 {
-            app.header_hits.push((field_hit, HeaderHit::InlineAgentField));
+        if field_rect.w > 4.0 {
+            let mut placeholder = std::mem::take(&mut *app.scratch_text.borrow_mut());
+            placeholder.clear();
+            placeholder.push_str(tr("告诉 ", "Tell "));
+            placeholder.push_str(kind.display_name());
+            placeholder.push_str(tr(" 要做什么…", " what to do…"));
+            let caret = draw_bar_field(app, frame, field_rect, &mut prompt.field, &placeholder, focused);
+            *app.scratch_text.borrow_mut() = placeholder;
+            if caret.is_some() {
+                app.ime_cursor = caret;
+            }
+            push_inline_hit(&mut app.header_hits, field_rect, HeaderHit::InlineAgentField);
         }
     } else {
         // 本机未检测到任何已安装 Agent：纯 TUI 警示行，点击直达 Agent 设置页。
@@ -865,19 +961,12 @@ fn draw_inline_agent_capsule(
         let shown = truncate_end(frame, label, app.fonts.ui_small, btn.w.max(20.0));
         let fg = if hovered { p.accent } else { p.text_muted };
         ui_text_small(frame, app, btn.x, btn, &shown, fg, card);
-        let btn_hit = btn.intersect(pane_rect);
-        if btn_hit.w > 0.0 && btn_hit.h > 0.0 {
-            app.header_hits
-                .push((btn_hit, HeaderHit::InlineAgentOpenSettings));
-        }
+        push_inline_hit(&mut app.header_hits, btn, HeaderHit::InlineAgentOpenSettings);
     }
 
-    let card_hit = card.intersect(pane_rect);
-    if card_hit.w > 0.0 && card_hit.h > 0.0 {
-        app.header_hits.push((card_hit, HeaderHit::InlineAgentCard));
-    }
+    push_inline_hit(&mut app.header_hits, bounds, HeaderHit::InlineAgentCard);
     app.inline_agent.active = Some(prompt);
-    Some(card)
+    Some(bounds)
 }
 
 /// 命令块色带颜色（与 Winc 一致）。

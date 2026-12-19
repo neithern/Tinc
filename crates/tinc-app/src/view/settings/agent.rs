@@ -65,7 +65,11 @@ pub(super) fn draw_agent_page(
         w,
         y,
         tr("上下文与通知", "Context & Notifications"),
-        &[SettingKey::InlineAgentAttachErrorContext, SettingKey::AgentNotify],
+        &[
+            SettingKey::InlineAgentContinue,
+            SettingKey::InlineAgentAttachErrorContext,
+            SettingKey::AgentNotify,
+        ],
     );
 
     // 3. 已安装的 Agent（本机检测到的 CLI Agent 列表，支持刷新与一键配置）。
