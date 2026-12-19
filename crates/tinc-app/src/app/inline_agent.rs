@@ -3,9 +3,8 @@
 use winc_pty::protocol::Modes;
 
 use super::{Focus, NoticeLevel, TincApp};
-use crate::agent_setup::{
-    AgentKind, build_headless_command, extra_args_has_session_flag, first_agent_in_mask,
-    resolve_agent_binary,
+use crate::agent::{
+    AgentKind, extra_args_has_session_flag, first_agent_in_mask, resolve_headless_command,
 };
 use crate::app::terminal::TermTab;
 use crate::field::TextField;
@@ -59,8 +58,12 @@ pub(crate) struct InlineAgentState {
     pub stashed: Vec<InlineAgentPrompt>,
     /// 窗口内共享的 `?` 快捷指令历史记录（最多 20 条，供跨次呼出 `↑`/`↓` 翻阅）。
     pub history: Vec<String>,
+    /// 每个窗格最近一次显式选择或提交的 `(pane_id, agent_kind)`，后续在同一窗格呼出快捷指令时优先沿用。
+    pub pane_agents: Vec<(u16, AgentKind)>,
     /// 每个窗格最近一次通过快捷指令提交的 `(pane_id, agent_kind, cwd)`，用于同窗格同目录自动续接对话。
     pub pane_sessions: Vec<(u16, AgentKind, Vec<u8>)>,
+    /// 由行内 `?` 快捷指令触发的 OSC 133 命令块 `(pane_id, block_id)`，用于终端渲染层轻量 Markdown 着色。
+    pub md_blocks: Vec<(u16, u32)>,
     /// 当前处于 Shell Vi 模式 `Esc` 后抑制态的 `pane_id` 集合（空提示符按 `Esc` 后屏蔽单字符 `?`，
     /// 避免截获 `Esc -> ?` Vi 反向搜索历史；回到插入态或提交/中止命令时自动清除）。
     pub vi_esc_panes: Vec<u16>,
@@ -107,6 +110,27 @@ impl InlineAgentState {
         self.vi_esc_panes.retain(|&id| id != pane_id);
     }
 
+    /// 返回指定窗格上一次选择过的目标 Agent（若有）。
+    pub(crate) fn pane_agent(&self, pane_id: u16) -> Option<AgentKind> {
+        self.pane_agents
+            .iter()
+            .find_map(|&(id, kind)| (id == pane_id).then_some(kind))
+    }
+
+    /// 记录指定窗格最近一次选择的目标 Agent（同一窗格仅保留最新一条）。
+    pub(crate) fn record_pane_agent(&mut self, pane_id: u16, kind: AgentKind) {
+        if let Some(entry) = self.pane_agents.iter_mut().find(|(id, _)| *id == pane_id) {
+            entry.1 = kind;
+        } else {
+            self.pane_agents.push((pane_id, kind));
+        }
+    }
+
+    /// 清除指定窗格记录的目标 Agent。
+    pub(crate) fn clear_pane_agent(&mut self, pane_id: u16) {
+        self.pane_agents.retain(|(id, _)| *id != pane_id);
+    }
+
     /// 判断指定窗格在当前 `(agent_kind, cwd)` 下是否存在可续接的上一轮快捷指令会话。
     pub(crate) fn can_continue_pane(&self, pane_id: u16, kind: AgentKind, cwd: &[u8]) -> bool {
         kind.supports_headless_continue()
@@ -129,6 +153,33 @@ impl InlineAgentState {
     /// 清除指定窗格记录的快捷指令续接上下文。
     pub(crate) fn clear_pane_session(&mut self, pane_id: u16) {
         self.pane_sessions.retain(|(id, _, _)| *id != pane_id);
+    }
+
+    /// 记录由行内 `?` 快捷指令提交的 OSC 133 命令块，供终端渲染层识别无 ANSI 样式的 Markdown 输出。
+    pub(crate) fn record_md_block(&mut self, pane_id: u16, block_id: u32) {
+        if !self.md_blocks.contains(&(pane_id, block_id)) {
+            if self.md_blocks.len() >= 64 {
+                self.md_blocks.remove(0);
+            }
+            self.md_blocks.push((pane_id, block_id));
+        }
+    }
+
+    /// 判断指定窗格是否存在行内快捷指令产生的 Markdown 命令块（用于普通终端 O(1) 快速跳过）。
+    #[inline]
+    pub(crate) fn has_md_blocks(&self, pane_id: u16) -> bool {
+        self.md_blocks.iter().any(|&(id, _)| id == pane_id)
+    }
+
+    /// 判断指定 `(pane_id, block_id)` 是否为行内快捷指令产生的命令块。
+    #[inline]
+    pub(crate) fn is_md_block(&self, pane_id: u16, block_id: u32) -> bool {
+        self.md_blocks.contains(&(pane_id, block_id))
+    }
+
+    /// 清除指定窗格记录的行内快捷指令 Markdown 命令块。
+    pub(crate) fn clear_md_blocks(&mut self, pane_id: u16) {
+        self.md_blocks.retain(|(id, _)| *id != pane_id);
     }
 
     /// 按终端按键分类结果更新指定窗格的 Vi `Esc` 抑制态；替代屏幕下不置位也不改写。
@@ -560,7 +611,7 @@ impl TincApp {
     /// 返回当前已知的本机已安装 Agent 位掩码（兼顾设置页最新探测列表）。
     pub(crate) fn effective_installed_agents_mask(&self) -> u32 {
         self.installed_agents_mask
-            | crate::agent_setup::installed_agents_mask(&self.settings.installed_agents)
+            | crate::agent::installed_agents_mask(&self.settings.installed_agents)
     }
 
     /// 提取当前活动窗格的前台状态（存活、替代屏幕、前台命令运行、活跃 Agent 窗格）。
@@ -725,10 +776,14 @@ impl TincApp {
             restored
         } else {
             let mask = self.effective_installed_agents_mask();
+            let preferred = self
+                .inline_agent
+                .pane_agent(pane_id)
+                .or(self.prefs.default_agent);
             let target_agent = if is_remote {
-                Some(resolve_remote_target_agent(self.prefs.default_agent, mask))
+                Some(resolve_remote_target_agent(preferred, mask))
             } else {
-                resolve_initial_target_agent(self.prefs.default_agent, mask)
+                resolve_initial_target_agent(preferred, mask)
             };
             let continue_available = self.can_toggle_continue(target_agent);
             let continue_session = self.default_continue_session(pane_id, target_agent, &cwd);
@@ -870,7 +925,9 @@ impl TincApp {
     /// 窗格关闭或进程退出时彻底清理该窗格挂载/暂存的行内指令、续接记录与 Vi `Esc` 抑制态。
     pub(crate) fn discard_inline_agent_for_pane(&mut self, pane_id: u16) {
         self.inline_agent.clear_vi_esc(pane_id);
+        self.inline_agent.clear_pane_agent(pane_id);
         self.inline_agent.clear_pane_session(pane_id);
+        self.inline_agent.clear_md_blocks(pane_id);
         self.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
         if self
             .inline_agent
@@ -890,7 +947,9 @@ impl TincApp {
     /// 后端崩溃时清空全部窗格的活动与暂存行内指令、续接记录及 Vi `Esc` 抑制态。
     pub(crate) fn clear_all_inline_agents(&mut self) {
         self.inline_agent.vi_esc_panes.clear();
+        self.inline_agent.pane_agents.clear();
         self.inline_agent.pane_sessions.clear();
+        self.inline_agent.md_blocks.clear();
         self.inline_agent.stashed.clear();
         if self.inline_agent.active.take().is_some() {
             self.ime.field_preedit.clear();
@@ -932,6 +991,7 @@ impl TincApp {
             .unwrap_or_default();
         let avail = self.can_toggle_continue(Some(next));
         let default_on = self.default_continue_session(pane_id, Some(next), &cwd);
+        self.inline_agent.record_pane_agent(pane_id, next);
         if let Some(prompt) = self.inline_agent.active.as_mut() {
             prompt.target_agent = Some(next);
             prompt.continue_available = avail;
@@ -982,7 +1042,7 @@ impl TincApp {
         } else {
             self.prefs.inline_agent_extra_args.as_str()
         };
-        crate::agent_setup::headless_command_preview(
+        crate::agent::headless_command_preview(
             kind,
             self.prefs.inline_agent_permission,
             extra,
@@ -1023,19 +1083,18 @@ impl TincApp {
             None
         };
         let final_prompt = compose_inline_prompt(&text, failed_ctx.as_deref());
-        // 远端 SSH/容器窗格不做本机 PATH 探测，直接使用标准默认命令名，避免本机别名在远端找不到。
-        let bin = if is_remote {
-            kind.default_binary_name().to_owned()
-        } else {
-            resolve_agent_binary(kind).unwrap_or_else(|| kind.default_binary_name().to_owned())
-        };
         push_inline_agent_history(&mut self.inline_agent.history, &text);
-        let pane_ctx = self
-            .pane_by_id(pane_id)
-            .map(|t| (t.cwd.clone(), t.modes.has(Modes::BRACKETED_PASTE)));
-        let cmd = build_headless_command(
+        let pane_ctx = self.pane_by_id(pane_id).map(|t| {
+            let block_id = t
+                .blocks
+                .last()
+                .filter(|b| !b.running() && b.output.is_none())
+                .map(|b| b.id);
+            (t.cwd.clone(), t.modes.has(Modes::BRACKETED_PASTE), block_id)
+        });
+        let cmd = resolve_headless_command(
             kind,
-            &bin,
+            is_remote,
             &final_prompt,
             self.prefs.inline_agent_permission,
             &self.prefs.inline_agent_extra_args,
@@ -1043,8 +1102,12 @@ impl TincApp {
         );
         self.cancel_inline_agent();
         // 始终定向发送到绑定窗格，避免广播模式下将单窗格 `?` 指令误群发到其他分屏。
-        if let Some((cwd, bracketed_paste)) = pane_ctx {
+        if let Some((cwd, bracketed_paste, block_id)) = pane_ctx {
             let bytes = encode_inline_submit_bytes(&cmd, bracketed_paste);
+            self.inline_agent.record_pane_agent(pane_id, kind);
+            if let Some(bid) = block_id {
+                self.inline_agent.record_md_block(pane_id, bid);
+            }
             if kind.supports_headless_continue() {
                 self.inline_agent.record_pane_session(pane_id, kind, cwd);
             }
@@ -1495,6 +1558,26 @@ mod tests {
         assert!(state.can_continue_pane(1, AgentKind::Codex, b"/tmp/b"));
         state.clear_pane_session(1);
         assert!(!state.can_continue_pane(1, AgentKind::Codex, b"/tmp/b"));
+    }
+
+    #[test]
+    fn pane_agent_remembered_per_pane_and_cleared_on_close() {
+        let mut state = InlineAgentState::default();
+        assert_eq!(state.pane_agent(1), None);
+        state.record_pane_agent(1, AgentKind::OpenCode);
+        state.record_pane_agent(2, AgentKind::Dsh);
+        assert_eq!(state.pane_agent(1), Some(AgentKind::OpenCode));
+        assert_eq!(state.pane_agent(2), Some(AgentKind::Dsh));
+
+        // 同一窗格切换后覆盖为最新选择
+        state.record_pane_agent(1, AgentKind::GrokBuild);
+        assert_eq!(state.pane_agent(1), Some(AgentKind::GrokBuild));
+        assert_eq!(state.pane_agent(2), Some(AgentKind::Dsh));
+
+        // 关闭窗格后仅清除对应窗格记录
+        state.clear_pane_agent(1);
+        assert_eq!(state.pane_agent(1), None);
+        assert_eq!(state.pane_agent(2), Some(AgentKind::Dsh));
     }
 
     #[test]
