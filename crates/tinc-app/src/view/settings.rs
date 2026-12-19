@@ -1,11 +1,11 @@
 //! 设置浮层（`⌘,`）绘制（几乎原样对齐 `winc-app/src/view/settings.rs` 样式，只保留终端相关项）：
-//! 两栏圆角卡片（左侧 `group_bg` 含顶部搜索框与 `selected_inactive` 选中行，右侧 `editor_bg`
+//! 两栏圆角卡片（左侧 `group_bg` / 毛玻璃外框含顶部搜索框与 `current_file` 选中行，右侧 `editor_bg`
 //! 无硬分隔线、`draw_card_frame` 外阴影、「设置 › 分类」面包屑标题、圆角分组卡片与细分隔线、
 //! 分段控件、透明悬停步进器、圆钮开关、4 列 16:10 `mini_window` 主题缩略图与双环选中框、
 //! 「恢复默认」链接、Winc 风格按键帽、以及居中图标与点击复制版本号的关于页）。
 
 use cpui_render::{Color, Font, Frame, Rect, Stroke};
-use winc_config::{Config, TerminalRightClick};
+use winc_config::{Config, CursorStyle, TerminalRightClick, ThemeChoice};
 use winc_i18n::t;
 
 use crate::i18n::{is_en, tr};
@@ -127,7 +127,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         let current = page == app.settings.page && !searching;
         let hovered = app.settings.hover == Some(Hit::Page(page));
         if current {
-            frame.rect_clipped(row, RADIUS_TAB, p.selected_inactive, nav);
+            frame.rect_clipped(row, RADIUS_TAB, p.current_file, nav);
         } else if hovered {
             frame.rect_clipped(row, RADIUS_TAB, p.hover, nav);
         }
@@ -468,16 +468,104 @@ fn draw_setting_row(
     let weight_max = *Config::FONT_WEIGHT_RANGE.end() as u16;
     match key {
         SettingKey::Language
-        | SettingKey::ThemeMode
-        | SettingKey::CursorStyle
         | SettingKey::OptionAsMeta
         | SettingKey::QuickTerminalPosition
-        | SettingKey::InlineAgentPermissionMode
-        | SettingKey::AgentNotify
-        | SettingKey::Osc52Write
         | SettingKey::BellMode => {
             let current = crate::app::settings::setting_choice_label(key, &app.config, &app.prefs);
             draw_popup_row(app, frame, row, label, key, current, "", Hit::SettingMenu(key), clip);
+        }
+        SettingKey::ThemeMode => {
+            let choices = [
+                (ThemeChoice::Auto, tr("跟随系统", "Auto")),
+                (ThemeChoice::Light, tr("浅色", "Light")),
+                (ThemeChoice::Dark, tr("深色", "Dark")),
+            ];
+            draw_segmented_row(
+                app,
+                frame,
+                row,
+                label,
+                key,
+                app.config.theme.unwrap_or(ThemeChoice::Auto),
+                &choices,
+                Hit::ThemeMode,
+                clip,
+            );
+        }
+        SettingKey::CursorStyle => {
+            let choices = [
+                (CursorStyle::Block, t!("settings-cursor-style-block")),
+                (CursorStyle::Line, t!("settings-cursor-style-line")),
+                (CursorStyle::Underline, t!("settings-cursor-style-underline")),
+            ];
+            draw_segmented_row(
+                app,
+                frame,
+                row,
+                label,
+                key,
+                app.config.terminal_cursor_style.unwrap_or(CursorStyle::Block),
+                &choices,
+                Hit::CursorStyle,
+                clip,
+            );
+        }
+        SettingKey::Osc52Write => {
+            use crate::app::settings::Osc52Policy;
+            let choices = [
+                (Osc52Policy::Allow, tr("允许", "Allow")),
+                (Osc52Policy::Ask, tr("询问", "Ask")),
+                (Osc52Policy::Deny, tr("禁止", "Deny")),
+            ];
+            draw_segmented_row(
+                app,
+                frame,
+                row,
+                label,
+                key,
+                app.prefs.osc52_write,
+                &choices,
+                Hit::Osc52Write,
+                clip,
+            );
+        }
+        SettingKey::InlineAgentPermissionMode => {
+            use crate::agent_setup::AgentPermissionMode as M;
+            let choices = [
+                (M::Safe, tr("安全", "Safe")),
+                (M::WorkspaceWrite, tr("工作区", "Workspace")),
+                (M::AllowAll, tr("全部", "All")),
+            ];
+            draw_segmented_row(
+                app,
+                frame,
+                row,
+                label,
+                key,
+                app.prefs.inline_agent_permission,
+                &choices,
+                Hit::InlineAgentPermissionMode,
+                clip,
+            );
+        }
+        SettingKey::AgentNotify => {
+            use crate::app::settings::AgentNotifyMode;
+            let choices = [
+                (AgentNotifyMode::Off, tr("不通知", "Off")),
+                (AgentNotifyMode::System, tr("系统通知", "System")),
+                (AgentNotifyMode::Sound, tr("提示音", "Sound")),
+            ];
+            draw_segmented_row(
+                app,
+                frame,
+                row,
+                label,
+                key,
+                app.prefs.agent_notify,
+                &choices,
+                Hit::AgentNotify,
+                clip,
+            );
         }
         SettingKey::Zoom => {
             let cur = app.config.ui_zoom.unwrap_or(100);

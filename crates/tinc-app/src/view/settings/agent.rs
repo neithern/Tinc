@@ -1,8 +1,7 @@
-//! 设置页「Agent」页面：终端 `?` / `？` 快捷指令、上下文与通知、以及 AI Agent 集成列表。
+//! 设置页「Agent」页面：终端 `?` / `？` 快捷指令、上下文与通知、以及本机已安装的 AI Agent 列表。
 
 use super::*;
 use crate::agent_setup::{AgentKind, AgentStatus};
-use super::integration::{ActionRowTail, draw_action_row_tail};
 
 /// 「快捷指令」分组底部紧凑命令模板预览行高度（逻辑像素）。
 const PREVIEW_ROW_H: f32 = 34.0;
@@ -10,7 +9,7 @@ const PREVIEW_ROW_H: f32 = 34.0;
 /// 绘制独立「Agent」设置页：
 /// 1. 快捷指令（`?` / `？`）+ 命令模板预览；
 /// 2. 上下文与通知；
-/// 3. Agent 集成（MCP Server、远程 Hooks 与已安装 Agent 列表）。
+/// 3. 已安装的 Agent（本机检测到的 CLI Agent 列表与一键配置）。
 pub(super) fn draw_agent_page(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -69,7 +68,7 @@ pub(super) fn draw_agent_page(
         &[SettingKey::InlineAgentAttachErrorContext, SettingKey::AgentNotify],
     );
 
-    // 3. Agent 集成（MCP Server、远程 Hooks 与本机已检测到的 Agent，支持刷新）。
+    // 3. 已安装的 Agent（本机检测到的 CLI Agent 列表，支持刷新与一键配置）。
     let y = y + SETTINGS_GROUP_GAP;
     let heading_rect = Rect::new(
         x + SETTINGS_INSET,
@@ -82,7 +81,7 @@ pub(super) fn draw_agent_page(
         app,
         heading_rect.x,
         heading_rect,
-        tr("Agent 集成", "Agent Integrations"),
+        tr("已安装的 Agent", "Installed Agents"),
         p.text_dim,
         clip,
     );
@@ -115,18 +114,10 @@ pub(super) fn draw_agent_page(
     let y = heading_rect.bottom();
 
     let installed = std::mem::take(&mut app.settings.installed_agents);
-    let total_rows = installed.len().max(1) + 2;
+    let total_rows = installed.len().max(1);
     let ag = Rect::new(x, y, w, SETTINGS_ROW * total_rows as f32);
     frame.rect_clipped(ag, RADIUS_CARD, p.group_bg, clip);
     let mut ry = y;
-    let mcp_row = Rect::new(x, ry, w, SETTINGS_ROW);
-    draw_mcp_server_row(app, frame, mcp_row, clip);
-    ry += SETTINGS_ROW;
-    draw_separator(frame, p, x, ry, w, clip);
-    let remote_row = Rect::new(x, ry, w, SETTINGS_ROW);
-    draw_remote_hooks_row(app, frame, remote_row, clip);
-    ry += SETTINGS_ROW;
-    draw_separator(frame, p, x, ry, w, clip);
     if installed.is_empty() {
         let empty_row = Rect::new(x, ry, w, SETTINGS_ROW);
         let empty_text = if app.settings.probe_in_flight {
@@ -428,108 +419,4 @@ fn draw_agent_integration_row(
             app.settings.hits.push((hit_rect, install_hit));
         }
     }
-}
-
-/// 绘制内置 MCP Server 行（提供一键复制 JSON 配置片段）。
-fn draw_mcp_server_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let palette = std::sync::Arc::clone(&app.palette);
-    let p = &*palette;
-    let end = ui_text(
-        frame,
-        app,
-        row.x + SETTINGS_INSET,
-        row,
-        "MCP Server",
-        p.text,
-        clip,
-    );
-    let (hint, hint_color) = if app.settings.mcp_copied {
-        (
-            tr(
-                "已复制 mcpServers JSON 配置到剪贴板",
-                "Copied mcpServers JSON config to clipboard",
-            ),
-            p.accent,
-        )
-    } else {
-        (
-            tr(
-                "内置 tinc mcp（stdio JSON-RPC 2.0）",
-                "Built-in tinc mcp (stdio JSON-RPC 2.0)",
-            ),
-            p.text_dim,
-        )
-    };
-    let btn_label = if app.settings.mcp_copied {
-        tr("已复制", "Copied")
-    } else {
-        tr("复制配置", "Copy Config")
-    };
-    draw_action_row_tail(
-        app,
-        frame,
-        row,
-        end,
-        ActionRowTail {
-            hint,
-            hint_color,
-            btn_label,
-            hit: Hit::CopyMcpConfig,
-            primary: false,
-            clickable: true,
-        },
-        clip,
-    );
-}
-
-/// 绘制远程 Agent Hooks 行（一键复制可在 SSH / tmux 主机执行的 OSC 7501 安装脚本）。
-fn draw_remote_hooks_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let palette = std::sync::Arc::clone(&app.palette);
-    let p = &*palette;
-    let end = ui_text(
-        frame,
-        app,
-        row.x + SETTINGS_INSET,
-        row,
-        tr("远程 Agent Hooks", "Remote Agent Hooks"),
-        p.text,
-        clip,
-    );
-    let (hint, hint_color) = if app.settings.remote_hooks_copied {
-        (
-            tr(
-                "已复制远端 Hooks 安装脚本到剪贴板",
-                "Copied remote Hooks setup script to clipboard",
-            ),
-            p.accent,
-        )
-    } else {
-        (
-            tr(
-                "无需远端安装 Tinc，粘贴到 SSH 主机执行（支持 tmux）",
-                "No remote Tinc needed; run on SSH host (tmux supported)",
-            ),
-            p.text_dim,
-        )
-    };
-    let btn_label = if app.settings.remote_hooks_copied {
-        tr("已复制", "Copied")
-    } else {
-        tr("复制脚本", "Copy Script")
-    };
-    draw_action_row_tail(
-        app,
-        frame,
-        row,
-        end,
-        ActionRowTail {
-            hint,
-            hint_color,
-            btn_label,
-            hit: Hit::CopyRemoteHooks,
-            primary: false,
-            clickable: true,
-        },
-        clip,
-    );
 }

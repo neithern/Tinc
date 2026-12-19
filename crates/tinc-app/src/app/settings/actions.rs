@@ -307,7 +307,48 @@ pub(crate) fn apply_hit(
             HitEffect::PrefsChanged
         }
         Hit::WindowVibrancy(mode) => {
+            if prefs.window_vibrancy == mode {
+                return HitEffect::None;
+            }
             prefs.window_vibrancy = mode;
+            HitEffect::PrefsChanged
+        }
+        Hit::ThemeMode(choice) => {
+            if config.theme.unwrap_or(ThemeChoice::Auto) == choice {
+                return HitEffect::None;
+            }
+            config.theme = Some(choice);
+            HitEffect::ConfigChanged
+        }
+        Hit::CursorStyle(style) => {
+            if config.terminal_cursor_style.unwrap_or(CursorStyle::Block) == style {
+                return HitEffect::None;
+            }
+            config.terminal_cursor_style = Some(style);
+            HitEffect::ConfigChanged
+        }
+        Hit::Osc52Write(policy) => {
+            if prefs.osc52_write == policy {
+                return HitEffect::None;
+            }
+            prefs.osc52_write = policy;
+            HitEffect::PrefsChanged
+        }
+        Hit::InlineAgentPermissionMode(mode) => {
+            if prefs.inline_agent_permission == mode {
+                return HitEffect::None;
+            }
+            if mode == crate::agent_setup::AgentPermissionMode::AllowAll {
+                return HitEffect::ConfirmAgentAllowAll;
+            }
+            prefs.inline_agent_permission = mode;
+            HitEffect::PrefsChanged
+        }
+        Hit::AgentNotify(mode) => {
+            if prefs.agent_notify == mode {
+                return HitEffect::None;
+            }
+            prefs.agent_notify = mode;
             HitEffect::PrefsChanged
         }
         Hit::QuickTerminalWidth(inc) => {
@@ -732,22 +773,6 @@ fn setting_choices(key: SettingKey, config: &Config, prefs: &TincPrefs) -> Vec<(
                 (Locale::EnUs.native_name(), cur == LocaleChoice::Fixed(Locale::EnUs)),
             ]
         }
-        SettingKey::ThemeMode => {
-            let cur = config.theme.unwrap_or(ThemeChoice::Auto);
-            vec![
-                (tr("跟随系统", "Auto"), cur == ThemeChoice::Auto),
-                (tr("浅色", "Light"), cur == ThemeChoice::Light),
-                (tr("深色", "Dark"), cur == ThemeChoice::Dark),
-            ]
-        }
-        SettingKey::CursorStyle => {
-            let cur = config.terminal_cursor_style.unwrap_or(CursorStyle::Block);
-            vec![
-                (t!("settings-cursor-style-block"), cur == CursorStyle::Block),
-                (t!("settings-cursor-style-line"), cur == CursorStyle::Line),
-                (t!("settings-cursor-style-underline"), cur == CursorStyle::Underline),
-            ]
-        }
         SettingKey::OptionAsMeta => {
             let cur = config.option_as_meta.unwrap_or(OptionAsMeta::Left);
             vec![
@@ -765,31 +790,6 @@ fn setting_choices(key: SettingKey, config: &Config, prefs: &TincPrefs) -> Vec<(
                 (QuickTerminalPosition::Left.label(), cur == QuickTerminalPosition::Left),
                 (QuickTerminalPosition::Right.label(), cur == QuickTerminalPosition::Right),
                 (QuickTerminalPosition::Center.label(), cur == QuickTerminalPosition::Center),
-            ]
-        }
-        SettingKey::InlineAgentPermissionMode => {
-            use crate::agent_setup::AgentPermissionMode as M;
-            let cur = prefs.inline_agent_permission;
-            vec![
-                (tr("默认安全", "Safe Default"), cur == M::Safe),
-                (tr("允许修改工作区", "Allow Workspace Writes"), cur == M::WorkspaceWrite),
-                (tr("全部允许", "Allow All"), cur == M::AllowAll),
-            ]
-        }
-        SettingKey::AgentNotify => {
-            let cur = prefs.agent_notify;
-            vec![
-                (tr("不通知", "Off"), cur == AgentNotifyMode::Off),
-                (tr("系统通知", "System"), cur == AgentNotifyMode::System),
-                (tr("提示音", "Sound"), cur == AgentNotifyMode::Sound),
-            ]
-        }
-        SettingKey::Osc52Write => {
-            let cur = prefs.osc52_write;
-            vec![
-                (tr("允许", "Allow"), cur == Osc52Policy::Allow),
-                (tr("每次询问", "Ask"), cur == Osc52Policy::Ask),
-                (tr("禁止", "Deny"), cur == Osc52Policy::Deny),
             ]
         }
         SettingKey::BellMode => {
@@ -849,26 +849,6 @@ pub(crate) fn apply_setting_choice(
             config.language = (choice != LocaleChoice::Auto).then_some(choice);
             HitEffect::ConfigChanged
         }
-        SettingKey::ThemeMode => {
-            let choice = match index {
-                0 => ThemeChoice::Auto,
-                1 => ThemeChoice::Light,
-                2 => ThemeChoice::Dark,
-                _ => return HitEffect::None,
-            };
-            config.theme = Some(choice);
-            HitEffect::ConfigChanged
-        }
-        SettingKey::CursorStyle => {
-            let style = match index {
-                0 => CursorStyle::Block,
-                1 => CursorStyle::Line,
-                2 => CursorStyle::Underline,
-                _ => return HitEffect::None,
-            };
-            config.terminal_cursor_style = Some(style);
-            HitEffect::ConfigChanged
-        }
         SettingKey::OptionAsMeta => {
             let choice = match index {
                 0 => OptionAsMeta::Left,
@@ -890,43 +870,6 @@ pub(crate) fn apply_setting_choice(
                 _ => return HitEffect::None,
             };
             prefs.quick_terminal_position = choice;
-            HitEffect::PrefsChanged
-        }
-        SettingKey::InlineAgentPermissionMode => {
-            use crate::agent_setup::AgentPermissionMode as M;
-            let mode = match index {
-                0 => M::Safe,
-                1 => M::WorkspaceWrite,
-                2 => M::AllowAll,
-                _ => return HitEffect::None,
-            };
-            if prefs.inline_agent_permission == mode {
-                return HitEffect::None;
-            }
-            if mode == M::AllowAll {
-                return HitEffect::ConfirmAgentAllowAll;
-            }
-            prefs.inline_agent_permission = mode;
-            HitEffect::PrefsChanged
-        }
-        SettingKey::AgentNotify => {
-            let mode = match index {
-                0 => AgentNotifyMode::Off,
-                1 => AgentNotifyMode::System,
-                2 => AgentNotifyMode::Sound,
-                _ => return HitEffect::None,
-            };
-            prefs.agent_notify = mode;
-            HitEffect::PrefsChanged
-        }
-        SettingKey::Osc52Write => {
-            let policy = match index {
-                0 => Osc52Policy::Allow,
-                1 => Osc52Policy::Ask,
-                2 => Osc52Policy::Deny,
-                _ => return HitEffect::None,
-            };
-            prefs.osc52_write = policy;
             HitEffect::PrefsChanged
         }
         SettingKey::BellMode => {

@@ -926,8 +926,18 @@ pub(crate) enum Hit {
     HcShowInHerdr,
     /// 调节窗口背景不透明度 `-` / `+`。
     WindowOpacity(bool),
-    /// 切换 macOS 毛玻璃背景模式（关闭 / 仅外框 / 整窗）。
+    /// 切换 macOS 毛玻璃背景模式（关闭 / 外框 / 整窗）。
     WindowVibrancy(WindowVibrancyMode),
+    /// 切换主题颜色模式（跟随系统 / 浅色 / 深色）。
+    ThemeMode(ThemeChoice),
+    /// 切换终端光标样式（方块 / 竖线 / 下划线）。
+    CursorStyle(CursorStyle),
+    /// 切换 OSC 52 剪贴板写入策略（允许 / 询问 / 禁止）。
+    Osc52Write(Osc52Policy),
+    /// 切换行内 Agent 快捷指令权限模式（安全 / 工作区 / 全部）。
+    InlineAgentPermissionMode(crate::agent_setup::AgentPermissionMode),
+    /// 切换 Agent 任务通知方式（不通知 / 系统通知 / 提示音）。
+    AgentNotify(AgentNotifyMode),
     /// 调节下拉终端宽度 `-` / `+`。
     QuickTerminalWidth(bool),
     /// 调节下拉终端高度 `-` / `+`。

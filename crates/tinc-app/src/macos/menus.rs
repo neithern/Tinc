@@ -565,6 +565,13 @@ unsafe fn populate_popup_menu(
                             && let Some(img) = make_agent_menu_image(kind, dark)
                         {
                             let () = msg_send![&*mi, setImage: &*img];
+                            let vis_sel = sel!(setPreferredImageVisibility:);
+                            let responds: Bool = msg_send![&*mi, respondsToSelector: vis_sel];
+                            if responds.as_bool() {
+                                // macOS 27+ SDK 起 AppKit 默认隐藏 `NSMenuItem` 图标，显式设为
+                                // `NSMenuItemImageVisibilityVisible` (`1`) 以确保 Agent 图标可见。
+                                let () = msg_send![&*mi, setPreferredImageVisibility: 1isize];
+                            }
                         }
                         if let Some(sub) = subtitle.as_deref() {
                             set_item_subtitle(&mi, title, sub);

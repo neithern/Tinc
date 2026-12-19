@@ -61,7 +61,19 @@ pub(super) fn draw_integration_page(
     draw_setting_row(app, frame, r_show, SettingKey::HcShowInHerdr, clip);
     let y = backend_group.bottom();
 
-    // 3. 系统分组（macOS：默认终端与 tinc 命令）。
+    // 3. MCP 与远程分组（内置 MCP Server 与远程 SSH/tmux Hooks）。
+    let y = y + SETTINGS_GROUP_GAP;
+    let y = draw_heading(app, frame, x, y, w, tr("MCP 与远程", "MCP & Remote"), clip);
+    let mcp_group = Rect::new(x, y, w, SETTINGS_ROW * 2.0);
+    frame.rect_clipped(mcp_group, RADIUS_CARD, p.group_bg, clip);
+    let r_mcp = Rect::new(x, y, w, SETTINGS_ROW);
+    draw_mcp_server_row(app, frame, r_mcp, clip);
+    draw_separator(frame, p, x, r_mcp.bottom(), w, clip);
+    let r_remote = Rect::new(x, r_mcp.bottom(), w, SETTINGS_ROW);
+    draw_remote_hooks_row(app, frame, r_remote, clip);
+    let y = mcp_group.bottom();
+
+    // 4. 系统分组（macOS：默认终端与 tinc 命令）。
     #[cfg(target_os = "macos")]
     let y = {
         let y = y + SETTINGS_GROUP_GAP;
@@ -374,5 +386,103 @@ pub(super) fn draw_hc_path_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, 
     if visible.h > 0.0 && visible.w > 0.0 {
         app.settings.hits.push((visible, Hit::HcPathInput));
     }
+}
+
+/// 绘制内置 MCP Server 行（提供一键复制 JSON 配置片段）。
+fn draw_mcp_server_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let end = ui_text(
+        frame,
+        app,
+        row.x + SETTINGS_INSET,
+        row,
+        "MCP Server",
+        p.text,
+        clip,
+    );
+    let (hint, hint_color) = if app.settings.mcp_copied {
+        (
+            tr(
+                "已复制 mcpServers JSON 配置到剪贴板",
+                "Copied mcpServers JSON config to clipboard",
+            ),
+            p.accent,
+        )
+    } else {
+        (
+            tr("stdio 模式（tinc mcp）", "stdio mode (tinc mcp)"),
+            p.text_dim,
+        )
+    };
+    let btn_label = if app.settings.mcp_copied {
+        tr("已复制", "Copied")
+    } else {
+        tr("复制配置", "Copy Config")
+    };
+    draw_action_row_tail(
+        app,
+        frame,
+        row,
+        end,
+        ActionRowTail {
+            hint,
+            hint_color,
+            btn_label,
+            hit: Hit::CopyMcpConfig,
+            primary: false,
+            clickable: true,
+        },
+        clip,
+    );
+}
+
+/// 绘制远程 Hooks 行（一键复制可在 SSH / tmux 主机执行的 OSC 7501 安装脚本）。
+fn draw_remote_hooks_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let end = ui_text(
+        frame,
+        app,
+        row.x + SETTINGS_INSET,
+        row,
+        tr("远程 Hooks", "Remote Hooks"),
+        p.text,
+        clip,
+    );
+    let (hint, hint_color) = if app.settings.remote_hooks_copied {
+        (
+            tr(
+                "已复制远端 Hooks 安装脚本到剪贴板",
+                "Copied remote Hooks setup script to clipboard",
+            ),
+            p.accent,
+        )
+    } else {
+        (
+            tr("用于 SSH / tmux 远端主机", "For remote SSH / tmux hosts"),
+            p.text_dim,
+        )
+    };
+    let btn_label = if app.settings.remote_hooks_copied {
+        tr("已复制", "Copied")
+    } else {
+        tr("复制脚本", "Copy Script")
+    };
+    draw_action_row_tail(
+        app,
+        frame,
+        row,
+        end,
+        ActionRowTail {
+            hint,
+            hint_color,
+            btn_label,
+            hit: Hit::CopyRemoteHooks,
+            primary: false,
+            clickable: true,
+        },
+        clip,
+    );
 }
 
