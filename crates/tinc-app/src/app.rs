@@ -12,7 +12,7 @@ mod render_loop;
 pub(crate) mod tabs;
 mod hc_ops;
 pub(crate) mod helper;
-use helper::{integration_dir, local_env, os_bytes, pty_theme};
+use helper::{integration_dir, local_env, os_bytes};
 mod keyboard;
 mod links;
 pub(crate) use links::{open_paths_with_system, open_url};
@@ -742,8 +742,10 @@ pub struct TincApp {
     wheel_zooming: bool,
     /// 双指捏合缩放字号的累积相对缩放量。
     pinch_acc: f32,
-    /// `winc-pty` 客户端连接。
-    pub client: Option<Client>,
+    /// `winc-pty` 客户端传输层（直连管道或本地保活守护进程）。
+    pub(crate) client: Option<helper::PtyTransport>,
+    /// 同窗混排与跨版本守护进程连接池（装箱仅占 8 字节）。
+    pub(crate) daemon_pool: Box<helper::DaemonPool>,
     /// `winc-pty` 握手是否完成。
     pub ready: bool,
     /// 辅助进程是否意外退出（展示重启按钮）。
@@ -982,7 +984,7 @@ impl TincApp {
         hc_config: hc::HcConfig,
         hc_available: bool,
         is_settings_window: bool,
-        prewarmed_client: Option<Client>,
+        prewarmed_client: Option<helper::PtyTransport>,
     ) -> Self {
         let mut fonts = ViewFonts::of(&config);
         apply_terminal_line_height(&mut fonts, prefs.terminal_line_height);
@@ -1079,6 +1081,7 @@ impl TincApp {
             wheel_zooming: false,
             pinch_acc: 0.0,
             client: prewarmed_client,
+            daemon_pool: Box::default(),
             ready: false,
             crashed: false,
             tabs: Vec::new(),
@@ -1238,12 +1241,12 @@ impl TincApp {
         self.refresh_minimized();
         self.note_window_frame();
         if !self.is_settings_window {
-            if let Some(client) = &self.client {
-                client.send(&ToHelper::Theme(pty_theme(&self.terminal_palette)));
+            if self.has_any_transport() {
+                self.broadcast_theme();
             } else {
                 self.start_helper();
             }
-            if self.client.is_some() {
+            if self.has_any_transport() {
                 self.poll_terminal();
             }
         }
@@ -1473,9 +1476,7 @@ impl TincApp {
         }
         if self.terminal_palette != next_terminal {
             self.terminal_palette = next_terminal;
-            if let Some(client) = &self.client {
-                client.send(&ToHelper::Theme(pty_theme(&self.terminal_palette)));
-            }
+            self.broadcast_theme();
             redraw = true;
         }
         if redraw {
@@ -1720,6 +1721,7 @@ impl TincApp {
     /// 采用同步过来的 `herdr-core` 后端配置。
     pub(crate) fn adopt_hc_config(&mut self, hc_config: hc::HcConfig) {
         self.hc_config = hc_config;
+        self.release_idle_daemon_transports();
         if self.focus != Focus::SettingsHcPath {
             self.settings
                 .hc_path
@@ -1997,15 +1999,20 @@ impl TincApp {
         } else {
             self.inline_agent.last_window_focus_at = None;
         }
-        if let (Some(client), Some(tab)) = (&self.client, self.tabs.get(self.active)) {
+        if let Some(tab) = self.tabs.get(self.active) {
+            let tab_id = tab.id;
+            let modes = tab.modes;
             let mut bytes = Vec::new();
-            input::focus(focused, tab.modes, &mut bytes);
+            input::focus(focused, modes, &mut bytes);
             if !bytes.is_empty() {
-                client.send(&ToHelper::Input {
-                    tab: tab.id,
-                    bytes,
-                    rest: 0,
-                });
+                self.send_to_pane_transport(
+                    tab_id,
+                    &ToHelper::Input {
+                        tab: tab_id,
+                        bytes,
+                        rest: 0,
+                    },
+                );
             }
         }
         self.request_redraw();

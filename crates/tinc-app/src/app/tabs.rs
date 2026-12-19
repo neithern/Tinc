@@ -16,6 +16,8 @@ pub(crate) enum DeferredPaneSpawn {
         scrollback: u32,
         integration: Option<Vec<u8>>,
         output_saved: Option<String>,
+        daemon_session: Option<String>,
+        daemon_socket: Option<String>,
         is_active_pane: bool,
     },
     Hc {
@@ -52,8 +54,17 @@ impl TincApp {
         self.state_save_due = Some(Instant::now() + STATE_SAVE_DELAY);
     }
 
-    /// 采集当前窗口的会话快照（供多窗口外壳汇总写入 `state.json`）。
+    /// 采集当前窗口的会话快照（运行期防抖保存，保留存活 daemon 会话以防崩溃丢恢复）。
     pub(crate) fn snapshot_state(&mut self) -> Option<state::SavedWindow> {
+        self.snapshot_state_with_closing(false)
+    }
+
+    /// 采集当前窗口的会话快照：`closing == false` 时保留所有存活 daemon 会话，
+    /// `closing == true` 时按 `should_keep_daemon_pane_on_close` 过滤（与优雅关窗/退出 `Kill` 严格一致）。
+    pub(crate) fn snapshot_state_with_closing(
+        &mut self,
+        closing: bool,
+    ) -> Option<state::SavedWindow> {
         self.state_save_due = None;
         if self.is_settings_window {
             return None;
@@ -74,11 +85,27 @@ impl TincApp {
                     let hp = self.hc_panes.get(&p.id);
                     let hc_addr = hp.filter(|h| !h.addr.is_empty()).map(|h| h.addr.clone());
                     let hc_attached = hp.is_some_and(|h| h.mode == hc::HcMode::Attached);
+                    let keep_daemon = if closing {
+                        self.should_keep_daemon_pane_on_close(p)
+                    } else {
+                        p.ended.is_none()
+                    };
+                    let (daemon_session, daemon_socket) =
+                        if hc_addr.is_some() || !keep_daemon {
+                            (None, None)
+                        } else if let Some((sid, sock)) = self.daemon_pool.pane_sessions.get(&p.id)
+                        {
+                            (Some(sid.clone()), Some(sock.clone()))
+                        } else {
+                            (None, None)
+                        };
                     state::SavedPane {
                         cwd: String::from_utf8_lossy(&p.cwd).into_owned(),
                         share: p.share,
                         hc: hc_addr,
                         hc_attached,
+                        daemon_session,
+                        daemon_socket,
                         output: p.output.clone(),
                         locked: self.locked_panes.contains(&p.id),
                         tag: self.pane_tags.get(&p.id).cloned(),
@@ -331,15 +358,9 @@ impl TincApp {
             Some(out) => (Some(out.name), Some(out.record)),
             None => (None, None),
         };
-        if let Some(client) = &self.client {
-            if had_output {
-                client.send(&ToHelper::Record {
-                    tab: old_id,
-                    save: false,
-                });
-            }
-            client.send(&ToHelper::Close { tab: old_id });
-            client.send(&ToHelper::Spawn {
+        if self.has_any_transport() {
+            self.kill_or_close_pane_transport(old_id, had_output);
+            let spawn_msg = ToHelper::Spawn {
                 tab: new_id,
                 program,
                 args,
@@ -352,7 +373,8 @@ impl TincApp {
                 banner: Vec::new(),
                 replay: Vec::new(),
                 record,
-            });
+            };
+            self.spawn_local_on_routed_transport(new_id, &spawn_msg);
         }
         let mut fresh = TermTab::new(new_id, size);
         fresh.cwd = cwd;
@@ -852,7 +874,7 @@ impl TincApp {
 
 
     /// 返回正在运行的窗格用于关闭确认提示的统一标题（复用 `resolve_agent_pane_heading`）。
-    fn busy_pane_confirm_title(&self, pane: &TermTab) -> Option<String> {
+    pub(super) fn busy_pane_confirm_title(&self, pane: &TermTab) -> Option<String> {
         let proc_name = pane.busy()?;
         let agent = self
             .pane_agent_snapshot(pane.id)
@@ -880,17 +902,19 @@ impl TincApp {
             }
             return;
         }
-        // `herdr-core` 托管的窗格在关闭窗口时仅断开 `hc attach`，进程会在后台继续运行，
-        // 因此仅本地（内置 PTY）前台进程会因关窗被终止并需要确认。
-        let (local_busy, hc_busy) = if self.crashed {
+        // `herdr-core` 与内置 `pty-daemon` 托管的窗格在关闭窗口时仅断开附加，进程会在后台继续保活，
+        // 因此仅非保活的本地前台进程会因关窗被终止并需要确认。
+        let (local_busy, kept_busy) = if self.crashed {
             (Vec::new(), 0)
         } else {
-            split_busy_panes(
-                self.tabs
-                    .iter()
-                    .flat_map(|t| t.panes())
-                    .map(|p| (self.hc_panes.contains_key(&p.id), self.busy_pane_confirm_title(p))),
-            )
+            split_busy_panes(self.tabs.iter().flat_map(|t| t.panes()).map(|p| {
+                let kept_by_daemon = self.daemon_pool.pane_sessions.contains_key(&p.id)
+                    && self.should_keep_daemon_pane_on_close(p);
+                (
+                    self.hc_panes.contains_key(&p.id) || kept_by_daemon,
+                    self.busy_pane_confirm_title(p),
+                )
+            }))
         };
         if !local_busy.is_empty() && self.config.terminal_confirm_close != Some(false) {
             let title = if local_busy.len() == 1 {
@@ -899,18 +923,20 @@ impl TincApp {
                 t!("terminal-close-window-confirm-many", count = local_busy.len())
             };
             let mut detail = t!("terminal-close-window-confirm-detail").to_owned();
-            if hc_busy > 0 {
+            if kept_busy > 0 {
                 detail.push(' ');
                 detail.push_str(&crate::i18n::tr_fmt!(
-                    "另有 {hc_busy} 个 herdr-core 终端将在后台继续保活。",
-                    "另有 {hc_busy} 個 herdr-core 終端將在後台繼續保活。",
-                    "{hc_busy} herdr-core terminal(s) will keep running in the background."
+                    "另有 {kept_busy} 个保活终端将在后台继续运行。",
+                    "另有 {kept_busy} 個保活終端機將在背景繼續執行。",
+                    "{kept_busy} persistent terminal(s) will keep running in the background."
                 ));
-            } else if self.hc_available && self.hc_config.backend == hc::TerminalBackend::Local {
+            } else if self.hc_config.backend == hc::TerminalBackend::Local
+                && self.hc_config.local_keep_alive == hc::LocalKeepAlive::Off
+            {
                 detail.push(' ');
                 detail.push_str(crate::i18n::tr(
-                    "可在「设置 → 集成」切换为 herdr-core，实现关窗保活。",
-                    "Switch to herdr-core in Settings → Integration to keep terminals alive after closing.",
+                    "可在「设置 → 集成」开启「本地后台保活」，关窗或重启后无损恢复。",
+                    "Enable Local Keep-Alive in Settings → Integration to keep terminals alive across restarts.",
                 ));
             }
             self.open_confirm(
@@ -1031,15 +1057,7 @@ impl TincApp {
             hc::spawn_kill(self.hc_config.clone(), hp.addr);
         }
         let had_output = self.pane_by_id(id).is_some_and(|p| p.output.is_some());
-        if let Some(client) = &self.client {
-            if had_output {
-                client.send(&ToHelper::Record {
-                    tab: id,
-                    save: false,
-                });
-            }
-            client.send(&ToHelper::Close { tab: id });
-        }
+        self.kill_or_close_pane_transport(id, had_output);
         let (mut all, at) = take_group(&mut self.tabs, index);
         if let Some(pos) = all.iter().position(|t| t.id == id) {
             let removed = all.remove(pos);
@@ -1366,17 +1384,30 @@ impl TincApp {
                     }
                 } else {
                     if is_active_tab {
-                        let output = self.start_pane_output(saved_pane.output.as_deref());
-                        let (output_name, mut replay, record) = match output {
-                            Some(out) => (Some(out.name), out.replay, Some(out.record)),
-                            None => (None, Vec::new(), None),
-                        };
-                        if is_active_pane {
-                            replay.extend_from_slice(&self.take_welcome_replay_for(id));
-                        }
-                        let env = local_env(&self.config, self.window_key, id);
-                        if let Some(client) = &self.client {
-                            client.send(&ToHelper::Spawn {
+                        let attached_daemon = saved_pane
+                            .daemon_session
+                            .as_deref()
+                            .is_some_and(|sid| {
+                                self.try_attach_daemon_pane(
+                                    id,
+                                    sid,
+                                    saved_pane.daemon_socket.as_deref(),
+                                    size,
+                                )
+                            });
+                        let output_name = if attached_daemon {
+                            None
+                        } else {
+                            let output = self.start_pane_output(saved_pane.output.as_deref());
+                            let (output_name, mut replay, record) = match output {
+                                Some(out) => (Some(out.name), out.replay, Some(out.record)),
+                                None => (None, Vec::new(), None),
+                            };
+                            if is_active_pane {
+                                replay.extend_from_slice(&self.take_welcome_replay_for(id));
+                            }
+                            let env = local_env(&self.config, self.window_key, id);
+                            let spawn_msg = ToHelper::Spawn {
                                 tab: id,
                                 program: program.clone(),
                                 args: args.clone(),
@@ -1389,8 +1420,10 @@ impl TincApp {
                                 banner: Vec::new(),
                                 replay,
                                 record,
-                            });
-                        }
+                            };
+                            self.spawn_local_on_routed_transport(id, &spawn_msg);
+                            output_name
+                        };
                         let mut pane = TermTab::new(id, size);
                         pane.cwd = cwd;
                         pane.share = saved_pane.share;
@@ -1406,6 +1439,8 @@ impl TincApp {
                             scrollback,
                             integration: integration.clone(),
                             output_saved: saved_pane.output.clone(),
+                            daemon_session: saved_pane.daemon_session.clone(),
+                            daemon_socket: saved_pane.daemon_socket.clone(),
                             is_active_pane,
                         });
                         let mut pane = TermTab::new(id, size);
@@ -1479,9 +1514,21 @@ impl TincApp {
                     scrollback,
                     integration,
                     output_saved,
+                    daemon_session,
+                    daemon_socket,
                     is_active_pane,
                 } => {
                     if self.pane_by_id(pane_id).is_none() {
+                        continue;
+                    }
+                    let attached_daemon = daemon_session.as_deref().is_some_and(|sid| {
+                        self.try_attach_daemon_pane(pane_id, sid, daemon_socket.as_deref(), size)
+                    });
+                    if attached_daemon {
+                        if let Some(pane) = self.pane_by_id_mut(pane_id) {
+                            pane.output = None;
+                        }
+                        spawned_any = true;
                         continue;
                     }
                     let output = self.start_pane_output(output_saved.as_deref());
@@ -1496,23 +1543,22 @@ impl TincApp {
                         pane.output = output_name;
                     }
                     let env = local_env(&self.config, self.window_key, pane_id);
-                    if let Some(client) = &self.client {
-                        client.send(&ToHelper::Spawn {
-                            tab: pane_id,
-                            program,
-                            args,
-                            login: !cfg!(windows),
-                            cwd,
-                            env,
-                            scrollback,
-                            size,
-                            integration,
-                            banner: Vec::new(),
-                            replay,
-                            record,
-                        });
-                        spawned_any = true;
-                    }
+                    let spawn_msg = ToHelper::Spawn {
+                        tab: pane_id,
+                        program,
+                        args,
+                        login: !cfg!(windows),
+                        cwd,
+                        env,
+                        scrollback,
+                        size,
+                        integration,
+                        banner: Vec::new(),
+                        replay,
+                        record,
+                    };
+                    self.spawn_local_on_routed_transport(pane_id, &spawn_msg);
+                    spawned_any = true;
                 }
                 DeferredPaneSpawn::Hc {
                     pane_id,
@@ -1661,22 +1707,21 @@ impl TincApp {
                     env.push((k_bytes, v.into_bytes()));
                 }
                 let (program, args) = self.spawn_shell(req.shell);
-                if let Some(client) = &self.client {
-                    client.send(&ToHelper::Spawn {
-                        tab: id,
-                        program,
-                        args,
-                        login: !cfg!(windows),
-                        cwd: cwd.clone(),
-                        env,
-                        scrollback,
-                        size,
-                        integration: integration.clone(),
-                        banner: Vec::new(),
-                        replay,
-                        record,
-                    });
-                }
+                let spawn_msg = ToHelper::Spawn {
+                    tab: id,
+                    program,
+                    args,
+                    login: !cfg!(windows),
+                    cwd: cwd.clone(),
+                    env,
+                    scrollback,
+                    size,
+                    integration: integration.clone(),
+                    banner: Vec::new(),
+                    replay,
+                    record,
+                };
+                self.spawn_local_on_routed_transport(id, &spawn_msg);
                 let remote_target = req
                     .ssh_session
                     .as_ref()

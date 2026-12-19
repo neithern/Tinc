@@ -19,12 +19,16 @@ impl TincApp {
         }
         let snap = self.pane_agent_snapshot(tab.id);
         let agent_name = snap.and_then(|s| s.agent_name.as_deref());
-        let ended_text = tab.ended.map(|end| match end {
-            TabEnd::Exited(0) => tr("已退出", "Exited").to_owned(),
-            TabEnd::Exited(code) => {
-                crate::i18n::tr_fmt!("已退出（{code}）", "已結束（{code}）", "Exited ({code})")
-            }
-            TabEnd::Disconnected => tr("已断开", "Disconnected").to_owned(),
+        let is_hc_pane = self.hc_panes.contains_key(&tab.id);
+        let ended_text = tab.ended.and_then(|end| match end {
+            TabEnd::Exited(0) => Some(tr("已退出", "Exited").to_owned()),
+            TabEnd::Exited(code) => Some(crate::i18n::tr_fmt!(
+                "已退出（{code}）",
+                "已結束（{code}）",
+                "Exited ({code})"
+            )),
+            // Herdr 断线已由右侧副行显示为 "Herdr · 已断开"，仅本地断线在主行保留 "已断开"。
+            TabEnd::Disconnected => (!is_hc_pane).then(|| tr("已断开", "Disconnected").to_owned()),
         });
         let cwd = if tab.cwd.is_empty() {
             String::new()
@@ -150,8 +154,8 @@ impl TincApp {
                         tr("将文本写入系统剪贴板", "Copy text to system clipboard")
                     }
                     Some(ToastActionKind::EnableHcBackend) => tr(
-                        "切换为 herdr-core 后端以保活终端",
-                        "Switch to the herdr-core backend to keep sessions alive",
+                        "切换为 herdr-core 后端以支持远程机器与跨端接管",
+                        "Switch to herdr-core for remote machines & cross-device sync",
                     ),
                     Some(ToastActionKind::OpenUrl(_)) | None => {
                         tr("在浏览器中打开", "Open in Browser")
@@ -264,11 +268,12 @@ impl TincApp {
             && let Some(&rect) = self.tab_rects.get(i)
         {
             let vis = rect.intersect(self.tab_area);
-            if vis.w > 4.0
-                && vis.h > 4.0
-                && let Some(tip) = self.single_pane_tab_tooltip(tab)
-            {
-                return Some((vis, Cow::Owned(tip), None));
+            if vis.w > 4.0 && vis.h > 4.0 {
+                let backend = self.pane_backend_tooltip_label(tab);
+                return match self.single_pane_tab_tooltip(tab) {
+                    Some(tip) => Some((vis, Cow::Owned(tip), Some(backend))),
+                    None => Some((vis, backend, None)),
+                };
             }
         }
         None
@@ -811,8 +816,8 @@ impl TincApp {
                             self.show_notice_level(
                                 NoticeLevel::Success,
                                 tr(
-                                    "已切换为 herdr-core 后端，新开的终端将支持保活",
-                                    "Switched to herdr-core; new terminals will stay alive",
+                                    "已切换为 herdr-core 后端，新开终端将支持远程与跨端接管",
+                                    "Switched to herdr-core for remote & cross-device terminals",
                                 )
                                 .to_owned(),
                             );
@@ -1034,6 +1039,7 @@ impl TincApp {
             }
             settings::HitEffect::HcConfigChanged => {
                 self.hc_config.save();
+                self.release_idle_daemon_transports();
                 self.spawn_settings_probe(true, true);
                 (self.notify_config)();
                 self.request_redraw();
@@ -1073,6 +1079,11 @@ impl TincApp {
             #[cfg(target_os = "macos")]
             settings::HitEffect::ToggleShellCommand => self.toggle_shell_command(),
             settings::HitEffect::InstallHerdrCore => self.install_herdr_core(),
+            settings::HitEffect::PrunePtyDaemon => {
+                self.settings
+                    .spawn_prune_pty_daemon(Arc::clone(&self.wake));
+                self.request_redraw();
+            }
             settings::HitEffect::InstallAgent(kind) => {
                 self.settings
                     .spawn_install_agent(kind, Arc::clone(&self.wake));
@@ -1373,11 +1384,8 @@ impl TincApp {
                         );
                     }
                     HeaderHit::FindHistory => {
-                        let y = self
-                            .find_bar_rect()
-                            .map_or(rect.bottom(), |bar| bar.bottom())
-                            + menu_ops::MENU_BELOW_OFFSET;
-                        self.show_search_history_menu(rect.x, y);
+                        let anchor = self.find_bar_rect().unwrap_or(rect);
+                        self.show_search_history_menu(anchor);
                     }
                     HeaderHit::FindBar => {
                         self.set_focus(Focus::Find);

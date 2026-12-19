@@ -1006,8 +1006,8 @@ impl TincApp {
         self.show_notice_with_action(
             NoticeLevel::Info,
             crate::i18n::tr(
-                "检测到本机已安装 herdr-core，切换后关窗或升级可保活终端",
-                "herdr-core detected; switch backend to keep sessions alive across restarts",
+                "检测到本机已安装 herdr-core，切换后支持远程机器与跨端接管",
+                "herdr-core detected; switch backend for remote machines & cross-device sync",
             )
             .to_owned(),
             ToastAction {

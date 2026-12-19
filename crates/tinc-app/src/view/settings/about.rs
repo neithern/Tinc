@@ -95,8 +95,8 @@ pub(super) fn draw_about_page(
         r0,
         tr("架构", "Architecture"),
         tr(
-            "本地 PTY / herdr-core 双后端，基于 Winc 引擎",
-            "Local PTY / herdr-core dual backend on Winc engine",
+            "本地 PTY（内置保活）/ herdr-core，基于 Winc 引擎",
+            "Local PTY (Keep-Alive) / herdr-core on Winc engine",
         ),
     );
     let r1 = Rect::new(x, card_y + SETTINGS_ROW, w, SETTINGS_ROW);
@@ -161,7 +161,8 @@ pub(super) fn draw_about_page(
     let feat_y = ai_group.bottom() + SETTINGS_GROUP_GAP;
     let feat_y = draw_heading(app, frame, x, feat_y, w, tr("终端特性", "Terminal Features"), clip);
     let feat_rows = [
-        (tr("Herdr 集成", "Herdr Integration"), tr("关窗保活、跨端同步与远程 SSH", "Persistence, cross-device sync & remote SSH")),
+        (tr("后台保活", "Background Keep-Alive"), tr("内置守护进程，支持关闭 / 仅活跃 / 全部三档保活", "Built-in daemon: Off / Active Only / All keep-alive")),
+        (tr("Herdr 集成", "Herdr Integration"), tr("跨端接管、外部终端附加与远程机器托管", "Cross-device sync, external attach & remote machines")),
         (tr("标签与会话", "Tabs & Sessions"), tr("固定标签、拖拽排序与多窗口恢复", "Pinned tabs, drag reorder & session restore")),
         (tr("图像与文件粘贴", "Image & File Paste"), tr("粘贴截图自动落盘，SSH 下自动上传", "Paste saves screenshots; auto-uploads over SSH")),
         (tr("文件与预览", "Files & Preview"), tr("⌘+点击跳行，tinc preview 速览", "⌘+Click jump; Quick Look preview")),

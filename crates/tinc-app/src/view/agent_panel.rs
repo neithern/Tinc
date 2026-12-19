@@ -738,7 +738,7 @@ fn draw_popover_cell(
     let is_locked = app.locked_panes.contains(&pane.id);
     let snap = app.pane_agent_snapshot(pane.id);
     let active_fill = over(p.frame_bg, p.current_file);
-    let fill_color = if is_active_cell {
+    let base_fill = if is_active_cell {
         if is_hovered {
             over(active_fill, p.hover)
         } else {
@@ -749,6 +749,10 @@ fn draw_popover_cell(
     } else {
         p.frame_bg
     };
+    let fill_color = app
+        .pane_backend_tint(pane)
+        .overlay_color(p, is_active_cell)
+        .map_or(base_fill, |overlay| over(base_fill, overlay));
     frame.rect_clipped(cell, PANE_CELL_RADIUS, fill_color, clip);
 
     let border_color = if is_active_cell {

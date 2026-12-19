@@ -13,7 +13,7 @@ use winc_i18n::{Locale, LocaleChoice, t};
 
 use crate::i18n::tr;
 
-use crate::app::hc::{HcConfig, TerminalBackend};
+use crate::app::hc::{HcConfig, LocalKeepAlive, TerminalBackend};
 use crate::app::terminal::ShellChoice;
 #[cfg(target_os = "macos")]
 use crate::app::terminal::command_words;
@@ -289,8 +289,12 @@ impl Page {
                 items: &[K::Prompt, K::ShellIntegration],
             },
             SettingSection {
-                title: SectionTitle::Tr("后端", "Backend"),
-                items: &[K::TerminalBackend, K::HcPath, K::HcShowInHerdr],
+                title: SectionTitle::Tr("会话保活", "Session Keep-Alive"),
+                items: &[K::LocalKeepAlive],
+            },
+            SettingSection {
+                title: SectionTitle::Tr("跨端与远程", "Cross-Device & Remote"),
+                items: &[K::TerminalBackend, K::HcPath],
             },
         ];
 
@@ -428,12 +432,12 @@ pub(crate) enum SettingKey {
     Osc52Write,
     /// 终端响铃（BEL）提醒方式。
     BellMode,
-    /// 终端后端（内置 PTY 或 herdr-core）。
+    /// 本地终端内置后台保活策略（关闭 / 仅活跃 / 全部）。
+    LocalKeepAlive,
+    /// 是否默认使用 `herdr-core` 作为新建终端后端。
     TerminalBackend,
     /// 自定义 `hc`（`herdr-core`）可执行文件路径。
     HcPath,
-    /// 是否将 herdr-core 终端同步显示在 Herdr App 中。
-    HcShowInHerdr,
     /// 窗口背景不透明度（40%–100%）。
     WindowOpacity,
     /// macOS 毛玻璃背景模式（关闭 / 仅外框 / 整窗）。
@@ -478,9 +482,9 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 49] = [
     SettingKey::StartFolder,
     SettingKey::Prompt,
     SettingKey::ShellIntegration,
+    SettingKey::LocalKeepAlive,
     SettingKey::TerminalBackend,
     SettingKey::HcPath,
-    SettingKey::HcShowInHerdr,
     SettingKey::TermFont,
     SettingKey::TermSize,
     SettingKey::TermFontWeight,
@@ -687,9 +691,9 @@ impl SettingKey {
             ),
             SettingKey::Prompt => (
                 Page::Integration,
-                tr("提示符", "Prompt"),
+                tr("优化提示符", "Enhanced Prompt"),
                 Some(t!("settings-terminal-prompt-desc")),
-                "prompt 内置 提示符 tinc",
+                "prompt enhanced optimize 内置 优化 提示符 tinc",
             ),
             SettingKey::ClickToMoveCursor => (
                 Page::Interaction,
@@ -749,23 +753,29 @@ impl SettingKey {
                 None,
                 "bell alert sound flash visual 响铃 铃声 闪烁 提示音",
             ),
+            SettingKey::LocalKeepAlive => (
+                Page::Integration,
+                tr("本地后台保活", "Local Keep-Alive"),
+                Some(tr(
+                    "仅保活运行中的任务或 Agent，空闲自动结束",
+                    "Keep running tasks or Agents; exit idle shells",
+                )),
+                "local keep alive persistent daemon busy active only all off 本地 后台 保活 守护进程 仅活跃 仅运行中 全部 关闭 集成",
+            ),
             SettingKey::TerminalBackend => (
                 Page::Integration,
-                tr("默认终端后端", "Default Terminal Backend"),
-                Some(tr("通过 herdr-core 托管终端，支持保活与远程接入", "Host via herdr-core for persistence & remote access")),
-                "default backend herdr core hc pty 默认 后端 保活 远程 集成",
+                tr("默认使用 herdr-core", "Use herdr-core by Default"),
+                Some(tr(
+                    "支持远程机器、外部附加与跨端协同",
+                    "For remote machines, external attach & cross-device sync",
+                )),
+                "default backend herdr core hc remote cross device 默认 后端 远程 跨端 集成",
             ),
             SettingKey::HcPath => (
                 Page::Integration,
                 tr("输入 hc 路径或自动检测", "hc Path (or Auto-detect)"),
                 None,
                 "hc path binary herdr core 路径 可执行文件 后端 集成",
-            ),
-            SettingKey::HcShowInHerdr => (
-                Page::Integration,
-                tr("同步显示到 Herdr", "Sync to Herdr"),
-                None,
-                "herdr space app sync 同步 显示 集成",
             ),
             SettingKey::WindowOpacity => (
                 Page::Appearance,
@@ -936,10 +946,12 @@ pub(crate) enum Hit {
     ConfirmClose,
     /// 正常退出后自动关闭窗格开关。
     CloseOnCleanExit,
-    /// 切换终端后端（内置 PTY 或 herdr-core）。
-    TerminalBackend(TerminalBackend),
-    /// 切换是否在 Herdr App 中显示。
-    HcShowInHerdr,
+    /// 切换本地后台保活策略（关闭 / 仅活跃 / 全部）。
+    LocalKeepAlive(LocalKeepAlive),
+    /// 切换是否默认使用 `herdr-core` 作为新建终端后端。
+    TerminalBackend,
+    /// 清理内置保活守护进程中所有未附加的后台会话。
+    PrunePtyDaemon,
     /// 调节窗口背景不透明度 `-` / `+`。
     WindowOpacity(bool),
     /// 切换 macOS 毛玻璃背景模式（关闭 / 外框 / 整窗）。
@@ -1052,6 +1064,8 @@ pub(crate) enum HitEffect {
     ToggleShellCommand,
     /// 点击了「安装 / 更新 herdr-core」。
     InstallHerdrCore,
+    /// 点击了「清理后台会话」清理内置保活守护进程中未附加的会话。
+    PrunePtyDaemon,
     /// 点击了「一键配置 / 更新配置」安装指定 AI Agent 集成。
     InstallAgent(crate::agent::AgentKind),
     /// 点击了「复制配置」复制 MCP Server JSON 配置。
@@ -1085,6 +1099,7 @@ pub(crate) enum HitEffect {
 /// 设置「集成」页后台探测的结果快照（避免在 UI 线程同步阻塞文件系统 / PATH / `LaunchServices`）。
 pub(crate) struct SettingsProbeResult {
     pub hc_bin_path: Option<String>,
+    pub pty_daemon_status: Option<tinc_pty::client::DaemonProbeInfo>,
     pub installed_agents: Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>,
     #[cfg(target_os = "macos")]
     pub default_terminal: bool,
@@ -1099,6 +1114,9 @@ pub(crate) enum SettingsActionResult {
         kind: crate::agent::AgentKind,
         result: Result<(), String>,
         installed_agents: Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>,
+    },
+    PtyDaemonPruned {
+        result: Result<Option<tinc_pty::client::DaemonProbeInfo>, String>,
     },
     #[cfg(target_os = "macos")]
     DefaultTerminalToggled(bool),
@@ -1177,6 +1195,12 @@ pub(crate) struct SettingsUi {
     pub hc_installing: bool,
     /// 最近一次安装 `herdr-core` 的结果提示（文案，是否错误）。
     pub hc_install_notice: Option<(String, bool)>,
+    /// 内置本地保活守护进程（`tinc pty-daemon`）的最近一次后台探测快照。
+    pub pty_daemon_status: Option<tinc_pty::client::DaemonProbeInfo>,
+    /// 是否正在后台执行「清理后台会话」。
+    pub pty_daemon_pruning: bool,
+    /// 最近一次清理内置保活后台会话的反馈提示（文案，是否错误）。
+    pub pty_daemon_notice: Option<(String, bool)>,
     /// 本机已检测到的 AI Coding Agent（Claude / Codex / Antigravity / OpenCode）及其本地集成状态。
     pub installed_agents: Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>,
     /// 最近一次点击安装某个 AI Agent 的简短反馈（目标 Agent，文案，是否错误）。
@@ -1235,6 +1259,9 @@ impl Default for SettingsUi {
             hc_bin_path: None,
             hc_installing: false,
             hc_install_notice: None,
+            pty_daemon_status: None,
+            pty_daemon_pruning: false,
+            pty_daemon_notice: None,
             installed_agents: Vec::new(),
             agent_notice: None,
             mcp_copied: false,
@@ -1331,6 +1358,7 @@ impl SettingsUi {
                 crate::app::hc::invalidate_hc_bin_cache();
                 let result = SettingsProbeResult {
                     hc_bin_path: crate::app::hc::resolve_hc_bin(&hc),
+                    pty_daemon_status: tinc_pty::client::DaemonClient::probe_active_info(),
                     installed_agents: crate::agent::detect_installed_agents(),
                     #[cfg(target_os = "macos")]
                     default_terminal: crate::macos::is_default_terminal(),
@@ -1362,9 +1390,13 @@ impl SettingsUi {
         }
         if let Some(res) = latest {
             self.hc_bin_path = res.hc_bin_path;
+            self.pty_daemon_status = res.pty_daemon_status;
             self.installed_agents = res.installed_agents;
             if res.clear_notices && !self.hc_installing {
                 self.hc_install_notice = None;
+            }
+            if res.clear_notices && !self.pty_daemon_pruning {
+                self.pty_daemon_notice = None;
             }
             #[cfg(target_os = "macos")]
             {
@@ -1442,6 +1474,23 @@ impl SettingsUi {
             });
     }
 
+    /// 在后台线程清理内置保活守护进程中所有未附加的后台会话，完成后刷新状态并唤醒主线程。
+    pub(crate) fn spawn_prune_pty_daemon(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        if self.pty_daemon_pruning {
+            return;
+        }
+        self.pty_daemon_pruning = true;
+        self.pty_daemon_notice = None;
+        let tx = self.action_tx.clone();
+        let _ = std::thread::Builder::new()
+            .name("tinc-pty-prune".to_owned())
+            .spawn(move || {
+                let result = tinc_pty::client::prune_active_detached();
+                let _ = tx.send(SettingsActionResult::PtyDaemonPruned { result });
+                wake();
+            });
+    }
+
     /// 非阻塞消费后台设置操作结果，若有更新返回 `true`。
     pub(crate) fn poll_action(&mut self) -> bool {
         let mut items = Vec::new();
@@ -1478,6 +1527,21 @@ impl SettingsUi {
                         }
                         Err(err) => {
                             self.agent_notice = Some((kind, err, true));
+                        }
+                    }
+                }
+                SettingsActionResult::PtyDaemonPruned { result } => {
+                    self.pty_daemon_pruning = false;
+                    match result {
+                        Ok(status) => {
+                            self.pty_daemon_status = status;
+                            self.pty_daemon_notice = Some((
+                                tr("已清理后台会话", "Pruned detached sessions").to_owned(),
+                                false,
+                            ));
+                        }
+                        Err(err) => {
+                            self.pty_daemon_notice = Some((err, true));
                         }
                     }
                 }
@@ -1909,8 +1973,8 @@ mod tests {
         // 3. hc 子节与 prefs 交替写入 config.json 互不覆盖，恢复全默认时自动移除
         let mut hc = crate::app::hc::HcConfig {
             backend: crate::app::hc::TerminalBackend::HerdrCore,
+            local_keep_alive: crate::app::hc::LocalKeepAlive::All,
             hc_path: Some("/opt/bin/hc".to_owned()),
-            show_in_herdr: false,
             env: vec!["TOKEN=secret".to_owned()],
         };
         hc.save_to_config(&cfg_path).unwrap();
@@ -1970,6 +2034,117 @@ mod tests {
         assert_eq!(
             about_logo_next_delay_for(ABOUT_LOGO_INTRO_MS + 2400.0),
             Duration::from_millis(400)
+        );
+    }
+
+    #[test]
+    fn local_keep_alive_and_herdr_backend_hit_reset_and_prune() {
+        use super::{Hit, HitEffect, SettingKey, SettingsUi, apply_hit, is_changed};
+        use crate::app::hc::{HcConfig, LocalKeepAlive, TerminalBackend};
+        use crate::app::settings::TincPrefs;
+
+        let mut ui = SettingsUi::default();
+        let mut cfg = winc_config::Config::default();
+        let mut hc = HcConfig::default();
+        let mut prefs = TincPrefs::default();
+        let themes = crate::theme::Themes::built_in();
+
+        assert_eq!(hc.local_keep_alive, LocalKeepAlive::BusyOnly);
+        assert_eq!(hc.backend, TerminalBackend::Local);
+        assert!(!is_changed(&cfg, &hc, &prefs, SettingKey::LocalKeepAlive));
+        assert!(!is_changed(&cfg, &hc, &prefs, SettingKey::TerminalBackend));
+        assert_eq!(
+            apply_hit(
+                &mut ui,
+                Hit::LocalKeepAlive(LocalKeepAlive::BusyOnly),
+                &mut cfg,
+                &mut hc,
+                &mut prefs,
+                &themes,
+            ),
+            HitEffect::None
+        );
+
+        assert_eq!(
+            apply_hit(
+                &mut ui,
+                Hit::LocalKeepAlive(LocalKeepAlive::Off),
+                &mut cfg,
+                &mut hc,
+                &mut prefs,
+                &themes,
+            ),
+            HitEffect::HcConfigChanged
+        );
+        assert_eq!(hc.local_keep_alive, LocalKeepAlive::Off);
+        assert!(is_changed(&cfg, &hc, &prefs, SettingKey::LocalKeepAlive));
+
+        // 切换 `herdr-core` 开关与 `local_keep_alive` 正交，不丢失原保活模式。
+        assert_eq!(
+            apply_hit(
+                &mut ui,
+                Hit::TerminalBackend,
+                &mut cfg,
+                &mut hc,
+                &mut prefs,
+                &themes,
+            ),
+            HitEffect::HcConfigChanged
+        );
+        assert_eq!(hc.backend, TerminalBackend::HerdrCore);
+        assert_eq!(hc.local_keep_alive, LocalKeepAlive::Off);
+        assert!(is_changed(&cfg, &hc, &prefs, SettingKey::TerminalBackend));
+
+        assert_eq!(
+            apply_hit(
+                &mut ui,
+                Hit::LocalKeepAlive(LocalKeepAlive::All),
+                &mut cfg,
+                &mut hc,
+                &mut prefs,
+                &themes,
+            ),
+            HitEffect::HcConfigChanged
+        );
+        assert_eq!(hc.local_keep_alive, LocalKeepAlive::All);
+
+        assert_eq!(
+            apply_hit(
+                &mut ui,
+                Hit::Reset(SettingKey::LocalKeepAlive),
+                &mut cfg,
+                &mut hc,
+                &mut prefs,
+                &themes,
+            ),
+            HitEffect::HcConfigChanged
+        );
+        assert_eq!(hc.local_keep_alive, LocalKeepAlive::BusyOnly);
+        assert_eq!(hc.backend, TerminalBackend::HerdrCore);
+
+        assert_eq!(
+            apply_hit(
+                &mut ui,
+                Hit::Reset(SettingKey::TerminalBackend),
+                &mut cfg,
+                &mut hc,
+                &mut prefs,
+                &themes,
+            ),
+            HitEffect::HcConfigChanged
+        );
+        assert_eq!(hc.backend, TerminalBackend::Local);
+
+        assert_eq!(
+            apply_hit(
+                &mut ui,
+                Hit::PrunePtyDaemon,
+                &mut cfg,
+                &mut hc,
+                &mut prefs,
+                &themes,
+            ),
+            HitEffect::PrunePtyDaemon
         );
     }
 }

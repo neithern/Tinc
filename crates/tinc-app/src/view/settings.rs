@@ -17,7 +17,7 @@ use crate::app::settings::{
     ALL_SETTINGS, DEFAULT_FONT_WEIGHT, Hit, Page, SettingKey, ZOOM_STEPS, is_changed,
 };
 use crate::app::terminal::command_words;
-use crate::app::hc::TerminalBackend;
+use crate::app::hc::{LocalKeepAlive, TerminalBackend};
 use crate::app::{App, Focus};
 use crate::icons::{self, Direction};
 use crate::theme::{
@@ -338,6 +338,20 @@ fn setting_desc_for(app: &App, key: SettingKey) -> Option<std::borrow::Cow<'stat
                 setting_desc(key).map(Cow::Borrowed)
             }
         }
+        SettingKey::LocalKeepAlive => match app.hc_config.local_keep_alive {
+            LocalKeepAlive::Off => Some(Cow::Borrowed(tr(
+                "终端随窗口或应用退出",
+                "Terminals exit with the window",
+            ))),
+            LocalKeepAlive::BusyOnly => Some(Cow::Borrowed(tr(
+                "仅保活运行中的任务或 Agent，空闲自动结束",
+                "Keep running tasks or Agents; exit idle shells",
+            ))),
+            LocalKeepAlive::All => Some(Cow::Borrowed(tr(
+                "保活全部本地终端，重启后无损恢复",
+                "Keep all local terminals alive across restarts",
+            ))),
+        },
         _ => setting_desc(key).map(Cow::Borrowed),
     }
 }
@@ -971,34 +985,20 @@ fn draw_setting_row(
             Hit::QuickTerminalHideOnBlur,
             clip,
         ),
-        SettingKey::TerminalBackend => {
-            let choices = [
-                (TerminalBackend::Local, tr("内置 PTY", "Built-in PTY")),
-                (TerminalBackend::HerdrCore, "herdr-core"),
-            ];
-            draw_segmented_row(
-                app,
-                frame,
-                row,
-                label,
-                key,
-                app.hc_config.backend,
-                &choices,
-                Hit::TerminalBackend,
-                clip,
-            );
+        SettingKey::LocalKeepAlive => {
+            integration::draw_local_keep_alive_row(app, frame, row, label, clip);
         }
-        SettingKey::HcPath => draw_hc_path_row(app, frame, row, clip),
-        SettingKey::HcShowInHerdr => draw_switch_row(
+        SettingKey::TerminalBackend => draw_switch_row(
             app,
             frame,
             row,
             label,
             Some(key),
-            app.hc_config.show_in_herdr,
-            Hit::HcShowInHerdr,
+            app.hc_config.backend == TerminalBackend::HerdrCore,
+            Hit::TerminalBackend,
             clip,
         ),
+        SettingKey::HcPath => draw_hc_path_row(app, frame, row, clip),
         SettingKey::InlineAgentEnabled => draw_switch_row(
             app,
             frame,

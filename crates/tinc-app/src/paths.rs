@@ -5,11 +5,14 @@
 //! - Windows: `%APPDATA%\tinc\`
 //! - Linux: `$XDG_CONFIG_HOME/tinc/`（默认 `~/.config/tinc/`）
 
+#[cfg(not(unix))]
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+#[cfg(not(unix))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[cfg(not(unix))]
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 static HOME_DIR: OnceLock<Option<String>> = OnceLock::new();
 
@@ -39,46 +42,16 @@ pub(crate) fn is_executable_file(path: &Path) -> bool {
     }
 }
 
-/// 返回当前用户的稳定标识（优先读取 `$HOME` 目录的 Unix uid）。
+/// 返回当前用户的稳定标识（优先读取 `$HOME` 目录的 Unix uid），直接复用 `tinc_pty::current_user_tag`。
 #[cfg(unix)]
 pub(crate) fn current_user_tag() -> String {
-    use std::os::unix::fs::MetadataExt;
-    if let Some(home) = std::env::var_os("HOME")
-        && let Ok(meta) = std::fs::metadata(home)
-    {
-        return meta.uid().to_string();
-    }
-    std::env::var("USER")
-        .or_else(|_| std::env::var("LOGNAME"))
-        .unwrap_or_else(|_| "user".to_owned())
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-        .collect()
+    tinc_pty::current_user_tag()
 }
 
-/// 返回当前用户私有的临时子目录（`0700` 权限且校验非符号链接），消除共享临时目录的竞态窗口。
+/// 返回当前用户私有的临时子目录（`0700` 权限且校验非符号链接），直接复用 `tinc_pty::secure_private_temp_dir`。
 #[cfg(unix)]
 pub(crate) fn secure_private_temp_dir(prefix: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-    let user = current_user_tag();
-    let dir = std::env::temp_dir().join(format!("{prefix}-{user}"));
-    match std::fs::symlink_metadata(&dir) {
-        Ok(meta) => {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
-                return None;
-            }
-        }
-        Err(_) => {
-            std::fs::create_dir_all(&dir).ok()?;
-        }
-    }
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).ok()?;
-    let meta = std::fs::symlink_metadata(&dir).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_dir() || (meta.mode() & 0o077) != 0 {
-        return None;
-    }
-    Some(dir)
+    tinc_pty::secure_private_temp_dir(prefix)
 }
 
 /// 在给定目录列表中按顺序查找首个匹配的可执行文件。
@@ -95,11 +68,16 @@ pub(crate) fn find_in_dirs<'a>(
     None
 }
 
-/// 原子写入文本文件：先在同目录创建唯一临时文件落盘，再 `rename` 覆盖目标。
-///
-/// `private` 为 `true` 时，在 Unix 上以 `0600` 权限创建临时文件，确保含环境变量或 IPC 路径的文件
-/// 不会被同机其他用户读取（对齐 Winc `0211cfe7`）。
+/// 原子写入文本文件：Unix 下直接复用 `tinc_pty::write_atomic`。
+#[cfg(unix)]
 pub(crate) fn write_atomic(path: &Path, content: &str, private: bool) -> std::io::Result<()> {
+    tinc_pty::write_atomic(path, content, private)
+}
+
+/// 原子写入文本文件：先在同目录创建唯一临时文件落盘，再 `rename` 覆盖目标。
+#[cfg(not(unix))]
+pub(crate) fn write_atomic(path: &Path, content: &str, private: bool) -> std::io::Result<()> {
+    let _ = private;
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -114,14 +92,11 @@ pub(crate) fn write_atomic(path: &Path, content: &str, private: bool) -> std::io
     let (temp, mut file) = loop {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let candidate = dir.join(format!(".{name}.{pid}.{seq}.tmp"));
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        if private {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        match opts.open(&candidate) {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
             Ok(file) => break (candidate, file),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => {
                 attempt += 1;
@@ -131,7 +106,6 @@ pub(crate) fn write_atomic(path: &Path, content: &str, private: bool) -> std::io
     };
     let result = (|| {
         file.write_all(content.as_bytes())?;
-        // 部分网络/虚拟卷不支持完整 fsync，出错时忽略以避免阻断保存。
         let _ = file.sync_data();
         drop(file);
         std::fs::rename(&temp, path)?;
@@ -266,15 +240,7 @@ pub fn paste_cache_dir() -> PathBuf {
 /// 返回 OpenSSH `ControlPath` 复用套接字目录（放在 `/tmp` 下以保证路径远小于 macOS 104 字节上限）。
 #[cfg(unix)]
 pub fn ssh_control_dir() -> Option<PathBuf> {
-    let user = std::env::var("USER")
-        .ok()
-        .map(|u| {
-            u.chars()
-                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
-                .collect::<String>()
-        })
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| "user".to_owned());
+    let user = current_user_tag();
     let dir = PathBuf::from(format!("/tmp/tinc-ssh-{user}"));
     if std::fs::create_dir_all(&dir).is_err() {
         return None;

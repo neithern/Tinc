@@ -162,8 +162,8 @@ impl TincApp {
                 }
             }
             MenuCommand::Clear => {
-                if let (Some(client), Some(tab)) = (&self.client, self.tabs.get(self.active)) {
-                    client.send(&ToHelper::Clear { tab: tab.id });
+                if let Some(tab_id) = self.tabs.get(self.active).map(|t| t.id) {
+                    self.send_to_pane_transport(tab_id, &ToHelper::Clear { tab: tab_id });
                 }
             }
             MenuCommand::ZoomIn => self.step_zoom(Some(true)),
@@ -289,14 +289,14 @@ impl TincApp {
                 }
             }
             MenuCommand::NewHcTab => self.new_hc_tab(),
-            MenuCommand::AttachHcMenu => self.open_hc_attach_picker(None),
+            MenuCommand::AttachHcMenu => self.open_hc_attach_picker(),
             MenuCommand::AttachHcTerminal(i) => {
                 if let Some(item) = self.hc_live_cache.get(i).cloned() {
                     self.attach_hc_terminal(item.address, item.cwd);
                 }
             }
             MenuCommand::CopyHcAddress(i) => self.copy_tab_hc_address(i),
-            MenuCommand::RemoteHcMachinesMenu => self.open_hc_machines_picker(None),
+            MenuCommand::RemoteHcMachinesMenu => self.open_hc_machines_picker(),
             MenuCommand::NewHcTabOnMachine(i) => {
                 if let Some(machine) = self.hc_machines_cache.get(i).cloned() {
                     self.new_hc_tab_on_machine(machine.name);
@@ -627,7 +627,7 @@ impl TincApp {
     pub(super) fn show_connect_menu(&mut self, _x: f32, _y: f32) {}
 
     #[cfg(target_os = "macos")]
-    pub(super) fn show_search_history_menu(&mut self, x: f32, y: f32) {
+    pub(super) fn show_search_history_menu(&mut self, rect: Rect) {
         use crate::menu::PopupEntry;
         let mut entries: Vec<PopupEntry> = self
             .search_history
@@ -659,11 +659,11 @@ impl TincApp {
                 true,
             ));
         }
-        self.popup_menu_at(x, y, &entries);
+        self.popup_menu_below_right(rect, &entries);
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_search_history_menu(&mut self, _x: f32, _y: f32) {}
+    pub(super) fn show_search_history_menu(&mut self, _rect: Rect) {}
 
     #[cfg(target_os = "macos")]
     fn show_tab_bar_context_menu(&mut self, x: f32, y: f32) {

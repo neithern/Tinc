@@ -64,9 +64,9 @@ pub(crate) fn is_changed(
         SettingKey::CloseOnCleanExit => !prefs.close_on_clean_exit,
         SettingKey::Osc52Write => prefs.osc52_write != Osc52Policy::Ask,
         SettingKey::BellMode => prefs.bell_mode != BellMode::Visual,
+        SettingKey::LocalKeepAlive => hc.local_keep_alive != LocalKeepAlive::BusyOnly,
         SettingKey::TerminalBackend => hc.backend != TerminalBackend::Local,
         SettingKey::HcPath => hc.hc_path.as_deref().is_some_and(|s| !s.trim().is_empty()),
-        SettingKey::HcShowInHerdr => !hc.show_in_herdr,
         SettingKey::WindowOpacity => prefs.window_opacity != 75,
         SettingKey::WindowVibrancy => prefs.window_vibrancy != WindowVibrancyMode::Chrome,
         SettingKey::QuickTerminalPosition => {
@@ -293,14 +293,22 @@ pub(crate) fn apply_hit(
             prefs.close_on_clean_exit = !prefs.close_on_clean_exit;
             HitEffect::PrefsChanged
         }
-        Hit::TerminalBackend(choice) => {
-            hc.backend = choice;
+        Hit::LocalKeepAlive(mode) => {
+            if hc.local_keep_alive == mode {
+                return HitEffect::None;
+            }
+            hc.local_keep_alive = mode;
             HitEffect::HcConfigChanged
         }
-        Hit::HcShowInHerdr => {
-            hc.show_in_herdr = !hc.show_in_herdr;
+        Hit::TerminalBackend => {
+            hc.backend = if hc.backend == TerminalBackend::HerdrCore {
+                TerminalBackend::Local
+            } else {
+                TerminalBackend::HerdrCore
+            };
             HitEffect::HcConfigChanged
         }
+        Hit::PrunePtyDaemon => HitEffect::PrunePtyDaemon,
         Hit::WindowOpacity(inc) => {
             let cur = prefs.window_opacity;
             prefs.window_opacity = if inc {
@@ -450,6 +458,10 @@ pub(crate) fn apply_hit(
                     prefs.bell_mode = BellMode::Visual;
                     return HitEffect::PrefsChanged;
                 }
+                SettingKey::LocalKeepAlive => {
+                    hc.local_keep_alive = LocalKeepAlive::BusyOnly;
+                    return HitEffect::HcConfigChanged;
+                }
                 SettingKey::TerminalBackend => {
                     hc.backend = TerminalBackend::Local;
                     return HitEffect::HcConfigChanged;
@@ -457,10 +469,6 @@ pub(crate) fn apply_hit(
                 SettingKey::HcPath => {
                     hc.hc_path = None;
                     ui.hc_path.set_text("");
-                    return HitEffect::HcConfigChanged;
-                }
-                SettingKey::HcShowInHerdr => {
-                    hc.show_in_herdr = true;
                     return HitEffect::HcConfigChanged;
                 }
                 SettingKey::WindowOpacity => {

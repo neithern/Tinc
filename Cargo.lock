@@ -2022,6 +2022,7 @@ dependencies = [
  "ropey",
  "roxmltree 0.20.0",
  "tempfile",
+ "tinc-pty",
  "tinc-stub-backend",
  "tinc-stub-editor",
  "tinc-stub-i18n",
@@ -2034,6 +2035,15 @@ dependencies = [
  "winc-emoji",
  "winc-pty",
  "winit",
+]
+
+[[package]]
+name = "tinc-pty"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "tinc-version",
+ "winc-pty",
 ]
 
 [[package]]

@@ -126,10 +126,10 @@ pub(crate) fn build_release(_targets: &[&str]) -> Result<(), String> {
     Err("Tinc 独立仓仅支持 build_tinc_release".into())
 }
 
-/// 构建 release 版的独立终端主程序 `tinc` 和辅助进程 `winc-pty`。
+/// 构建 release 版的独立终端主程序 `tinc` 和零 GUI 辅助进程 `tinc-pty`。
 pub(crate) fn build_tinc_release(targets: &[&str]) -> Result<(), String> {
     let status = Command::new(env!("CARGO"))
-        .args(["build", "--release", "-p", "tinc", "-p", "winc-pty"])
+        .args(["build", "--release", "-p", "tinc", "-p", "tinc-pty"])
         .args(targets.iter().flat_map(|t| ["--target", t]))
         .current_dir(root())
         .status()

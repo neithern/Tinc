@@ -138,8 +138,7 @@ pub(super) fn draw_header_tabs(
             let has_leading_dot = header_meta
                 .and_then(|m| m.visual_state)
                 .is_some_and(|vs| crate::app::agent_panel::agent_state_dot_color(p, vs).is_some())
-                || tab.group_mark().is_some()
-                || app.tab_hc_badge(tab).is_some();
+                || tab.group_mark().is_some();
             if has_leading_dot { TAB_DOT_EXTRA_W } else { 0.0 }
         };
         let label = match app.rename.as_deref() {
@@ -249,6 +248,28 @@ pub(super) fn draw_header_tabs(
     (track.right() + bar_gap).min(area.right() + bar_gap)
 }
 
+/// 在顶部标签胶囊内叠加克制的主题语义微染色（普通本地与本地保活无叠层）。
+fn draw_tab_tint(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    rect: Rect,
+    tint: crate::app::hc::BackendTint,
+    active: bool,
+    clip: Rect,
+) {
+    let Some(overlay) = tint.overlay_color(p, active) else {
+        return;
+    };
+    let (tint_rect, tint_radius) = if active {
+        (rect.inset(0.5, 0.5), (TAB_CORNER_RADIUS - 0.5).max(0.0))
+    } else {
+        (rect, TAB_CORNER_RADIUS)
+    };
+    if tint_rect.w > 0.0 && tint_rect.h > 0.0 {
+        frame.rect_clipped(tint_rect, tint_radius, overlay, clip);
+    }
+}
+
 /// 单个终端标签：底色、状态点、名字、圆底关闭按钮或内联重命名输入框。
 pub(super) fn draw_terminal_tab(
     app: &App,
@@ -261,8 +282,10 @@ pub(super) fn draw_terminal_tab(
 ) -> Option<Rect> {
     let p = &*app.palette;
     let tab = &app.tabs[i];
+    let tint = app.tab_backend_tint(tab);
     if let Some((_, field)) = rename.filter(|(id, _)| *id == tab.id) {
         draw_tab_fill(frame, p, rect, true, false, clip);
+        draw_tab_tint(frame, p, rect, tint, true, clip);
         let focused = app.focus == Focus::Rename;
         let field_rect = rect.inset(3.0, 3.0);
         let area = field_rect.inset(6.0, 0.0);
@@ -282,6 +305,7 @@ pub(super) fn draw_terminal_tab(
         Some(HeaderHit::Tab(j) | HeaderHit::Close(j) | HeaderHit::Unpin(j)) if j == i
     );
     draw_tab_fill(frame, p, rect, active, hovered, clip);
+    draw_tab_tint(frame, p, rect, tint, active, clip);
 
     let color = match (active, tab.ended.is_some()) {
         (_, true) => p.text_dim,
@@ -293,9 +317,10 @@ pub(super) fn draw_terminal_tab(
     let cutout_bg = if !active && app.per_pixel_transparent() {
         p.frame_bg.alpha(0.0)
     } else {
-        tab_surface_bg(p, active, hovered)
+        let base = tab_surface_bg(p, active, hovered);
+        tint.overlay_color(p, active)
+            .map_or(base, |overlay| over(base, overlay))
     };
-    let hc_badge = app.tab_hc_badge(tab);
 
     // 无 Agent 图标的普通终端标签：对齐 Winc，将状态圆点垂直居中放在名字左侧（左缘 x + 10.0，直径 6.0）。
     let mut non_agent_leading_dot = false;
@@ -316,11 +341,7 @@ pub(super) fn draw_terminal_tab(
                 clip,
             );
             non_agent_leading_dot = true;
-        } else if let Some(dot) = tab
-            .group_mark()
-            .map(|mark| mark_color(p, mark))
-            .or_else(|| hc_badge.map(|badge| hc_badge_color(p, badge)))
-        {
+        } else if let Some(dot) = tab.group_mark().map(|mark| mark_color(p, mark)) {
             let at = Rect::new(dot_center.0 - dot_r, dot_center.1 - dot_r, TAB_DOT, TAB_DOT);
             frame.rect_clipped(at, dot_r, dot, clip);
             non_agent_leading_dot = true;
@@ -340,7 +361,7 @@ pub(super) fn draw_terminal_tab(
     );
 
     // 底部 2px 进度条（方案 A：有 Agent 图标的标签由图标下方微条直接承载 OSC 7501 进度，避免双条叠加；
-    // 仅对无 Agent 的普通终端保留 OSC 7501 底边进度条，其余标签仍保留 herdr-core 远端状态条）。
+    // 仅对无 Agent 的普通终端保留 OSC 7501 底边进度条）。
     if agent_badges.is_empty()
         && let Some(pct) = header_meta.and_then(|m| m.progress)
     {
@@ -353,20 +374,6 @@ pub(super) fn draw_terminal_tab(
                 .unwrap_or(p.accent);
             let bar = Rect::new(rect.x + 8.0, rect.bottom() - 3.0, bar_w, 2.0);
             frame.rect_clipped(bar, 1.0, bar_color, clip);
-        }
-    } else if let Some(badge) = hc_badge {
-        let full_w = (rect.w - 16.0).max(0.0);
-        let bar_w = match badge {
-            crate::app::hc::HcBadge::Lost => Some(full_w),
-            crate::app::hc::HcBadge::Starting => Some(full_w * 0.5),
-            crate::app::hc::HcBadge::Attached => Some(full_w.min(18.0)),
-            crate::app::hc::HcBadge::Kept => None,
-        };
-        if let Some(bar_w) = bar_w
-            && bar_w > 0.5
-        {
-            let bar = Rect::new(rect.x + 8.0, rect.bottom() - 3.0, bar_w, 2.0);
-            frame.rect_clipped(bar, 1.0, hc_badge_color(p, badge), clip);
         }
     }
 
@@ -486,15 +493,6 @@ pub(in crate::view) fn mark_color(p: &Palette, mark: TabMark) -> Color {
         TabMark::Failed => p.error,
         TabMark::Finished => p.accent,
         TabMark::Busy => p.text_dim,
-    }
-}
-
-/// 顶栏标签 `herdr-core` 状态点与底边进度条共用的配色映射。
-pub(super) fn hc_badge_color(p: &Palette, badge: crate::app::hc::HcBadge) -> Color {
-    match badge {
-        crate::app::hc::HcBadge::Lost => p.warning,
-        crate::app::hc::HcBadge::Starting => p.text_dim,
-        crate::app::hc::HcBadge::Kept | crate::app::hc::HcBadge::Attached => p.accent,
     }
 }
 

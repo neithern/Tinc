@@ -32,6 +32,10 @@ pub(crate) struct SavedPane {
     pub hc: Option<String>,
     /// 是否为外部附加（关闭窗格时不 kill 原进程）。
     pub hc_attached: bool,
+    /// 绑定的本地保活守护进程会话 ID（与 `hc` 严格互斥）。
+    pub daemon_session: Option<String>,
+    /// 绑定的本地保活守护进程 Unix Socket 路径（支持跨版本升级共存回连旧 daemon）。
+    pub daemon_socket: Option<String>,
     /// 保存最近输出的文件名（位于 `terminals/` 目录下）。
     pub output: Option<String>,
     /// 窗格是否已锁定写入（防止外部写入）。
@@ -335,6 +339,24 @@ fn parse_saved_window(obj: &BTreeMap<String, Json>) -> SavedWindow {
                         .get("hcAttached")
                         .and_then(Json::as_bool)
                         .unwrap_or(false);
+                    // 与 `hc` 严格互斥：若存在 `hc` 地址则强制丢弃任何 `daemonSession` / `daemonSocket`。
+                    let (daemon_session, daemon_socket) = if hc.is_some() {
+                        (None, None)
+                    } else {
+                        let sid = p_obj
+                            .get("daemonSession")
+                            .and_then(Json::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        let sock = p_obj
+                            .get("daemonSocket")
+                            .and_then(Json::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        (sid, sock)
+                    };
                     let output = p_obj
                         .get("output")
                         .and_then(Json::as_str)
@@ -356,6 +378,8 @@ fn parse_saved_window(obj: &BTreeMap<String, Json>) -> SavedWindow {
                         share,
                         hc,
                         hc_attached,
+                        daemon_session,
+                        daemon_socket,
                         output,
                         locked,
                         tag,
@@ -495,6 +519,13 @@ fn write_saved_window_json(out: &mut String, win: &SavedWindow, indent: &str, tr
                 if pane.hc_attached {
                     extra.push_str(", \"hcAttached\": true");
                 }
+            } else {
+                if let Some(sid) = pane.daemon_session.as_deref().filter(|s| !s.is_empty()) {
+                    extra.push_str(&format!(", \"daemonSession\": {}", json_string(sid)));
+                }
+                if let Some(sock) = pane.daemon_socket.as_deref().filter(|s| !s.is_empty()) {
+                    extra.push_str(&format!(", \"daemonSocket\": {}", json_string(sock)));
+                }
             }
             if let Some(output) = pane.output.as_deref().filter(|s| !s.is_empty()) {
                 extra.push_str(&format!(", \"output\": {}", json_string(output)));
@@ -555,6 +586,8 @@ mod tests {
                                 share: 1.0,
                                 hc: None,
                                 hc_attached: false,
+                                daemon_session: Some("s-100-1".to_owned()),
+                                daemon_socket: Some("/tmp/tinc-pty-501/daemon-v1-100.sock".to_owned()),
                                 output: Some("abc-1-0".to_owned()),
                                 locked: true,
                                 tag: Some("claude-main".to_owned()),
@@ -564,6 +597,8 @@ mod tests {
                                 share: 1.0,
                                 hc: None,
                                 hc_attached: false,
+                                daemon_session: None,
+                                daemon_socket: None,
                                 output: None,
                                 locked: false,
                                 tag: None,
@@ -588,6 +623,8 @@ mod tests {
                             share: 1.0,
                             hc: None,
                             hc_attached: false,
+                            daemon_session: None,
+                            daemon_socket: None,
                             output: None,
                             locked: false,
                             tag: None,
@@ -610,6 +647,14 @@ mod tests {
         assert_eq!(parsed.windows[0].tabs[0].zoomed, Some(1));
         assert!(parsed.windows[0].tabs[0].panes[0].locked);
         assert_eq!(parsed.windows[0].tabs[0].panes[0].tag.as_deref(), Some("claude-main"));
+        assert_eq!(
+            parsed.windows[0].tabs[0].panes[0].daemon_session.as_deref(),
+            Some("s-100-1")
+        );
+        assert_eq!(
+            parsed.windows[0].tabs[0].panes[0].daemon_socket.as_deref(),
+            Some("/tmp/tinc-pty-501/daemon-v1-100.sock")
+        );
         assert!(!parsed.windows[1].tabs[0].pinned);
         assert!(!parsed.windows[1].tabs[0].broadcast);
         assert_eq!(parsed.windows[1].tabs[0].zoomed, None);
@@ -633,7 +678,32 @@ mod tests {
         assert_eq!(parsed.focused, 0);
         assert_eq!(parsed.windows[0].tabs[0].name, "dev");
         assert!(!parsed.windows[0].tabs[0].pinned);
+        assert!(parsed.windows[0].tabs[0].panes[0].daemon_session.is_none());
+        assert!(parsed.windows[0].tabs[0].panes[0].daemon_socket.is_none());
         assert!(parsed.search_history.is_empty());
+
+        // `hc` 与 `daemonSession`/`daemonSocket` 严格互斥：同时存在时丢弃 daemon 字段。
+        let mixed = r#"{
+            "windows": [{
+                "active": 0,
+                "tabs": [{
+                    "name": "hc-tab",
+                    "paneAt": 0,
+                    "panes": [{
+                        "cwd": "/tmp",
+                        "share": 1.0,
+                        "hc": "t1",
+                        "daemonSession": "s-1-1",
+                        "daemonSocket": "/tmp/stale.sock"
+                    }]
+                }]
+            }]
+        }"#;
+        let parsed_mixed = TincState::parse_str(mixed);
+        let p = &parsed_mixed.windows[0].tabs[0].panes[0];
+        assert_eq!(p.hc.as_deref(), Some("t1"));
+        assert!(p.daemon_session.is_none());
+        assert!(p.daemon_socket.is_none());
     }
 
     #[test]
@@ -678,6 +748,8 @@ mod tests {
                         share: 1.0,
                         hc: None,
                         hc_attached: false,
+                        daemon_session: None,
+                        daemon_socket: None,
                         output: None,
                         locked: false,
                         tag: None,
@@ -702,6 +774,8 @@ mod tests {
                             share: 1.0,
                             hc: None,
                             hc_attached: false,
+                            daemon_session: None,
+                            daemon_socket: None,
                             output: Some("qt-out".to_owned()),
                             locked: false,
                             tag: None,
@@ -719,6 +793,8 @@ mod tests {
                             share: 1.0,
                             hc: None,
                             hc_attached: false,
+                            daemon_session: None,
+                            daemon_socket: None,
                             output: None,
                             locked: false,
                             tag: None,

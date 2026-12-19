@@ -49,8 +49,11 @@ GUI 启动时会自动创建仅当前用户可读写的本地 Unix Domain Socket
   - **终端查找与全局查找**：支持单窗格查找条（`⌘F`，区分大小写 `Aa`、全字匹配 `ab`、正则表达式 `.*` 及滚动条刻度），以及 `⇧⌘F` 跨标签/跨窗格全局查找面板（命令面板样式预览与一键跳转定位）；
   - **链接与路径直达**：支持 OSC 8 超链接、纯文本 URL 与本地文件路径（含 `path:line:col`）`⌘+悬停` 多行下划线预览与点击直达，并支持 `⇧⌘U` 键盘 Hint 模式（`Shift+字母` 复制链接）；
   - **CPUI 渲染引擎**：原生支持宽字符与 Emoji 组合序列、Powerline 矢量符号精准衔接、最低对比度保护以及高帧率流畅滚动。
-- **岛屿式分屏与标签栏**：终端分屏窗格采用岛屿卡片布局（单标签上限 9 窗格），窗格右上角悬停浮动工具栏支持拆分与锁定，并在多窗格时自动显示关闭与放大/还原按钮；顶部标签栏采用按名称自适应宽度的分段胶囊样式，支持标签内 Agent 图标、状态圆点与 Toast 风格多窗格弹出预览。
-- **双终端后端与会话恢复**：默认使用低延迟本地 `winc-pty`（支持异常退出输出录制与重启回放），并可选搭配 `herdr-core`（`hc`）实现持久会话与远端主机托管（检测到本机已安装 `hc` 时提供一次性切换引导，关窗时智能区分本地前台进程与后台保活的 `hc` 终端）；支持 `terminal.restoreSession` 会话恢复与启动目录回退、`terminal.theme` 独立终端主题，以及设置页右上角一键打开配置文件。
+- **岛屿式分屏与标签栏**：终端分屏窗格采用岛屿卡片布局（单标签上限 9 窗格），窗格右上角悬停浮动工具栏支持拆分与锁定，并在多窗格时自动显示关闭与放大/还原按钮；顶部标签栏采用按名称自适应宽度的分段胶囊样式，统一标题优先级（手动重命名 > 活跃 Agent > OSC 0/2 > 目录/默认名，零后端前缀杂音），仅在顶栏标签胶囊与多窗格悬停缩略格子上对 Herdr 本机/远程与断线叠加极低透明度主题语义微染色（普通本地与本地保活保持 0% 主题原色），并将后端归属收进悬停 Tooltip 右侧副行（`本地终端` / `本地保活` / `Herdr · 跨端会话` / `Herdr · {machine}` / `Herdr · 已断开`）。
+- **会话保活与 Herdr 跨端后端**：在「设置 → 集成」分为两个正交分组，支持同窗混排：
+  - **会话保活**（独立零 GUI `tinc-pty --daemon`）：提供 `关闭`（直连 `tinc-pty` 管道，支持异常退出输出录制与重启回放）/ `仅活跃`（默认，仅保活运行中命令或 Agent，关窗或退出时自动结束空闲 Shell 与已退出窗格）/ `全部`（无损保活全部本地终端，含空闲 Shell、画面、scrollback 与 OSC 133/7501 状态）三档策略，零外部依赖、极低常驻内存、支持跨版本共存、自动清理已退出空壳会话及设置页一键清理后台会话；
+  - **跨端与远程**（`herdr-core` / `hc`）：独立开关控制是否默认使用（不影响本地保活策略），支持远程机器托管、外部终端附加与跨端/移动端协同（`hc` 窗格严格直连 `Pipe`，不嵌套内置保活）；
+  - 同时支持 `terminal.restoreSession` 会话恢复与启动目录回退、`terminal.theme` 独立终端主题，以及设置页右上角一键打开配置文件。
 - **macOS 原生体验**：毛玻璃窗口背景与可调不透明度、全屏与按窗口红绿灯适配、原生菜单栏与带副标题右键菜单、全局下拉终端（Quick Terminal，支持顶部/底部/左/右/居中停靠、宽高比例、滑入/淡入动画及独立会话持久化）、macOS 辅助功能（Accessibility）选区暴露、简体中文 / 繁體中文 / 英文三语实时切换，以及多窗口/固定标签防抖持久化。
 
 ---
@@ -65,7 +68,8 @@ Tinc/
 ├── VERSION                            # Tinc 独立版本号
 ├── crates/
 │   ├── tinc/                          # 二进制入口（GUI + CLI + MCP）
-│   └── tinc-app/                      # 核心应用（复用 vendor/winc 终端与渲染模块）
+│   ├── tinc-app/                      # 核心应用（复用 vendor/winc 终端与渲染模块）
+│   └── tinc-pty/                      # 独立零 GUI 终端辅助进程与 --daemon 后台保活守护进程
 ├── shims/                             # 上游 winc-* 轻量替代层
 │   ├── winc-config/                   # 轻量配置加载与序列化替代层
 │   ├── winc-i18n/                     # 静态有序词条表替代层（免 Fluent 运行时开销）
@@ -96,10 +100,10 @@ git submodule update --init --recursive
 ### 编译、检查与测试
 ```bash
 # 类型与构建检查
-cargo check --offline -p tinc -p tinc-app -p winc-pty -p xtask
+cargo check --offline -p tinc -p tinc-app -p tinc-pty -p xtask
 
 # 运行单元测试
-cargo test --offline -p tinc-stub-preview -p tinc-app
+cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app
 
 # 校验上游子仓挂载路径
 cargo xtask check-links
@@ -117,8 +121,8 @@ cargo xtask tinc-dmg
 ### 同步上游 Winc 更新
 ```bash
 git submodule update --remote vendor/winc
-cargo check --offline -p tinc -p tinc-app -p winc-pty -p xtask
-cargo test --offline -p tinc-stub-preview -p tinc-app
+cargo check --offline -p tinc -p tinc-app -p tinc-pty -p xtask
+cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app
 ```
 
 ---

@@ -256,11 +256,6 @@ impl TincApp {
             )
     }
 
-    /// 顶栏左侧留白（无边栏展开时从边栏切换按钮右侧起步）。
-    pub(crate) fn tab_left_inset(&self) -> f32 {
-        self.sidebar_button_rect().right() + crate::theme::TAB_GAP
-    }
-
     /// 最低对比度保护设置值。
     pub(crate) fn terminal_contrast(&self) -> f32 {
         self.config
@@ -501,10 +496,8 @@ impl TincApp {
                     false
                 }
             });
-            if needs_resize
-                && let Some(client) = &self.client
-            {
-                client.send(&ToHelper::Resize { tab: id, size });
+            if needs_resize {
+                self.send_to_pane_transport(id, &ToHelper::Resize { tab: id, size });
             }
         }
     }

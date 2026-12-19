@@ -753,8 +753,8 @@ impl TincApp {
                 }
             }
             ShortcutAction::Clear => {
-                if let (Some(client), Some(tab)) = (&self.client, self.tabs.get(self.active)) {
-                    client.send(&ToHelper::Clear { tab: tab.id });
+                if let Some(tab_id) = self.tabs.get(self.active).map(|t| t.id) {
+                    self.send_to_pane_transport(tab_id, &ToHelper::Clear { tab: tab_id });
                 }
             }
             ShortcutAction::Find => self.open_find(),

@@ -40,22 +40,27 @@ impl TincApp {
     /// 清除所有窗格的输出记录标记，并通知 `winc-pty` 取消保存且删掉旧文件，
     /// 避免正常关窗或退出时多余落盘（仅异常崩溃退出时由 `winc-pty::Helper::finish` 自动落盘恢复）。
     pub(crate) fn discard_terminal_outputs(&mut self) {
-        let client = self.client.as_ref();
-        let mut forget = |tab: &mut TermTab| {
-            if tab.output.take().is_some()
-                && let Some(client) = client
-            {
-                client.send(&ToHelper::Record {
-                    tab: tab.id,
-                    save: false,
-                });
-            }
-        };
+        let mut to_discard = Vec::new();
         for tab in &mut self.tabs {
-            forget(tab);
-            if let Some(split) = &mut tab.split {
-                split.others.iter_mut().for_each(&mut forget);
+            if tab.output.take().is_some() {
+                to_discard.push(tab.id);
             }
+            if let Some(split) = &mut tab.split {
+                for other in &mut split.others {
+                    if other.output.take().is_some() {
+                        to_discard.push(other.id);
+                    }
+                }
+            }
+        }
+        for id in to_discard {
+            self.send_to_pane_transport(
+                id,
+                &ToHelper::Record {
+                    tab: id,
+                    save: false,
+                },
+            );
         }
     }
 

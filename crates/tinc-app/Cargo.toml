@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 cpui-render.workspace = true
 cpui-icons.workspace = true
+tinc-pty.workspace = true
 winc-core.workspace = true
 winc-emoji.workspace = true
 winc-pty.workspace = true

@@ -431,7 +431,7 @@ pub fn popup_menu(
         let mut at_x = f64::from(x);
         if right_aligned {
             let size: CGSize = msg_send![&*menu, size];
-            at_x -= size.width;
+            at_x = (at_x - size.width).max(4.0);
         }
         let point = CGPoint::new(at_x, f64::from(y));
         let Some(mode) = ns_string("kCFRunLoopDefaultMode") else {

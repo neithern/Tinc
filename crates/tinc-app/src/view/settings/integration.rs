@@ -26,20 +26,38 @@ pub(super) fn draw_integration_page(
         &[SettingKey::Prompt, SettingKey::ShellIntegration],
     );
 
-    // 2. 后端分组：常驻展示默认终端后端与 herdr-core 安装状态、hc 路径、「同步显示到 Herdr」开关
-    // （即使用户默认使用本地 PTY，仍可通过菜单临时新建 herdr-core 终端，需要独立配置这些选项）。
+    // 2. 会话保活分组：本地后台保活 3 段式选择（关闭 / 仅活跃 / 全部）+ 内置守护进程实时状态与清理按钮。
     let y = y + SETTINGS_GROUP_GAP;
-    let y = draw_heading(app, frame, x, y, w, tr("后端", "Backend"), clip);
-    let backend_h = setting_row_height(SettingKey::TerminalBackend);
-    let hc_path_h = setting_row_height(SettingKey::HcPath);
-    let show_in_herdr_h = setting_row_height(SettingKey::HcShowInHerdr);
-    let backend_group = Rect::new(
+    let y = draw_heading(app, frame, x, y, w, tr("会话保活", "Session Keep-Alive"), clip);
+    let keep_alive_h = setting_row_height(SettingKey::LocalKeepAlive);
+    let keep_alive_group = Rect::new(x, y, w, keep_alive_h + SETTINGS_ROW);
+    frame.rect_clipped(keep_alive_group, RADIUS_CARD, p.group_bg, clip);
+
+    let mut ry = y;
+    let r_keep_alive = Rect::new(x, ry, w, keep_alive_h);
+    draw_setting_row(app, frame, r_keep_alive, SettingKey::LocalKeepAlive, clip);
+    ry += keep_alive_h;
+
+    draw_separator(frame, p, x, ry, w, clip);
+    let r_daemon = Rect::new(x, ry, w, SETTINGS_ROW);
+    draw_pty_daemon_status_row(app, frame, r_daemon, clip);
+    let y = keep_alive_group.bottom();
+
+    // 3. 跨端与远程分组：默认使用 herdr-core 开关、安装状态与 hc 路径（始终同步打标至 Herdr）。
+    let y = y + SETTINGS_GROUP_GAP;
+    let y = draw_heading(
+        app,
+        frame,
         x,
         y,
         w,
-        backend_h + SETTINGS_ROW + hc_path_h + show_in_herdr_h,
+        tr("跨端与远程", "Cross-Device & Remote"),
+        clip,
     );
-    frame.rect_clipped(backend_group, RADIUS_CARD, p.group_bg, clip);
+    let backend_h = setting_row_height(SettingKey::TerminalBackend);
+    let hc_path_h = setting_row_height(SettingKey::HcPath);
+    let herdr_group = Rect::new(x, y, w, backend_h + SETTINGS_ROW + hc_path_h);
+    frame.rect_clipped(herdr_group, RADIUS_CARD, p.group_bg, clip);
 
     let mut ry = y;
     let r_backend = Rect::new(x, ry, w, backend_h);
@@ -54,12 +72,7 @@ pub(super) fn draw_integration_page(
     draw_separator(frame, p, x, ry, w, clip);
     let r_path = Rect::new(x, ry, w, hc_path_h);
     draw_setting_row(app, frame, r_path, SettingKey::HcPath, clip);
-    ry += hc_path_h;
-
-    draw_separator(frame, p, x, ry, w, clip);
-    let r_show = Rect::new(x, ry, w, show_in_herdr_h);
-    draw_setting_row(app, frame, r_show, SettingKey::HcShowInHerdr, clip);
-    let y = backend_group.bottom();
+    let y = herdr_group.bottom();
 
     // 3. MCP 与远程分组（内置 MCP Server 与远程 SSH/tmux Hooks）。
     let y = y + SETTINGS_GROUP_GAP;
@@ -144,6 +157,211 @@ pub(super) fn draw_action_row_tail(
             app.settings.hits.push((hit, tail.hit));
         }
     }
+}
+
+/// 绘制「本地后台保活」三档分段选择行：标题与三档分段控件同一行（右侧对齐）+ 下方全宽动态说明（零逐帧堆分配）。
+pub(super) fn draw_local_keep_alive_row(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    label: &str,
+    clip: Rect,
+) {
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let x = row.x + SETTINGS_INSET;
+    let content_w = (row.w - SETTINGS_INSET * 2.0).max(0.0);
+
+    // 三档分段控件与标题同一行（右侧对齐，使用固定栈数组避免每帧 Vec 堆分配）。
+    let choices = [
+        (LocalKeepAlive::Off, tr("关闭", "Off")),
+        (LocalKeepAlive::BusyOnly, tr("仅活跃", "Active Only")),
+        (LocalKeepAlive::All, tr("全部", "All")),
+    ];
+    let font = Font::ui(app.fonts.ui_small);
+    let mut widths = [0.0f32; 3];
+    let mut total_w = 0.0f32;
+    for (i, (_, text)) in choices.iter().enumerate() {
+        let w = (frame.measure(font, text) + 16.0).ceil().max(34.0);
+        widths[i] = w;
+        total_w += w;
+    }
+    let track_w = total_w + SEGMENT_SPACING * 2.0;
+    let top_rect = Rect::new(row.x, row.y + 4.0, row.w, SETTINGS_CONTROL_H);
+    let track = Rect::new(
+        row.right() - SETTINGS_INSET - track_w,
+        top_rect.y,
+        track_w,
+        SETTINGS_CONTROL_H,
+    );
+
+    let reset_hit = is_changed(
+        &app.config,
+        &app.hc_config,
+        &app.prefs,
+        SettingKey::LocalKeepAlive,
+    )
+    .then_some(Hit::Reset(SettingKey::LocalKeepAlive));
+    draw_row_label(
+        app,
+        frame,
+        top_rect,
+        label,
+        None,
+        reset_hit,
+        track.x,
+        clip,
+    );
+
+    let seg_at = |i: usize| {
+        let mut offset = 0.0f32;
+        for w in &widths[..i] {
+            offset += *w;
+        }
+        Rect::new(
+            track.x + SEGMENT_SPACING + offset,
+            track.y + SEGMENT_SPACING,
+            widths[i],
+            track.h - SEGMENT_SPACING * 2.0,
+        )
+    };
+    let current = app.hc_config.local_keep_alive;
+    let active_idx = choices.iter().position(|(c, _)| *c == current);
+    controls::segment_track(
+        frame,
+        p,
+        track,
+        p.group_bg,
+        active_idx.map(seg_at),
+        clip,
+    );
+    for (i, &(choice, text)) in choices.iter().enumerate() {
+        let seg = seg_at(i);
+        let selected = current == choice;
+        let hit = Hit::LocalKeepAlive(choice);
+        let hovered = app.settings.hover == Some(hit);
+        if hovered && !selected {
+            frame.rect_clipped(seg, RADIUS_ROW, p.hover, clip);
+        }
+        let color = if selected || hovered {
+            p.text
+        } else {
+            p.text_muted
+        };
+        let tw = frame.measure(font, text);
+        let tx = (seg.x + (seg.w - tw) / 2.0).round();
+        ui_text_small(frame, app, tx, seg, text, color, clip);
+        let hit_rect = seg.intersect(clip);
+        if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
+            app.settings.hits.push((hit_rect, hit));
+        }
+    }
+
+    // 下方全宽动态说明文案（随当前选中项切换，不与上方分段控件重叠）。
+    if let Some(desc) = setting_desc_for(app, SettingKey::LocalKeepAlive) {
+        let desc_rect = Rect::new(row.x, top_rect.bottom() + 1.0, row.w, 18.0);
+        if content_w > 8.0 {
+            let shown = truncate_end(frame, &desc, app.fonts.ui_small, content_w);
+            ui_text_small(frame, app, x, desc_rect, &shown, p.text_muted, clip);
+        }
+    }
+}
+
+/// 绘制内置本地保活守护进程（`tinc pty-daemon`）实时状态与「清理后台会话」按钮（复用 `scratch_text` 零堆分配）。
+pub(super) fn draw_pty_daemon_status_row(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    clip: Rect,
+) {
+    use std::fmt::Write as _;
+
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let busy = app.settings.pty_daemon_pruning;
+    let status = app.settings.pty_daemon_status;
+
+    let end = ui_text(
+        frame,
+        app,
+        row.x + SETTINGS_INSET,
+        row,
+        tr("本地保活守护进程", "Local Keep-Alive Daemon"),
+        p.text,
+        clip,
+    );
+
+    let mut hint_buf = std::mem::take(&mut *app.scratch_text.borrow_mut());
+    hint_buf.clear();
+    let hint_color = if busy {
+        hint_buf.push_str(tr("正在清理后台会话…", "Pruning detached sessions…"));
+        p.accent
+    } else if let Some((msg, is_err)) = &app.settings.pty_daemon_notice {
+        hint_buf.push_str(msg);
+        if *is_err { p.error } else { p.accent }
+    } else if let Some(info) = status {
+        if crate::i18n::is_en() {
+            let noun = if info.total_sessions == 1 {
+                "session"
+            } else {
+                "sessions"
+            };
+            if info.detached_sessions > 0 {
+                let _ = write!(
+                    hint_buf,
+                    "Running · {} {noun} ({} detached)",
+                    info.total_sessions, info.detached_sessions
+                );
+            } else {
+                let _ = write!(hint_buf, "Running · {} {noun}", info.total_sessions);
+            }
+        } else if crate::i18n::is_zh_hant() {
+            if info.detached_sessions > 0 {
+                let _ = write!(
+                    hint_buf,
+                    "執行中 · {} 個工作階段（{} 個背景）",
+                    info.total_sessions, info.detached_sessions
+                );
+            } else {
+                let _ = write!(hint_buf, "執行中 · {} 個工作階段", info.total_sessions);
+            }
+        } else if info.detached_sessions > 0 {
+            let _ = write!(
+                hint_buf,
+                "运行中 · {} 个会话（{} 个后台）",
+                info.total_sessions, info.detached_sessions
+            );
+        } else {
+            let _ = write!(hint_buf, "运行中 · {} 个会话", info.total_sessions);
+        }
+        p.text_dim
+    } else {
+        hint_buf.push_str(tr("未运行", "Not running"));
+        p.text_dim
+    };
+
+    let btn_label = if busy {
+        tr("清理中…", "Pruning…")
+    } else {
+        tr("清理后台会话", "Prune Detached")
+    };
+    let clickable = !busy && status.is_some();
+    draw_action_row_tail(
+        app,
+        frame,
+        row,
+        end,
+        ActionRowTail {
+            hint: &hint_buf,
+            hint_color,
+            btn_label,
+            hit: Hit::PrunePtyDaemon,
+            primary: false,
+            clickable,
+        },
+        clip,
+    );
+    *app.scratch_text.borrow_mut() = hint_buf;
 }
 
 /// 绘制 `herdr-core` 安装状态与一键安装/更新按钮。

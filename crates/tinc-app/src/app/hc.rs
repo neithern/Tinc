@@ -36,25 +36,37 @@ pub(crate) fn retry_delay(attempt: u32) -> Duration {
 /// 防秒退重连死循环的最小存活时长。
 pub(crate) const QUICK_EXIT_GUARD: Duration = Duration::from_secs(1);
 
-/// 终端后端选择。
+/// 终端后端选择（与 [`LocalKeepAlive`] 正交）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum TerminalBackend {
-    /// 默认内置本地 `winc-pty` 后端。
+    /// 默认本地终端后端（结合 [`LocalKeepAlive`] 决定是否走内置 `tinc pty-daemon` 保活）。
     #[default]
     Local,
-    /// `herdr-core`（`hc`）持久化与跨端后端。
+    /// `herdr-core`（`hc`）远程机器、外部附加与跨端协同后端。
     HerdrCore,
 }
 
-/// Tinc 独立的 `herdr-core` 配置（持久化在 `config.json` 的 `"tinc"."hc"` 子节，不侵入 `winc-config`）。
+/// 本地终端内置后台保活策略（`tinc-pty --daemon`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum LocalKeepAlive {
+    /// 关闭：终端随窗口或应用退出结束。
+    Off,
+    /// 默认仅活跃：仅保活正在运行子进程/Agent 的终端；关窗或退出时自动结束空闲 Shell 与已退出窗格。
+    #[default]
+    BusyOnly,
+    /// 保活全部本地终端（含空闲 Shell），保留环境变量与目录并秒级恢复。
+    All,
+}
+
+/// Tinc 独立的后端与 `herdr-core` 配置（持久化在 `config.json` 的 `"tinc"."hc"` 子节，不侵入 `winc-config`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HcConfig {
-    /// 当前启用的终端后端。
+    /// 当前启用的默认终端后端（`Local` 或 `HerdrCore`）。
     pub backend: TerminalBackend,
+    /// 本地终端内置后台保活策略（与 `backend` 正交，切换 `herdr-core` 开关不丢失此选择）。
+    pub local_keep_alive: LocalKeepAlive,
     /// 自定义 `hc` 可执行文件路径（为空时自动探测）。
     pub hc_path: Option<String>,
-    /// 是否打上 `herdr.space=...` 标签以便在 Herdr App / 手机端中同步显示。
-    pub show_in_herdr: bool,
     /// 透传给 `hc` 子进程的额外环境变量（`KEY=VALUE`）。
     pub env: Vec<String>,
 }
@@ -63,8 +75,8 @@ impl Default for HcConfig {
     fn default() -> Self {
         Self {
             backend: TerminalBackend::Local,
+            local_keep_alive: LocalKeepAlive::BusyOnly,
             hc_path: None,
-            show_in_herdr: true,
             env: Vec::new(),
         }
     }
@@ -94,9 +106,24 @@ impl HcConfig {
     }
 
     pub(crate) fn from_json_object(obj: &BTreeMap<String, Json>) -> Self {
-        let backend = match obj.get("backend").and_then(Json::as_str) {
-            Some("hc") => TerminalBackend::HerdrCore,
+        let raw_backend = obj.get("backend").and_then(Json::as_str);
+        let backend = match raw_backend {
+            Some("hc" | "herdr_core") => TerminalBackend::HerdrCore,
             _ => TerminalBackend::Local,
+        };
+        let explicit_keep_alive = obj.get("localKeepAlive").and_then(Json::as_str).and_then(|s| {
+            match s {
+                "off" => Some(LocalKeepAlive::Off),
+                "busy_only" => Some(LocalKeepAlive::BusyOnly),
+                "all" => Some(LocalKeepAlive::All),
+                _ => None,
+            }
+        });
+        let local_keep_alive = match explicit_keep_alive {
+            Some(mode) => mode,
+            // 兼容旧配置 `"backend": "local_persistent"` → `Local` + `LocalKeepAlive::All`。
+            None if raw_backend == Some("local_persistent") => LocalKeepAlive::All,
+            None => LocalKeepAlive::BusyOnly,
         };
         let hc_path = obj
             .get("hcPath")
@@ -104,10 +131,6 @@ impl HcConfig {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        let show_in_herdr = obj
-            .get("showInHerdr")
-            .and_then(Json::as_bool)
-            .unwrap_or(true);
         let mut env = Vec::new();
         if let Some(arr) = obj.get("env").and_then(Json::as_array) {
             for item in arr {
@@ -122,8 +145,8 @@ impl HcConfig {
         }
         Self {
             backend,
+            local_keep_alive,
             hc_path,
-            show_in_herdr,
             env,
         }
     }
@@ -132,17 +155,18 @@ impl HcConfig {
     pub(crate) fn write_json_fields(&self, w: &mut crate::ipc::JsonWriter) {
         let def = Self::default();
         if self.backend != def.backend {
-            let backend = match self.backend {
-                TerminalBackend::Local => "local",
-                TerminalBackend::HerdrCore => "hc",
+            w.field_str("backend", "hc");
+        }
+        if self.local_keep_alive != def.local_keep_alive {
+            let mode = match self.local_keep_alive {
+                LocalKeepAlive::Off => "off",
+                LocalKeepAlive::BusyOnly => "busy_only",
+                LocalKeepAlive::All => "all",
             };
-            w.field_str("backend", backend);
+            w.field_str("localKeepAlive", mode);
         }
         if let Some(p) = &self.hc_path {
             w.field_str("hcPath", p);
-        }
-        if self.show_in_herdr != def.show_in_herdr {
-            w.field_bool("showInHerdr", self.show_in_herdr);
         }
         if !self.env.is_empty() {
             w.field_array("env", |w| {
@@ -186,6 +210,8 @@ pub(crate) struct HcPane {
     pub generation: u64,
     /// `herdr-core` 返回的终端地址（如 `t1` 或 `machine/t1`）；启动中为空。
     pub addr: String,
+    /// 远端启动阶段的目标机器名（避免 `addr` 尚未就绪时被误判为本机 Herdr）。
+    pub target_machine: Option<String>,
     /// 归属模式（决定关闭窗格时是否 `hc kill`）。
     pub mode: HcMode,
     /// 是否正在后台执行 `hc run` 或重启恢复探测。
@@ -208,6 +234,7 @@ impl HcPane {
         Self {
             generation,
             addr: String::new(),
+            target_machine: None,
             mode,
             starting: true,
             lost: false,
@@ -223,6 +250,7 @@ impl HcPane {
         Self {
             generation,
             addr,
+            target_machine: None,
             mode,
             starting: true,
             lost: false,
@@ -231,6 +259,13 @@ impl HcPane {
             pending_input: Vec::new(),
             fallback_ssh: None,
         }
+    }
+
+    /// 返回该窗格关联的远端机器名（优先从已就绪 `addr` 提取，启动期回退 `target_machine`）。
+    #[inline]
+    pub(crate) fn remote_machine(&self) -> Option<&str> {
+        remote_machine(&self.addr)
+            .or_else(|| self.target_machine.as_deref().filter(|m| !m.is_empty()))
     }
 
     /// 在启动等待期追加用户抢跑输入（不超过 [`PENDING_INPUT_MAX`]）。
@@ -269,17 +304,43 @@ pub(crate) enum HcExitCheck {
     Unreachable(String),
 }
 
-/// 标签页显示的 `herdr-core` 状态徽章。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HcBadge {
-    /// 后台正在创建或恢复 `herdr-core` 终端。
-    Starting,
-    /// 连接断开，正在等待后台重连。
-    Lost,
-    /// 由 Tinc 创建并由 `herdr-core` 保活托管的终端。
-    Kept,
-    /// 附加到外部已有 `herdr-core` 终端（关闭仅 detach，不 kill）。
-    Attached,
+/// 窗格与标签的克制背景微染色语义分级。
+/// 仅对 Herdr 本机 / Herdr 远程 / 断线叠加极低透明度语义色；普通本地与本地保活均为 `None`（0% 叠层）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum BackendTint {
+    /// 本地普通（直连 Pipe）或本地保活（`tinc-pty --daemon`）：纯净基线，零额外色彩。
+    None = 0,
+    /// Herdr 本机跨端会话（`p.git_added` 青绿系 5% / 10%）。
+    HerdrLocal = 1,
+    /// Herdr 远程机器会话（`p.warning` 7% / 13%）。
+    HerdrRemote = 2,
+    /// 连接异常 / 断线重连（`p.error` 8% / 14%）。
+    Lost = 3,
+}
+
+impl BackendTint {
+    /// 返回当前主题 `Palette` 与激活态对应的微染色叠层（普通本地与本地保活返回 `None`）。
+    #[inline]
+    pub(crate) fn overlay_color(
+        self,
+        p: &crate::theme::Palette,
+        active: bool,
+    ) -> Option<cpui_render::Color> {
+        match self {
+            Self::None => None,
+            Self::HerdrLocal => Some(p.git_added.alpha(if active { 0.10 } else { 0.05 })),
+            Self::HerdrRemote => Some(p.warning.alpha(if active { 0.13 } else { 0.07 })),
+            Self::Lost => Some(p.error.alpha(if active { 0.14 } else { 0.08 })),
+        }
+    }
+}
+
+/// 从 `herdr-core` 终端地址提取远程机器名（本地如 `"1"` 返回 `None`，远端如 `"gpu-box/3"` 返回 `Some("gpu-box")`）。
+#[inline]
+pub(crate) fn remote_machine(addr: &str) -> Option<&str> {
+    addr.split_once('/')
+        .map(|(machine, _)| machine)
+        .filter(|m| !m.is_empty())
 }
 
 /// `hc ls --json` 返回的一条运行中终端记录。
@@ -342,15 +403,11 @@ pub(crate) enum HcEvent {
     },
     /// 后台 `hc ls --json` 列出运行中终端完成。
     LiveListed {
-        /// 弹出菜单锚点坐标（逻辑像素）；为 `None` 时使用鼠标或顶栏位置。
-        anchor: Option<(f32, f32)>,
         /// 运行中终端列表或错误描述。
         result: Result<Vec<HcLiveItem>, String>,
     },
     /// 后台 `hc machine ls --json` 列出已配置远程机器完成。
     MachinesListed {
-        /// 弹出菜单锚点坐标（逻辑像素）；为 `None` 时使用鼠标或顶栏位置。
-        anchor: Option<(f32, f32)>,
         /// 远程机器列表或错误描述。
         result: Result<Vec<HcMachine>, String>,
     },
@@ -724,7 +781,6 @@ pub(crate) fn spawn_check_exit(
 /// 在后台线程执行 `hc ls --json` 列出所有运行中的 `herdr-core` 终端。
 pub(crate) fn spawn_list_live(
     cfg: HcConfig,
-    anchor: Option<(f32, f32)>,
     tx: Sender<HcEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
@@ -732,7 +788,7 @@ pub(crate) fn spawn_list_live(
         .name("tinc-hc-ls".to_owned())
         .spawn(move || {
             let result = run_list_live(&cfg).map_err(|e| e.message);
-            let _ = tx.send(HcEvent::LiveListed { anchor, result });
+            let _ = tx.send(HcEvent::LiveListed { result });
             wake();
         });
 }
@@ -751,7 +807,6 @@ pub(crate) fn spawn_ensure_space_label(cfg: HcConfig, addr: String, cwd: String)
 /// 在后台线程执行 `hc machine ls --json` 列出所有已添加的远程机器。
 pub(crate) fn spawn_list_machines(
     cfg: HcConfig,
-    anchor: Option<(f32, f32)>,
     tx: Sender<HcEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
@@ -759,7 +814,7 @@ pub(crate) fn spawn_list_machines(
         .name("tinc-hc-machines".to_owned())
         .spawn(move || {
             let result = run_list_machines(&cfg).map_err(|e| e.message);
-            let _ = tx.send(HcEvent::MachinesListed { anchor, result });
+            let _ = tx.send(HcEvent::MachinesListed { result });
             wake();
         });
 }
@@ -888,7 +943,7 @@ fn run_start(
         args.push("--cwd".to_owned());
         args.push(cwd.to_owned());
     }
-    if machine.is_none() && cfg.show_in_herdr {
+    if machine.is_none() {
         let scope = if cwd.is_empty() { "tinc" } else { cwd };
         args.push("--label".to_owned());
         args.push(herdr_space_label(scope));
@@ -1273,5 +1328,48 @@ mod tests {
         assert_eq!(retry_delay(3), Duration::from_secs(16));
         assert_eq!(retry_delay(4), Duration::from_secs(30));
         assert_eq!(retry_delay(10), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn remote_machine_extracts_host_prefix_only() {
+        assert_eq!(remote_machine("1"), None);
+        assert_eq!(remote_machine(""), None);
+        assert_eq!(remote_machine("/1"), None);
+        assert_eq!(remote_machine("gpu-box/3"), Some("gpu-box"));
+        assert_eq!(remote_machine("prod.us-east/42"), Some("prod.us-east"));
+
+        let mut hp = HcPane::starting(HcMode::Owned, 1);
+        assert_eq!(hp.remote_machine(), None);
+        hp.target_machine = Some("gpu-box".to_owned());
+        assert_eq!(hp.remote_machine(), Some("gpu-box"));
+        hp.addr = "prod-box/9".to_owned();
+        assert_eq!(hp.remote_machine(), Some("prod-box"));
+    }
+
+    #[test]
+    fn backend_tint_priority_and_overlay_alphas() {
+        assert!(BackendTint::Lost > BackendTint::HerdrRemote);
+        assert!(BackendTint::HerdrRemote > BackendTint::HerdrLocal);
+        assert!(BackendTint::HerdrLocal > BackendTint::None);
+
+        let (themes, _) = crate::theme::Themes::load(None);
+        let p = crate::app::palette_for(&winc_config::Config::default(), &themes, true);
+        assert!(BackendTint::None.overlay_color(&p, false).is_none());
+        assert!(BackendTint::None.overlay_color(&p, true).is_none());
+
+        let hl_in = BackendTint::HerdrLocal.overlay_color(&p, false).unwrap();
+        let hl_ac = BackendTint::HerdrLocal.overlay_color(&p, true).unwrap();
+        assert!((hl_in.a - 0.05).abs() < 1e-6);
+        assert!((hl_ac.a - 0.10).abs() < 1e-6);
+
+        let hr_in = BackendTint::HerdrRemote.overlay_color(&p, false).unwrap();
+        let hr_ac = BackendTint::HerdrRemote.overlay_color(&p, true).unwrap();
+        assert!((hr_in.a - 0.07).abs() < 1e-6);
+        assert!((hr_ac.a - 0.13).abs() < 1e-6);
+
+        let ls_in = BackendTint::Lost.overlay_color(&p, false).unwrap();
+        let ls_ac = BackendTint::Lost.overlay_color(&p, true).unwrap();
+        assert!((ls_in.a - 0.08).abs() < 1e-6);
+        assert!((ls_ac.a - 0.14).abs() < 1e-6);
     }
 }

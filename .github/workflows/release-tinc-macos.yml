@@ -153,7 +153,7 @@ jobs:
 
             RUSTFLAGS="-Z location-detail=none -C force-unwind-tables=no -Z unstable-options -C panic=immediate-abort" \
               cargo +nightly build --release --locked \
-                -p tinc -p winc-pty \
+                -p tinc -p tinc-pty \
                 --target "$target" \
                 -Z build-std=std,panic_abort
 

@@ -1,0 +1,813 @@
+//! `tinc pty-daemon` 非阻塞客户端（供 `PtyTransport::Daemon` 与设置页状态探测使用）。
+//!
+//! 通过内部互斥锁提供与 `winc_pty::client::Client` 一致的 `&self` 收发接口，
+//! 在 `poll()` / `poll_ctrl()` 期间将外层 `FRAME_PTY` 与 `FRAME_CTRL` 分别路由到独立队列，
+//! 确保交错到达的控制响应与终端帧互不丢失。
+
+#![allow(unsafe_code)]
+
+use std::collections::VecDeque;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use winc_pty::client::Poll;
+use winc_pty::protocol::{FromHelper, Size, ToHelper};
+
+use super::protocol::{
+    CtrlRequest, CtrlResponse, FrameDecoder, PROTOCOL_VERSION, RawFrame, SessionInfo,
+    active_pointer_path, decode_ctrl_response, decode_pty_message, encode_ctrl_request,
+    encode_pty_message,
+};
+
+#[cfg(unix)]
+use std::net::Shutdown;
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
+#[cfg(unix)]
+use std::os::unix::net::UnixStream;
+
+pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// 读取当前活跃 `tinc pty-daemon` 指针文件并返回非空 socket 路径。
+pub fn read_active_socket_path() -> Option<PathBuf> {
+    let saved = std::fs::read_to_string(active_pointer_path()).ok()?;
+    let trimmed = saved.trim();
+    (!trimmed.is_empty()).then(|| PathBuf::from(trimmed))
+}
+
+/// 跨进程/跨线程的 `connect_or_spawn` 文件锁守卫，防止冷启动预热与主线程并发拉起双守护进程。
+#[cfg(unix)]
+struct SpawnLockGuard {
+    _file: std::fs::File,
+}
+
+#[cfg(unix)]
+impl SpawnLockGuard {
+    fn acquire() -> Option<Self> {
+        let dir = crate::secure_private_temp_dir("tinc-pty")?;
+        let lock_path = dir.join(format!("spawn-v{PROTOCOL_VERSION}.lock"));
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .ok()?;
+        // SAFETY: `file` 为有效已打开文件描述符，阻塞获取独占建议锁；Drop 关闭 fd 时自动释放。
+        let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
+        (rc == 0).then_some(Self { _file: file })
+    }
+}
+
+struct DaemonInbox {
+    pty_inbox: VecDeque<FromHelper>,
+    ctrl_inbox: VecDeque<CtrlResponse>,
+    closed: bool,
+}
+
+struct DaemonWriter {
+    #[cfg(unix)]
+    stream: UnixStream,
+    closed: bool,
+}
+
+#[cfg(unix)]
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+
+impl DaemonWriter {
+    #[cfg(unix)]
+    fn write_all_nonblocking(&mut self, mut buf: &[u8]) -> Result<(), String> {
+        if self.closed {
+            return Err("pty-daemon connection closed".to_owned());
+        }
+        let deadline = Instant::now() + WRITE_TIMEOUT;
+        let fd = self.stream.as_raw_fd();
+        while !buf.is_empty() {
+            match self.stream.write(buf) {
+                Ok(0) => {
+                    self.closed = true;
+                    return Err("pty-daemon socket closed".to_owned());
+                }
+                Ok(n) => buf = &buf[n..],
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                        self.closed = true;
+                        return Err("pty-daemon write timed out".to_owned());
+                    };
+                    let timeout_ms = rem.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+                    let mut pfd = libc::pollfd {
+                        fd,
+                        events: libc::POLLOUT,
+                        revents: 0,
+                    };
+                    // SAFETY: `pfd` 为单个有效栈上 `pollfd` 结构体。
+                    let ready = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+                    if ready > 0 {
+                        continue;
+                    }
+                    if ready < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted
+                    {
+                        continue;
+                    }
+                    self.closed = true;
+                    return Err(if ready == 0 {
+                        "pty-daemon write timed out".to_owned()
+                    } else {
+                        format!("pty-daemon write poll failed: {}", io::Error::last_os_error())
+                    });
+                }
+                Err(err) => {
+                    self.closed = true;
+                    return Err(format!("pty-daemon write failed: {err}"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 后台事件驱动读线程：在非阻塞 socket 上通过 `poll(POLLIN)` 零 CPU 休眠等待，收到帧后推入共享收件箱并触发 `Condvar` + `wake`。
+#[cfg(unix)]
+fn reader_loop(
+    mut stream: UnixStream,
+    shared: Arc<(Mutex<DaemonInbox>, Condvar)>,
+    wake: Option<WakeFn>,
+) {
+    let mut decoder = FrameDecoder::default();
+    let mut chunk = [0u8; 8192];
+    let fd = stream.as_raw_fd();
+    loop {
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `pfd` 为单个有效栈上 `pollfd` 结构体。
+        let ready = unsafe { libc::poll(&mut pfd, 1, -1) };
+        if ready < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        let mut got_any = false;
+        let mut eof_or_err = false;
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) => {
+                    eof_or_err = true;
+                    break;
+                }
+                Ok(n) => {
+                    decoder.push(&chunk[..n]);
+                    let mut inbox = lock(&shared.0);
+                    loop {
+                        match decoder.next_frame() {
+                            Ok(Some(RawFrame::Pty(payload))) => {
+                                match decode_pty_message::<FromHelper>(&payload) {
+                                    Ok(msg) => {
+                                        inbox.pty_inbox.push_back(msg);
+                                        got_any = true;
+                                    }
+                                    Err(_) => {
+                                        eof_or_err = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            Ok(Some(RawFrame::Ctrl(payload))) => {
+                                match decode_ctrl_response(&payload) {
+                                    Ok(resp) => {
+                                        inbox.ctrl_inbox.push_back(resp);
+                                        got_any = true;
+                                    }
+                                    Err(_) => {
+                                        eof_or_err = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(_) => {
+                                eof_or_err = true;
+                                break;
+                            }
+                        }
+                    }
+                    if eof_or_err {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => {
+                    eof_or_err = true;
+                    break;
+                }
+            }
+        }
+        if eof_or_err {
+            lock(&shared.0).closed = true;
+        }
+        if got_any || eof_or_err {
+            shared.1.notify_all();
+            if let Some(w) = &wake {
+                w();
+            }
+        }
+        if eof_or_err {
+            return;
+        }
+    }
+    lock(&shared.0).closed = true;
+    shared.1.notify_all();
+    if let Some(w) = &wake {
+        w();
+    }
+}
+
+/// 连接到本地 `tinc pty-daemon` 的客户端句柄（在 `PtyTransport::Daemon` 中以 `Box` 装箱存储）。
+pub struct DaemonClient {
+    socket_path: PathBuf,
+    writer: Mutex<DaemonWriter>,
+    shared: Arc<(Mutex<DaemonInbox>, Condvar)>,
+}
+
+impl Drop for DaemonClient {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            let _ = lock(&self.writer).stream.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+impl DaemonClient {
+    /// 连接到指定 Unix Domain Socket 路径（无 GUI 唤醒回调，用于探活与测试）。
+    pub fn connect_socket(path: &Path) -> Result<Self, String> {
+        Self::connect_socket_with_wake(path, None)
+    }
+
+    /// 连接到指定 Unix Domain Socket 路径，并启动后台读线程在收到终端帧/控制响应时触发 `wake`。
+    pub fn connect_socket_with_wake(
+        path: &Path,
+        wake: Option<WakeFn>,
+    ) -> Result<Self, String> {
+        #[cfg(unix)]
+        {
+            let stream = UnixStream::connect(path)
+                .map_err(|e| format!("failed to connect pty-daemon {}: {e}", path.display()))?;
+            stream
+                .set_nonblocking(true)
+                .map_err(|e| format!("failed to set nonblocking on pty-daemon socket: {e}"))?;
+            let read_stream = stream
+                .try_clone()
+                .map_err(|e| format!("failed to clone pty-daemon socket: {e}"))?;
+            let shared = Arc::new((
+                Mutex::new(DaemonInbox {
+                    pty_inbox: VecDeque::new(),
+                    ctrl_inbox: VecDeque::new(),
+                    closed: false,
+                }),
+                Condvar::new(),
+            ));
+            let shared_bg = Arc::clone(&shared);
+            let _ = std::thread::Builder::new()
+                .name("tinc-pty-daemon-rx".to_owned())
+                .spawn(move || reader_loop(read_stream, shared_bg, wake));
+            Ok(Self {
+                socket_path: path.to_path_buf(),
+                writer: Mutex::new(DaemonWriter {
+                    stream,
+                    closed: false,
+                }),
+                shared,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (path, wake);
+            Err("pty-daemon is only supported on Unix platforms".to_owned())
+        }
+    }
+
+    /// 优先连接当前活跃的 `tinc-pty --daemon`；若尚未启动或已退出则自动拉起并等待就绪。
+    pub fn connect_or_spawn(helper_bin: &Path) -> Result<Self, String> {
+        Self::connect_or_spawn_with_wake(helper_bin, None)
+    }
+
+    /// 带 GUI 唤醒回调的连接或自动拉起（通过 `flock` 串行化防止并发双实例竞态）。
+    pub fn connect_or_spawn_with_wake(
+        helper_bin: &Path,
+        wake: Option<WakeFn>,
+    ) -> Result<Self, String> {
+        if let Some(sock) = read_active_socket_path()
+            && let Ok(client) = Self::connect_socket_with_wake(&sock, wake.clone())
+        {
+            return Ok(client);
+        }
+        #[cfg(unix)]
+        let _spawn_lock = SpawnLockGuard::acquire();
+        // 持锁后二次检查，避免前一个并发调用刚完成拉起时重复 spawn。
+        if let Some(sock) = read_active_socket_path()
+            && let Ok(client) = Self::connect_socket_with_wake(&sock, wake.clone())
+        {
+            return Ok(client);
+        }
+        std::process::Command::new(helper_bin)
+            .arg("--daemon")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| format!("failed to spawn {} --daemon: {e}", helper_bin.display()))?;
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if let Some(sock) = read_active_socket_path()
+                && let Ok(client) = Self::connect_socket_with_wake(&sock, wake.clone())
+            {
+                return Ok(client);
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        Err("timed out waiting for tinc pty-daemon socket".to_owned())
+    }
+
+    /// 快速探测当前活跃的 `tinc pty-daemon` 是否存活，返回 `(daemon_pid, session_count)`。
+    #[allow(dead_code)]
+    pub fn probe_active() -> Option<(u32, usize)> {
+        let sock = read_active_socket_path()?;
+        let client = Self::connect_socket(&sock).ok()?;
+        client.hello(Duration::from_millis(300)).ok()
+    }
+
+    /// 探测当前活跃的 `tinc pty-daemon` 详情（PID、总会话数、未附加后台会话数）。
+    pub fn probe_active_info() -> Option<DaemonProbeInfo> {
+        let sock = read_active_socket_path()?;
+        let client = Self::connect_socket(&sock).ok()?;
+        let (pid, session_count) = client.hello(Duration::from_millis(300)).ok()?;
+        let (total_sessions, detached_sessions) =
+            match client.list_sessions(Duration::from_millis(300)) {
+                Ok(list) => {
+                    let detached = list.iter().filter(|s| !s.attached).count();
+                    (list.len(), detached)
+                }
+                Err(_) => (session_count, 0),
+            };
+        Some(DaemonProbeInfo {
+            pid,
+            total_sessions,
+            detached_sessions,
+        })
+    }
+
+    /// 向守护进程发送透传的 `winc_pty::protocol::ToHelper` 消息。
+    pub fn send(&self, msg: &ToHelper) -> Result<(), String> {
+        let mut wire = Vec::new();
+        encode_pty_message(msg, &mut wire).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            lock(&self.writer).write_all_nonblocking(&wire)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = wire;
+            Err("pty-daemon is only supported on Unix platforms".to_owned())
+        }
+    }
+
+    /// 非阻塞轮询下一条 `FromHelper` 消息（同时缓存交错到达的控制帧，不丢失）。
+    pub fn poll(&self) -> Poll {
+        let mut inbox = lock(&self.shared.0);
+        if let Some(msg) = inbox.pty_inbox.pop_front() {
+            Poll::Message(msg)
+        } else if inbox.closed {
+            Poll::Closed
+        } else {
+            Poll::Empty
+        }
+    }
+
+    /// 向守护进程发送一条 Tinc 会话控制请求。
+    pub fn send_ctrl(&self, req: &CtrlRequest) -> Result<(), String> {
+        let mut wire = Vec::new();
+        encode_ctrl_request(req, &mut wire).map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            lock(&self.writer).write_all_nonblocking(&wire)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = wire;
+            Err("pty-daemon is only supported on Unix platforms".to_owned())
+        }
+    }
+
+    /// 非阻塞轮询下一条控制响应（同时缓存交错到达的 PTY 消息，不丢失）。
+    pub fn poll_ctrl(&self) -> Option<CtrlResponse> {
+        lock(&self.shared.0).ctrl_inbox.pop_front()
+    }
+
+    /// 发送控制请求并按谓词精确匹配等待响应：不匹配的异步通知（如 `SessionCreated`）原样留在 `ctrl_inbox` 中，
+    /// 交错到达的 `FRAME_PTY` 消息也保留在 `pty_inbox` 中不丢失。
+    pub fn send_ctrl_and_wait_matching(
+        &self,
+        req: &CtrlRequest,
+        matches: impl Fn(&CtrlResponse) -> bool,
+        timeout: Duration,
+    ) -> Result<CtrlResponse, String> {
+        self.send_ctrl(req)?;
+        let deadline = Instant::now() + timeout;
+        let mut inbox = lock(&self.shared.0);
+        loop {
+            if let Some(idx) = inbox.ctrl_inbox.iter().position(&matches)
+                && let Some(resp) = inbox.ctrl_inbox.remove(idx)
+            {
+                return Ok(resp);
+            }
+            if inbox.closed {
+                return Err(
+                    "pty-daemon connection closed while waiting for control response".to_owned(),
+                );
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return Err("timed out waiting for pty-daemon control response".to_owned());
+            };
+            let (guard, _) = self
+                .shared
+                .1
+                .wait_timeout(inbox, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            inbox = guard;
+        }
+    }
+
+    /// 执行协议握手，返回 `(daemon_pid, session_count)`。
+    #[allow(dead_code)]
+    pub fn hello(&self, timeout: Duration) -> Result<(u32, usize), String> {
+        match self.send_ctrl_and_wait_matching(
+            &CtrlRequest::Hello {
+                protocol_ver: PROTOCOL_VERSION,
+            },
+            |r| matches!(r, CtrlResponse::HelloAck { .. } | CtrlResponse::Ack { ok: false, .. }),
+            timeout,
+        )? {
+            CtrlResponse::HelloAck { pid, session_count } => Ok((pid, session_count)),
+            CtrlResponse::Ack { ok: false, reason } => {
+                Err(reason.unwrap_or_else(|| "pty-daemon handshake rejected".to_owned()))
+            }
+            other => Err(format!("unexpected hello response: {other:?}")),
+        }
+    }
+
+    /// 查询守护进程当前托管的全部会话。
+    #[allow(dead_code)]
+    pub fn list_sessions(&self, timeout: Duration) -> Result<Vec<SessionInfo>, String> {
+        match self.send_ctrl_and_wait_matching(
+            &CtrlRequest::ListSessions,
+            |r| matches!(r, CtrlResponse::SessionList(_)),
+            timeout,
+        )? {
+            CtrlResponse::SessionList(list) => Ok(list),
+            other => Err(format!("unexpected list_sessions response: {other:?}")),
+        }
+    }
+
+    /// 将指定会话附加到当前窗口的 `tab` 并同步终端尺寸。
+    #[allow(dead_code)]
+    pub fn attach(
+        &self,
+        session_id: &str,
+        tab: u16,
+        size: Size,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        match self.send_ctrl_and_wait_matching(
+            &CtrlRequest::Attach {
+                session_id: session_id.to_owned(),
+                tab,
+                cols: size.cols,
+                rows: size.rows,
+                pixel_w: size.width,
+                pixel_h: size.height,
+            },
+            |r| matches!(r, CtrlResponse::AttachResult { session_id: sid, .. } if sid == session_id),
+            timeout,
+        )? {
+            CtrlResponse::AttachResult { ok: true, .. } => Ok(()),
+            CtrlResponse::AttachResult {
+                ok: false, reason, ..
+            } => Err(reason.unwrap_or_else(|| "attach failed".to_owned())),
+            other => Err(format!("unexpected attach response: {other:?}")),
+        }
+    }
+
+    /// 分离指定会话（保留后台终端进程存活）。
+    #[allow(dead_code)]
+    pub fn detach(&self, session_id: &str, timeout: Duration) -> Result<(), String> {
+        match self.send_ctrl_and_wait_matching(
+            &CtrlRequest::Detach {
+                session_id: session_id.to_owned(),
+            },
+            |r| matches!(r, CtrlResponse::Ack { .. }),
+            timeout,
+        )? {
+            CtrlResponse::Ack { ok: true, .. } => Ok(()),
+            CtrlResponse::Ack { ok: false, reason } => {
+                Err(reason.unwrap_or_else(|| "detach failed".to_owned()))
+            }
+            other => Err(format!("unexpected detach response: {other:?}")),
+        }
+    }
+
+    /// 彻底终止指定会话及其终端进程。
+    #[allow(dead_code)]
+    pub fn kill(&self, session_id: &str, timeout: Duration) -> Result<(), String> {
+        match self.send_ctrl_and_wait_matching(
+            &CtrlRequest::Kill {
+                session_id: session_id.to_owned(),
+            },
+            |r| matches!(r, CtrlResponse::Ack { .. }),
+            timeout,
+        )? {
+            CtrlResponse::Ack { ok: true, .. } => Ok(()),
+            CtrlResponse::Ack { ok: false, reason } => {
+                Err(reason.unwrap_or_else(|| "kill failed".to_owned()))
+            }
+            other => Err(format!("unexpected kill response: {other:?}")),
+        }
+    }
+
+    /// 清理所有未附加的后台会话。
+    #[allow(dead_code)]
+    pub fn prune_detached(&self, timeout: Duration) -> Result<(), String> {
+        match self.send_ctrl_and_wait_matching(
+            &CtrlRequest::PruneDetached,
+            |r| matches!(r, CtrlResponse::Ack { .. }),
+            timeout,
+        )? {
+            CtrlResponse::Ack { ok: true, .. } => Ok(()),
+            CtrlResponse::Ack { ok: false, reason } => {
+                Err(reason.unwrap_or_else(|| "prune_detached failed".to_owned()))
+            }
+            other => Err(format!("unexpected prune_detached response: {other:?}")),
+        }
+    }
+
+    /// 返回当前连接的 Unix Domain Socket 路径。
+    pub fn socket_path(&self) -> &Path {
+        &self.socket_path
+    }
+}
+
+/// 守护进程轻量探活摘要（用于设置页状态行展示，仅在后台线程采集）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DaemonProbeInfo {
+    pub pid: u32,
+    pub total_sessions: usize,
+    pub detached_sessions: usize,
+}
+
+/// 清理当前活跃 `tinc pty-daemon` 中所有未附加的后台会话，并返回最新探活摘要。
+pub fn prune_active_detached() -> Result<Option<DaemonProbeInfo>, String> {
+    let sock = read_active_socket_path().ok_or_else(|| "pty-daemon is not running".to_owned())?;
+    let client = DaemonClient::connect_socket(&sock)?;
+    client.prune_detached(Duration::from_millis(500))?;
+    Ok(DaemonClient::probe_active_info())
+}
+
+/// 扫描 `$TMPDIR/tinc-pty-<uid>/daemon-v1-*.sock` 并安全清理已失效的 stale socket
+/// （仅在连接返回 `ConnectionRefused`/`NotFound` 时删除，绝不误删存活中的旧版本 daemon）。
+pub fn cleanup_stale_sockets() {
+    #[cfg(unix)]
+    {
+        let dir = super::protocol::daemon_runtime_dir();
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        let ptr = active_pointer_path();
+        let active_target = std::fs::read_to_string(&ptr)
+            .ok()
+            .map(|s| PathBuf::from(s.trim()));
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            if !name.starts_with(&format!("daemon-v{}-", PROTOCOL_VERSION))
+                || !name.ends_with(".sock")
+            {
+                continue;
+            }
+            match UnixStream::connect(&path) {
+                Ok(_) => {}
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+                    ) =>
+                {
+                    let _ = std::fs::remove_file(&path);
+                    if active_target.as_deref() == Some(path.as_path()) {
+                        let _ = std::fs::remove_file(&ptr);
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+    }
+}
+
+/// 在后台线程异步执行 stale socket 清理（不阻塞 GUI 冷启动首帧）。
+pub fn spawn_stale_socket_cleanup() {
+    let _ = std::thread::Builder::new()
+        .name("tinc-pty-cleanup".to_owned())
+        .spawn(cleanup_stale_sockets);
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::net::UnixListener;
+    use winc_pty::protocol::{MAGIC, VERSION};
+
+    use super::super::protocol::{
+        decode_ctrl_request, decode_pty_message, encode_ctrl_response, encode_pty_message,
+    };
+
+    #[test]
+    fn daemon_client_interleaves_pty_and_ctrl_frames_without_loss() {
+        let sock = std::env::temp_dir().join(format!(
+            "tinc-pty-daemon-client-test-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).expect("bind test uds");
+
+        let server_thread = std::thread::spawn(move || {
+            let (mut peer, _) = listener.accept().expect("accept");
+            let mut dec = FrameDecoder::default();
+            let mut buf = [0u8; 4096];
+            let mut got_ctrl = false;
+            let mut got_pty = false;
+            while !(got_ctrl && got_pty) {
+                let n = peer.read(&mut buf).expect("read");
+                assert!(n > 0);
+                dec.push(&buf[..n]);
+                while let Some(frame) = dec.next_frame().expect("frame") {
+                    match frame {
+                        RawFrame::Ctrl(p) => {
+                            assert_eq!(
+                                decode_ctrl_request(&p).unwrap(),
+                                CtrlRequest::Hello {
+                                    protocol_ver: PROTOCOL_VERSION
+                                }
+                            );
+                            got_ctrl = true;
+                        }
+                        RawFrame::Pty(p) => {
+                            assert_eq!(
+                                decode_pty_message::<ToHelper>(&p).unwrap(),
+                                ToHelper::Clear { tab: 5 }
+                            );
+                            got_pty = true;
+                        }
+                    }
+                }
+            }
+            let mut reply = Vec::new();
+            encode_ctrl_response(
+                &CtrlResponse::HelloAck {
+                    pid: 99,
+                    session_count: 1,
+                },
+                &mut reply,
+            )
+            .unwrap();
+            encode_pty_message(
+                &FromHelper::Hello {
+                    magic: MAGIC,
+                    version: VERSION,
+                    build: "daemon-test".to_owned(),
+                },
+                &mut reply,
+            )
+            .unwrap();
+            peer.write_all(&reply).expect("write reply");
+        });
+
+        let client = DaemonClient::connect_socket(&sock).expect("connect");
+        assert_eq!(client.socket_path(), sock.as_path());
+        client
+            .send_ctrl(&CtrlRequest::Hello {
+                protocol_ver: PROTOCOL_VERSION,
+            })
+            .expect("send_ctrl");
+        client.send(&ToHelper::Clear { tab: 5 }).expect("send");
+
+        server_thread.join().expect("server");
+
+        // 先 poll PTY，再 poll_ctrl：交错到达的控制响应不会被丢弃。
+        let mut got_hello = None;
+        for _ in 0..50 {
+            if let Poll::Message(msg) = client.poll() {
+                got_hello = Some(msg);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(matches!(got_hello, Some(FromHelper::Hello { .. })));
+        assert_eq!(
+            client.poll_ctrl(),
+            Some(CtrlResponse::HelloAck {
+                pid: 99,
+                session_count: 1
+            })
+        );
+
+        let _ = std::fs::remove_file(&sock);
+    }
+
+    #[test]
+    fn send_ctrl_and_wait_matching_preserves_unmatched_session_created() {
+        let sock = std::env::temp_dir().join(format!(
+            "tinc-pty-client-match-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).expect("bind test socket");
+
+        let server_thread = std::thread::spawn(move || {
+            let (mut peer, _) = listener.accept().expect("accept");
+            let mut dec = FrameDecoder::default();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = peer.read(&mut buf).expect("read");
+                if n == 0 {
+                    break;
+                }
+                dec.push(&buf[..n]);
+                if let Ok(Some(RawFrame::Ctrl(payload))) = dec.next_frame()
+                    && let Ok(CtrlRequest::Attach { session_id, .. }) =
+                        decode_ctrl_request(&payload)
+                {
+                    let mut reply = Vec::new();
+                    encode_ctrl_response(
+                        &CtrlResponse::AttachResult {
+                            session_id,
+                            ok: true,
+                            reason: None,
+                        },
+                        &mut reply,
+                    )
+                    .unwrap();
+                    peer.write_all(&reply).expect("write attach reply");
+                    break;
+                }
+            }
+        });
+
+        let client = DaemonClient::connect_socket(&sock).expect("connect");
+        // 预先向 ctrl_inbox 塞入一条异步 SessionCreated，验证 attach 不会将其串帧消费。
+        lock(&client.shared.0)
+            .ctrl_inbox
+            .push_back(CtrlResponse::SessionCreated {
+                tab: 7,
+                session_id: "s-async-7".to_owned(),
+            });
+
+        client
+            .attach(
+                "s-target-1",
+                1,
+                Size {
+                    cols: 80,
+                    rows: 24,
+                    width: 0,
+                    height: 0,
+                },
+                Duration::from_secs(2),
+            )
+            .expect("attach should match AttachResult");
+
+        assert_eq!(
+            client.poll_ctrl(),
+            Some(CtrlResponse::SessionCreated {
+                tab: 7,
+                session_id: "s-async-7".to_owned(),
+            })
+        );
+
+        server_thread.join().expect("server");
+        let _ = std::fs::remove_file(&sock);
+    }
+}

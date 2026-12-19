@@ -96,10 +96,10 @@ impl TincApp {
     pub(crate) fn ipc_clear_pane(&mut self, pane: Option<u16>) -> Result<u16, String> {
         let target_id = self.resolve_target_pane_id(pane)?;
         self.spawn_deferred_tab_for_pane(target_id);
-        let Some(client) = &self.client else {
+        if !self.has_any_transport() {
             return Err(tr("终端辅助进程未连接", "Terminal helper not connected").to_owned());
-        };
-        client.send(&ToHelper::Clear { tab: target_id });
+        }
+        self.send_to_pane_transport(target_id, &ToHelper::Clear { tab: target_id });
         self.request_redraw();
         Ok(target_id)
     }
@@ -272,18 +272,21 @@ impl TincApp {
             bytes.push(b'\r');
         }
         self.spawn_deferred_tab_for_pane(target_id);
-        let Some(client) = &self.client else {
+        if !self.has_any_transport() {
             return Err(tr("终端辅助进程未连接", "Terminal helper not connected").to_owned());
-        };
+        }
         if !bytes.is_empty() {
             let mut rest = bytes.len() as u64;
             for chunk in bytes.chunks(INPUT_CHUNK) {
                 rest -= chunk.len() as u64;
-                client.send(&ToHelper::Input {
-                    tab: target_id,
-                    bytes: chunk.to_vec(),
-                    rest,
-                });
+                self.send_to_pane_transport(
+                    target_id,
+                    &ToHelper::Input {
+                        tab: target_id,
+                        bytes: chunk.to_vec(),
+                        rest,
+                    },
+                );
             }
             self.external_writes.insert(target_id, Instant::now());
         }

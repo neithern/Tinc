@@ -1,0 +1,24 @@
+[package]
+name = "tinc-pty"
+description = "Tinc 零 GUI 终端辅助进程与后台保活守护进程（支持直连 stdio 管道与 --daemon 保活模式）。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "tinc_pty"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tinc-pty"
+path = "src/main.rs"
+
+[dependencies]
+winc-pty.workspace = true
+winc-version.workspace = true
+libc.workspace = true
+
+[lints]
+workspace = true

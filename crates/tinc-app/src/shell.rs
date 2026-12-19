@@ -167,8 +167,10 @@ pub struct TincShell {
     ssh_hosts_refreshed: bool,
     custom_themes_loaded: bool,
     custom_themes_loading: bool,
-    /// 首窗预启动的 `winc-pty` 客户端（含预分配的窗口 `key`），首个非设置窗口创建时直接认领。
-    prewarmed_client: Option<(u32, winc_pty::client::Client)>,
+    /// 首窗预启动的 `tinc-pty` 传输句柄（含预分配的窗口 `key`），首个非设置窗口创建时直接认领。
+    prewarmed_client: Option<(u32, crate::app::helper::PtyTransport)>,
+    /// 后台预热的 `tinc-pty --daemon` 已握手连接接收端（首窗认领时零阻塞 `try_recv`，避免无效短连接）。
+    prewarmed_daemon_rx: Option<(u32, std::sync::mpsc::Receiver<tinc_pty::client::DaemonClient>)>,
     /// 首帧完成后的后台延迟预热（字体列表、本地 Shell、`hc` 可用性、自定义主题）触发时刻。
     deferred_warmup_at: Option<std::time::Instant>,
     themes: Arc<Themes>,
@@ -248,6 +250,8 @@ impl TincShell {
         let quick_saved = state.quick_terminal;
         let search_history = state.search_history;
         let (prefs, hc_config) = crate::app::settings::TincPrefs::load_with_hc();
+        // 后台异步清理已失效的 tinc-pty daemon stale socket（绝不误删存活中的旧版本 daemon）。
+        tinc_pty::client::spawn_stale_socket_cleanup();
         let probe_hc_now =
             should_probe_hc_on_startup(&hc_config, &pending_windows, quick_saved.as_ref());
         let hc_available = if probe_hc_now {
@@ -255,17 +259,53 @@ impl TincShell {
         } else {
             false
         };
-        // 为即将创建的首个非设置窗口提前拉起 winc-pty 辅助进程，与后续 GUI/字体/渲染器初始化并行。
+        // 为即将创建的首个非设置窗口提前拉起底层传输：
+        // - 本地启用后台保活（`BusyOnly` / `All`）时在后台线程并行预热 `tinc-pty --daemon`，不阻塞冷启动首帧；
+        // - 其余模式提前拉起 `tinc-pty` 直连子进程与 GUI/字体初始化并行。
         let prewarmed_key = 0u32;
-        let prewarmed_client = crate::app::helper::helper_path().and_then(|path| {
-            let wake_proxy = proxy.clone();
-            winc_pty::client::Client::start(&path, move || {
-                let _ = wake_proxy.send_event(TincEvent::Terminal(prewarmed_key));
-            })
-            .ok()
-            .map(|client| (prewarmed_key, client))
-        });
-        let next_key = if prewarmed_client.is_some() { 1 } else { 0 };
+        let (prewarmed_client, prewarmed_daemon_rx) = if hc_config.backend
+            == crate::app::hc::TerminalBackend::Local
+            && hc_config.local_keep_alive != crate::app::hc::LocalKeepAlive::Off
+        {
+            let rx = crate::app::helper::helper_path().and_then(|helper_bin| {
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                let wake_proxy = proxy.clone();
+                let wake: tinc_pty::client::WakeFn = Arc::new(move || {
+                    let _ = wake_proxy.send_event(TincEvent::Terminal(prewarmed_key));
+                });
+                std::thread::Builder::new()
+                    .name("tinc-pty-prewarm".to_owned())
+                    .spawn(move || {
+                        if let Ok(dc) =
+                            tinc_pty::client::DaemonClient::connect_or_spawn_with_wake(
+                                &helper_bin,
+                                Some(wake),
+                            )
+                            && dc.hello(std::time::Duration::from_secs(2)).is_ok()
+                        {
+                            let _ = tx.send(dc);
+                        }
+                    })
+                    .ok()?;
+                Some((prewarmed_key, rx))
+            });
+            (None, rx)
+        } else {
+            let client = crate::app::helper::helper_path().and_then(|path| {
+                let wake_proxy = proxy.clone();
+                winc_pty::client::Client::start(&path, move || {
+                    let _ = wake_proxy.send_event(TincEvent::Terminal(prewarmed_key));
+                })
+                .ok()
+                .map(|client| (prewarmed_key, crate::app::helper::PtyTransport::Pipe(client)))
+            });
+            (client, None)
+        };
+        let next_key = if prewarmed_client.is_some() || prewarmed_daemon_rx.is_some() {
+            1
+        } else {
+            0
+        };
         let shortcuts = Arc::new(crate::app::shortcuts::ShortcutMap::from_prefs(&prefs));
         Self {
             proxy,
@@ -290,6 +330,7 @@ impl TincShell {
             custom_themes_loaded,
             custom_themes_loading: false,
             prewarmed_client,
+            prewarmed_daemon_rx,
             deferred_warmup_at: None,
             themes,
             font_system: None,
@@ -350,8 +391,17 @@ impl TincShell {
         Some(now_inst + std::time::Duration::from_secs(rem))
     }
 
-    /// 汇总当前所有普通窗口状态与焦点索引并写回 `state.json`（对齐 Winc `b0c9d1c8` / `797b66f6`）。
+    /// 汇总当前所有普通窗口状态与焦点索引并写回 `state.json`（运行期防抖保存）。
     fn save_all_windows(&mut self) {
+        self.save_all_windows_with_closing(false);
+    }
+
+    /// 优雅关窗或退出前汇总写入 `state.json`（按 `LocalKeepAlive` 过滤将要清理的空闲/关闭会话）。
+    fn save_all_windows_for_close(&mut self) {
+        self.save_all_windows_with_closing(true);
+    }
+
+    fn save_all_windows_with_closing(&mut self, closing: bool) {
         let has_open_normal = self.windows.iter().any(|s| {
             !s.app.is_quick_terminal && !s.app.is_settings_window && !s.app.should_close
         });
@@ -364,7 +414,7 @@ impl TincShell {
             }
             if slot.app.is_quick_terminal {
                 if !slot.app.should_close
-                    && let Some(snapshot) = slot.app.snapshot_state()
+                    && let Some(snapshot) = slot.app.snapshot_state_with_closing(closing)
                     && !snapshot.tabs.is_empty()
                 {
                     quick = Some(snapshot);
@@ -374,7 +424,7 @@ impl TincShell {
             if has_open_normal && slot.app.should_close {
                 continue;
             }
-            if let Some(snapshot) = slot.app.snapshot_state() {
+            if let Some(snapshot) = slot.app.snapshot_state_with_closing(closing) {
                 if self.focused_key == Some(slot.key) {
                     focused = saved.len();
                 }
@@ -428,10 +478,22 @@ impl TincShell {
         restored: Option<SavedWindow>,
         is_settings_window: bool,
     ) -> (u32, TincApp) {
-        let (key, prewarmed_client) = if !is_settings_window
-            && let Some((pre_key, client)) = self.prewarmed_client.take()
-        {
-            (pre_key, Some(client))
+        let (key, prewarmed_client) = if !is_settings_window {
+            if let Some((pre_key, client)) = self.prewarmed_client.take() {
+                (pre_key, Some(client))
+            } else if let Some((pre_key, rx)) = self.prewarmed_daemon_rx.take() {
+                // 等待正在进行的后台预热握手（若后台失败丢弃 tx 会立即返回 Disconnected），
+                // 避免丢弃在途连接并在主线程重复 connect_or_spawn。
+                let client = rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .ok()
+                    .map(|dc| crate::app::helper::PtyTransport::Daemon(Box::new(dc)));
+                (pre_key, client)
+            } else {
+                let key = self.next_key;
+                self.next_key += 1;
+                (key, None)
+            }
         } else {
             let key = self.next_key;
             self.next_key += 1;
@@ -1095,9 +1157,14 @@ impl TincShell {
             self.settings_key = None;
             self.quick_key = None;
         }
-        self.save_all_windows();
+        let has_open_normal = self.windows.iter().any(|s| {
+            !s.app.is_quick_terminal && !s.app.is_settings_window && !s.app.should_close
+        });
+        self.save_all_windows_for_close();
         for slot in &mut self.windows {
             if slot.app.should_close {
+                let force_kill = !slot.app.is_quick_terminal && has_open_normal;
+                slot.app.cleanup_daemon_sessions_on_close(force_kill);
                 // 先释放挂载在 NSView 上的渲染器，再隐藏窗口，避免析构顺序倒置与
                 // `windowShouldClose:` 栈帧内直接释放 NSWindow 触发 NSThemeFrame 崩溃。
                 slot.app.renderer = None;
@@ -1863,7 +1930,10 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 for slot in &mut self.windows {
                     slot.app.flush_pending_config_saves();
                 }
-                self.save_all_windows();
+                self.save_all_windows_for_close();
+                for slot in &mut self.windows {
+                    slot.app.cleanup_daemon_sessions_on_close(false);
+                }
                 crate::paths::flush_async_writes();
                 if let Some(marker) = &self.running_marker {
                     crate::app::output::mark_clean_exit(marker);
@@ -2095,7 +2165,10 @@ impl ApplicationHandler<TincEvent> for TincShell {
         for slot in &mut self.windows {
             slot.app.flush_pending_config_saves();
         }
-        self.save_all_windows();
+        self.save_all_windows_for_close();
+        for slot in &mut self.windows {
+            slot.app.cleanup_daemon_sessions_on_close(false);
+        }
         crate::paths::flush_async_writes();
         if let Some(marker) = &self.running_marker {
             crate::app::output::mark_clean_exit(marker);
@@ -2278,6 +2351,8 @@ mod tests {
                     share: 1.0,
                     hc: None,
                     hc_attached: false,
+                    daemon_session: None,
+                    daemon_socket: None,
                     output: None,
                     locked: false,
                     tag: None,

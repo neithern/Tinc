@@ -18,14 +18,16 @@ impl TincApp {
         self.hc_available
     }
 
-    /// 在现有窗格内通过 `winc-pty` 启动 `hc attach`。
+    /// 在现有窗格内通过直连 `winc-pty` 管道启动 `hc attach`（严禁嵌套进 `tinc pty-daemon`）。
     pub(super) fn spawn_hc_attach(&mut self, pane_id: u16, addr: &str, with_history: bool) -> bool {
         let Some(hc_bin) = hc::resolve_hc_bin(&self.hc_config) else {
             return false;
         };
-        if self.client.is_none() {
+        if !self.ensure_pipe_transport() {
             return false;
         }
+        self.daemon_pool.pane_sessions.remove(&pane_id);
+        self.daemon_pool.pane_routes.insert(pane_id, None);
         let scrollback = self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
         let size = self
             .pane_by_id(pane_id)
@@ -41,22 +43,20 @@ impl TincApp {
             .map(String::into_bytes)
             .collect();
         let replay = self.take_welcome_replay_for(pane_id);
-        if let Some(client) = &self.client {
-            client.send(&ToHelper::Spawn {
-                tab: pane_id,
-                program: Some(hc_bin.into_bytes()),
-                args,
-                login: false,
-                cwd: Vec::new(),
-                env,
-                scrollback,
-                size,
-                integration: None,
-                banner: Vec::new(),
-                replay,
-                record: None,
-            });
-        }
+        self.send_to_pipe(&ToHelper::Spawn {
+            tab: pane_id,
+            program: Some(hc_bin.into_bytes()),
+            args,
+            login: false,
+            cwd: Vec::new(),
+            env,
+            scrollback,
+            size,
+            integration: None,
+            banner: Vec::new(),
+            replay,
+            record: None,
+        });
         true
     }
 
@@ -70,22 +70,21 @@ impl TincApp {
             .pane_by_id(pane_id)
             .map_or_else(|| self.default_grid_size(), |p| p.size);
         let replay = self.take_welcome_replay_for(pane_id);
-        if let Some(client) = &self.client {
-            client.send(&ToHelper::Spawn {
-                tab: pane_id,
-                program,
-                args,
-                login: !cfg!(windows),
-                cwd,
-                env,
-                scrollback,
-                size,
-                integration,
-                banner: Vec::new(),
-                replay,
-                record: None,
-            });
-        }
+        let spawn_msg = ToHelper::Spawn {
+            tab: pane_id,
+            program,
+            args,
+            login: !cfg!(windows),
+            cwd,
+            env,
+            scrollback,
+            size,
+            integration,
+            banner: Vec::new(),
+            replay,
+            record: None,
+        };
+        self.spawn_local_on_routed_transport(pane_id, &spawn_msg);
     }
 
     /// 消费后台 `hc` 线程回传的事件，完成 attach、恢复、重连或回退。
@@ -173,8 +172,10 @@ impl TincApp {
                                 let env = local_env(&self.config, self.window_key, pane_id);
                                 let args =
                                     launch_args.into_iter().map(String::into_bytes).collect();
-                                if let Some(client) = &self.client {
-                                    client.send(&ToHelper::Spawn {
+                                if self.ensure_pipe_transport() {
+                                    self.daemon_pool.pane_sessions.remove(&pane_id);
+                                    self.daemon_pool.pane_routes.insert(pane_id, None);
+                                    self.send_to_pipe(&ToHelper::Spawn {
                                         tab: pane_id,
                                         program: Some(b"ssh".to_vec()),
                                         args,
@@ -226,7 +227,7 @@ impl TincApp {
                         pane.cwd = cwd.clone().into_bytes();
                     }
                     if alive {
-                        if missing_space && self.hc_config.show_in_herdr {
+                        if missing_space {
                             hc::spawn_ensure_space_label(
                                 self.hc_config.clone(),
                                 addr.clone(),
@@ -315,9 +316,7 @@ impl TincApp {
                             if let Some(tab) = self.pane_by_id_mut(pane_id) {
                                 tab.ended = None;
                             }
-                            if let Some(client) = &self.client {
-                                client.send(&ToHelper::Close { tab: pane_id });
-                            }
+                            self.send_to_pipe(&ToHelper::Close { tab: pane_id });
                             let _ = self.spawn_hc_attach(pane_id, &addr, true);
                             if self.error_level == NoticeLevel::Warning {
                                 self.dismiss_notice();
@@ -353,12 +352,12 @@ impl TincApp {
                         }
                     }
                 }
-                hc::HcEvent::LiveListed { anchor, result } => {
+                hc::HcEvent::LiveListed { result } => {
                     self.hc_live_in_flight = false;
                     match result {
                         Ok(items) => {
                             self.hc_live_cache = items;
-                            self.show_hc_attach_menu(anchor);
+                            self.show_hc_attach_menu();
                         }
                         Err(msg) => {
                             self.show_notice_level(
@@ -368,12 +367,12 @@ impl TincApp {
                         }
                     }
                 }
-                hc::HcEvent::MachinesListed { anchor, result } => {
+                hc::HcEvent::MachinesListed { result } => {
                     self.hc_machines_in_flight = false;
                     match result {
                         Ok(machines) => {
                             self.hc_machines_cache = machines;
-                            self.show_hc_machines_menu(anchor);
+                            self.show_hc_machines_menu();
                         }
                         Err(msg) => {
                             self.show_notice_level(
@@ -420,50 +419,84 @@ impl TincApp {
 
     /// 向指定窗格发送原始输入字节（用于重放 `hc` 启动期缓存的抢跑输入）。
     pub(super) fn send_input_to_pane(&mut self, pane_id: u16, bytes: Vec<u8>) {
-        let Some(client) = &self.client else {
-            return;
-        };
-        if bytes.is_empty() {
+        if !self.has_any_transport() || bytes.is_empty() {
             return;
         }
         let mut rest = bytes.len() as u64;
         for chunk in bytes.chunks(INPUT_CHUNK) {
             rest -= chunk.len() as u64;
-            client.send(&ToHelper::Input {
-                tab: pane_id,
-                bytes: chunk.to_vec(),
-                rest,
-            });
+            self.send_to_pane_transport(
+                pane_id,
+                &ToHelper::Input {
+                    tab: pane_id,
+                    bytes: chunk.to_vec(),
+                    rest,
+                },
+            );
         }
     }
 
-    /// 返回标签页内最紧要的 `herdr-core` 状态徽章（优先级：断线 > 启动中 > 外部附加 > 保活托管）。
-    pub(crate) fn tab_hc_badge(&self, tab: &TermTab) -> Option<hc::HcBadge> {
-        let mut best: Option<hc::HcBadge> = None;
-        let rank = |b: hc::HcBadge| match b {
-            hc::HcBadge::Lost => 4u8,
-            hc::HcBadge::Starting => 3,
-            hc::HcBadge::Attached => 2,
-            hc::HcBadge::Kept => 1,
-        };
-        for pane in tab.panes() {
-            let Some(hp) = self.hc_panes.get(&pane.id) else {
-                continue;
-            };
-            let badge = if hp.lost {
-                hc::HcBadge::Lost
-            } else if hp.starting {
-                hc::HcBadge::Starting
-            } else if hp.mode == hc::HcMode::Attached {
-                hc::HcBadge::Attached
-            } else {
-                hc::HcBadge::Kept
-            };
-            if best.is_none_or(|cur| rank(badge) > rank(cur)) {
-                best = Some(badge);
-            }
+    /// 返回单个窗格的背景微染色语义级别（仅区分 Herdr 本机 / Herdr 远程 / 断线；普通本地与本地保活均返回 `None`）。
+    pub(crate) fn pane_backend_tint(&self, pane: &TermTab) -> hc::BackendTint {
+        if pane.ended == Some(TabEnd::Disconnected) {
+            return hc::BackendTint::Lost;
         }
-        best
+        let Some(hp) = self.hc_panes.get(&pane.id) else {
+            return hc::BackendTint::None;
+        };
+        if hp.lost {
+            hc::BackendTint::Lost
+        } else if hp.remote_machine().is_some() {
+            hc::BackendTint::HerdrRemote
+        } else {
+            hc::BackendTint::HerdrLocal
+        }
+    }
+
+    /// 返回标签页内所有窗格按优先级聚合后的背景微染色级别（`Lost > HerdrRemote > HerdrLocal > None`）。
+    pub(crate) fn tab_backend_tint(&self, tab: &TermTab) -> hc::BackendTint {
+        tab.panes()
+            .map(|p| self.pane_backend_tint(p))
+            .max()
+            .unwrap_or(hc::BackendTint::None)
+    }
+
+    /// 返回单个窗格在标签悬停 Tooltip 右侧副行展示的极简后端归属文案。
+    pub(crate) fn pane_backend_tooltip_label(&self, pane: &TermTab) -> std::borrow::Cow<'static, str> {
+        if let Some(hp) = self.hc_panes.get(&pane.id) {
+            if hp.lost || pane.ended == Some(TabEnd::Disconnected) {
+                return std::borrow::Cow::Borrowed(tr("Herdr · 已断开", "Herdr · Disconnected"));
+            }
+            if let Some(machine) = hp.remote_machine() {
+                return std::borrow::Cow::Owned(format!("Herdr · {machine}"));
+            }
+            return std::borrow::Cow::Borrowed(tr("Herdr · 跨端会话", "Herdr · Cross-Device"));
+        }
+        if self.daemon_pool.pane_sessions.contains_key(&pane.id) {
+            return std::borrow::Cow::Borrowed(tr("本地保活", "Local Keep-Alive"));
+        }
+        std::borrow::Cow::Borrowed(tr("本地终端", "Local Terminal"))
+    }
+
+    /// 校验 `hc` 可执行文件是否就绪；缺失时弹出统一警告并附带「打开集成设置」快捷按钮。
+    fn ensure_hc_available(&mut self) -> bool {
+        self.hc_available = hc::is_available(&self.hc_config);
+        if !self.hc_available {
+            self.show_notice_with_action(
+                NoticeLevel::Warning,
+                tr(
+                    "未找到 hc（herdr-core）可执行文件，请在设置 → 集成中安装或填写路径",
+                    "hc (herdr-core) binary not found; install or enter its path in Settings → Integration",
+                )
+                .to_owned(),
+                ToastAction {
+                    label: tr("打开集成设置", "Open Settings").to_owned(),
+                    kind: ToastActionKind::OpenIntegrationSettings,
+                },
+                Duration::from_secs(12),
+            );
+        }
+        self.hc_available
     }
 
     /// 返回指定标签当前窗格（或首个托管窗格）的非空 `herdr-core` 地址。
@@ -497,61 +530,51 @@ impl TincApp {
     }
 
     /// 异步查询 `hc ls --json` 并在完成后弹出可附加终端菜单。
-    pub(super) fn open_hc_attach_picker(&mut self, anchor: Option<(f32, f32)>) {
-        if self.hc_live_in_flight {
-            return;
-        }
-        self.hc_available = hc::is_available(&self.hc_config);
-        if !self.hc_available {
-            self.show_notice_with_action(
-                NoticeLevel::Warning,
-                tr(
-                    "未找到 hc（herdr-core）可执行文件，请在设置 → 集成中安装或填写路径",
-                    "hc (herdr-core) binary not found; install or enter its path in Settings → Integration",
-                )
-                .to_owned(),
-                ToastAction {
-                    label: tr("打开集成设置", "Open Settings").to_owned(),
-                    kind: ToastActionKind::OpenIntegrationSettings,
-                },
-                Duration::from_secs(12),
-            );
+    pub(super) fn open_hc_attach_picker(&mut self) {
+        if self.hc_live_in_flight || !self.ensure_hc_available() {
             return;
         }
         self.hc_live_in_flight = true;
         hc::spawn_list_live(
             self.hc_config.clone(),
-            anchor,
             self.hc_tx.clone(),
             Arc::clone(&self.wake),
         );
     }
 
     #[cfg(target_os = "macos")]
-    fn hc_menu_anchor(&self, anchor: Option<(f32, f32)>) -> (f32, f32) {
-        anchor.unwrap_or_else(|| {
-            let (mx, my) = self.mouse;
-            if mx > 0.0 && my > 0.0 && mx < self.window_size.0 && my < self.window_size.1 {
-                (mx, my)
-            } else {
-                (self.tab_left_inset().max(16.0), HEADER_HEIGHT + menu_ops::MENU_BELOW_OFFSET)
-            }
-        })
+    fn popup_hc_menu(&mut self, entries: &[crate::menu::PopupEntry]) {
+        let (x, y) = self
+            .header_hits
+            .iter()
+            .find(|(_, hit)| *hit == HeaderHit::ConnectMenu)
+            .map_or_else(
+                || {
+                    (
+                        (self.window_size.0 - 16.0).max(16.0),
+                        HEADER_HEIGHT + menu_ops::MENU_BELOW_OFFSET,
+                    )
+                },
+                |&(rect, _)| (rect.right(), rect.bottom() + menu_ops::MENU_BELOW_OFFSET),
+            );
+        self.popup_menu_right(x, y, entries);
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn show_hc_attach_menu(&mut self, anchor: Option<(f32, f32)>) {
+    pub(super) fn show_hc_attach_menu(&mut self) {
         use crate::menu::PopupEntry;
-        let (x, y) = self.hc_menu_anchor(anchor);
-        let mut entries: Vec<PopupEntry> = Vec::new();
         if self.hc_live_cache.is_empty() {
-            entries.push(PopupEntry::item(
-                tr("当前没有运行中的 herdr-core 终端", "No running herdr-core terminals"),
-                MenuCommand::AttachHcMenu,
-                false,
-            ));
-        } else {
-            for (i, item) in self.hc_live_cache.iter().enumerate() {
+            self.show_notice_level(
+                NoticeLevel::Info,
+                tr("当前没有运行中的 herdr-core 终端", "No running herdr-core terminals").to_owned(),
+            );
+            return;
+        }
+        let entries: Vec<PopupEntry> = self
+            .hc_live_cache
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
                 let attached = self.hc_panes.values().any(|hp| hp.addr == item.address);
                 let label = match (item.name.is_empty(), item.cwd.is_empty()) {
                     (false, false) => format!(
@@ -568,19 +591,14 @@ impl TincApp {
                     ),
                     (true, true) => item.address.clone(),
                 };
-                entries.push(PopupEntry::checked(
-                    label,
-                    MenuCommand::AttachHcTerminal(i),
-                    true,
-                    attached,
-                ));
-            }
-        }
-        self.popup_menu_at(x, y, &entries);
+                PopupEntry::checked(label, MenuCommand::AttachHcTerminal(i), true, attached)
+            })
+            .collect();
+        self.popup_hc_menu(&entries);
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_hc_attach_menu(&mut self, _anchor: Option<(f32, f32)>) {}
+    pub(super) fn show_hc_attach_menu(&mut self) {}
 
     /// 附加到一个已存在的 `herdr-core` 终端（若本窗口已打开则直接切换焦点；关闭仅 detach 不 kill）。
     pub(super) fn attach_hc_terminal(&mut self, addr: String, cwd: String) {
@@ -614,6 +632,7 @@ impl TincApp {
             hc::HcPane {
                 generation,
                 addr: addr.clone(),
+                target_machine: None,
                 mode: hc::HcMode::Attached,
                 starting: false,
                 lost: false,
@@ -642,31 +661,13 @@ impl TincApp {
     }
 
     /// 异步查询 `hc machine ls --json` 并在完成后弹出远程机器菜单。
-    pub(super) fn open_hc_machines_picker(&mut self, anchor: Option<(f32, f32)>) {
-        if self.hc_machines_in_flight {
-            return;
-        }
-        self.hc_available = hc::is_available(&self.hc_config);
-        if !self.hc_available {
-            self.show_notice_with_action(
-                NoticeLevel::Warning,
-                tr(
-                    "未找到 hc（herdr-core）可执行文件，请在设置 → 集成中安装或填写路径",
-                    "hc (herdr-core) binary not found; install or enter its path in Settings → Integration",
-                )
-                .to_owned(),
-                ToastAction {
-                    label: tr("打开集成设置", "Open Settings").to_owned(),
-                    kind: ToastActionKind::OpenIntegrationSettings,
-                },
-                Duration::from_secs(12),
-            );
+    pub(super) fn open_hc_machines_picker(&mut self) {
+        if self.hc_machines_in_flight || !self.ensure_hc_available() {
             return;
         }
         self.hc_machines_in_flight = true;
         hc::spawn_list_machines(
             self.hc_config.clone(),
-            anchor,
             self.hc_tx.clone(),
             Arc::clone(&self.wake),
         );
@@ -694,18 +695,24 @@ impl TincApp {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn show_hc_machines_menu(&mut self, anchor: Option<(f32, f32)>) {
+    pub(super) fn show_hc_machines_menu(&mut self) {
         use crate::menu::PopupEntry;
-        let (x, y) = self.hc_menu_anchor(anchor);
-        let mut entries: Vec<PopupEntry> = Vec::new();
         if self.hc_machines_cache.is_empty() {
-            entries.push(PopupEntry::item(
-                tr("尚未添加远程机器（可在终端运行 hc machine add <host>）", "No remote machines added (run hc machine add <host>)"),
-                MenuCommand::RemoteHcMachinesMenu,
-                false,
-            ));
-        } else {
-            for (i, m) in self.hc_machines_cache.iter().enumerate() {
+            self.show_notice_level(
+                NoticeLevel::Info,
+                tr(
+                    "尚未添加远程机器（可在终端运行 hc machine add <host>）",
+                    "No remote machines added (run hc machine add <host>)",
+                )
+                .to_owned(),
+            );
+            return;
+        }
+        let entries: Vec<PopupEntry> = self
+            .hc_machines_cache
+            .iter()
+            .enumerate()
+            .map(|(i, m)| {
                 let state_text = match m.state.as_str() {
                     "connected" => tr("已连接", "connected"),
                     "connecting" => tr("连接中", "connecting"),
@@ -719,24 +726,25 @@ impl TincApp {
                 if !state_text.is_empty() {
                     label.push_str(&format!(" ({state_text})"));
                 }
-                entries.push(PopupEntry::checked(
+                PopupEntry::checked(
                     label,
                     MenuCommand::NewHcTabOnMachine(i),
                     true,
                     m.state == "connected",
-                ));
-            }
-        }
-        self.popup_menu_at(x, y, &entries);
+                )
+            })
+            .collect();
+        self.popup_hc_menu(&entries);
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_hc_machines_menu(&mut self, _anchor: Option<(f32, f32)>) {}
+    pub(super) fn show_hc_machines_menu(&mut self) {}
 
     /// 创建并激活一个 `HcMode::Owned` 托管终端标签壳（供本地/远端/SSH `herdr-core` 入口共用）。
     fn create_hc_owned_tab(
         &mut self,
         cwd: Vec<u8>,
+        target_machine: Option<String>,
         fallback_ssh: Option<Vec<String>>,
     ) -> (u16, u64) {
         self.finish_rename(true);
@@ -757,6 +765,7 @@ impl TincApp {
         self.set_focus(Focus::Terminal);
         let generation = self.next_hc_generation();
         let mut hp = hc::HcPane::starting(hc::HcMode::Owned, generation);
+        hp.target_machine = target_machine;
         hp.fallback_ssh = fallback_ssh;
         self.hc_panes.insert(id, hp);
         (id, generation)
@@ -771,16 +780,7 @@ impl TincApp {
 
     /// 临时新建一个本地 `herdr-core` 持久化托管终端标签（不修改默认终端后端设置）。
     pub(super) fn new_hc_tab(&mut self) {
-        self.hc_available = hc::is_available(&self.hc_config);
-        if !self.hc_available {
-            self.show_notice_level(
-                NoticeLevel::Warning,
-                tr(
-                    "未找到 hc（herdr-core）可执行文件，请在设置 → 集成中安装或填写路径",
-                    "hc (herdr-core) binary not found; install or set path in Settings → Integration",
-                )
-                .to_owned(),
-            );
+        if !self.ensure_hc_available() {
             return;
         }
         let mut cwd_bytes = self.active_cwd();
@@ -788,7 +788,7 @@ impl TincApp {
             cwd_bytes = self.terminal_start_dir();
         }
         let cwd = String::from_utf8_lossy(&cwd_bytes).into_owned();
-        let (id, generation) = self.create_hc_owned_tab(cwd_bytes, None);
+        let (id, generation) = self.create_hc_owned_tab(cwd_bytes, None, None);
         hc::spawn_start(
             self.hc_config.clone(),
             id,
@@ -805,7 +805,7 @@ impl TincApp {
 
     /// 在指定的远程 `herdr-core` 机器上新建一个持久化托管终端标签。
     pub(super) fn new_hc_tab_on_machine(&mut self, machine: String) {
-        let (id, generation) = self.create_hc_owned_tab(Vec::new(), None);
+        let (id, generation) = self.create_hc_owned_tab(Vec::new(), Some(machine.clone()), None);
         hc::spawn_start(
             self.hc_config.clone(),
             id,
@@ -823,7 +823,11 @@ impl TincApp {
     /// 通过 `herdr-core` 打开 `ssh://` 链接：自动确保远端机器已注册并在其上创建持久化终端，失败时回退本地 `ssh`。
     pub(super) fn open_hc_ssh_url(&mut self, spec: SshUrlSpec) {
         let cwd_bytes = spec.cwd.as_bytes().to_vec();
-        let (id, generation) = self.create_hc_owned_tab(cwd_bytes, Some(spec.ssh_args));
+        let (id, generation) = self.create_hc_owned_tab(
+            cwd_bytes,
+            Some(spec.host_name.clone()),
+            Some(spec.ssh_args),
+        );
         hc::spawn_start_ssh(
             self.hc_config.clone(),
             id,

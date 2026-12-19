@@ -15,9 +15,11 @@
   - **内置零依赖 MCP Server（`tinc mcp`）**：通过 stdio 提供标准 JSON-RPC 2.0 MCP 服务，暴露 9 个带 `readOnlyHint`/`destructiveHint` 注解的工具，直接桥接本地 Unix Socket IPC。
   - **本地 Unix Socket IPC & CLI**：GUI 启动时创建仅当前用户可读写的 Unix Domain Socket，并向每个 PTY 注入 `$TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE`、`TERM_PROGRAM=tinc`，支持 `tinc ls / new / split / send / wait / capture / focus / close / clear / zoom / tag / cat / preview`。
   - **语义协议支持**：支持 OSC 133 命令块结构化提取（命令文本、CWD、退出码、耗时、输出）以及 OSC 7501 任务状态/进度通知（关闭 / 系统通知 / 仅提示音）。
-- **双终端后端**
-  - **内置 `winc-pty` 后端（默认）**：低延迟本地 PTY，支持崩溃/重启输出录制与回放。
-  - **`herdr-core`（`hc`）后端**：采用「PTY 套壳 `hc attach`」方案，无需重写 VT 解析与渲染层即可获得跨窗口重启保活、外部终端附加及远程机器托管能力。
+- **会话保活与终端后端**
+  - **独立零 GUI 辅助进程 `crates/tinc-pty/`（`tinc-pty`）**：不引入任何 GUI 框架，默认进入直连 stdio 管道模式，传入 `--daemon` 进入本地后台保活守护进程模式（Unix Domain Socket，复用 `winc-pty` 协议帧与 `winc_pty::Terminal` 状态机）。
+  - **本地后台保活（`LocalKeepAlive`: `Off` / `BusyOnly`（默认） / `All`）**：默认「仅活跃（`BusyOnly`）」仅在关窗/退出时保活运行中命令或 Agent 并自动结束空闲 Shell 与已退出窗格；「全部（`All`）」无损保活全部本地终端；守护进程自动回收已退出且未附加的空壳会话以保障 60s 空闲自退，支持跨版本共存与设置页一键清理后台会话。
+  - **`herdr-core`（`hc`）后端（正交 `TerminalBackend` 开关）**：采用「PTY 套壳 `hc attach`」方案（严格直连 `Pipe` 永不嵌套进 `tinc-pty --daemon`），提供远程机器托管、外部终端附加及跨端协同能力。
+  - **统一标签标题与克制后端微染色**：顶栏标签与多窗格悬停浮窗统一标题优先级（`tab.name` > 活跃 Agent > OSC 0/2 > `tab.label()`），移除多余后端前缀与圆点；普通本地与本地保活保持 0% 主题原色，仅在顶栏胶囊与多窗格缩略格子对 Herdr 本机（`p.git_added` 5%/10%）、Herdr 远程（`p.warning` 7%/13%）与断线（`p.error` 8%/14%）叠低透明度主题语义色（混合分屏按 `Lost > HerdrRemote > HerdrLocal > None` 聚合），后端归属统一收进悬停 Tooltip 右侧副行。
 - **macOS 原生体验**
   - 原生顶部菜单栏、Dock 菜单、带副标题的原生右键菜单、窗口不透明度与毛玻璃（`NSVisualEffectView`）、`TrafficLights` 全屏适配、Carbon 全局下拉终端（Quick Terminal）、macOS 辅助功能选区暴露。
   - 剪贴板文件/截图粘贴：本地终端直接转义路径或落盘 PNG；SSH 窗格（含 Tinc 发起的 SSH、`herdr-core` 远端与手动 `ssh`）自动复用 OpenSSH `ControlMaster` 后台流式上传并带进度与取消。
@@ -32,6 +34,7 @@
 1. **严格修改边界**：所有 Tinc 改动必须限定在以下目录/文件内：
    - `crates/tinc/`（二进制入口）
    - `crates/tinc-app/`（应用主体）
+   - `crates/tinc-pty/`（独立零 GUI 终端辅助进程与 `--daemon` 后台保活守护进程）
    - `shims/winc-*`（轻量替代层与桩 crate：`winc-config`、`winc-i18n`、`winc-preview`、`winc-version`、`winc-backend`、`winc-editor`、`winc-syntax`）
    - `xtask/` 与 `.github/workflows/`
 2. **严禁修改上游子仓**：不得改动 `vendor/winc/` 下的任何文件。
@@ -71,8 +74,8 @@
   - `app/render_loop.rs`：驱动渲染帧、防抖定时刷盘、后台通道轮询。
   - `app/tabs.rs` / `app/layout.rs` / `app/geometry.rs`：多标签、递归分屏树与命中区域计算。
   - `app/terminal.rs` & `app/terminal/`：终端窗格状态、OSC 133/7501 解析、链接定位、搜索（`app/find.rs`）。
-  - `app/helper.rs` / `app/output.rs`：`winc-pty` 辅助进程通信与崩溃/重启输出录制回放。
-  - `app/hc.rs` / `app/hc_ops.rs`：`herdr-core` 双后端集成、生命周期桥接与断线重连。
+  - `app/helper.rs` / `app/output.rs`：`PtyTransport`（`Pipe` / `Daemon`）传输抽象、`Box<DaemonPool>` 同窗混排、`BusyOnly` 退出筛选清理与崩溃/重启输出录制回放；独立零 GUI crate `crates/tinc-pty/`（`tinc-pty` 直连管道 + `tinc-pty --daemon` 单线程 `poll()` 守护进程与已退出未附加空壳会话自动回收）。
+  - `app/hc.rs` / `app/hc_ops.rs`：正交 `LocalKeepAlive`（`Off` / `BusyOnly`（默认） / `All`，兼容旧 `"local_persistent"` 迁移）+ `TerminalBackend`（`Local` / `HerdrCore`）配置、`BackendTint` 语义微染色与悬停归属文案、`herdr-core` 集成、生命周期桥接与断线重连。
   - `app/agent_panel.rs`：Agent 识别、状态汇总与边栏交互；`app/inline_agent.rs`：终端行内无交互 Agent 快捷指令状态机、Shell Vi 模式 `Esc` 抑制与自定义快捷键（`agent.inlinePrompt`）互斥守卫、历史管理与 OSC 133 失败命令上下文拼装。
   - `app/paste.rs` / `app/ssh_config.rs`：剪贴板文件/截图处理与 SSH 远端流式上传。
   - `app/settings.rs` & `app/settings/{actions,prefs}.rs`：设置页元信息、变更/动作分发（`apply_hit`）与 `TincPrefs` 偏好模型/持久化；`app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs`：输入路由、菜单命令与 IPC 请求分发。
@@ -102,7 +105,7 @@
 - **冷热状态分离与结构体紧凑度（`TincApp`）**：将重型或仅在设置窗/特定交互路径才用到的冷状态装箱（如 `renderer`、`config`/`saved_config`、`settings`、`find`/`global_find`、`inline_agent`、`rename`、`perf`、`confirm`、`upload_progress`、`restore_state`），保持 `std::mem::size_of::<TincApp>()` 受单测 `tinc_app_size_stays_compact`（`<= 4096 B`）约束，减少常驻内存与结构体移动/替换开销；状态同步优先使用 `std::mem::replace` 避免冗余 `Config` 深拷贝。
 - **流式零中间分配序列化**：IPC/MCP JSON 响应统一通过 `ipc::JsonWriter` 直接写入单块 `String` 缓冲区，禁止构造中间 `Vec<String>` 再 `.join(",")`。
 - **首帧与首交互提示符（TTI）并行及延迟初始化**：
-  - 在 `TincShell::new()` 预启动首个非设置窗口的 `winc-pty` 客户端（`prewarmed_client`）与窗口/字体/渲染器初始化并行，并跳过挂载前冗余 `1.0x` `TextMetrics::of` 与重复首帧 `request_redraw()`。
+  - 在 `TincShell::new()` 预启动首个非设置窗口的 `tinc-pty` 客户端（`prewarmed_client`）与窗口/字体/渲染器初始化并行，并跳过挂载前冗余 `1.0x` `TextMetrics::of` 与重复首帧 `request_redraw()`。
   - 系统字体全量枚举（`tinc-fonts-warmup`）、完整 `detect_local_shells()`、默认未启用时的 `hc::is_available()`、`~/.ssh/config` 扫描与自定义主题目录加载均延后至首帧完成空闲后（或打开设置页前按需）后台执行，避免与冷启动主线程 `FontSystem::new()` 争抢 CoreText/`fontd` 锁。
   - 多窗口与多标签恢复优先拉起焦点窗口（其余通过 `TincEvent::RestoreNextWindow` 错峰）与当前活动标签（后台标签每 80ms 错峰或切换时立即按需拉起），防止 `login shell` 惊群。
   - `Clipboard`、`DisplayLink` 与 CLI 语言配置（`i18n::ensure_cli_locale`）均按需懒初始化；IPC 目录校验/`bind`/写指针与 `running` 标记分别下沉后台线程与异步写队列；原生菜单与全局热键在首窗显示后安装。
@@ -117,7 +120,7 @@
 
 ### 磁盘 I/O 与路径缓存
 - `$HOME` 与 `hc` 可执行文件路径在进程内缓存（`paths::cached_home()`、`hc::resolve_hc_bin()`），避免高频读取环境变量或重复扫描 `PATH`。
-- `config.json`、`prefs.json`、`hc.json` 与 `state.json` 采用**防抖写盘**（400ms / 脏标记去重），并经由单写者后台线程（`paths::enqueue_write_atomic`）按路径去重合并落盘；关闭设置页、打开配置文件及应用退出前调用 `paths::flush_async_writes()` 排空队列。
+- `config.json`（含 `"tinc"` 与 `"tinc"."hc"` 稀疏子节）与 `state.json` 采用**防抖写盘**（400ms / 脏标记去重），并经由单写者后台线程（`paths::enqueue_write_atomic`，Unix 下直接复用 `tinc_pty::write_atomic` / `secure_private_temp_dir` / `current_user_tag`）按路径去重合并落盘；关闭设置页、打开配置文件及应用退出前调用 `paths::flush_async_writes()` 排空队列。
 
 ### 并发边界与容错
 - **IPC 安全与保护（`ipc.rs`）**：Socket 与 pointer 文件隔离在 `0o700` 校验的私有子目录（`$TMPDIR/tinc-ipc-<uid>/`）；并发连接上限 `MAX_CONCURRENT_IPC = 32`（CAS 原子计数 + RAII 守卫，超限返回 `too_many_connections`）；服务端与客户端读取均受 `MAX_IPC_LINE_BYTES = 1 MiB` 单行上限保护。
@@ -138,12 +141,12 @@
   - 定期清理无真实调用方的辅助函数与冗余 `#[allow(dead_code)]`；仅单元测试使用的函数显式收敛为 `#[cfg(test)]`，最小化正式二进制与 `Cargo.toml` 依赖特性集。
 - **构建与静态检查**：
   ```bash
-  cargo check --offline -p tinc -p tinc-app
-  cargo clippy --offline -p tinc-app -- -D warnings
+  cargo check --offline -p tinc -p tinc-app -p tinc-pty
+  cargo clippy --offline -p tinc-pty -p tinc-app -- -D warnings
   ```
 - **单元测试**：
   ```bash
-  cargo test --offline -p tinc-stub-preview -p tinc-app
+  cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app
   ```
   如修改了 Tinc 相关 `xtask` 代码，补充运行：
   ```bash

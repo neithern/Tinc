@@ -1,10 +1,155 @@
 //! `winc-pty` 辅助进程生命周期、事件轮询、环境变量与终端主题同步。
 
 use crate::i18n::tr;
+use tinc_pty::client::DaemonClient;
+use tinc_pty::protocol::{CtrlRequest, CtrlResponse};
 use super::*;
 
+/// 单个窗格应使用的底层传输路由。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PaneRoute {
+    /// 直连 `winc-pty` 管道（普通本地窗格，以及所有 `herdr-core` 窗格——严格不嵌套进 `pty-daemon`）。
+    Pipe,
+    /// 走 `tinc pty-daemon` 保活连接（`socket` 为 `Some` 时优先回连历史 daemon，否则连当前活跃 daemon）。
+    Daemon { socket: Option<String> },
+}
+
+/// 纯函数判定单个窗格的传输路由（严格保证 `hc` 窗格永不嵌套进 `pty-daemon`）。
+pub(crate) fn resolve_pane_route(
+    backend: hc::TerminalBackend,
+    local_keep_alive: hc::LocalKeepAlive,
+    has_hc: bool,
+    saved_daemon_session: Option<&str>,
+    saved_daemon_socket: Option<&str>,
+) -> PaneRoute {
+    if has_hc {
+        return PaneRoute::Pipe;
+    }
+    if saved_daemon_session.is_some_and(|s| !s.is_empty()) {
+        return PaneRoute::Daemon {
+            socket: saved_daemon_socket
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
+        };
+    }
+    if backend == hc::TerminalBackend::Local && local_keep_alive != hc::LocalKeepAlive::Off {
+        return PaneRoute::Daemon { socket: None };
+    }
+    PaneRoute::Pipe
+}
+
+/// 纯函数判定优雅关窗/退出时某个 `pty-daemon` 窗格是否应保留在后台（Detach）还是立即结束（Kill）。
+pub(crate) fn should_keep_daemon_session(
+    mode: hc::LocalKeepAlive,
+    is_busy: bool,
+    is_ended: bool,
+) -> bool {
+    if is_ended {
+        return false;
+    }
+    match mode {
+        hc::LocalKeepAlive::Off => false,
+        hc::LocalKeepAlive::BusyOnly => is_busy,
+        hc::LocalKeepAlive::All => true,
+    }
+}
+
+/// 同窗混排与跨版本升级共存的副传输连接池与窗格会话元数据（装箱挂载于 `TincApp`，仅占 8 B）。
+#[derive(Default)]
+pub(crate) struct DaemonPool {
+    /// 当主传输为 `Daemon` 时，按需惰性拉起的副 `Pipe` 客户端（专供同窗 `herdr-core` 或普通窗格使用）。
+    pub(crate) aux_pipe: Option<Client>,
+    /// 副守护进程连接表（按 socket 路径索引，支持 `Pipe` 主窗混排保活窗格及跨版本升级回连旧 daemon）。
+    pub(crate) aux_daemons: HashMap<PathBuf, DaemonClient>,
+    /// 每个保活窗格绑定的 `(session_id, socket_path)`（与 `hc_panes` 严格互斥）。
+    pub(crate) pane_sessions: HashMap<u16, (String, String)>,
+    /// 每个窗格的传输路由表：`None` 表示走 `Pipe`，`Some(path)` 表示走指定 socket 的 `Daemon`。
+    pub(crate) pane_routes: HashMap<u16, Option<PathBuf>>,
+}
+
+/// 终端辅助进程通信传输层：直连管道（`winc-pty` 子进程）或常驻守护进程（`tinc pty-daemon`）。
+pub(crate) enum PtyTransport {
+    /// 直连子进程 stdio 管道（默认模式，零额外开销）。
+    Pipe(Client),
+    /// 经由本地 Unix Domain Socket 连接常驻守护进程（装箱以维持 `TincApp` 紧凑内存布局）。
+    Daemon(Box<DaemonClient>),
+}
+
+impl PtyTransport {
+    /// 发送一条 `winc_pty::protocol::ToHelper` 消息。
+    pub(crate) fn send(&self, message: &ToHelper) {
+        match self {
+            Self::Pipe(client) => client.send(message),
+            Self::Daemon(client) => {
+                let _ = client.send(message);
+            }
+        }
+    }
+
+    /// 非阻塞轮询下一条 `winc_pty::protocol::FromHelper` 消息。
+    pub(crate) fn poll(&self) -> Poll {
+        match self {
+            Self::Pipe(client) => client.poll(),
+            Self::Daemon(client) => client.poll(),
+        }
+    }
+
+    /// 非阻塞轮询一条守护进程控制响应（`Pipe` 模式恒返回 `None`）。
+    pub(crate) fn poll_ctrl(&self) -> Option<CtrlResponse> {
+        match self {
+            Self::Pipe(_) => None,
+            Self::Daemon(client) => client.poll_ctrl(),
+        }
+    }
+
+    /// 若为 `Daemon` 模式则返回当前连接的 Unix Socket 路径。
+    pub(crate) fn socket_path(&self) -> Option<&Path> {
+        match self {
+            Self::Pipe(_) => None,
+            Self::Daemon(client) => Some(client.socket_path()),
+        }
+    }
+
+    /// 当前连接是否走守护进程模式。
+    #[allow(dead_code)]
+    pub(crate) const fn is_daemon(&self) -> bool {
+        matches!(self, Self::Daemon(_))
+    }
+}
+
 impl TincApp {
-    /// 启动 `winc-pty` 辅助进程。
+    /// 是否存在至少一个活跃的终端传输通道（主传输、副 `Pipe` 或副 `Daemon`）。
+    pub(super) fn has_any_transport(&self) -> bool {
+        self.client.is_some()
+            || self.daemon_pool.aux_pipe.is_some()
+            || !self.daemon_pool.aux_daemons.is_empty()
+    }
+
+    /// 按 socket 路径查找对应的 `DaemonClient`（统一主传输与副守护进程连接池）。
+    fn daemon_client_for_socket(&self, sock: &Path) -> Option<&DaemonClient> {
+        if let Some(PtyTransport::Daemon(dc)) = &self.client
+            && dc.socket_path() == sock
+        {
+            return Some(dc);
+        }
+        self.daemon_pool.aux_daemons.get(sock)
+    }
+
+    /// 向所有活跃传输通道（主传输、副 `Pipe` 与全部副 `Daemon`）广播当前终端主题。
+    pub(super) fn broadcast_theme(&self) {
+        let msg = ToHelper::Theme(pty_theme(&self.terminal_palette));
+        if let Some(client) = &self.client {
+            client.send(&msg);
+        }
+        if let Some(pipe) = &self.daemon_pool.aux_pipe {
+            pipe.send(&msg);
+        }
+        for dc in self.daemon_pool.aux_daemons.values() {
+            let _ = dc.send(&msg);
+        }
+    }
+
+    /// 启动主终端传输层：本地启用保活（`BusyOnly` / `All`）时优先连接或拉起 `tinc-pty --daemon`（失败时平滑回退直连管道）。
     pub fn start_helper(&mut self) {
         if self.client.is_some() {
             return;
@@ -12,58 +157,466 @@ impl TincApp {
         let Some(path) = helper_path() else {
             self.show_notice_level(
                 NoticeLevel::Error,
-                tr("未找到 winc-pty（请先构建 winc-pty 或设置环境变量 WINC_PTY）", "winc-pty not found (build winc-pty or set WINC_PTY)").to_owned(),
+                tr(
+                    "未找到 tinc-pty（请先构建 tinc-pty 或设置环境变量 TINC_PTY）",
+                    "tinc-pty not found (build tinc-pty or set TINC_PTY)",
+                )
+                .to_owned(),
             );
             return;
         };
+        if self.hc_config.backend == hc::TerminalBackend::Local
+            && self.hc_config.local_keep_alive != hc::LocalKeepAlive::Off
+            && let Ok(dc) =
+                DaemonClient::connect_or_spawn_with_wake(&path, Some(Arc::clone(&self.wake)))
+            && dc.hello(Duration::from_secs(2)).is_ok()
+        {
+            let transport = PtyTransport::Daemon(Box::new(dc));
+            transport.send(&ToHelper::Theme(pty_theme(&self.terminal_palette)));
+            self.client = Some(transport);
+            self.crashed = false;
+            self.dismiss_notice();
+            return;
+        }
         let wake = Arc::clone(&self.wake);
         match Client::start(&path, move || wake()) {
             Ok(client) => {
-                client.send(&ToHelper::Theme(pty_theme(&self.terminal_palette)));
-                self.client = Some(client);
+                let transport = PtyTransport::Pipe(client);
+                transport.send(&ToHelper::Theme(pty_theme(&self.terminal_palette)));
+                self.client = Some(transport);
                 self.crashed = false;
                 self.dismiss_notice();
             }
             Err(err) => {
                 self.show_notice_level(
                     NoticeLevel::Error,
-                    crate::i18n::tr_fmt!("启动 winc-pty 失败：{err}", "啟動 winc-pty 失敗：{err}", "Failed to launch winc-pty: {err}"),
+                    crate::i18n::tr_fmt!("启动 tinc-pty 失败：{err}", "啟動 tinc-pty 失敗：{err}", "Failed to launch tinc-pty: {err}"),
                 );
             }
         }
     }
 
-    /// 收取辅助进程发来的待处理消息（带单轮时间片预算，避免海量输出阻塞事件循环）。
+    /// 确保存在可用的直连 `Pipe` 传输（主传输已是 `Pipe` 时直接复用，否则按需惰性拉起 `aux_pipe`）。
+    ///
+    /// 供 `herdr-core` 窗格使用，严格保证 `hc attach` 永不嵌套进 `tinc pty-daemon`。
+    pub(super) fn ensure_pipe_transport(&mut self) -> bool {
+        if matches!(self.client, Some(PtyTransport::Pipe(_))) || self.daemon_pool.aux_pipe.is_some()
+        {
+            return true;
+        }
+        let Some(path) = helper_path() else {
+            return false;
+        };
+        let wake = Arc::clone(&self.wake);
+        match Client::start(&path, move || wake()) {
+            Ok(client) => {
+                client.send(&ToHelper::Theme(pty_theme(&self.terminal_palette)));
+                self.daemon_pool.aux_pipe = Some(client);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// 强制通过直连 `Pipe` 发送消息（专供 `hc` 窗格与非保活路径使用）。
+    pub(super) fn send_to_pipe(&self, msg: &ToHelper) {
+        if let Some(PtyTransport::Pipe(client)) = &self.client {
+            client.send(msg);
+        } else if let Some(client) = &self.daemon_pool.aux_pipe {
+            client.send(msg);
+        }
+    }
+
+    /// 确保存在到指定 socket（或当前活跃 `tinc pty-daemon`）的连接，返回实际连接的 socket 路径。
+    pub(super) fn ensure_daemon_transport(&mut self, socket: Option<&str>) -> Option<PathBuf> {
+        if let Some(sock_str) = socket {
+            let target = PathBuf::from(sock_str);
+            if self
+                .client
+                .as_ref()
+                .and_then(PtyTransport::socket_path)
+                .is_some_and(|p| p == target)
+            {
+                return Some(target);
+            }
+            if self.daemon_pool.aux_daemons.contains_key(&target) {
+                return Some(target);
+            }
+            let dc = DaemonClient::connect_socket_with_wake(
+                &target,
+                Some(Arc::clone(&self.wake)),
+            )
+            .ok()?;
+            dc.hello(Duration::from_secs(1)).ok()?;
+            let _ = dc.send(&ToHelper::Theme(pty_theme(&self.terminal_palette)));
+            self.daemon_pool.aux_daemons.insert(target.clone(), dc);
+            return Some(target);
+        }
+        if let Some(path) = self.client.as_ref().and_then(PtyTransport::socket_path) {
+            return Some(path.to_path_buf());
+        }
+        // 主传输为 `Pipe`（如运行中才开启保活）时，优先复用已在 `aux_daemons` 中的活跃守护进程连接，
+        // 避免新建连接覆盖旧句柄导致同窗已有保活标签意外 Detach。
+        if let Some(active_sock) = tinc_pty::client::read_active_socket_path()
+            && self.daemon_pool.aux_daemons.contains_key(&active_sock)
+        {
+            return Some(active_sock);
+        }
+        let helper_bin = helper_path()?;
+        let dc =
+            DaemonClient::connect_or_spawn_with_wake(&helper_bin, Some(Arc::clone(&self.wake)))
+                .ok()?;
+        dc.hello(Duration::from_secs(2)).ok()?;
+        let _ = dc.send(&ToHelper::Theme(pty_theme(&self.terminal_palette)));
+        let path = dc.socket_path().to_path_buf();
+        if self.client.is_none() {
+            self.client = Some(PtyTransport::Daemon(Box::new(dc)));
+        } else {
+            self.daemon_pool
+                .aux_daemons
+                .entry(path.clone())
+                .or_insert(dc);
+        }
+        Some(path)
+    }
+
+    /// 按窗格所属传输通道发送 `ToHelper`（支持同窗混排 `Daemon` + `Pipe` + 多版本旧 daemon）。
+    pub(super) fn send_to_pane_transport(&self, pane_id: u16, msg: &ToHelper) {
+        if let Some(route) = self.daemon_pool.pane_routes.get(&pane_id) {
+            match route {
+                None => {
+                    self.send_to_pipe(msg);
+                    return;
+                }
+                Some(sock) => {
+                    if let Some(dc) = self.daemon_client_for_socket(sock) {
+                        let _ = dc.send(msg);
+                        return;
+                    }
+                }
+            }
+        }
+        if let Some(client) = &self.client {
+            client.send(msg);
+        }
+    }
+
+    /// 统一处理来自主传输、副 `Pipe` 与副 `Daemon` 的单条 `FromHelper` 消息（含 perf 统计与失效标记）。
+    fn process_polled_message(
+        &mut self,
+        msg: FromHelper,
+        changed: &mut bool,
+        invalidate_panel: &mut bool,
+        frame_only_msg: &mut bool,
+    ) {
+        if matches!(msg, FromHelper::Frame { .. }) {
+            *frame_only_msg = true;
+        } else {
+            *invalidate_panel = true;
+        }
+        if self.perf.is_some()
+            && let Some((tab_id, is_frame_meta)) = pty_msg_meta(&msg)
+        {
+            let is_active = self.is_pane_in_active_tab(tab_id);
+            if let Some(perf) = &mut self.perf {
+                perf.record_pty_msg(is_frame_meta, is_active);
+            }
+        }
+        if self.handle_message(msg) {
+            *changed = true;
+        }
+    }
+
+    /// 尝试将已保存的 `daemon_session` 附加回指定窗格；失败（例如旧 daemon 已退出或系统重启）时返回 `false`。
+    pub(super) fn try_attach_daemon_pane(
+        &mut self,
+        pane_id: u16,
+        session_id: &str,
+        socket: Option<&str>,
+        size: Size,
+    ) -> bool {
+        let Some(sock_path) = self.ensure_daemon_transport(socket) else {
+            return false;
+        };
+        let Some(dc) = self.daemon_client_for_socket(&sock_path) else {
+            return false;
+        };
+        let attach_res = dc.attach(session_id, pane_id, size, Duration::from_secs(2));
+        if attach_res.is_ok() {
+            self.daemon_pool.pane_routes.insert(pane_id, Some(sock_path.clone()));
+            self.daemon_pool.pane_sessions.insert(
+                pane_id,
+                (session_id.to_owned(), sock_path.to_string_lossy().into_owned()),
+            );
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 按路由决定将本地窗格 `Spawn` 发送到 `Daemon` 或 `Pipe`（`Daemon` 连接失败时自动回退 `Pipe`）。
+    pub(super) fn spawn_local_on_routed_transport(&mut self, pane_id: u16, msg: &ToHelper) {
+        let route = resolve_pane_route(
+            self.hc_config.backend,
+            self.hc_config.local_keep_alive,
+            false,
+            None,
+            None,
+        );
+        if let PaneRoute::Daemon { socket } = route
+            && let Some(sock_path) = self.ensure_daemon_transport(socket.as_deref())
+        {
+            self.daemon_pool.pane_routes.insert(pane_id, Some(sock_path));
+            self.send_to_pane_transport(pane_id, msg);
+            return;
+        }
+        if self.ensure_pipe_transport() {
+            self.daemon_pool.pane_routes.insert(pane_id, None);
+            self.send_to_pipe(msg);
+        } else if let Some(client) = &self.client {
+            client.send(msg);
+        }
+    }
+
+    /// 判定优雅关窗/退出时指定窗格的 `pty-daemon` 会话是否应保留（Detach）；返回 `false` 时应回收（Kill）。
+    pub(super) fn should_keep_daemon_pane_on_close(&self, pane: &TermTab) -> bool {
+        let is_busy = self.busy_pane_confirm_title(pane).is_some()
+            || ipc_ops::detect_agent_name(pane).is_some();
+        should_keep_daemon_session(
+            self.hc_config.local_keep_alive,
+            is_busy,
+            pane.ended.is_some(),
+        )
+    }
+
+    /// 优雅关窗或 `⌘Q` 退出时（在 `save_state()` 之后调用）：按 `LocalKeepAlive` 策略清理无需保留的空闲/已退出 daemon 会话。
+    ///
+    /// 当 `force_kill_all` 为真（例如多窗口模式下仅关闭单个窗口且该窗口不会写入 `state.json`）或关闭了会话恢复时，
+    /// 彻底终止该窗口的全部 daemon 会话，避免产生永远无法回连的孤儿后台会话；
+    /// 若本窗口已无任何需要保活的会话且处于应用退出/关闭最后窗口路径（`!force_kill_all`），
+    /// 同步等待 `ShutdownIfIdle` 确认并主动断开 daemon 连接，确保 `tinc-pty --daemon` 在无会话无客户端时立即退出。
+    pub(crate) fn cleanup_daemon_sessions_on_close(&mut self, force_kill_all: bool) {
+        self.drain_daemon_ctrl_events();
+        let kill_all = force_kill_all || self.config.terminal_restore_session == Some(false);
+        let mut to_kill: Vec<u16> = Vec::new();
+        for &pane_id in self.daemon_pool.pane_sessions.keys() {
+            let keep = !kill_all
+                && self
+                    .pane_by_id(pane_id)
+                    .is_some_and(|p| self.should_keep_daemon_pane_on_close(p));
+            if !keep {
+                to_kill.push(pane_id);
+            }
+        }
+        for pane_id in to_kill {
+            if let Some((session_id, sock_str)) = self.daemon_pool.pane_sessions.remove(&pane_id) {
+                let sock = PathBuf::from(&sock_str);
+                if let Some(dc) = self.daemon_client_for_socket(&sock) {
+                    let _ = dc.send_ctrl(&CtrlRequest::Kill { session_id });
+                }
+                self.daemon_pool.pane_routes.remove(&pane_id);
+            }
+        }
+        if !force_kill_all && self.daemon_pool.pane_sessions.is_empty() {
+            if let Some(PtyTransport::Daemon(dc)) = &self.client {
+                let _ = dc.send_ctrl_and_wait_matching(
+                    &CtrlRequest::ShutdownIfIdle,
+                    |r| matches!(r, CtrlResponse::Ack { .. }),
+                    Duration::from_millis(200),
+                );
+            }
+            for dc in self.daemon_pool.aux_daemons.values() {
+                let _ = dc.send_ctrl_and_wait_matching(
+                    &CtrlRequest::ShutdownIfIdle,
+                    |r| matches!(r, CtrlResponse::Ack { .. }),
+                    Duration::from_millis(200),
+                );
+            }
+            if matches!(self.client, Some(PtyTransport::Daemon(_))) {
+                self.client = None;
+                self.ready = false;
+            }
+            self.daemon_pool.aux_daemons.clear();
+        }
+    }
+
+    /// 释放已不再持有任何保活会话的空闲 daemon 连接（例如关闭所有保活标签或切换为关闭/herdr-core 时），
+    /// 并通知对应的 `tinc-pty --daemon` 在无会话无客户端时立即退出。
+    pub(crate) fn release_idle_daemon_transports(&mut self) {
+        self.drain_daemon_ctrl_events();
+        let active_sockets: HashSet<&str> = self
+            .daemon_pool
+            .pane_sessions
+            .values()
+            .map(|(_, sock)| sock.as_str())
+            .collect();
+        let idle_aux: Vec<PathBuf> = self
+            .daemon_pool
+            .aux_daemons
+            .keys()
+            .filter(|sock| !active_sockets.contains(sock.to_string_lossy().as_ref()))
+            .cloned()
+            .collect();
+        for sock in idle_aux {
+            if let Some(dc) = self.daemon_pool.aux_daemons.remove(&sock) {
+                let _ = dc.send_ctrl(&CtrlRequest::ShutdownIfIdle);
+            }
+        }
+        let daemon_needed = self.hc_config.backend == hc::TerminalBackend::Local
+            && self.hc_config.local_keep_alive != hc::LocalKeepAlive::Off;
+        if !daemon_needed
+            && self.daemon_pool.pane_sessions.is_empty()
+            && matches!(self.client, Some(PtyTransport::Daemon(_)))
+        {
+            if let Some(PtyTransport::Daemon(dc)) = self.client.take() {
+                let _ = dc.send_ctrl(&CtrlRequest::ShutdownIfIdle);
+            }
+            self.ready = false;
+        }
+    }
+
+    /// 显式关闭单个窗格（`⌘W` / 关闭标签 / IPC `tinc close`）：保活窗格非阻塞发送 `Kill`，普通窗格发送 `ToHelper::Close`。
+    pub(super) fn kill_or_close_pane_transport(&mut self, pane_id: u16, had_output: bool) {
+        if had_output {
+            self.send_to_pane_transport(
+                pane_id,
+                &ToHelper::Record {
+                    tab: pane_id,
+                    save: false,
+                },
+            );
+        }
+        if let Some((session_id, sock_str)) = self.daemon_pool.pane_sessions.remove(&pane_id) {
+            let sock = PathBuf::from(&sock_str);
+            if let Some(dc) = self.daemon_client_for_socket(&sock) {
+                let _ = dc.send_ctrl(&CtrlRequest::Kill { session_id });
+            }
+            self.daemon_pool.pane_routes.remove(&pane_id);
+            self.release_idle_daemon_transports();
+            return;
+        }
+        self.send_to_pane_transport(pane_id, &ToHelper::Close { tab: pane_id });
+        self.daemon_pool.pane_routes.remove(&pane_id);
+    }
+
+    /// 处理守护进程控制响应（记录 `SessionCreated` 映射到 `daemon_pool.pane_sessions`）。
+    fn drain_daemon_ctrl_events(&mut self) {
+        let mut created: Vec<(u16, String, String)> = Vec::new();
+        if let Some(client) = &self.client
+            && let Some(sock) = client.socket_path().map(|p| p.to_string_lossy().into_owned())
+        {
+            while let Some(resp) = client.poll_ctrl() {
+                if let CtrlResponse::SessionCreated { tab, session_id } = resp {
+                    created.push((tab, session_id, sock.clone()));
+                }
+            }
+        }
+        for (sock_path, dc) in &self.daemon_pool.aux_daemons {
+            let sock = sock_path.to_string_lossy().into_owned();
+            while let Some(resp) = dc.poll_ctrl() {
+                if let CtrlResponse::SessionCreated { tab, session_id } = resp {
+                    created.push((tab, session_id, sock.clone()));
+                }
+            }
+        }
+        if !created.is_empty() {
+            let mut recorded = false;
+            for (tab, session_id, sock) in created {
+                if self.pane_by_id(tab).is_none() {
+                    // 窗格在 `SessionCreated` 到达前已关闭：补发 `Kill` 避免孤儿会话残留。
+                    let sock_path = PathBuf::from(&sock);
+                    if let Some(dc) = self.daemon_client_for_socket(&sock_path) {
+                        let _ = dc.send_ctrl(&CtrlRequest::Kill { session_id });
+                    }
+                } else if !self.hc_panes.contains_key(&tab) {
+                    self.daemon_pool
+                        .pane_sessions
+                        .insert(tab, (session_id, sock));
+                    recorded = true;
+                }
+            }
+            if recorded {
+                self.mark_state_dirty();
+            }
+        }
+    }
+
+    /// 统一处理主/副传输通道异常关闭：标记受影响本地窗格为 `Disconnected`、对 `Pipe` 上托管的 `herdr-core` 窗格触发重连复查，
+    /// 并仅在所有传输通道均不可用时置 `self.crashed = true`（避免同窗混排时锁死仍存活的其他传输窗格）。
+    fn handle_transport_closed(
+        &mut self,
+        was_pipe: bool,
+        closed_sock: Option<&Path>,
+        include_unrouted: bool,
+    ) -> bool {
+        let mut affected_local = Vec::new();
+        let mut affected_hc = Vec::new();
+        for tab in &self.tabs {
+            for pane in tab.panes() {
+                if pane.ended.is_some() {
+                    continue;
+                }
+                let belongs = match self.daemon_pool.pane_routes.get(&pane.id) {
+                    Some(None) => was_pipe,
+                    Some(Some(sock)) => closed_sock.is_some_and(|s| s == sock.as_path()),
+                    None => include_unrouted,
+                };
+                if !belongs {
+                    continue;
+                }
+                if self.hc_panes.contains_key(&pane.id) {
+                    if was_pipe {
+                        affected_hc.push(pane.id);
+                    }
+                } else {
+                    affected_local.push(pane.id);
+                }
+            }
+        }
+        let mut changed = false;
+        for pid in affected_local {
+            if let Some(pane) = self.pane_by_id_mut(pid)
+                && pane.ended.is_none()
+            {
+                pane.ended = Some(TabEnd::Disconnected);
+                changed = true;
+            }
+            self.daemon_pool.pane_sessions.remove(&pid);
+            self.daemon_pool.pane_routes.remove(&pid);
+        }
+        for pid in affected_hc {
+            self.daemon_pool.pane_routes.remove(&pid);
+            self.on_hc_attach_exited(pid);
+            changed = true;
+        }
+        if !self.has_any_transport() {
+            self.crashed = true;
+            self.clear_all_inline_agents();
+        }
+        changed
+    }
+
+    /// 收取辅助进程与保活守护进程发来的待处理消息（所有传输共享单轮 5ms 时间片预算）。
     pub fn poll_terminal(&mut self) {
         const POLL_BUDGET: Duration = Duration::from_millis(5);
         const PANEL_FRAME_INVAL_INTERVAL: Duration = Duration::from_millis(150);
 
+        self.drain_daemon_ctrl_events();
         let mut changed = false;
         let mut invalidate_panel = false;
         let mut frame_only_msg = false;
         let started = Instant::now();
         let mut count = 0usize;
         let mut hit_budget = false;
-        while let Some(poll) = self.client.as_ref().map(Client::poll) {
+        while let Some(poll) = self.client.as_ref().map(PtyTransport::poll) {
             match poll {
                 Poll::Message(msg) => {
-                    let is_frame = matches!(msg, FromHelper::Frame { .. });
-                    if is_frame {
-                        frame_only_msg = true;
-                    } else {
-                        invalidate_panel = true;
-                    }
-                    if self.perf.is_some()
-                        && let Some((tab_id, is_frame_meta)) = pty_msg_meta(&msg)
-                    {
-                        let is_active = self.is_pane_in_active_tab(tab_id);
-                        if let Some(perf) = &mut self.perf {
-                            perf.record_pty_msg(is_frame_meta, is_active);
-                        }
-                    }
-                    if self.handle_message(msg) {
-                        changed = true;
-                    }
+                    self.process_polled_message(
+                        msg,
+                        &mut changed,
+                        &mut invalidate_panel,
+                        &mut frame_only_msg,
+                    );
                     count += 1;
                     if count & 31 == 0 && started.elapsed() >= POLL_BUDGET {
                         hit_budget = true;
@@ -73,28 +626,86 @@ impl TincApp {
                 Poll::Empty => break,
                 Poll::Closed => {
                     invalidate_panel = true;
+                    let closed_sock = self
+                        .client
+                        .as_ref()
+                        .and_then(PtyTransport::socket_path)
+                        .map(Path::to_path_buf);
+                    let was_pipe = matches!(self.client, Some(PtyTransport::Pipe(_)));
                     self.client = None;
                     self.ready = false;
-                    self.crashed = true;
-                    self.clear_all_inline_agents();
-                    let hc_ids: HashSet<u16> = self.hc_panes.keys().copied().collect();
-                    for tab in &mut self.tabs {
-                        if !hc_ids.contains(&tab.id) && tab.ended.is_none() {
-                            tab.ended = Some(TabEnd::Disconnected);
-                        }
-                        if let Some(split) = &mut tab.split {
-                            for pane in &mut split.others {
-                                if !hc_ids.contains(&pane.id) && pane.ended.is_none() {
-                                    pane.ended = Some(TabEnd::Disconnected);
-                                }
-                            }
-                        }
-                    }
+                    self.handle_transport_closed(was_pipe, closed_sock.as_deref(), true);
                     changed = true;
                     break;
                 }
             }
         }
+        // 共享同一时间片预算轮询副 Pipe 与副 Daemon 连接（同窗混排或升级共存场景）。
+        if !hit_budget && self.daemon_pool.aux_pipe.is_some() {
+            while let Some(poll) = self.daemon_pool.aux_pipe.as_ref().map(Client::poll) {
+                match poll {
+                    Poll::Message(msg) => {
+                        self.process_polled_message(
+                            msg,
+                            &mut changed,
+                            &mut invalidate_panel,
+                            &mut frame_only_msg,
+                        );
+                        count += 1;
+                        if count & 31 == 0 && started.elapsed() >= POLL_BUDGET {
+                            hit_budget = true;
+                            break;
+                        }
+                    }
+                    Poll::Empty => break,
+                    Poll::Closed => {
+                        self.daemon_pool.aux_pipe = None;
+                        if self.handle_transport_closed(true, None, false) {
+                            changed = true;
+                            invalidate_panel = true;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if !hit_budget && !self.daemon_pool.aux_daemons.is_empty() {
+            let aux_keys: Vec<PathBuf> = self.daemon_pool.aux_daemons.keys().cloned().collect();
+            let mut dead_keys = Vec::new();
+            'aux: for key in aux_keys {
+                while let Some(poll) = self.daemon_pool.aux_daemons.get(&key).map(DaemonClient::poll)
+                {
+                    match poll {
+                        Poll::Message(msg) => {
+                            self.process_polled_message(
+                                msg,
+                                &mut changed,
+                                &mut invalidate_panel,
+                                &mut frame_only_msg,
+                            );
+                            count += 1;
+                            if count & 31 == 0 && started.elapsed() >= POLL_BUDGET {
+                                hit_budget = true;
+                                break 'aux;
+                            }
+                        }
+                        Poll::Empty => break,
+                        Poll::Closed => {
+                            dead_keys.push(key);
+                            break;
+                        }
+                    }
+                }
+            }
+            for k in dead_keys {
+                self.daemon_pool.aux_daemons.remove(&k);
+                if self.handle_transport_closed(false, Some(&k), false) {
+                    changed = true;
+                    invalidate_panel = true;
+                }
+            }
+        }
+        self.drain_daemon_ctrl_events();
         if hit_budget {
             (self.wake)();
         }
@@ -177,7 +788,7 @@ impl TincApp {
                     self.client = None;
                     self.show_notice_level(
                         NoticeLevel::Error,
-                        tr("winc-pty 协议版本不匹配", "winc-pty protocol version mismatch").to_owned(),
+                        tr("tinc-pty 协议版本不匹配", "tinc-pty protocol version mismatch").to_owned(),
                     );
                 }
                 true
@@ -564,6 +1175,10 @@ impl TincApp {
                     tab.ended = Some(TabEnd::Exited(code));
                     tab.typed
                 });
+                if self.daemon_pool.pane_sessions.remove(&id).is_some() {
+                    self.mark_state_dirty();
+                    self.release_idle_daemon_transports();
+                }
                 self.discard_inline_agent_for_pane(id);
                 self.notify_ipc_waiters(id, WaitEvent::Exited);
                 // 同步上游 Winc `3f2c0b06c`：POSIX Shell 无参 `exit`/⌃D 会沿用上条命令退出码，
@@ -683,14 +1298,14 @@ fn pty_msg_meta(msg: &FromHelper) -> Option<(u16, bool)> {
 }
 
 pub(crate) fn helper_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("WINC_PTY") {
+    if let Some(path) = std::env::var_os("TINC_PTY").or_else(|| std::env::var_os("WINC_PTY")) {
         return Some(path.into());
     }
     let exe = std::env::current_exe().ok()?;
     let real = std::fs::canonicalize(&exe).unwrap_or(exe);
     let path = real
         .parent()?
-        .join(format!("winc-pty{}", std::env::consts::EXE_SUFFIX));
+        .join(format!("tinc-pty{}", std::env::consts::EXE_SUFFIX));
     path.exists().then_some(path)
 }
 
@@ -778,20 +1393,23 @@ pub(super) fn pty_theme(p: &Palette) -> PtyTheme {
 
 impl TincApp {
     pub(super) fn request_history(&mut self, tab_id: u16, (mut from, end): (u64, u64), kind: ReqKind) {
-        let Some(client) = &self.client else {
+        if !self.has_any_transport() {
             return;
-        };
+        }
         while from < end {
             let to = end.min(from + REQUEST_LINES);
             self.next_request = self.next_request.wrapping_add(1);
             let req_id = self.next_request;
             self.requests.insert(req_id, (tab_id, kind));
-            client.send(&ToHelper::History {
-                tab: tab_id,
-                id: req_id,
-                start: from,
-                end: to,
-            });
+            self.send_to_pane_transport(
+                tab_id,
+                &ToHelper::History {
+                    tab: tab_id,
+                    id: req_id,
+                    start: from,
+                    end: to,
+                },
+            );
             from = to;
         }
     }
@@ -817,19 +1435,21 @@ impl TincApp {
     }
 
     pub(super) fn send_visible_credits(&mut self) {
-        let (Some(client), Some(tab)) = (&self.client, self.tabs.get_mut(self.active)) else {
-            return;
-        };
-        let send = |pane: &mut TermTab| {
-            if std::mem::take(&mut pane.credit_due) {
-                client.send(&ToHelper::Credit { tab: pane.id });
+        let mut due_ids = Vec::new();
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            if std::mem::take(&mut tab.credit_due) {
+                due_ids.push(tab.id);
             }
-        };
-        send(tab);
-        if let Some(split) = &mut tab.split {
-            for other in &mut split.others {
-                send(other);
+            if let Some(split) = &mut tab.split {
+                for other in &mut split.others {
+                    if std::mem::take(&mut other.credit_due) {
+                        due_ids.push(other.id);
+                    }
+                }
             }
+        }
+        for id in due_ids {
+            self.send_to_pane_transport(id, &ToHelper::Credit { tab: id });
         }
     }
 
@@ -843,7 +1463,7 @@ impl TincApp {
             hp.buffer_input(&bytes);
             return;
         }
-        if self.client.is_none() {
+        if !self.has_any_transport() {
             return;
         }
         let submitted = bytes.contains(&b'\r') || bytes.contains(&b'\n');
@@ -861,20 +1481,20 @@ impl TincApp {
             std::mem::take(&mut pane.credit_due)
         };
         self.note_manual_pane_input(pane_id, submitted);
-        let Some(client) = &self.client else {
-            return;
-        };
         let mut rest = bytes.len() as u64;
         for chunk in bytes.chunks(INPUT_CHUNK) {
             rest -= chunk.len() as u64;
-            client.send(&ToHelper::Input {
-                tab: pane_id,
-                bytes: chunk.to_vec(),
-                rest,
-            });
+            self.send_to_pane_transport(
+                pane_id,
+                &ToHelper::Input {
+                    tab: pane_id,
+                    bytes: chunk.to_vec(),
+                    rest,
+                },
+            );
         }
         if credit_due {
-            client.send(&ToHelper::Credit { tab: pane_id });
+            self.send_to_pane_transport(pane_id, &ToHelper::Credit { tab: pane_id });
         }
     }
 
@@ -930,5 +1550,138 @@ impl TincApp {
             self.request_redraw_with(perf::RedrawCause::Input);
         }
     }
+}
 
+#[cfg(test)]
+mod pty_daemon_routing_tests {
+    use super::{PaneRoute, resolve_pane_route, should_keep_daemon_session};
+    use crate::app::hc::{HcConfig, LocalKeepAlive, TerminalBackend};
+
+    #[test]
+    fn resolve_route_never_nests_hc_in_daemon() {
+        assert_eq!(
+            resolve_pane_route(
+                TerminalBackend::Local,
+                LocalKeepAlive::All,
+                true,
+                Some("s1"),
+                Some("/tmp/old.sock"),
+            ),
+            PaneRoute::Pipe
+        );
+        assert_eq!(
+            resolve_pane_route(
+                TerminalBackend::HerdrCore,
+                LocalKeepAlive::BusyOnly,
+                true,
+                None,
+                None,
+            ),
+            PaneRoute::Pipe
+        );
+    }
+
+    #[test]
+    fn resolve_route_selects_daemon_for_keep_alive_modes_and_saved_session() {
+        assert_eq!(
+            resolve_pane_route(TerminalBackend::Local, LocalKeepAlive::Off, false, None, None),
+            PaneRoute::Pipe
+        );
+        assert_eq!(
+            resolve_pane_route(
+                TerminalBackend::Local,
+                LocalKeepAlive::BusyOnly,
+                false,
+                None,
+                None,
+            ),
+            PaneRoute::Daemon { socket: None }
+        );
+        assert_eq!(
+            resolve_pane_route(TerminalBackend::Local, LocalKeepAlive::All, false, None, None),
+            PaneRoute::Daemon { socket: None }
+        );
+        assert_eq!(
+            resolve_pane_route(
+                TerminalBackend::HerdrCore,
+                LocalKeepAlive::All,
+                false,
+                None,
+                None,
+            ),
+            PaneRoute::Pipe
+        );
+        assert_eq!(
+            resolve_pane_route(
+                TerminalBackend::Local,
+                LocalKeepAlive::Off,
+                false,
+                Some("sess-42"),
+                Some("/tmp/tinc-pty/daemon-v1-100.sock"),
+            ),
+            PaneRoute::Daemon {
+                socket: Some("/tmp/tinc-pty/daemon-v1-100.sock".to_owned()),
+            }
+        );
+        assert_eq!(
+            resolve_pane_route(
+                TerminalBackend::Local,
+                LocalKeepAlive::Off,
+                false,
+                Some("sess-42"),
+                None,
+            ),
+            PaneRoute::Daemon { socket: None }
+        );
+    }
+
+    #[test]
+    fn should_keep_daemon_session_enforces_busy_only_all_and_off() {
+        assert!(!should_keep_daemon_session(LocalKeepAlive::Off, true, false));
+        assert!(!should_keep_daemon_session(LocalKeepAlive::Off, false, false));
+
+        assert!(should_keep_daemon_session(LocalKeepAlive::BusyOnly, true, false));
+        assert!(!should_keep_daemon_session(LocalKeepAlive::BusyOnly, false, false));
+        assert!(!should_keep_daemon_session(LocalKeepAlive::BusyOnly, true, true));
+
+        assert!(should_keep_daemon_session(LocalKeepAlive::All, true, false));
+        assert!(should_keep_daemon_session(LocalKeepAlive::All, false, false));
+        assert!(!should_keep_daemon_session(LocalKeepAlive::All, false, true));
+    }
+
+    #[test]
+    fn hc_config_orthogonal_backend_and_keep_alive_json_compat() {
+        assert_eq!(TerminalBackend::default(), TerminalBackend::Local);
+        assert_eq!(LocalKeepAlive::default(), LocalKeepAlive::BusyOnly);
+
+        let def = HcConfig::from_config_json_str("{}");
+        assert_eq!(def.backend, TerminalBackend::Local);
+        assert_eq!(def.local_keep_alive, LocalKeepAlive::BusyOnly);
+
+        let explicit_off = HcConfig::from_config_json_str(
+            r#"{"tinc":{"hc":{"localKeepAlive":"off"}}}"#,
+        );
+        assert_eq!(explicit_off.backend, TerminalBackend::Local);
+        assert_eq!(explicit_off.local_keep_alive, LocalKeepAlive::Off);
+
+        // 旧配置 `"backend": "local_persistent"` 自动迁移为 `Local` + `LocalKeepAlive::All`。
+        let migrated = HcConfig::from_config_json_str(
+            r#"{"tinc":{"hc":{"backend":"local_persistent"}}}"#,
+        );
+        assert_eq!(migrated.backend, TerminalBackend::Local);
+        assert_eq!(migrated.local_keep_alive, LocalKeepAlive::All);
+
+        // 若同级显式指定 `localKeepAlive`，以显式值为准。
+        let override_ka = HcConfig::from_config_json_str(
+            r#"{"tinc":{"hc":{"backend":"local_persistent","localKeepAlive":"off"}}}"#,
+        );
+        assert_eq!(override_ka.backend, TerminalBackend::Local);
+        assert_eq!(override_ka.local_keep_alive, LocalKeepAlive::Off);
+
+        let hc_with_ka = HcConfig::from_config_json_str(
+            r#"{"tinc":{"hc":{"backend":"herdr_core","localKeepAlive":"all"}}}"#,
+        );
+        assert_eq!(hc_with_ka.backend, TerminalBackend::HerdrCore);
+        assert_eq!(hc_with_ka.local_keep_alive, LocalKeepAlive::All);
+    }
 }
