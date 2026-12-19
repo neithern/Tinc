@@ -46,25 +46,29 @@ pub fn system_is_dark() -> bool {
 
 /// 应用窗口外观、背景不透明度（40%–100%）与 macOS 毛玻璃（`NSVisualEffectView`）。
 ///
+/// 当不透明度 `< 100%` 时，渲染图层统一保持 `opacity = 1.0` 与 `opaque = false`，
+/// 由 `cpui-render` 逐像素 premultiplied alpha 合成，使背景透出底层毛玻璃（或桌面）的同时
+/// 文字、光标与图标始终保持 100% 锐利；「仅外框」使用原生 `UnderWindowBackground`（21）材质，
+/// 「整窗」使用 `HUDWindow`（13）材质；当不透明度为 `100%` 时恢复不透明窗口并隐藏毛玻璃以省去合成开销。
+///
 /// 当 `follow_system` 为 `true`（主题模式为「跟随系统」）时，必须将 `NSWindow.appearance`
 /// 设为 `nil` 以继承系统外观；若强行给窗口锁定 `Aqua`/`DarkAqua`，`AppKit` 将不再向窗口派发
 /// `viewDidChangeEffectiveAppearance`（`WindowEvent::ThemeChanged`），导致跟随系统失效。
-pub fn apply_window_appearance(
+pub(crate) fn apply_window_appearance(
     window: &Window,
     opacity_pct: u8,
-    vibrancy: bool,
+    vibrancy: crate::app::settings::WindowVibrancyMode,
     follow_system: bool,
     dark: bool,
 ) {
+    use crate::app::settings::WindowVibrancyMode;
+
     let (Some(ns_win), Some(content_view)) = (ns_window(window), ns_view(window)) else {
         return;
     };
-    let effective_alpha = if vibrancy && opacity_pct >= 100 {
-        0.85_f32
-    } else {
-        f32::from(opacity_pct.clamp(40, 100)) / 100.0
-    };
-    let transparent = effective_alpha < 0.999 || vibrancy;
+    let alpha = crate::app::settings::TincPrefs::window_alpha_for(opacity_pct);
+    let transparent = alpha < 0.999;
+    let show_vibrancy = transparent && vibrancy != WindowVibrancyMode::Off;
 
     // SAFETY: 主线程调用 AppKit / QuartzCore 标准选择器，所有对象指针均判空后使用。
     unsafe {
@@ -116,7 +120,7 @@ pub fn apply_window_appearance(
             let tag_str: Option<Retained<AnyObject>> =
                 msg_send![class!(NSString), stringWithUTF8String: c"tinc.vibrancy".as_ptr()];
             let existing = find_vibrancy_view(&superview, tag_str.as_deref());
-            if vibrancy {
+            if show_vibrancy {
                 let effect_view = match existing {
                     Some(v) => v,
                     None => {
@@ -143,9 +147,14 @@ pub fn apply_window_appearance(
                         }
                     }
                 };
-                // blendingMode: BehindWindow (0), material: HUDWindow (13), state: Active (1)
+                // blendingMode: BehindWindow (0), state: Active (1)
+                // 仅外框采用原生 UnderWindowBackground (21) 材质，整窗采用 HUDWindow (13) 材质。
+                let material: isize = match vibrancy {
+                    WindowVibrancyMode::Chrome => 21,
+                    WindowVibrancyMode::Whole | WindowVibrancyMode::Off => 13,
+                };
                 let _: () = msg_send![&*effect_view, setBlendingMode: 0isize];
-                let _: () = msg_send![&*effect_view, setMaterial: 13isize];
+                let _: () = msg_send![&*effect_view, setMaterial: material];
                 let _: () = msg_send![&*effect_view, setState: 1isize];
                 let _: () = msg_send![&*effect_view, setHidden: Bool::NO];
             } else if let Some(v) = existing {
@@ -153,12 +162,12 @@ pub fn apply_window_appearance(
             }
         }
 
-        // 调整 contentView 及其渲染子图层的透明度与不透明标志（关闭隐式动画避免闪烁）。
+        // 调整 contentView 及其渲染子图层的不透明标志；图层 opacity 始终保持 1.0，由逐像素 alpha 控制透明度。
         let _: () = msg_send![class!(CATransaction), begin];
         let _: () = msg_send![class!(CATransaction), setDisableActions: Bool::YES];
         let root_layer: Option<Retained<AnyObject>> = msg_send![content_view, layer];
         if let Some(root_layer) = root_layer {
-            let is_opaque = effective_alpha >= 0.999;
+            let is_opaque = !transparent;
             let _: () = msg_send![&*root_layer, setOpaque: Bool::new(is_opaque)];
             let sublayers: Option<Retained<AnyObject>> = msg_send![&*root_layer, sublayers];
             if let Some(sublayers) = sublayers {
@@ -168,7 +177,7 @@ pub fn apply_window_appearance(
                         msg_send![&*sublayers, objectAtIndex: i];
                     if let Some(sub) = sub {
                         let _: () = msg_send![&*sub, setOpaque: Bool::new(is_opaque)];
-                        let _: () = msg_send![&*sub, setOpacity: effective_alpha];
+                        let _: () = msg_send![&*sub, setOpacity: 1.0_f32];
                     }
                 }
             }

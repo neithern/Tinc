@@ -149,8 +149,18 @@ pub(super) fn draw_header_tabs(
         app.tab_scroll = (active_x + active_w - inner_room).clamp(0.0, max_scroll);
     }
 
-    // 紧凑标签轨道：外圆角与终端卡片一致（`RADIUS_ISLAND`），右侧保留干净的 `frame_bg` 拖拽空白。
-    let track_bg = tab_track_bg(p);
+    // 紧凑标签轨道：逐像素透明模式下改用半透明轨道，让未激活标签随外框一起透出毛玻璃，仅激活标签保持不透明凸起。
+    let transparent_chrome = app.per_pixel_transparent();
+    let track_bg = if transparent_chrome {
+        p.hover
+    } else {
+        tab_track_bg(p)
+    };
+    let fade_bg = if transparent_chrome {
+        app.chrome_frame_bg()
+    } else {
+        track_bg
+    };
     let track_w = (total + 2.0 * TRACK_PAD).min(area.w);
     let track = Rect::new(area.x, y - TRACK_PAD, track_w, TAB_PILL_HEIGHT + 2.0 * TRACK_PAD);
     if track.w > 0.0 {
@@ -208,12 +218,12 @@ pub(super) fn draw_header_tabs(
     // 两侧还有更多标签时画渐隐遮罩（融回胶囊轨道底色）。
     if app.tab_scroll > 0.5 {
         let left_fade = Rect::new(tabs_clip.x, y, TAB_FADE.min(tabs_clip.w / 2.0), TAB_PILL_HEIGHT);
-        fade(frame, left_fade, track_bg, true);
+        fade(frame, left_fade, fade_bg, true);
     }
     if app.tab_scroll < max_scroll - 0.5 {
         let fw = TAB_FADE.min(tabs_clip.w / 2.0);
         let right_fade = Rect::new(tabs_clip.right() - fw, y, fw, TAB_PILL_HEIGHT);
-        fade(frame, right_fade, track_bg, false);
+        fade(frame, right_fade, fade_bg, false);
     }
 
     (track.right() + TAB_GAP).min(area.right() + TAB_GAP)
@@ -260,7 +270,11 @@ pub(super) fn draw_terminal_tab(
     };
     let header_meta = app.tab_header_meta(tab.id);
     let agent_badges = header_meta.map_or(&[][..], |m| m.agent_badges.as_slice());
-    let cutout_bg = tab_surface_bg(p, active, hovered);
+    let cutout_bg = if !active && app.per_pixel_transparent() {
+        p.frame_bg.alpha(0.0)
+    } else {
+        tab_surface_bg(p, active, hovered)
+    };
     let hc_badge = app.tab_hc_badge(tab);
 
     // 无 Agent 图标的普通终端标签：把状态点（含运行中小灰圆点）画在左上角，

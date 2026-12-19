@@ -68,7 +68,7 @@ pub(crate) fn is_changed(
         SettingKey::HcPath => hc.hc_path.as_deref().is_some_and(|s| !s.trim().is_empty()),
         SettingKey::HcShowInHerdr => !hc.show_in_herdr,
         SettingKey::WindowOpacity => prefs.window_opacity != 75,
-        SettingKey::WindowVibrancy => !prefs.window_vibrancy,
+        SettingKey::WindowVibrancy => prefs.window_vibrancy != WindowVibrancyMode::Chrome,
         SettingKey::QuickTerminalPosition => {
             prefs.quick_terminal_position != QuickTerminalPosition::Top
         }
@@ -306,8 +306,8 @@ pub(crate) fn apply_hit(
             };
             HitEffect::PrefsChanged
         }
-        Hit::WindowVibrancy => {
-            prefs.window_vibrancy = !prefs.window_vibrancy;
+        Hit::WindowVibrancy(mode) => {
+            prefs.window_vibrancy = mode;
             HitEffect::PrefsChanged
         }
         Hit::QuickTerminalWidth(inc) => {
@@ -419,7 +419,7 @@ pub(crate) fn apply_hit(
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::WindowVibrancy => {
-                    prefs.window_vibrancy = true;
+                    prefs.window_vibrancy = WindowVibrancyMode::Chrome;
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::QuickTerminalPosition => {

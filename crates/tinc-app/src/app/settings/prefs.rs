@@ -195,15 +195,53 @@ impl BellMode {
     }
 }
 
+/// macOS 毛玻璃背景模式（合并开关与作用范围：关闭 / 仅外框 / 整窗）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum WindowVibrancyMode {
+    /// 关闭毛玻璃背景。
+    Off,
+    /// 仅外框（顶栏空白、未激活标签、Agent 侧边栏与窗格间隙使用毛玻璃，终端窗格与激活标签保持不透明实色）。
+    #[default]
+    Chrome,
+    /// 整窗（外框与终端窗格背景均透出毛玻璃，文字/光标/图标保持 100% 锐利）。
+    Whole,
+}
+
+impl WindowVibrancyMode {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Chrome => "chrome",
+            Self::Whole => "whole",
+        }
+    }
+
+    pub(crate) fn parse(s: &str) -> Self {
+        match s.trim() {
+            "off" => Self::Off,
+            "whole" => Self::Whole,
+            _ => Self::Chrome,
+        }
+    }
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Off => tr("关闭", "Off"),
+            Self::Chrome => tr("外框", "Chrome"),
+            Self::Whole => tr("整窗", "Whole Window"),
+        }
+    }
+}
+
 /// Tinc 独立交互与窗口偏好（稀疏持久化在 `config.json` 的 `"tinc"` 顶层节，零侵入 `winc-config`）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TincPrefs {
     /// 是否允许在普通 Shell 命令行内直接左键单击移动光标（默认开启）。
     pub click_to_move_cursor: bool,
-    /// 窗口背景不透明度（百分比 `40..=100`，默认 `75`）。
+    /// 窗口背景不透明度（百分比 `40..=100`，默认 `75`；100% 为纯实色）。
     pub window_opacity: u8,
-    /// 是否启用 macOS 毛玻璃背景（默认开启）。
-    pub window_vibrancy: bool,
+    /// macOS 毛玻璃背景模式（默认仅外框：窗格与标签保持不透明实色）。
+    pub window_vibrancy: WindowVibrancyMode,
     /// 全局下拉终端热键（macOS 默认 `⌃ + 反引号`）。
     pub quick_terminal_hotkey: QuickTerminalHotkey,
     /// 下拉终端停靠位置（默认顶部）。
@@ -255,7 +293,7 @@ impl Default for TincPrefs {
         Self {
             click_to_move_cursor: true,
             window_opacity: 75,
-            window_vibrancy: true,
+            window_vibrancy: WindowVibrancyMode::Chrome,
             quick_terminal_hotkey: QuickTerminalHotkey::platform_default(),
             quick_terminal_position: QuickTerminalPosition::Top,
             quick_terminal_width: 100,
@@ -330,10 +368,16 @@ impl TincPrefs {
             .get("windowOpacity")
             .and_then(winc_config::Json::as_number)
             .map_or(75, |v| (v.round() as i64).clamp(40, 100) as u8);
-        let window_vibrancy = obj
-            .get("windowVibrancy")
-            .and_then(winc_config::Json::as_bool)
-            .unwrap_or(true);
+        // 兼容旧版 bool `windowVibrancy` + `windowVibrancyScope` 与新版三态字符串 `windowVibrancy`。
+        let legacy_scope = obj
+            .get("windowVibrancyScope")
+            .and_then(winc_config::Json::as_str)
+            .map(WindowVibrancyMode::parse);
+        let window_vibrancy = match obj.get("windowVibrancy") {
+            Some(v) if v.as_str().is_some() => WindowVibrancyMode::parse(v.as_str().unwrap_or("")),
+            Some(v) if v.as_bool() == Some(false) => WindowVibrancyMode::Off,
+            _ => legacy_scope.unwrap_or(WindowVibrancyMode::Chrome),
+        };
         let quick_terminal_hotkey = obj
             .get("quickTerminalHotkey")
             .and_then(winc_config::Json::as_str)
@@ -490,6 +534,16 @@ impl TincPrefs {
         }
     }
 
+    /// 计算窗口背景不透明度（40%–100%，所见即所得：100% 即纯实色）。
+    pub(crate) fn window_alpha_for(opacity_pct: u8) -> f32 {
+        f32::from(opacity_pct.clamp(40, 100)) / 100.0
+    }
+
+    /// 返回当前偏好下的窗口背景不透明度（`0.40..=1.0`）。
+    pub(crate) fn window_alpha(&self) -> f32 {
+        Self::window_alpha_for(self.window_opacity)
+    }
+
     /// 序列化为 `"tinc"` 节 JSON 文本（稀疏写入：仅输出偏离默认值的字段，全部为默认时输出 `{}\n`）。
     #[cfg(test)]
     pub(crate) fn to_json_string(&self) -> String {
@@ -508,7 +562,7 @@ impl TincPrefs {
                 w.field_display("windowOpacity", self.window_opacity);
             }
             if self.window_vibrancy != def.window_vibrancy {
-                w.field_bool("windowVibrancy", self.window_vibrancy);
+                w.field_str("windowVibrancy", self.window_vibrancy.as_str());
             }
             if self.quick_terminal_hotkey != def.quick_terminal_hotkey {
                 w.field_str("quickTerminalHotkey", self.quick_terminal_hotkey.as_str());

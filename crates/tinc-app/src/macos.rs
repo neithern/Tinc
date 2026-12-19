@@ -682,7 +682,8 @@ mod menus;
 mod quick_look;
 mod quick_terminal;
 
-pub use appearance::{apply_window_appearance, system_is_dark};
+pub(crate) use appearance::apply_window_appearance;
+pub use appearance::system_is_dark;
 pub(crate) use menus::{install_menus, suspend_menu_shortcuts, update_menu_shortcuts};
 pub use menus::{pick_folder, popup_menu, rebuild_menus};
 pub use quick_look::{quick_look_close, quick_look_preview};

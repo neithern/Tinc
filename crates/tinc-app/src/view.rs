@@ -196,7 +196,6 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     app.ime_cursor = None;
     if app.is_settings_window {
         app.settings.backdrop = None;
-        frame.surface(full, app.palette.editor_bg);
         settings::draw(app, frame, false);
         if app.confirm.is_some() {
             confirm::draw(app, frame);
@@ -220,7 +219,7 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             tooltip::draw(app, frame);
             return;
         }
-        frame.surface(full, app.palette.frame_bg);
+        draw_window_chrome_bg(app, frame, full);
         agent_panel::draw(app, frame);
         terminal::draw(app, frame);
         frame.rect(full, app.palette.scrim_strong);
@@ -235,7 +234,7 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         return;
     }
     app.settings.invalidate_backdrop();
-    frame.surface(full, app.palette.frame_bg);
+    draw_window_chrome_bg(app, frame, full);
     agent_panel::draw(app, frame);
     terminal::draw(app, frame);
     if !app.settings.open && app.confirm.is_none() {
@@ -248,6 +247,35 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         confirm::draw(app, frame);
     } else {
         tooltip::draw(app, frame);
+    }
+}
+
+/// 绘制窗口外框底色：
+/// - 逐像素透明模式下仅绘制 `body_rect()` 四周的外框条带，避免默认「外框」模式下的大面积背景二次覆写
+///   （Overdraw）以及「整窗」模式下的二次 Alpha 叠加；
+/// - 纯不透明模式直接铺满整个窗口。
+fn draw_window_chrome_bg(app: &App, frame: &mut Frame<'_>, full: Rect) {
+    let chrome_bg = app.chrome_frame_bg();
+    if !app.per_pixel_transparent() {
+        frame.surface(full, chrome_bg);
+        return;
+    }
+    let body = app.body_rect();
+    let top_h = (body.y - full.y).max(0.0);
+    if top_h > 0.0 {
+        frame.surface(Rect::new(full.x, full.y, full.w, top_h), chrome_bg);
+    }
+    let bottom_h = (full.bottom() - body.bottom()).max(0.0);
+    if bottom_h > 0.0 {
+        frame.surface(Rect::new(full.x, body.bottom(), full.w, bottom_h), chrome_bg);
+    }
+    let left_w = (body.x - full.x).max(0.0);
+    if left_w > 0.0 && body.h > 0.0 {
+        frame.surface(Rect::new(full.x, body.y, left_w, body.h), chrome_bg);
+    }
+    let right_w = (full.right() - body.right()).max(0.0);
+    if right_w > 0.0 && body.h > 0.0 {
+        frame.surface(Rect::new(body.right(), body.y, right_w, body.h), chrome_bg);
     }
 }
 

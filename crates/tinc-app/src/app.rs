@@ -1584,13 +1584,49 @@ impl TincApp {
         self.request_redraw();
     }
 
+    /// 当前窗口是否启用逐像素背景透明合成（macOS 终端窗不透明度 `< 100%`，或设置窗启用「外框 / 整窗」毛玻璃）。
+    pub(crate) fn per_pixel_transparent(&self) -> bool {
+        cfg!(target_os = "macos")
+            && self.prefs.window_alpha() < 0.999
+            && (!self.is_settings_window
+                || self.prefs.window_vibrancy != settings::WindowVibrancyMode::Off)
+    }
+
+    /// 当前窗口的终端窗格（或设置窗右侧内容区）是否也透出背景（整窗毛玻璃或终端窗关闭毛玻璃且不透明度 `< 100%`）。
+    pub(crate) fn translucent_panes(&self) -> bool {
+        self.per_pixel_transparent()
+            && self.prefs.window_vibrancy != settings::WindowVibrancyMode::Chrome
+    }
+
+    /// 返回窗口外框底色：逐像素透明模式下按不透明度带 alpha，其余模式保持不透明 `frame_bg`。
+    pub(crate) fn chrome_frame_bg(&self) -> Color {
+        if self.per_pixel_transparent() {
+            self.palette.frame_bg.alpha(self.prefs.window_alpha())
+        } else {
+            self.palette.frame_bg
+        }
+    }
+
+    /// 返回终端窗格/设置右侧底色：外框模式或 100% 不透明度下保持实色，整窗/关闭毛玻璃且 `< 100%` 时带 alpha。
+    pub(crate) fn pane_surface_bg(&self, editor_bg: Color) -> Color {
+        if self.translucent_panes() {
+            editor_bg.alpha(self.prefs.window_alpha())
+        } else {
+            editor_bg
+        }
+    }
+
     /// 应用当前窗口的透明度、外观模式与 macOS 毛玻璃效果。
-    pub(crate) fn apply_window_appearance(&self) {
+    pub(crate) fn apply_window_appearance(&mut self) {
+        let transparent = self.per_pixel_transparent();
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_transparent(transparent);
+        }
         #[cfg(target_os = "macos")]
         if let Some(window) = &self.window {
             let follow_system = self.config.theme.unwrap_or(ThemeChoice::Auto) == ThemeChoice::Auto;
-            let (opacity, vibrancy) = if self.is_settings_window {
-                (100, false)
+            let (opacity, vibrancy) = if self.is_settings_window && !transparent {
+                (100, settings::WindowVibrancyMode::Off)
             } else {
                 (self.prefs.window_opacity, self.prefs.window_vibrancy)
             };
@@ -1732,6 +1768,7 @@ impl TincApp {
         self.settings.command_preview_copied = false;
         self.schedule_prefs_save();
         if refresh_appearance {
+            self.settings.invalidate_backdrop();
             self.refresh_terminal_layout_metrics();
             self.apply_window_appearance();
             self.place_traffic_lights();

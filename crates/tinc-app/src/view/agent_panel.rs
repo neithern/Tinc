@@ -225,7 +225,11 @@ fn draw_entry_row(
 
     let top_y = row.y + 4.0;
     let top_h = BUTTON_SMALL;
-    let row_surface_bg = bg.map_or(p.frame_bg, |fill| over(p.frame_bg, fill));
+    let row_surface_bg = if app.per_pixel_transparent() {
+        p.frame_bg.alpha(0.0)
+    } else {
+        bg.map_or(p.frame_bg, |fill| over(p.frame_bg, fill))
+    };
     let text_x = if let Some(kind) = entry.agent_kind {
         // 方案 A（微条合一 + 徽章与标题同行）：14px 原色图标居中对齐第一行标题，下方紧贴微流光/进度条，左上角镂空角标，Idle 零光条零圆点。
         let base_icon_color = if entry.ended {

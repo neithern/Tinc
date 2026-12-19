@@ -66,10 +66,22 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     };
     let nav_w = SETTINGS_NAV_W.min(card.w * 0.30);
     let nav = Rect::new(card.x, card.y, nav_w, card.h);
+    let right = Rect::new(
+        nav.right(),
+        card.y,
+        (card.right() - nav.right()).max(0.0),
+        card.h,
+    );
 
     if standalone {
-        frame.rect(card, p.editor_bg);
-        frame.rect(nav, p.group_bg);
+        let right_bg = app.pane_surface_bg(p.editor_bg);
+        let nav_bg = if app.per_pixel_transparent() {
+            app.chrome_frame_bg()
+        } else {
+            p.group_bg
+        };
+        frame.surface(right, right_bg);
+        frame.surface(nav, nav_bg);
         frame.rect(
             Rect::new(nav.right() - 1.0, nav.y, 1.0, nav.h),
             p.separator,
@@ -135,7 +147,6 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     }
 
     // 右侧标题栏：「设置 › 分类名」；独立窗口在 macOS 使用 52px 顶栏高度以与红绿灯垂直居中对齐，无内置关闭按钮，滚动后显露 1px 底线。
-    let right = Rect::new(nav.right(), card.y, card.right() - nav.right(), card.h);
     let header_h = SETTINGS_HEADER;
     let header = Rect::new(right.x, right.y, right.w, header_h);
     let hx = ui_text(
@@ -500,16 +511,25 @@ fn draw_setting_row(
                 clip,
             );
         }
-        SettingKey::WindowVibrancy => draw_switch_row(
-            app,
-            frame,
-            row,
-            label,
-            Some(key),
-            app.prefs.window_vibrancy,
-            Hit::WindowVibrancy,
-            clip,
-        ),
+        SettingKey::WindowVibrancy => {
+            use crate::app::settings::WindowVibrancyMode;
+            let choices = [
+                (WindowVibrancyMode::Off, WindowVibrancyMode::Off.label()),
+                (WindowVibrancyMode::Chrome, WindowVibrancyMode::Chrome.label()),
+                (WindowVibrancyMode::Whole, WindowVibrancyMode::Whole.label()),
+            ];
+            draw_segmented_row(
+                app,
+                frame,
+                row,
+                label,
+                key,
+                app.prefs.window_vibrancy,
+                &choices,
+                Hit::WindowVibrancy,
+                clip,
+            );
+        }
         SettingKey::UiFont => {
             let configured = app.config.ui_font.clone();
             draw_font_row(

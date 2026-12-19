@@ -48,9 +48,10 @@ const MIN_SHOWN_DURATION: u32 = 50;
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     app.header_hits.clear();
     draw_header(app, frame);
-    let frame_bg = app.palette.frame_bg;
+    let frame_bg = app.chrome_frame_bg();
+    let per_pixel_alpha = app.per_pixel_transparent();
     with_terminal_palette(app, |app| {
-        draw_panes(app, frame, frame_bg);
+        draw_panes(app, frame, frame_bg, per_pixel_alpha);
         draw_find(app, frame);
         draw_global_find(app, frame);
     });
@@ -81,25 +82,58 @@ pub(super) use tab_bar::{
     draw_agent_icon_with_status, draw_agent_status_indicator, draw_status_dot, mark_color,
 };
 
+/// 在圆角岛屿区域内绘制窗格内容：
+/// - 逐像素透明模式下先在四角垫入半透明 `frame_bg`，再通过 `within_rounded` 精确保留圆角外侧像素；
+/// - 纯不透明模式下沿用 `round_surface_corners` 直接修圆四角。
+fn paint_pane_island(
+    frame: &mut Frame<'_>,
+    rect: Rect,
+    corners: [f32; 4],
+    frame_bg: Color,
+    per_pixel_alpha: bool,
+    paint: impl FnOnce(&mut Frame<'_>),
+) {
+    if per_pixel_alpha {
+        frame.round_surface_corners(rect, corners, frame_bg);
+        frame.within_rounded(rect, corners, (0, 0), (0, 0, i32::MAX, i32::MAX), paint);
+    } else {
+        paint(frame);
+        frame.round_surface_corners(rect, corners, frame_bg);
+    }
+}
+
 /// 绘制当前标签的全部拆分窗格及分隔线。
-fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color) {
+fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_alpha: bool) {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let body = app.body_rect();
-    if app.tabs.is_empty()
-        && let Some(err) = app.error.clone()
-    {
-        frame.surface_clipped(body, 0.0, p.editor_bg, body);
-        let grid = app.grid_rect_for(body);
-        let row = Rect::new(grid.x, grid.y, grid.w, app.fonts.terminal_line_height);
-        ui_text(frame, app, grid.x, row, &err, p.error, grid);
-        frame.round_surface_corners(body, app.island_corners(body), frame_bg);
+    let pane_bg = app.pane_surface_bg(p.editor_bg);
+    if app.tabs.is_empty() {
+        if let Some(err) = app.error.clone() {
+            let corners = app.island_corners(body);
+            paint_pane_island(frame, body, corners, frame_bg, per_pixel_alpha, |frame| {
+                frame.surface_clipped(body, 0.0, pane_bg, body);
+                let grid = app.grid_rect_for(body);
+                let row = Rect::new(grid.x, grid.y, grid.w, app.fonts.terminal_line_height);
+                ui_text(frame, app, grid.x, row, &err, p.error, grid);
+            });
+        } else if per_pixel_alpha {
+            frame.surface(body, frame_bg);
+        }
         return;
     }
     let Some(tab) = app.tabs.get(app.active) else {
+        if per_pixel_alpha {
+            frame.surface(body, frame_bg);
+        }
         return;
     };
-    let (rects, _) = app.active_pane_layout();
+    let (rects, dividers) = app.active_pane_layout();
+    if per_pixel_alpha {
+        for divider in &dividers {
+            frame.surface(divider.rect, frame_bg);
+        }
+    }
     let focused_at = tab.pane_at();
     let mut pane_ids = std::mem::take(&mut app.scratch_pane_ids);
     pane_ids.clear();
@@ -116,112 +150,114 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color) {
         };
         let is_active_pane = i == focused_at;
         let pane_focused = app.focused && is_active_pane && app.focus == Focus::Terminal;
+        let corners = app.island_corners(rect);
         // 每个终端窗格（含拆分后的子窗格）独立成一张岛屿卡片。
-        frame.surface_clipped(rect, 0.0, p.editor_bg, rect);
-        let (ime_cursor, restart_hit, inline_anchor) =
-            draw_pane(app, frame, pane_id, rect, is_active_pane, pane_focused, &mut marks);
-        if is_active_pane && ime_cursor.is_some() {
-            app.ime_cursor = ime_cursor;
-        }
-        if let Some(button) = restart_hit {
-            app.header_hits.push((button, HeaderHit::Restart));
-        }
-        if let Some(anchor) = inline_anchor {
-            draw_inline_agent_capsule(app, frame, rect, anchor);
-        }
-        if broadcasting {
-            frame.rect_clipped(Rect::new(rect.x, rect.y, rect.w, 2.0), 0.0, p.warning, rect);
-            let border = p.warning.alpha(0.45);
-            frame.rect_clipped(
-                Rect::new(rect.x, rect.bottom() - 1.0, rect.w, 1.0),
-                0.0,
-                border,
-                rect,
-            );
-            frame.rect_clipped(Rect::new(rect.x, rect.y, 1.0, rect.h), 0.0, border, rect);
-            frame.rect_clipped(
-                Rect::new(rect.right() - 1.0, rect.y, 1.0, rect.h),
-                0.0,
-                border,
-                rect,
-            );
-        }
+        paint_pane_island(frame, rect, corners, frame_bg, per_pixel_alpha, |frame| {
+            frame.surface_clipped(rect, 0.0, pane_bg, rect);
+            let (ime_cursor, restart_hit, inline_anchor) =
+                draw_pane(app, frame, pane_id, rect, is_active_pane, pane_focused, &mut marks);
+            if is_active_pane && ime_cursor.is_some() {
+                app.ime_cursor = ime_cursor;
+            }
+            if let Some(button) = restart_hit {
+                app.header_hits.push((button, HeaderHit::Restart));
+            }
+            if let Some(anchor) = inline_anchor {
+                draw_inline_agent_capsule(app, frame, rect, anchor);
+            }
+            if broadcasting {
+                frame.rect_clipped(Rect::new(rect.x, rect.y, rect.w, 2.0), 0.0, p.warning, rect);
+                let border = p.warning.alpha(0.45);
+                frame.rect_clipped(
+                    Rect::new(rect.x, rect.bottom() - 1.0, rect.w, 1.0),
+                    0.0,
+                    border,
+                    rect,
+                );
+                frame.rect_clipped(Rect::new(rect.x, rect.y, 1.0, rect.h), 0.0, border, rect);
+                frame.rect_clipped(
+                    Rect::new(rect.right() - 1.0, rect.y, 1.0, rect.h),
+                    0.0,
+                    border,
+                    rect,
+                );
+            }
 
-        let flash_alpha = app.external_write_alpha(pane_id);
-        let bell_alpha = app.bell_flash_alpha(pane_id);
-        let locked = app.is_pane_locked(pane_id);
-        let show_toolbar = app.hover_pane == Some(pane_id)
-            && !app.settings.open
-            && app.confirm.is_none()
-            && rect.w >= 148.0
-            && rect.h >= 60.0;
-        let find_overlap = find_bar.is_some_and(|bar| {
-            bar.right() > rect.right() - 160.0
-                && bar.x < rect.right()
-                && bar.y < rect.y + 44.0
-                && bar.bottom() > rect.y
+            let flash_alpha = app.external_write_alpha(pane_id);
+            let bell_alpha = app.bell_flash_alpha(pane_id);
+            let locked = app.is_pane_locked(pane_id);
+            let show_toolbar = app.hover_pane == Some(pane_id)
+                && !app.settings.open
+                && app.confirm.is_none()
+                && rect.w >= 148.0
+                && rect.h >= 60.0;
+            let find_overlap = find_bar.is_some_and(|bar| {
+                bar.right() > rect.right() - 160.0
+                    && bar.x < rect.right()
+                    && bar.y < rect.y + 44.0
+                    && bar.bottom() > rect.y
+            });
+            if bell_alpha > 0.01 {
+                frame.rect_clipped(rect, 0.0, p.accent.alpha(bell_alpha * 0.14), rect);
+            }
+            if flash_alpha > 0.01 {
+                let edge = p.accent.alpha(flash_alpha);
+                frame.rect_clipped(Rect::new(rect.x, rect.y, rect.w, 2.0), 0.0, edge, rect);
+                frame.rect_clipped(
+                    Rect::new(rect.x, rect.bottom() - 2.0, rect.w, 2.0),
+                    0.0,
+                    edge,
+                    rect,
+                );
+                frame.rect_clipped(Rect::new(rect.x, rect.y, 2.0, rect.h), 0.0, edge, rect);
+                frame.rect_clipped(
+                    Rect::new(rect.right() - 2.0, rect.y, 2.0, rect.h),
+                    0.0,
+                    edge,
+                    rect,
+                );
+            }
+            let overlay_top = if find_overlap {
+                rect.y + 44.0
+            } else {
+                rect.y + 8.0
+            };
+            let overlay_cy = overlay_top + (BUTTON_SMALL + 4.0) / 2.0;
+            let mut badge_right = rect.right() - 10.0;
+            if show_toolbar || (locked && rect.w >= 40.0 && rect.h >= 40.0) {
+                let toolbar = draw_pane_toolbar(
+                    app,
+                    frame,
+                    p,
+                    rect,
+                    pane_id,
+                    show_toolbar,
+                    locked,
+                    pane_count < crate::app::MAX_PANES_PER_TAB,
+                    pane_count > 1,
+                    zoomed && is_active_pane,
+                    overlay_top,
+                );
+                badge_right = toolbar.x - 8.0;
+            }
+            if flash_alpha > 0.01 {
+                let badge_h = 20.0;
+                let text = tr("Agent 写入", "Agent Write");
+                let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
+                let bw = (tw + 14.0).ceil();
+                let badge = Rect::new(badge_right - bw, overlay_cy - badge_h / 2.0, bw, badge_h);
+                frame.rect_clipped(badge, badge.h / 2.0, p.accent.alpha(0.24 * flash_alpha), rect);
+                ui_text_small(
+                    frame,
+                    app,
+                    badge.x + 7.0,
+                    badge,
+                    text,
+                    p.accent.alpha(flash_alpha),
+                    rect,
+                );
+            }
         });
-        if bell_alpha > 0.01 {
-            frame.rect_clipped(rect, 0.0, p.accent.alpha(bell_alpha * 0.14), rect);
-        }
-        if flash_alpha > 0.01 {
-            let edge = p.accent.alpha(flash_alpha);
-            frame.rect_clipped(Rect::new(rect.x, rect.y, rect.w, 2.0), 0.0, edge, rect);
-            frame.rect_clipped(
-                Rect::new(rect.x, rect.bottom() - 2.0, rect.w, 2.0),
-                0.0,
-                edge,
-                rect,
-            );
-            frame.rect_clipped(Rect::new(rect.x, rect.y, 2.0, rect.h), 0.0, edge, rect);
-            frame.rect_clipped(
-                Rect::new(rect.right() - 2.0, rect.y, 2.0, rect.h),
-                0.0,
-                edge,
-                rect,
-            );
-        }
-        let overlay_top = if find_overlap {
-            rect.y + 44.0
-        } else {
-            rect.y + 8.0
-        };
-        let overlay_cy = overlay_top + (BUTTON_SMALL + 4.0) / 2.0;
-        let mut badge_right = rect.right() - 10.0;
-        if show_toolbar || (locked && rect.w >= 40.0 && rect.h >= 40.0) {
-            let toolbar = draw_pane_toolbar(
-                app,
-                frame,
-                p,
-                rect,
-                pane_id,
-                show_toolbar,
-                locked,
-                pane_count < crate::app::MAX_PANES_PER_TAB,
-                pane_count > 1,
-                zoomed && is_active_pane,
-                overlay_top,
-            );
-            badge_right = toolbar.x - 8.0;
-        }
-        if flash_alpha > 0.01 {
-            let badge_h = 20.0;
-            let text = tr("Agent 写入", "Agent Write");
-            let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
-            let bw = (tw + 14.0).ceil();
-            let badge = Rect::new(badge_right - bw, overlay_cy - badge_h / 2.0, bw, badge_h);
-            frame.rect_clipped(badge, badge.h / 2.0, p.accent.alpha(0.24 * flash_alpha), rect);
-            ui_text_small(
-                frame,
-                app,
-                badge.x + 7.0,
-                badge,
-                text,
-                p.accent.alpha(flash_alpha),
-                rect,
-            );
-        }
-        frame.round_surface_corners(rect, app.island_corners(rect), frame_bg);
     }
     marks.clear();
     app.scratch_marks = marks;
@@ -266,7 +302,7 @@ fn draw_pane_toolbar(
     let bar_h = btn + 2.0 * PAD;
     let bar_x = pane_rect.right() - 8.0 - bar_w;
     let bar = Rect::new(bar_x, bar_y, bar_w, bar_h);
-    frame.rect_clipped(bar, RADIUS_ISLAND, p.editor_bg, pane_rect);
+    frame.rect_clipped(bar, RADIUS_ISLAND, app.pane_surface_bg(p.editor_bg), pane_rect);
 
     for (idx, &hit_kind) in items.iter().enumerate() {
         let bx = bar.x + PAD + idx as f32 * (btn + GAP);
@@ -631,7 +667,7 @@ fn draw_inline_agent_capsule(
 
     let focused = app.focused && app.focus == Focus::InlineAgent;
     // 纯 TUI 样式：直接贴合终端底色（无弹窗外框、阴影与左侧竖线）。
-    frame.rect_clipped(card, 0.0, p.editor_bg, pane_rect);
+    frame.rect_clipped(card, 0.0, app.pane_surface_bg(p.editor_bg), pane_rect);
 
     if let Some(kind) = prompt.target_agent {
         // 左侧紧凑 Agent 图标（点击或按 Tab 切换；附带失败上下文时带琥珀色小圆点）。
@@ -956,7 +992,7 @@ fn draw_end_notice(
             TabEnd::Disconnected => (tr("终端连接已断开", "Terminal disconnected").to_owned(), p.error),
         }
     };
-    frame.surface_clipped(row, 0.0, p.editor_bg, clip);
+    frame.surface_clipped(row, 0.0, app.pane_surface_bg(p.editor_bg), clip);
     let label = tr("重新启动", "Restart");
     let label_w = frame.measure(Font::ui(app.fonts.ui), label);
     let btn_w = label_w + RESTART_ICON + 12.0;

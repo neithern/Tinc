@@ -432,7 +432,7 @@ pub(crate) enum SettingKey {
     HcShowInHerdr,
     /// 窗口背景不透明度（40%–100%）。
     WindowOpacity,
-    /// macOS 毛玻璃背景（Vibrancy）。
+    /// macOS 毛玻璃背景模式（关闭 / 仅外框 / 整窗）。
     WindowVibrancy,
     /// 下拉终端停靠位置（顶部 / 底部 / 左侧 / 右侧 / 居中）。
     QuickTerminalPosition,
@@ -770,7 +770,7 @@ impl SettingKey {
                 Page::Appearance,
                 tr("毛玻璃背景", "Background Vibrancy"),
                 None,
-                "vibrancy blur glass frosted 毛玻璃 模糊 透明 背景 macos",
+                "vibrancy blur glass frosted scope chrome whole frame pane tab 毛玻璃 模糊 透明 背景 范围 关闭 外框 整窗 窗格 标签 macos",
             ),
             SettingKey::QuickTerminalPosition => (
                 Page::Terminal,
@@ -926,8 +926,8 @@ pub(crate) enum Hit {
     HcShowInHerdr,
     /// 调节窗口背景不透明度 `-` / `+`。
     WindowOpacity(bool),
-    /// 切换 macOS 毛玻璃背景。
-    WindowVibrancy,
+    /// 切换 macOS 毛玻璃背景模式（关闭 / 仅外框 / 整窗）。
+    WindowVibrancy(WindowVibrancyMode),
     /// 调节下拉终端宽度 `-` / `+`。
     QuickTerminalWidth(bool),
     /// 调节下拉终端高度 `-` / `+`。
@@ -1536,6 +1536,7 @@ pub(crate) use actions::{
 };
 pub(crate) use prefs::{
     AgentNotifyMode, BellMode, Osc52Policy, QuickTerminalHotkey, QuickTerminalPosition, TincPrefs,
+    WindowVibrancyMode,
 };
 
 #[cfg(test)]
@@ -1697,6 +1698,49 @@ mod tests {
         assert_eq!(
             QuickTerminalPosition::parse("unexpected"),
             QuickTerminalPosition::Top
+        );
+    }
+
+    #[test]
+    fn window_vibrancy_mode_roundtrips_and_supports_legacy_fields() {
+        use super::WindowVibrancyMode;
+
+        for mode in [
+            WindowVibrancyMode::Off,
+            WindowVibrancyMode::Chrome,
+            WindowVibrancyMode::Whole,
+        ] {
+            assert_eq!(WindowVibrancyMode::parse(mode.as_str()), mode);
+        }
+        assert_eq!(
+            WindowVibrancyMode::parse("unexpected"),
+            WindowVibrancyMode::Chrome
+        );
+
+        let mut prefs = TincPrefs::default();
+        assert_eq!(prefs.window_vibrancy, WindowVibrancyMode::Chrome);
+        assert!(!prefs.to_json_string().contains("windowVibrancy"));
+
+        prefs.window_vibrancy = WindowVibrancyMode::Whole;
+        let json = prefs.to_json_string();
+        assert!(json.contains("\"windowVibrancy\": \"whole\""));
+        assert_eq!(TincPrefs::from_json_str(&json), prefs);
+
+        // 兼容旧版 bool windowVibrancy 与 windowVibrancyScope 字段
+        assert_eq!(
+            TincPrefs::from_json_str(r#"{ "windowVibrancy": false }"#).window_vibrancy,
+            WindowVibrancyMode::Off
+        );
+        assert_eq!(
+            TincPrefs::from_json_str(r#"{ "windowVibrancy": true }"#).window_vibrancy,
+            WindowVibrancyMode::Chrome
+        );
+        assert_eq!(
+            TincPrefs::from_json_str(
+                r#"{ "windowVibrancy": true, "windowVibrancyScope": "whole" }"#
+            )
+            .window_vibrancy,
+            WindowVibrancyMode::Whole
         );
     }
 
