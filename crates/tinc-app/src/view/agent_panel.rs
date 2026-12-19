@@ -508,16 +508,13 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
     let pop_h = (width * ratio).clamp(PANE_GRID_MIN_H, PANE_GRID_MAX_H).round();
     let x = badge.x.round().clamp(4.0, (win_w - width - 4.0).max(4.0));
     let base_y = (badge.bottom() + PANE_GRID_GAP_Y).round();
-    let (opacity, dy) = if let Some(at) = leaving_at {
-        let op = popup_leave_opacity(at.elapsed(), app.animations_enabled());
-        if op <= 0.01 {
-            return;
-        }
-        (op, 0.0)
-    } else if let Some((_, at)) = app.agent_panel.popover_entered {
-        popup_enter_motion(at.elapsed(), app.animations_enabled(), true)
-    } else {
-        (1.0, 0.0)
+    let Some((opacity, dy)) = popup_frame_motion(
+        app.agent_panel.popover_entered.map(|(_, at)| at),
+        leaving_at,
+        app.animations_enabled(),
+        true,
+    ) else {
+        return;
     };
     let pop = Rect::new(x, (base_y + dy).round(), width, pop_h);
     let bridge = Rect::new(

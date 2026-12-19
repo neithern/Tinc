@@ -14,23 +14,24 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let button_y = ISLAND_MARGIN + (TOP_BAR - BUTTON) / 2.0;
     let sidebar_btn = app.sidebar_button_rect();
     let visible_w = app.agent_sidebar_visible_w();
+    let bar_gap = crate::theme::TAB_GAP;
     let left = if visible_w > 0.0 {
         header.x
     } else {
-        header.x.max(sidebar_btn.right() + TAB_GAP)
+        header.x.max(sidebar_btn.right() + bar_gap)
     };
 
     let find = Rect::new(header.right() - BUTTONS_END - BUTTON, button_y, BUTTON, BUTTON);
-    let connect = Rect::new(find.x - TAB_GAP - BUTTON, button_y, BUTTON, BUTTON);
+    let connect = Rect::new(find.x - bar_gap - BUTTON, button_y, BUTTON, BUTTON);
     let broadcast_pill = app.active_tab_broadcast().map(|total| {
         let text = crate::i18n::tr_fmt!("广播 {total}", "廣播 {total}", "Broadcast {total}");
         let tw = frame.measure(Font::ui(app.fonts.ui_small), &text);
         let pw = (tw + 14.0).ceil();
-        let rect = Rect::new(connect.x - TAB_GAP - pw, button_y, pw, BUTTON);
+        let rect = Rect::new(connect.x - bar_gap - pw, button_y, pw, BUTTON);
         (rect, text)
     });
     let right_edge = broadcast_pill.as_ref().map_or(connect.x, |(r, _)| r.x);
-    let room = (right_edge - TAB_GAP - BUTTON - TAB_GAP - left).max(0.0);
+    let room = (right_edge - bar_gap - BUTTON - bar_gap - left).max(0.0);
     let area = Rect::new(left, header.y, room, header.h).intersect(header);
     app.tab_area = area;
 
@@ -226,7 +227,8 @@ pub(super) fn draw_header_tabs(
         fade(frame, right_fade, fade_bg, false);
     }
 
-    (track.right() + TAB_GAP).min(area.right() + TAB_GAP)
+    let bar_gap = crate::theme::TAB_GAP;
+    (track.right() + bar_gap).min(area.right() + bar_gap)
 }
 
 /// 单个终端标签：底色、状态点、名字、圆底关闭按钮或内联重命名输入框。

@@ -157,21 +157,24 @@ impl TincApp {
     /// `DisplayLink` 判定失步；额外保留 20ms 尾帧缓冲以确保终帧落到最终状态。
     fn has_active_popup_animation(&self) -> bool {
         let settle = Duration::from_millis(20);
-        self.agent_panel
-            .popover_entered
-            .is_some_and(|(_, at)| at.elapsed() < agent_panel::POPUP_IN + settle)
-            || self
-                .agent_panel
-                .popover_leaving
-                .is_some_and(|(_, _, at)| at.elapsed() < agent_panel::POPUP_OUT + settle)
-            || (self.error.is_some()
-                && self
-                    .error_entered
-                    .is_some_and(|at| at.elapsed() < agent_panel::POPUP_IN + settle))
-            || self
-                .error_leaving
-                .as_ref()
-                .is_some_and(|(_, _, _, at)| at.elapsed() < agent_panel::POPUP_OUT + settle)
+        let entering = [
+            self.agent_panel.popover_entered.map(|(_, at)| at),
+            self.error.is_some().then_some(self.error_entered).flatten(),
+            self.toolbar_entered.map(|(_, at)| at),
+        ];
+        let leaving = [
+            self.agent_panel.popover_leaving.map(|(_, _, at)| at),
+            self.error_leaving.as_ref().map(|(_, _, _, at)| *at),
+            self.toolbar_leaving.map(|(_, at)| at),
+        ];
+        entering
+            .into_iter()
+            .flatten()
+            .any(|at| at.elapsed() < agent_panel::POPUP_IN + settle)
+            || leaving
+                .into_iter()
+                .flatten()
+                .any(|at| at.elapsed() < agent_panel::POPUP_OUT + settle)
             || self
                 .upload_progress
                 .as_deref()
@@ -562,16 +565,17 @@ impl TincApp {
             }
         }
 
-        if let Some((_, _, at)) = self.agent_panel.popover_leaving
-            && (!animations || now.duration_since(at) >= agent_panel::POPUP_OUT)
-        {
+        let expire_leaving = |at: Instant| !animations || now.duration_since(at) >= agent_panel::POPUP_OUT;
+        if self.agent_panel.popover_leaving.is_some_and(|(_, _, at)| expire_leaving(at)) {
             self.agent_panel.popover_leaving = None;
             redraw = true;
         }
-        if let Some((_, _, _, at)) = &self.error_leaving
-            && (!animations || now.duration_since(*at) >= agent_panel::POPUP_OUT)
-        {
+        if self.error_leaving.as_ref().is_some_and(|(_, _, _, at)| expire_leaving(*at)) {
             self.error_leaving = None;
+            redraw = true;
+        }
+        if self.toolbar_leaving.is_some_and(|(_, at)| expire_leaving(at)) {
+            self.toolbar_leaving = None;
             redraw = true;
         }
         if animations && self.has_active_popup_animation() {

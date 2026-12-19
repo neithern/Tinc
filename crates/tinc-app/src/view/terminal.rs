@@ -144,6 +144,54 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
     let find_bar = app.find_bar_rect();
     let mut marks = std::mem::take(&mut app.scratch_marks);
 
+    // 统一维护窗格浮动工具栏的滑入/淡出时间戳（与预览浮窗 `draw_popover` 同一套状态机）。
+    let pane_fits_toolbar = |pid: u16| {
+        pane_ids
+            .iter()
+            .position(|&id| id == pid)
+            .and_then(|idx| rects.get(idx).copied().flatten())
+            .is_some_and(|r| r.w >= 148.0 && r.h >= 60.0)
+    };
+    let toolbar_suppressed = app.settings.open || app.confirm.is_some();
+    let next_toolbar_pane = (!toolbar_suppressed)
+        .then_some(app.hover_pane)
+        .flatten()
+        .filter(|&pid| pane_fits_toolbar(pid));
+    let prev_toolbar_pane = app.toolbar_entered.map(|(pid, _)| pid);
+    if let Some(pid) = next_toolbar_pane {
+        if prev_toolbar_pane != Some(pid) {
+            if let Some(old_pid) = prev_toolbar_pane
+                && app.animations_enabled()
+                && pane_fits_toolbar(old_pid)
+                && !app.is_pane_locked(old_pid)
+            {
+                app.toolbar_leaving = Some((old_pid, std::time::Instant::now()));
+            }
+            app.toolbar_entered = Some((pid, std::time::Instant::now()));
+        }
+        if app.toolbar_leaving.is_some_and(|(lpid, _)| lpid == pid) {
+            app.toolbar_leaving = None;
+        }
+    } else {
+        if let Some(old_pid) = prev_toolbar_pane
+            && !toolbar_suppressed
+            && app.animations_enabled()
+            && pane_fits_toolbar(old_pid)
+            && !app.is_pane_locked(old_pid)
+        {
+            app.toolbar_leaving = Some((old_pid, std::time::Instant::now()));
+        } else if toolbar_suppressed {
+            app.toolbar_leaving = None;
+        }
+        app.toolbar_entered = None;
+    }
+    if app
+        .toolbar_leaving
+        .is_some_and(|(lpid, _)| !pane_fits_toolbar(lpid))
+    {
+        app.toolbar_leaving = None;
+    }
+
     for (i, &pane_id) in pane_ids.iter().enumerate() {
         let Some(rect) = rects.get(i).copied().flatten() else {
             continue;
@@ -154,17 +202,17 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
         // 每个终端窗格（含拆分后的子窗格）独立成一张岛屿卡片。
         paint_pane_island(frame, rect, corners, frame_bg, per_pixel_alpha, |frame| {
             frame.surface_clipped(rect, 0.0, pane_bg, rect);
-            let (ime_cursor, restart_hit, inline_anchor) =
+            let pane_draw =
                 draw_pane(app, frame, pane_id, rect, is_active_pane, pane_focused, &mut marks);
-            if is_active_pane && ime_cursor.is_some() {
-                app.ime_cursor = ime_cursor;
+            if is_active_pane && pane_draw.ime_cursor.is_some() {
+                app.ime_cursor = pane_draw.ime_cursor;
             }
-            if let Some(button) = restart_hit {
+            if let Some(button) = pane_draw.restart_hit {
                 app.header_hits.push((button, HeaderHit::Restart));
             }
-            if let Some(anchor) = inline_anchor {
-                draw_inline_agent_capsule(app, frame, rect, anchor);
-            }
+            let inline_card = pane_draw
+                .inline_anchor
+                .and_then(|anchor| draw_inline_agent_capsule(app, frame, rect, anchor));
             if broadcasting {
                 frame.rect_clipped(Rect::new(rect.x, rect.y, rect.w, 2.0), 0.0, p.warning, rect);
                 let border = p.warning.alpha(0.45);
@@ -186,11 +234,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
             let flash_alpha = app.external_write_alpha(pane_id);
             let bell_alpha = app.bell_flash_alpha(pane_id);
             let locked = app.is_pane_locked(pane_id);
-            let show_toolbar = app.hover_pane == Some(pane_id)
-                && !app.settings.open
-                && app.confirm.is_none()
-                && rect.w >= 148.0
-                && rect.h >= 60.0;
+            let show_toolbar = next_toolbar_pane == Some(pane_id);
             let find_overlap = find_bar.is_some_and(|bar| {
                 bar.right() > rect.right() - 160.0
                     && bar.x < rect.right()
@@ -224,21 +268,58 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
             };
             let overlay_cy = overlay_top + (BUTTON_SMALL + 4.0) / 2.0;
             let mut badge_right = rect.right() - 10.0;
-            if show_toolbar || (locked && rect.w >= 40.0 && rect.h >= 40.0) {
-                let toolbar = draw_pane_toolbar(
+            let avoid_rect = inline_card.or(pane_draw.cursor_rect);
+            let leaving_at = (!show_toolbar && !locked)
+                .then(|| {
+                    app.toolbar_leaving
+                        .filter(|(pid, _)| *pid == pane_id)
+                        .map(|(_, at)| at)
+                })
+                .flatten();
+            let toolbar_anim = if show_toolbar || leaving_at.is_some() {
+                let entered = show_toolbar
+                    .then(|| {
+                        app.toolbar_entered
+                            .filter(|(pid, _)| *pid == pane_id)
+                            .map(|(_, at)| at)
+                    })
+                    .flatten();
+                if let Some((op, dy)) =
+                    popup_frame_motion(entered, leaving_at, app.animations_enabled(), true)
+                {
+                    Some((true, show_toolbar, op, dy))
+                } else {
+                    app.toolbar_leaving = None;
+                    None
+                }
+            } else if locked && rect.w >= 40.0 && rect.h >= 40.0 {
+                Some((false, true, 1.0, 0.0))
+            } else {
+                None
+            };
+            if let Some((expanded, interactive, opacity, dy)) = toolbar_anim {
+                if let Some(toolbar) = draw_pane_toolbar(
                     app,
                     frame,
                     p,
                     rect,
                     pane_id,
-                    show_toolbar,
+                    expanded,
+                    interactive,
                     locked,
                     pane_count < crate::app::MAX_PANES_PER_TAB,
                     pane_count > 1,
                     zoomed && is_active_pane,
                     overlay_top,
-                );
-                badge_right = toolbar.x - 8.0;
+                    opacity,
+                    dy,
+                    avoid_rect,
+                ) {
+                    badge_right = toolbar.x - 8.0;
+                } else if show_toolbar {
+                    // 因与光标/行内输入条重叠被抑制时重置进入时间，待光标移开后重新平滑滑入。
+                    app.toolbar_entered = None;
+                }
             }
             if flash_alpha > 0.01 {
                 let badge_h = 20.0;
@@ -246,14 +327,15 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
                 let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
                 let bw = (tw + 14.0).ceil();
                 let badge = Rect::new(badge_right - bw, overlay_cy - badge_h / 2.0, bw, badge_h);
-                frame.rect_clipped(badge, badge.h / 2.0, p.accent.alpha(0.24 * flash_alpha), rect);
+                let badge_bg = over(p.editor_bg.alpha(1.0), p.accent.alpha(0.24));
+                frame.rect_clipped(badge, badge.h / 2.0, badge_bg, rect);
                 ui_text_small(
                     frame,
                     app,
                     badge.x + 7.0,
                     badge,
                     text,
-                    p.accent.alpha(flash_alpha),
+                    p.accent.alpha(1.0),
                     rect,
                 );
             }
@@ -265,7 +347,22 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
     app.scratch_pane_ids = pane_ids;
 }
 
-/// 在窗格右上角绘制与终端同底色同圆角的浮动工具栏（避免与底层终端文字重叠）：
+/// 两个矩形是否有正面积重叠（用于检测浮动工具栏是否覆盖终端光标）。
+fn rects_overlap(a: Rect, b: Rect) -> bool {
+    a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
+}
+
+/// 单个终端窗格绘制后的几何与焦点反馈。
+#[derive(Default)]
+struct PaneDrawResult {
+    ime_cursor: Option<Rect>,
+    cursor_rect: Option<Rect>,
+    restart_hit: Option<Rect>,
+    inline_anchor: Option<Rect>,
+}
+
+/// 在窗格右上角绘制复用单个激活标签外框样式（`draw_tab_fill`，实色不透明 + 0.5px 细边）的浮动工具栏：
+/// - 若工具栏区域会覆盖当前可见的终端光标（含输入法组字区）或行内 `?` Agent 输入条，直接隐藏且不注册命中区；
 /// - 悬停窗格时展示：关闭窗格（仅多窗格时显示）、放大/还原（仅多窗格时显示）、向右拆分、向下拆分、锁定/解锁；
 /// - 未悬停但窗格处于锁定状态时，仅保留同风格的锁定状态按钮常驻提示。
 #[allow(clippy::too_many_arguments)]
@@ -276,12 +373,16 @@ fn draw_pane_toolbar(
     pane_rect: Rect,
     pane_id: u16,
     expanded: bool,
+    interactive: bool,
     locked: bool,
     can_split: bool,
     can_zoom: bool,
     is_zoomed: bool,
     bar_y: f32,
-) -> Rect {
+    opacity: f32,
+    dy: f32,
+    cursor_rect: Option<Rect>,
+) -> Option<Rect> {
     const PAD: f32 = 2.0;
     const GAP: f32 = 2.0;
     let btn = BUTTON_SMALL;
@@ -301,67 +402,73 @@ fn draw_pane_toolbar(
     let bar_w = count * btn + (count - 1.0).max(0.0) * GAP + 2.0 * PAD;
     let bar_h = btn + 2.0 * PAD;
     let bar_x = pane_rect.right() - 8.0 - bar_w;
-    let bar = Rect::new(bar_x, bar_y, bar_w, bar_h);
-    frame.rect_clipped(bar, RADIUS_ISLAND, app.pane_surface_bg(p.editor_bg), pane_rect);
-
-    for (idx, &hit_kind) in items.iter().enumerate() {
-        let bx = bar.x + PAD + idx as f32 * (btn + GAP);
-        let btn_rect = Rect::new(bx, bar.y + PAD, btn, btn);
-        let hovered = app.hover == Some(hit_kind);
-        let active = matches!(hit_kind, HeaderHit::PaneZoom(_)) && is_zoomed;
-        let disabled = matches!(
-            hit_kind,
-            HeaderHit::PaneSplitRight(_) | HeaderHit::PaneSplitDown(_)
-        ) && !can_split;
-        if matches!(hit_kind, HeaderHit::LockPane(_)) {
-            draw_lock_button(frame, p, btn_rect, locked, hovered, pane_rect);
-        } else {
-            if !disabled {
-                draw_button(frame, p, btn_rect, pane_rect, hovered, active);
-            }
-            let color = if disabled {
-                p.text_dim
-            } else if active {
-                p.accent
-            } else if hovered && matches!(hit_kind, HeaderHit::PaneClose(_)) {
-                p.error
-            } else if hovered {
-                p.text
-            } else {
-                p.text_muted
-            };
-            let c = center(btn_rect);
-            match hit_kind {
-                HeaderHit::PaneSplitRight(_) => {
-                    icons::split_scaled(frame, c, 0.86, false, color, pane_rect);
-                }
-                HeaderHit::PaneSplitDown(_) => {
-                    icons::split_scaled(frame, c, 0.86, true, color, pane_rect);
-                }
-                HeaderHit::PaneZoom(_) => {
-                    if is_zoomed {
-                        icons::shrink(frame, c, color, pane_rect);
-                    } else {
-                        icons::expand(frame, c, color, pane_rect);
-                    }
-                }
-                HeaderHit::PaneClose(_) => {
-                    icons::close(frame, c, 7.5, color, pane_rect);
-                }
-                _ => {}
-            }
-        }
-        if !disabled {
-            let hit_rect = btn_rect.intersect(pane_rect);
-            if hit_rect.w > 0.0 && hit_rect.h > 0.0 {
-                app.header_hits.push((hit_rect, hit_kind));
-            }
-        }
+    let base_bar = Rect::new(bar_x, bar_y, bar_w, bar_h);
+    if cursor_rect.is_some_and(|cursor| rects_overlap(base_bar, cursor)) {
+        return None;
     }
-    bar
+    let bar = Rect::new(bar_x, (bar_y + dy).round(), bar_w, bar_h);
+    frame.with_opacity(opacity, |frame| {
+        draw_raised_surface(frame, p, bar, bar.h / 2.0, pane_rect);
+
+        for (idx, &hit_kind) in items.iter().enumerate() {
+            let bx = bar.x + PAD + idx as f32 * (btn + GAP);
+            let btn_rect = Rect::new(bx, bar.y + PAD, btn, btn);
+            let hovered = interactive && app.hover == Some(hit_kind);
+            let active = matches!(hit_kind, HeaderHit::PaneZoom(_)) && is_zoomed;
+            let disabled = matches!(
+                hit_kind,
+                HeaderHit::PaneSplitRight(_) | HeaderHit::PaneSplitDown(_)
+            ) && !can_split;
+            if matches!(hit_kind, HeaderHit::LockPane(_)) {
+                draw_lock_button(frame, p, btn_rect, locked, hovered, pane_rect);
+            } else {
+                if !disabled {
+                    draw_button(frame, p, btn_rect, pane_rect, hovered, active);
+                }
+                let color = if disabled {
+                    p.text_dim
+                } else if active {
+                    p.accent
+                } else if hovered && matches!(hit_kind, HeaderHit::PaneClose(_)) {
+                    p.error
+                } else if hovered {
+                    p.text
+                } else {
+                    p.text_muted
+                };
+                let c = center(btn_rect);
+                match hit_kind {
+                    HeaderHit::PaneSplitRight(_) => {
+                        icons::split_scaled(frame, c, 0.86, false, color, pane_rect);
+                    }
+                    HeaderHit::PaneSplitDown(_) => {
+                        icons::split_scaled(frame, c, 0.86, true, color, pane_rect);
+                    }
+                    HeaderHit::PaneZoom(_) => {
+                        if is_zoomed {
+                            icons::shrink(frame, c, color, pane_rect);
+                        } else {
+                            icons::expand(frame, c, color, pane_rect);
+                        }
+                    }
+                    HeaderHit::PaneClose(_) => {
+                        icons::close(frame, c, 7.5, color, pane_rect);
+                    }
+                    _ => {}
+                }
+            }
+            if interactive && !disabled {
+                let hit_rect = btn_rect.intersect(pane_rect);
+                if hit_rect.w > 0.0 && hit_rect.h > 0.0 {
+                    app.header_hits.push((hit_rect, hit_kind));
+                }
+            }
+        }
+    });
+    Some(base_bar)
 }
 
-/// 绘制单个终端窗格，返回 `(ime_cursor, restart_button_rect, inline_agent_anchor)`。
+/// 绘制单个终端窗格，返回光标、重启按钮与行内 Agent 锚点信息。
 fn draw_pane(
     app: &App,
     frame: &mut Frame<'_>,
@@ -370,13 +477,13 @@ fn draw_pane(
     is_active_pane: bool,
     focused: bool,
     marks: &mut Vec<(usize, usize, Color)>,
-) -> (Option<Rect>, Option<Rect>, Option<Rect>) {
+) -> PaneDrawResult {
     let p = &*app.palette;
     let Some(group) = app.tabs.get(app.active) else {
-        return (None, None, None);
+        return PaneDrawResult::default();
     };
     let Some(tab) = group.panes().find(|pane| pane.id == pane_id) else {
-        return (None, None, None);
+        return PaneDrawResult::default();
     };
 
     let (cell, lh) = (app.metrics.terminal_cell, app.fonts.terminal_line_height);
@@ -591,18 +698,21 @@ fn draw_pane(
             let y = (y + if blank { 0.0 } else { lh }).min(view.bottom() - lh);
             let row = Rect::new(view.x, y, view.w, lh);
             let btn = draw_end_notice(app, frame, tab, row, view, is_active_pane);
-            return (None, btn, None);
+            return PaneDrawResult {
+                restart_hit: btn,
+                ..PaneDrawResult::default()
+            };
         }
-        return (None, None, None);
+        return PaneDrawResult::default();
     }
 
     // 光标与输入法组字。
     let Some(y) = cursor_y else {
-        return (None, None, None);
+        return PaneDrawResult::default();
     };
     let cursor = tab.cursor;
     let Some(line) = tab.rows.get(usize::from(cursor.row)) else {
-        return (None, None, None);
+        return PaneDrawResult::default();
     };
     let x = view.x + f32::from(cursor.col) * cell;
     let at = Rect::new(
@@ -617,7 +727,11 @@ fn draw_pane(
         .as_ref()
         .is_some_and(|p| p.pane_id == pane_id);
     if has_inline_agent {
-        return (None, None, Some(at));
+        return PaneDrawResult {
+            cursor_rect: Some(at),
+            inline_anchor: Some(at),
+            ..PaneDrawResult::default()
+        };
     }
     let preedit = if focused {
         app.preedit_at(Focus::Terminal)
@@ -626,26 +740,36 @@ fn draw_pane(
     };
     let start = preedit_x(x, preedit, cell, view.right());
     let mut anchor = start;
-    if !preedit.is_empty() {
+    let cursor_rect = if !preedit.is_empty() {
         let baseline = baseline_in(at, ascent, descent);
         anchor = draw_preedit(app, frame, (start, y), baseline, view).unwrap_or(start);
+        let left = start.min(x);
+        let right = (anchor + cell).max(at.right());
+        Some(Rect::new(left, y, (right - left).max(at.w), lh))
     } else if cursor.visible && tab.settle.is_none() {
         draw_cursor(app, frame, &colors, tab, at, focused, view);
-    }
+        Some(at)
+    } else {
+        None
+    };
     let ime = focused.then(|| Rect::new(anchor.max(view.x), y, cell, lh));
-    (ime, None, None)
+    PaneDrawResult {
+        ime_cursor: ime,
+        cursor_rect,
+        restart_hit: None,
+        inline_anchor: None,
+    }
 }
 
-/// 在终端光标原位以纯 TUI 行内样式绘制 `?` / `？` Agent 快捷指令输入区（无弹窗外框，零逐帧 `format!()` 堆分配）。
+/// 在终端光标原位以纯 TUI 行内样式绘制 `?` / `？` Agent 快捷指令输入区（无弹窗外框，零逐帧 `format!()` 堆分配），
+/// 返回其占据的矩形区域（供右上角浮动工具栏避让）。
 fn draw_inline_agent_capsule(
     app: &mut App,
     frame: &mut Frame<'_>,
     pane_rect: Rect,
     cursor_rect: Rect,
-) {
-    let Some(mut prompt) = app.inline_agent.active.take() else {
-        return;
-    };
+) -> Option<Rect> {
+    let mut prompt = app.inline_agent.active.take()?;
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
 
@@ -666,8 +790,8 @@ fn draw_inline_agent_capsule(
     let card = Rect::new(cx.round(), cy, cw.round(), line_h);
 
     let focused = app.focused && app.focus == Focus::InlineAgent;
-    // 纯 TUI 样式：直接贴合终端底色（无弹窗外框、阴影与左侧竖线）。
-    frame.rect_clipped(card, 0.0, app.pane_surface_bg(p.editor_bg), pane_rect);
+    // 纯 TUI 样式：贴合终端色相但保持实色不透明（不透出底层文字与窗外背景）。
+    frame.rect_clipped(card, 0.0, p.editor_bg.alpha(1.0), pane_rect);
 
     if let Some(kind) = prompt.target_agent {
         // 左侧紧凑 Agent 图标（点击或按 Tab 切换；附带失败上下文时带琥珀色小圆点）。
@@ -753,6 +877,7 @@ fn draw_inline_agent_capsule(
         app.header_hits.push((card_hit, HeaderHit::InlineAgentCard));
     }
     app.inline_agent.active = Some(prompt);
+    Some(card)
 }
 
 /// 命令块色带颜色（与 Winc 一致）。
@@ -1056,5 +1181,14 @@ mod tests {
         // Line 21 is right after the second fold: 21 - 4 - 5 = 12.
         assert_eq!(layout.display_of(21), 12);
         assert_eq!(layout.display_of(29), 20);
+    }
+
+    #[test]
+    fn rects_overlap_detects_intersection_and_ignores_touching_edges() {
+        use cpui_render::Rect;
+        let bar = Rect::new(100.0, 8.0, 120.0, 26.0);
+        assert!(super::rects_overlap(bar, Rect::new(110.0, 10.0, 8.0, 18.0)));
+        assert!(!super::rects_overlap(bar, Rect::new(92.0, 10.0, 8.0, 18.0)));
+        assert!(!super::rects_overlap(bar, Rect::new(110.0, 34.0, 8.0, 18.0)));
     }
 }

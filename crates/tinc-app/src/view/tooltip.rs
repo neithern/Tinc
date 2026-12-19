@@ -89,7 +89,7 @@ pub(in crate::view) fn draw_card(
 
     frame.with_opacity(opacity, |frame| {
         draw_card_frame(frame, p, rect, RADIUS_ROW);
-        frame.rounded(rect, RADIUS_ROW, p.popup_bg);
+        frame.rounded(rect, RADIUS_ROW, p.popup_bg.alpha(1.0));
         let row = Rect::new(rect.x, rect.y + 4.0, rect.w, TIP_LINE);
         ui_text_small(frame, app, rect.x + 10.0, row, &display_label, p.text, rect);
         if let Some(key) = shortcut {

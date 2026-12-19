@@ -587,7 +587,7 @@ pub(in crate::view) fn draw_lock_button(
 ) {
     if locked {
         let fill = p.warning.alpha(if hovered { 0.28 } else { 0.16 });
-        frame.rect_clipped(rect, RADIUS_ROW, fill, clip);
+        frame.rect_clipped(rect, rect.h / 2.0, fill, clip);
     } else {
         draw_button(frame, p, rect, clip, hovered, false);
     }
@@ -601,16 +601,27 @@ pub(in crate::view) fn draw_lock_button(
     draw_lock_icon(frame, center(rect), locked, color, clip);
 }
 
+/// 绘制浮层卡片外侧的 1px 实色边框（先铺不透明 `popup_bg` 再叠 `popup_border`，避免整窗毛玻璃下透底）。
+pub(in crate::view) fn draw_popup_border(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    rect: Rect,
+    radius: f32,
+    covered: cpui_render::Covered,
+) {
+    let edge = rect.inset(-1.0, -1.0);
+    frame.rect_except(edge, radius + 1.0, p.popup_bg.alpha(1.0), covered);
+    frame.rect_except(edge, radius + 1.0, p.popup_border, covered);
+}
+
 /// 绘制卡片外侧的阴影与细边框（`rect` 内部不绘制）。
 pub(in crate::view) fn draw_card_frame(frame: &mut Frame<'_>, p: &Palette, rect: Rect, radius: f32) {
     let covered = frame.covered(rect, radius);
     frame.shadow(rect, radius, 16.0, 4.0, p.shadow, Some(covered));
-    let edge = rect.inset(-1.0, -1.0);
-    frame.rect_except(edge, radius + 1.0, p.popup_bg, covered);
-    frame.rect_except(edge, radius + 1.0, p.popup_border, covered);
+    draw_popup_border(frame, p, rect, radius, covered);
 }
 
-/// 绘制带外阴影、细边框与指定背景色的浮层/弹窗卡片底板。
+/// 绘制带外阴影、细边框与实色不透明背景的浮层/弹窗卡片底板。
 pub(in crate::view) fn draw_card_surface(
     frame: &mut Frame<'_>,
     p: &Palette,
@@ -619,7 +630,7 @@ pub(in crate::view) fn draw_card_surface(
     bg: Color,
 ) {
     draw_card_frame(frame, p, rect, radius);
-    frame.rounded(rect, radius, bg);
+    frame.rounded(rect, radius, bg.alpha(1.0));
 }
 
 /// 浮层（Toast 与窗格小网格）出现时的滑入距离（逻辑像素，对齐 Winc `NOTICE_SLIDE`）。
@@ -667,6 +678,26 @@ pub(in crate::view) fn popup_leave_opacity(
     }
     let t = (elapsed.as_secs_f32() / dur.as_secs_f32()).clamp(0.0, 1.0);
     1.0 - t * t
+}
+
+/// 统一计算浮层/浮动工具栏当前帧的 `(opacity, dy)`（供预览浮窗、Toast 与窗格浮动工具栏共用）：
+/// - 正在离开时按 [`popup_leave_opacity`] 原地淡出（`<= 0.01` 返回 `None`）；
+/// - 正在进入时按 [`popup_enter_motion`] 滑入并淡入；
+/// - 其余常驻态返回 `Some((1.0, 0.0))`。
+pub(in crate::view) fn popup_frame_motion(
+    entered: Option<std::time::Instant>,
+    leaving: Option<std::time::Instant>,
+    animations: bool,
+    slide_down: bool,
+) -> Option<(f32, f32)> {
+    if let Some(at) = leaving {
+        let op = popup_leave_opacity(at.elapsed(), animations);
+        (op > 0.01).then_some((op, 0.0))
+    } else if let Some(at) = entered {
+        Some(popup_enter_motion(at.elapsed(), animations, slide_down))
+    } else {
+        Some((1.0, 0.0))
+    }
 }
 
 /// 绘制输入框的外框（对齐 `winc-app/src/view.rs::field_box`）。
@@ -717,6 +748,22 @@ pub(in crate::view) fn tab_surface_bg(p: &Palette, active: bool, hovered: bool) 
     }
 }
 
+/// 绘制与激活标签一致的实色凸起卡片底板（0.5px 细边 + `segment_colors` 实色填充），供标签与窗格浮动工具栏共用。
+pub(in crate::view) fn draw_raised_surface(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    rect: Rect,
+    radius: f32,
+    clip: Rect,
+) {
+    let (raised, edge) = segment_colors(p, tab_track_bg(p));
+    frame.rect_clipped(rect, radius, edge, clip);
+    let inner = rect.inset(0.5, 0.5);
+    if inner.w > 0.0 && inner.h > 0.0 {
+        frame.rect_clipped(inner, (radius - 0.5).max(0.0), raised, clip);
+    }
+}
+
 /// 分段标签的底：激活项在轨道内凸起成带 0.5px 细边的高亮卡片（圆角与外层 `RADIUS_ISLAND` 同心，
 /// 配色与描边厚度对齐设置页 `controls::segment_track`），悬停项叠柔和同心圆角高亮。
 pub(in crate::view) fn draw_tab_fill(
@@ -729,12 +776,7 @@ pub(in crate::view) fn draw_tab_fill(
 ) {
     let radius = RADIUS_TAB;
     if active {
-        let (raised, edge) = segment_colors(p, tab_track_bg(p));
-        frame.rect_clipped(tab, radius, edge, clip);
-        let inner = tab.inset(0.5, 0.5);
-        if inner.w > 0.0 && inner.h > 0.0 {
-            frame.rect_clipped(inner, (radius - 0.5).max(0.0), raised, clip);
-        }
+        draw_raised_surface(frame, p, tab, radius, clip);
     } else if hovered {
         frame.rect_clipped(tab, radius, p.hover, clip);
     }

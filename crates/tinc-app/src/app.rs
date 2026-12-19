@@ -700,6 +700,10 @@ pub struct TincApp {
     pub(crate) hover_split: Option<usize>,
     /// 当前鼠标悬停的活动标签内窗格 ID（用于显示窗格右上角浮动工具栏）。
     pub(crate) hover_pane: Option<u16>,
+    /// 窗格右上角浮动工具栏最近一次滑入的窗格 ID 与时间戳（复用 `popup_enter_motion`）。
+    pub(crate) toolbar_entered: Option<(u16, Instant)>,
+    /// 窗格右上角浮动工具栏离开时淡出的窗格 ID 与时间戳（复用 `popup_leave_opacity`）。
+    pub(crate) toolbar_leaving: Option<(u16, Instant)>,
     /// 当前鼠标悬停的命令块色带序号。
     pub(crate) hover_band: Option<usize>,
     /// 当前鼠标是否悬停在吸顶命令行上。
@@ -1051,6 +1055,8 @@ impl TincApp {
             tooltip: TooltipState::default(),
             hover_split: None,
             hover_pane: None,
+            toolbar_entered: None,
+            toolbar_leaving: None,
             hover_band: None,
             hover_sticky: false,
             hover_link: None,

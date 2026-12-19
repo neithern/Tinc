@@ -101,9 +101,8 @@ pub(super) fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
     };
     let focused = app.focused && app.focus == Focus::Find;
     let covered = frame.covered(bar, RADIUS_TAB);
-    let edge = bar.inset(-1.0, -1.0);
-    frame.rect_except(edge, RADIUS_TAB + 1.0, p.popup_border, covered);
-    frame.rounded(bar, RADIUS_TAB, p.popup_bg);
+    draw_popup_border(frame, p, bar, RADIUS_TAB, covered);
+    frame.rounded(bar, RADIUS_TAB, p.popup_bg.alpha(1.0));
 
     let inset = (bar.h - BUTTON_SMALL) / 2.0;
     let history = Rect::new(bar.x + inset, bar.y + inset, BUTTON_SMALL, BUTTON_SMALL);
@@ -666,16 +665,13 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
         .map_or(0.0, |_| (small * NOTICE_LINE_HEIGHT_RATIO).round());
     let height = NOTICE_H + detail_h;
     let top = above.map_or_else(|| toast_base_top(app, body), |r| r.bottom() + NOTICE_MARGIN);
-    let (opacity, dy) = if let Some(at) = leaving_at {
-        let op = popup_leave_opacity(at.elapsed(), app.animations_enabled());
-        if op <= 0.01 {
-            return;
-        }
-        (op, 0.0)
-    } else {
-        app.error_entered.map_or((1.0, 0.0), |at| {
-            popup_enter_motion(at.elapsed(), app.animations_enabled(), true)
-        })
+    let Some((opacity, dy)) = popup_frame_motion(
+        app.error_entered,
+        leaving_at,
+        app.animations_enabled(),
+        true,
+    ) else {
+        return;
     };
     let x = (body.right() - NOTICE_MARGIN - width)
         .max(body.x + NOTICE_MARGIN)

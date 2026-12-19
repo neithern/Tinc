@@ -73,8 +73,8 @@ pub(crate) use tab::{
 pub(crate) const TAB_MAX: f32 = 220.0;
 /// 标签多、窗口窄时一起变窄的最小宽度（逻辑像素）。
 pub(crate) const TAB_SQUEEZED: f32 = 72.0;
-/// 横向标签之间的间距（逻辑像素）。
-pub(crate) const TAB_GAP: f32 = 4.0;
+/// 横向标签之间的间距（逻辑像素，与轨道内边距 `2.0` 保持一致）。
+pub(crate) const TAB_GAP: f32 = 2.0;
 /// 命令块色带离窗格左边的距离（逻辑像素）。
 pub(crate) const BAND_X: f32 = 5.0;
 /// 命令块色带宽度（逻辑像素，对齐 Winc `MARK_W`）。
