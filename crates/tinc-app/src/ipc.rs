@@ -245,11 +245,13 @@ pub enum IpcRequest {
     },
     /// 使用系统默认应用打开一张或多张本地图片。
     Preview {
-        /// 可选目标窗格编号（用于路由到对应窗口）。
+        /// 可选目标窗格编号（保留协议字段兼容）。
+        #[allow(dead_code)]
         pane: Option<u16>,
         /// 本地图片绝对路径列表。
         paths: Vec<String>,
-        /// 可选自定义标题。
+        /// 可选自定义标题（保留协议字段兼容）。
+        #[allow(dead_code)]
         title: Option<String>,
         /// 兼容旧参数：若为 true 则直接返回成功。
         close: bool,

@@ -961,7 +961,7 @@ fn draw_popover_cell(
 fn draw_pane_agent_badge(
     app: &App,
     frame: &mut Frame<'_>,
-    agent_kind: Option<crate::agent_setup::AgentKind>,
+    agent_kind: Option<crate::agent::AgentKind>,
     icon_center: (f32, f32),
     icon_size: f32,
     bar_h: f32,

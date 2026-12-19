@@ -117,7 +117,7 @@ pub(crate) fn agent_state_text_color(
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PaneAgentSnapshot {
     pub pane_id: u16,
-    pub agent_kind: Option<crate::agent_setup::AgentKind>,
+    pub agent_kind: Option<crate::agent::AgentKind>,
     pub agent_name: Option<String>,
     pub visual_state: AgentVisualState,
     pub raw_state: Option<StatusState>,
@@ -192,7 +192,7 @@ pub(crate) struct AgentPanelEntry {
     pub pane_id: u16,
     pub tab_idx: usize,
     pub is_active: bool,
-    pub agent_kind: Option<crate::agent_setup::AgentKind>,
+    pub agent_kind: Option<crate::agent::AgentKind>,
     pub has_agent: bool,
     pub visual_state: AgentVisualState,
     pub progress: Option<u8>,
@@ -212,7 +212,7 @@ pub(crate) struct AgentPanelEntry {
 /// 顶栏单个标签中展示的单个 Agent 窗格徽标（图标 + 该窗格自身视觉状态与可选进度）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TabAgentBadge {
-    pub kind: crate::agent_setup::AgentKind,
+    pub kind: crate::agent::AgentKind,
     pub visual_state: AgentVisualState,
     pub progress: Option<u8>,
 }
@@ -1519,7 +1519,7 @@ mod tests {
         aggregate_attention_level, aggregate_tab_header_from_panes, refresh_tab_header_map,
         resolve_pane_visual_state,
     };
-    use crate::agent_setup::AgentKind;
+    use crate::agent::AgentKind;
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
     use winc_pty::protocol::StatusState;

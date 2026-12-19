@@ -1,7 +1,7 @@
 //! 设置页「Agent」页面：终端 `?` / `？` 快捷指令、上下文与通知、以及本机已安装的 AI Agent 列表。
 
 use super::*;
-use crate::agent_setup::{AgentKind, AgentStatus};
+use crate::agent::{AgentKind, AgentStatus};
 
 /// 「快捷指令」分组底部紧凑命令模板预览行高度（逻辑像素）。
 const PREVIEW_ROW_H: f32 = 34.0;

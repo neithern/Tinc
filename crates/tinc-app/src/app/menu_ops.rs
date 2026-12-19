@@ -254,7 +254,7 @@ impl TincApp {
                 }
             }
             MenuCommand::DefaultAgent(i) => {
-                if let Some(&kind) = crate::agent_setup::AgentKind::ALL.get(i)
+                if let Some(&kind) = crate::agent::AgentKind::ALL.get(i)
                     && self.prefs.default_agent != Some(kind)
                 {
                     self.prefs.default_agent = Some(kind);
@@ -262,12 +262,12 @@ impl TincApp {
                 }
             }
             MenuCommand::InlineAgentTarget(i) => {
-                if let Some(&kind) = crate::agent_setup::AgentKind::ALL.get(i) {
+                if let Some(&kind) = crate::agent::AgentKind::ALL.get(i) {
                     self.set_inline_agent_target(kind);
                 }
             }
             MenuCommand::NewAgentTab(i) => {
-                if let Some(&kind) = crate::agent_setup::AgentKind::ALL.get(i) {
+                if let Some(&kind) = crate::agent::AgentKind::ALL.get(i) {
                     self.open_new_agent_tab(kind);
                 }
             }
@@ -502,12 +502,9 @@ impl TincApp {
     pub(super) fn show_default_agent_menu(&mut self) {}
 
     /// 在当前活动目录新建一个直接运行指定 Agent 交互式 TUI 的终端标签。
-    pub(super) fn open_new_agent_tab(&mut self, kind: crate::agent_setup::AgentKind) {
-        let bin = crate::agent_setup::resolve_agent_binary(kind)
-            .unwrap_or_else(|| kind.default_binary_name().to_owned());
-        let shell = crate::agent_setup::build_agent_tui_shell(
+    pub(super) fn open_new_agent_tab(&mut self, kind: crate::agent::AgentKind) {
+        let shell = crate::agent::resolve_agent_tui_shell(
             kind,
-            &bin,
             self.config.terminal_shell.as_deref(),
         );
         self.new_tab_with_shell(self.active_cwd(), Some(shell));
@@ -558,7 +555,7 @@ impl TincApp {
     #[cfg(not(target_os = "macos"))]
     pub(super) fn show_new_agent_tab_menu(&mut self, _rect: Rect) {
         if let Some(kind) =
-            crate::agent_setup::first_agent_in_mask(self.effective_installed_agents_mask())
+            crate::agent::first_agent_in_mask(self.effective_installed_agents_mask())
         {
             self.open_new_agent_tab(kind);
         }

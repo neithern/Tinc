@@ -135,13 +135,13 @@ impl TincApp {
         if self.settings.poll_probe() {
             self.hc_available = self.settings.hc_bin_path.is_some();
             self.installed_agents_mask =
-                crate::agent_setup::installed_agents_mask(&self.settings.installed_agents);
+                crate::agent::installed_agents_mask(&self.settings.installed_agents);
             (self.notify_config)();
             changed = true;
         }
         if self.settings.poll_action() {
             self.installed_agents_mask =
-                crate::agent_setup::installed_agents_mask(&self.settings.installed_agents);
+                crate::agent::installed_agents_mask(&self.settings.installed_agents);
             (self.notify_config)();
             changed = true;
         }

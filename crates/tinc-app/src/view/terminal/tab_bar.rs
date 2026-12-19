@@ -513,7 +513,7 @@ const TAB_AGENT_STEP: f32 = 17.5;
 pub(in crate::view) fn draw_agent_icon_with_status(
     frame: &mut Frame<'_>,
     p: &Palette,
-    kind: crate::agent_setup::AgentKind,
+    kind: crate::agent::AgentKind,
     (cx, cy): (f32, f32),
     icon_size: f32,
     bar_h: f32,

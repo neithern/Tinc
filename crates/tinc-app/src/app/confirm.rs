@@ -171,10 +171,10 @@ impl TincApp {
             }
             ConfirmAction::EnableAgentAllowAll => {
                 if self.prefs.inline_agent_permission
-                    != crate::agent_setup::AgentPermissionMode::AllowAll
+                    != crate::agent::AgentPermissionMode::AllowAll
                 {
                     self.prefs.inline_agent_permission =
-                        crate::agent_setup::AgentPermissionMode::AllowAll;
+                        crate::agent::AgentPermissionMode::AllowAll;
                     self.apply_prefs_change(false);
                 }
             }

@@ -153,9 +153,9 @@ pub enum MenuCommand {
     SettingChoice(usize),
     /// 将默认 Agent 设为「自动选择（首个已安装）」。
     DefaultAgentAuto,
-    /// 将默认 Agent 设为 [`crate::agent_setup::AgentKind::ALL`] 中指定下标的 Agent。
+    /// 将默认 Agent 设为 [`crate::agent::AgentKind::ALL`] 中指定下标的 Agent。
     DefaultAgent(usize),
-    /// 切换行内快捷指令的目标 Agent 为 [`crate::agent_setup::AgentKind::ALL`] 中指定下标的 Agent。
+    /// 切换行内快捷指令的目标 Agent 为 [`crate::agent::AgentKind::ALL`] 中指定下标的 Agent。
     InlineAgentTarget(usize),
     /// 新建一个直接运行指定 Agent 交互式 TUI 的终端标签。
     NewAgentTab(usize),
@@ -454,7 +454,7 @@ pub enum PopupEntry {
         /// 是否显示勾选标记。
         checked: bool,
         /// 可选的左侧 AI Agent 徽标图标。
-        icon: Option<crate::agent_setup::AgentKind>,
+        icon: Option<crate::agent::AgentKind>,
     },
     /// 分隔线。
     Separator,
@@ -510,7 +510,7 @@ impl PopupEntry {
     }
 
     /// 为菜单项附加左侧 AI Agent 徽标图标。
-    pub fn with_agent_icon(mut self, kind: crate::agent_setup::AgentKind) -> Self {
+    pub fn with_agent_icon(mut self, kind: crate::agent::AgentKind) -> Self {
         if let Self::Item { icon, .. } = &mut self {
             *icon = Some(kind);
         }

@@ -29,6 +29,7 @@ pub fn try_run(args: &[String]) -> Option<ExitCode> {
         "rename" => Some(cmd_rename(&args[1..])),
         "tag" => Some(cmd_tag(&args[1..])),
         "mcp" => Some(cmd_mcp(&args[1..])),
+        "dsh-tty" => Some(crate::agent::dsh_tty::run(&args[1..])),
         "preview" => Some(cmd_preview(&args[1..])),
         "status" => Some(cmd_status(&args[1..])),
         "hooks" => Some(cmd_hooks(&args[1..])),
@@ -75,6 +76,8 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
   tinc tag [--pane <id>] (<name> | --clear)
                                       为指定或当前窗格设置/清除语义标签
   tinc mcp [--print-config]           启动内置 stdio MCP Server，或打印客户端配置片段
+  tinc dsh-tty [--profile <p>] [--model <m>] [--effort <e>] [--approve] [--once] [--quiet] [prompt]
+                                      将 DeepSeek Harness（Web / 桌面版 `dsh --profile acp`）桥接为交互式 TUI（含 OSC 7501 状态）
   tinc preview [--close] <file...>    调起 macOS Quick Look 速览本地文件/图片/PDF（支持 - 从 stdin 读取，--close 关闭）
   tinc status [--pane <id>] [--json]  查看窗格的 OSC 7501 程序状态
   tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote]
@@ -115,6 +118,8 @@ Usage:
   tinc tag [--pane <id>] (<name> | --clear)
                                       Set or clear the semantic tag on a pane
   tinc mcp [--print-config]           Start built-in stdio MCP Server, or print client config snippet
+  tinc dsh-tty [--profile <p>] [--model <m>] [--effort <e>] [--approve] [--once] [--quiet] [prompt]
+                                      Bridge DeepSeek Harness (web / desktop `dsh --profile acp`) into an interactive TUI with OSC 7501
   tinc preview [--close] <file...>    Preview local files, images, or PDFs via macOS Quick Look (supports - from stdin, --close)
   tinc status [--pane <id>] [--json]  Inspect OSC 7501 program status of panes
   tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote]
@@ -1193,14 +1198,14 @@ fn sniff_image_ext(buf: &[u8]) -> &'static str {
 
 fn cmd_mcp(args: &[String]) -> ExitCode {
     if args.iter().any(|a| a == "--print-config" || a == "--config") {
-        println!("{}", crate::agent_setup::mcp_full_config_doc());
+        println!("{}", crate::agent::mcp_full_config_doc());
         return ExitCode::SUCCESS;
     }
     crate::mcp::run_stdio()
 }
 
 fn cmd_hooks(args: &[String]) -> ExitCode {
-    use crate::agent_setup::{self, AgentKind};
+    use crate::agent::{self, AgentKind};
 
     let mut install_targets: Vec<AgentKind> = Vec::new();
     let mut print_targets: Vec<AgentKind> = Vec::new();
@@ -1234,14 +1239,14 @@ fn cmd_hooks(args: &[String]) -> ExitCode {
     }
 
     if print_remote {
-        print!("{}", agent_setup::remote_hooks_script());
+        print!("{}", agent::remote_hooks_script());
         return ExitCode::SUCCESS;
     }
 
     if !install_targets.is_empty() {
         let mut all_ok = true;
         for kind in install_targets {
-            match agent_setup::install_hooks(kind) {
+            match agent::install_hooks(kind) {
                 Ok(msg) => println!("[{}] {msg}", kind.display_name()),
                 Err(err) => {
                     eprintln!("{}", crate::i18n::tr_fmt!("[{}] 安装失败：{err}", "[{}] 安裝失敗：{err}", "[{}] Installation failed: {err}"; kind.display_name()));
@@ -1263,7 +1268,7 @@ fn cmd_hooks(args: &[String]) -> ExitCode {
         if idx > 0 {
             println!();
         }
-        match agent_setup::hooks_snippet(*kind) {
+        match agent::hooks_snippet(*kind) {
             Ok((script_path, snippet)) => {
                 if crate::i18n::is_en() {
                     println!(
@@ -1308,7 +1313,7 @@ fn cmd_hooks(args: &[String]) -> ExitCode {
 }
 
 fn cmd_skill(args: &[String]) -> ExitCode {
-    use crate::agent_setup::{self, AgentKind};
+    use crate::agent::{self, AgentKind};
 
     let mut install_targets: Vec<AgentKind> = Vec::new();
     for arg in args {
@@ -1333,7 +1338,7 @@ fn cmd_skill(args: &[String]) -> ExitCode {
     if !install_targets.is_empty() {
         let mut all_ok = true;
         for kind in install_targets {
-            match agent_setup::install_skill(kind) {
+            match agent::install_skill(kind) {
                 Ok(msg) => println!("[{}] {msg}", kind.display_name()),
                 Err(err) => {
                     eprintln!("{}", crate::i18n::tr_fmt!("[{}] 安装失败：{err}", "[{}] 安裝失敗：{err}", "[{}] Installation failed: {err}"; kind.display_name()));
@@ -1348,7 +1353,7 @@ fn cmd_skill(args: &[String]) -> ExitCode {
         };
     }
 
-    print!("{}", agent_setup::SKILL_MD);
+    print!("{}", agent::SKILL_MD);
     ExitCode::SUCCESS
 }
 

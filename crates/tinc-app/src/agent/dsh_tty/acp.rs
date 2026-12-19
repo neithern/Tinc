@@ -1,0 +1,620 @@
+//! `DeepSeek` Harness ACP JSON-RPC 2.0 NDJSON 桥接与模型/推理强度配置解析。
+
+use std::collections::{HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use winc_config::Json;
+
+use crate::agent::dsh::DshLaunchSpec;
+use crate::ipc::JsonWriter;
+
+use super::osc::format_json_compact;
+use super::ui::TerminalUI;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ModelOption {
+    provider: String,
+    model_id: String,
+    opaque_value: String,
+    label: String,
+}
+
+impl ModelOption {
+    fn display_id(&self) -> String {
+        if self.provider.is_empty() {
+            self.model_id.clone()
+        } else {
+            format!("{}/{}", self.provider, self.model_id)
+        }
+    }
+}
+
+fn parse_model_options(config_options: &[Json]) -> (Vec<ModelOption>, Option<String>) {
+    let Some(opt) = config_options
+        .iter()
+        .find(|o| o.get("id").and_then(Json::as_str) == Some("model"))
+    else {
+        return (Vec::new(), None);
+    };
+    let mut entries = Vec::new();
+    if let Some(options) = opt.get("options").and_then(Json::as_array) {
+        for item in options {
+            if let Some(sub) = item.get("options").and_then(Json::as_array) {
+                let group = item.get("group").and_then(Json::as_str).unwrap_or("");
+                for entry in sub {
+                    push_model_entry(&mut entries, group, entry);
+                }
+            } else {
+                push_model_entry(&mut entries, "", item);
+            }
+        }
+    }
+    let current = opt
+        .get("currentValue")
+        .and_then(Json::as_str)
+        .map(str::to_owned);
+    (entries, current)
+}
+
+fn push_model_entry(entries: &mut Vec<ModelOption>, group: &str, entry: &Json) {
+    let val = entry.get("value").and_then(Json::as_str).unwrap_or("");
+    let mut prov = group.to_owned();
+    let mut model_id = val.to_owned();
+    if let Some(Json::Array(arr)) = Json::parse(val)
+        && arr.len() == 2
+        && let (Some(p), Some(m)) = (arr[0].as_str(), arr[1].as_str())
+    {
+        prov = p.to_owned();
+        model_id = m.to_owned();
+    }
+    let label = entry
+        .get("name")
+        .and_then(Json::as_str)
+        .unwrap_or(&model_id)
+        .to_owned();
+    entries.push(ModelOption {
+        provider: prov,
+        model_id,
+        opaque_value: val.to_owned(),
+        label,
+    });
+}
+
+pub(super) fn resolve_model_value(
+    config_options: &[Json],
+    target: &str,
+) -> Result<String, String> {
+    let (entries, _) = parse_model_options(config_options);
+    if entries.is_empty() {
+        return Err("ACP session advertised no selectable models".to_owned());
+    }
+    if let Some(hit) = entries.iter().find(|e| e.opaque_value == target) {
+        return Ok(hit.opaque_value.clone());
+    }
+    if let Some(hit) = entries
+        .iter()
+        .find(|e| !e.provider.is_empty() && e.display_id() == target)
+    {
+        return Ok(hit.opaque_value.clone());
+    }
+    let bare: Vec<&ModelOption> = entries.iter().filter(|e| e.model_id == target).collect();
+    if bare.len() == 1 {
+        return Ok(bare[0].opaque_value.clone());
+    }
+    if bare.len() > 1 {
+        let choices = bare
+            .iter()
+            .map(|e| e.display_id())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!("ambiguous model {target:?}; use one of: {choices}"));
+    }
+    let avail = entries
+        .iter()
+        .take(12)
+        .map(ModelOption::display_id)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let suffix = if entries.len() > 12 { "..." } else { "" };
+    Err(format!("unknown model {target:?}; available: {avail}{suffix}"))
+}
+
+pub(super) fn format_model_label(config_options: &[Json]) -> String {
+    let (entries, current) = parse_model_options(config_options);
+    if let Some(cur) = current.as_deref() {
+        if let Some(e) = entries.iter().find(|e| e.opaque_value == cur) {
+            return e.display_id();
+        }
+        return cur.to_owned();
+    }
+    "default".to_owned()
+}
+
+pub(super) fn resolve_effort_value(
+    config_options: &[Json],
+    effort: &str,
+) -> Result<String, String> {
+    let Some(opt) = config_options
+        .iter()
+        .find(|o| o.get("id").and_then(Json::as_str) == Some("reasoning_effort"))
+    else {
+        return Err("active model does not support --effort (no reasoning_effort option)".to_owned());
+    };
+    let valid: Vec<&str> = opt
+        .get("options")
+        .and_then(Json::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.get("value").and_then(Json::as_str))
+                .collect()
+        })
+        .unwrap_or_default();
+    if !valid.is_empty() && !valid.contains(&effort) {
+        return Err(format!(
+            "unsupported effort {effort:?}; choose from: {}",
+            valid.join(", ")
+        ));
+    }
+    Ok(effort.to_owned())
+}
+
+enum PendingSlot {
+    Waiting,
+    Response(Json),
+    Eof,
+}
+
+struct PendingState {
+    next_id: u64,
+    eof: bool,
+    slots: HashMap<u64, Arc<(Mutex<PendingSlot>, Condvar)>>,
+}
+
+pub(super) struct AcpBridge {
+    stdin: Mutex<Option<ChildStdin>>,
+    pending: Mutex<PendingState>,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
+}
+
+impl AcpBridge {
+    pub(super) fn spawn(
+        spec: &DshLaunchSpec,
+        profile: &str,
+        cwd: &Path,
+        skip_permissions: bool,
+        ui: Arc<TerminalUI>,
+    ) -> Result<(Arc<Self>, Child), String> {
+        let mut cmd = Command::new(&spec.program);
+        for arg in &spec.args {
+            cmd.arg(arg);
+        }
+        cmd.arg("--profile").arg(profile);
+        cmd.current_dir(cwd);
+        for &(k, v) in &spec.env {
+            cmd.env(k, v);
+        }
+        if skip_permissions {
+            cmd.env("DSH_PERMISSION_MODE", "danger-full-access");
+        }
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("failed to launch `{}`: {e}", spec.program))?;
+        let stdin = child.stdin.take();
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "failed to capture dsh stdout".to_owned())?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| "failed to capture dsh stderr".to_owned())?;
+
+        let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(20)));
+        let bridge = Arc::new(Self {
+            stdin: Mutex::new(stdin),
+            pending: Mutex::new(PendingState {
+                next_id: 0,
+                eof: false,
+                slots: HashMap::new(),
+            }),
+            stderr_tail: Arc::clone(&stderr_tail),
+        });
+
+        // stderr 尾部缓存线程
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut line = String::new();
+            while let Ok(n) = reader.read_line(&mut line) {
+                if n == 0 {
+                    break;
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']).trim();
+                if !trimmed.is_empty()
+                    && let Ok(mut tail) = stderr_tail.lock()
+                {
+                    if tail.len() >= 20 {
+                        tail.pop_front();
+                    }
+                    tail.push_back(trimmed.to_owned());
+                }
+                line.clear();
+            }
+        });
+
+        // stdout NDJSON-RPC 读线程
+        let reader_bridge = Arc::clone(&bridge);
+        let reader_ui = Arc::clone(&ui);
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            while let Ok(n) = reader.read_line(&mut line) {
+                if n == 0 {
+                    break;
+                }
+                let trimmed = line.trim();
+                if !trimmed.is_empty()
+                    && let Some(msg) = Json::parse(trimmed)
+                {
+                    reader_bridge.dispatch_incoming(msg, &reader_ui);
+                }
+                line.clear();
+            }
+            reader_bridge.mark_eof();
+            reader_ui.on_process_exit();
+        });
+
+        Ok((bridge, child))
+    }
+
+    pub(super) fn stderr_summary(&self) -> String {
+        self.stderr_tail
+            .lock()
+            .map(|t| t.iter().cloned().collect::<Vec<_>>().join(" | "))
+            .unwrap_or_default()
+    }
+
+    pub(super) fn close_stdin(&self) {
+        if let Ok(mut guard) = self.stdin.lock() {
+            guard.take();
+        }
+    }
+
+    fn send_raw_line(&self, line: &str) -> Result<(), String> {
+        let mut guard = self
+            .stdin
+            .lock()
+            .map_err(|_| "dsh stdin lock poisoned".to_owned())?;
+        let stdin = guard
+            .as_mut()
+            .ok_or_else(|| "dsh stdin closed".to_owned())?;
+        stdin
+            .write_all(line.as_bytes())
+            .and_then(|()| stdin.write_all(b"\n"))
+            .and_then(|()| stdin.flush())
+            .map_err(|e| format!("dsh stdin write failed: {e}"))
+    }
+
+    pub(super) fn request(
+        &self,
+        method: &str,
+        write_params: impl FnOnce(&mut JsonWriter),
+        timeout: Option<Duration>,
+    ) -> Result<Json, String> {
+        let (req_id, slot) = {
+            let mut st = self
+                .pending
+                .lock()
+                .map_err(|_| "pending lock poisoned".to_owned())?;
+            if st.eof {
+                return Err("dsh ACP process has exited".to_owned());
+            }
+            st.next_id += 1;
+            let id = st.next_id;
+            let slot = Arc::new((Mutex::new(PendingSlot::Waiting), Condvar::new()));
+            st.slots.insert(id, Arc::clone(&slot));
+            (id, slot)
+        };
+
+        let mut w = JsonWriter::with_capacity(256);
+        w.object(|w| {
+            w.field_str("jsonrpc", "2.0");
+            w.field_display("id", req_id);
+            w.field_str("method", method);
+            w.field_object("params", write_params);
+        });
+        let payload = w.into_string();
+        if let Err(err) = self.send_raw_line(&payload) {
+            if let Ok(mut st) = self.pending.lock() {
+                st.slots.remove(&req_id);
+            }
+            return Err(err);
+        }
+
+        let (lock, cvar) = &*slot;
+        let mut guard = lock
+            .lock()
+            .map_err(|_| "response slot lock poisoned".to_owned())?;
+        let deadline = timeout.map(|d| Instant::now() + d);
+        while matches!(*guard, PendingSlot::Waiting) {
+            if let Some(dl) = deadline {
+                let now = Instant::now();
+                if now >= dl {
+                    if let Ok(mut st) = self.pending.lock() {
+                        st.slots.remove(&req_id);
+                    }
+                    return Err(format!("ACP {method} timed out"));
+                }
+                let (g, _) = cvar
+                    .wait_timeout(guard, dl - now)
+                    .map_err(|_| "condvar wait poisoned".to_owned())?;
+                guard = g;
+            } else {
+                guard = cvar
+                    .wait(guard)
+                    .map_err(|_| "condvar wait poisoned".to_owned())?;
+            }
+        }
+        match std::mem::replace(&mut *guard, PendingSlot::Eof) {
+            PendingSlot::Response(msg) => Ok(msg),
+            PendingSlot::Eof | PendingSlot::Waiting => Err("dsh ACP connection closed".to_owned()),
+        }
+    }
+
+    pub(super) fn notify(
+        &self,
+        method: &str,
+        write_params: impl FnOnce(&mut JsonWriter),
+    ) -> Result<(), String> {
+        let mut w = JsonWriter::with_capacity(128);
+        w.object(|w| {
+            w.field_str("jsonrpc", "2.0");
+            w.field_str("method", method);
+            w.field_object("params", write_params);
+        });
+        self.send_raw_line(&w.into_string())
+    }
+
+    fn reply_permission(&self, req_id: &Json, option_id: Option<&str>) {
+        let id_raw = format_json_compact(req_id);
+        let mut w = JsonWriter::with_capacity(160);
+        w.object(|w| {
+            w.field_str("jsonrpc", "2.0");
+            w.field_raw("id", &id_raw);
+            w.field_object("result", |w| {
+                w.field_object("outcome", |w| match option_id {
+                    Some(opt) => {
+                        w.field_str("outcome", "selected");
+                        w.field_str("optionId", opt);
+                    }
+                    None => {
+                        w.field_str("outcome", "cancelled");
+                    }
+                });
+            });
+        });
+        let _ = self.send_raw_line(&w.into_string());
+    }
+
+    fn reply_error(&self, req_id: &Json, code: i64, message: &str) {
+        let id_raw = format_json_compact(req_id);
+        let mut w = JsonWriter::with_capacity(128);
+        w.object(|w| {
+            w.field_str("jsonrpc", "2.0");
+            w.field_raw("id", &id_raw);
+            w.field_object("error", |w| {
+                w.field_display("code", code);
+                w.field_str("message", message);
+            });
+        });
+        let _ = self.send_raw_line(&w.into_string());
+    }
+
+    fn dispatch_incoming(self: &Arc<Self>, msg: Json, ui: &Arc<TerminalUI>) {
+        let Some(obj) = msg.as_object() else {
+            return;
+        };
+        let has_id = obj.contains_key("id");
+        let method = obj.get("method").and_then(Json::as_str);
+
+        if has_id && method.is_none() {
+            let id_num = match obj.get("id") {
+                Some(Json::Number(n)) if *n >= 0.0 && n.fract() == 0.0 => Some(*n as u64),
+                _ => None,
+            };
+            if let Some(id_num) = id_num
+                && let Some(slot) = self
+                    .pending
+                    .lock()
+                    .ok()
+                    .and_then(|mut st| st.slots.remove(&id_num))
+            {
+                let (lock, cvar) = &*slot;
+                if let Ok(mut g) = lock.lock() {
+                    *g = PendingSlot::Response(msg);
+                    cvar.notify_one();
+                }
+            }
+        } else if let (Some(req_id), Some(method_name)) = (obj.get("id").cloned(), method) {
+            if method_name == "session/request_permission" {
+                let params = obj.get("params").cloned().unwrap_or(Json::Null);
+                let bridge = Arc::clone(self);
+                let ui_clone = Arc::clone(ui);
+                thread::spawn(move || {
+                    let option_id = ui_clone.on_permission(&params);
+                    bridge.reply_permission(&req_id, option_id.as_deref());
+                });
+            } else {
+                self.reply_error(&req_id, -32601, &format!("Method not found: {method_name}"));
+            }
+        } else if method == Some("session/update")
+            && let Some(params) = obj.get("params")
+        {
+            ui.on_update(params);
+        }
+    }
+
+    fn mark_eof(&self) {
+        if let Ok(mut st) = self.pending.lock() {
+            st.eof = true;
+            for (_, slot) in st.slots.drain() {
+                let (lock, cvar) = &*slot;
+                if let Ok(mut g) = lock.lock() {
+                    *g = PendingSlot::Eof;
+                    cvar.notify_one();
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn set_acp_config_option(
+    bridge: &AcpBridge,
+    sid: &str,
+    config_id: &str,
+    value: &str,
+    config_opts: &mut Vec<Json>,
+) -> Result<(), String> {
+    let resp = bridge.request(
+        "session/set_config_option",
+        |w| {
+            w.field_str("sessionId", sid);
+            w.field_str("configId", config_id);
+            w.field_str("value", value);
+        },
+        Some(Duration::from_secs(15)),
+    )?;
+    if let Some(err) = resp.get("error") {
+        return Err(format!(
+            "ACP set {config_id} failed: {}",
+            format_json_compact(err)
+        ));
+    }
+    if let Some(updated) = resp
+        .get("result")
+        .and_then(|r| r.get("configOptions"))
+        .and_then(Json::as_array)
+    {
+        *config_opts = updated.to_vec();
+    }
+    Ok(())
+}
+
+/// 完成 ACP `initialize` + `session/new` 握手并按需应用 `--model` / `--effort` 覆盖，返回 `(session_id, config_options)`。
+pub(super) fn initialize_session(
+    bridge: &AcpBridge,
+    cwd_str: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<(String, Vec<Json>), String> {
+    let r_init = bridge.request(
+        "initialize",
+        |w| {
+            w.field_display("protocolVersion", 1);
+            w.field_object("clientCapabilities", |_| {});
+            w.field_object("clientInfo", |w| {
+                w.field_str("name", "tinc-dsh-tty");
+                w.field_str("version", winc_version::VERSION);
+            });
+        },
+        Some(Duration::from_secs(30)),
+    )?;
+    if let Some(err) = r_init.get("error") {
+        return Err(format!("ACP initialize failed: {}", format_json_compact(err)));
+    }
+
+    let r_new = bridge.request(
+        "session/new",
+        |w| {
+            w.field_str("cwd", cwd_str);
+            w.field_array("mcpServers", |_| {});
+        },
+        Some(Duration::from_secs(30)),
+    )?;
+    if let Some(err) = r_new.get("error") {
+        return Err(format!("ACP session/new failed: {}", format_json_compact(err)));
+    }
+    let res_new = r_new
+        .get("result")
+        .ok_or_else(|| "ACP session/new missing result".to_owned())?;
+    let sid = res_new
+        .get("sessionId")
+        .and_then(Json::as_str)
+        .ok_or_else(|| "ACP session/new missing sessionId".to_owned())?
+        .to_owned();
+    let mut config_opts: Vec<Json> = res_new
+        .get("configOptions")
+        .and_then(Json::as_array)
+        .map(<[Json]>::to_vec)
+        .unwrap_or_default();
+
+    if let Some(target_model) = model {
+        let val = resolve_model_value(&config_opts, target_model)?;
+        set_acp_config_option(bridge, &sid, "model", &val, &mut config_opts)?;
+    }
+    if let Some(target_effort) = effort {
+        let eff = resolve_effort_value(&config_opts, target_effort)?;
+        set_acp_config_option(bridge, &sid, "reasoning_effort", &eff, &mut config_opts)?;
+    }
+    Ok((sid, config_opts))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_and_effort_option_resolution_matches_acp_schema() {
+        let raw = r#"[
+            {
+                "id": "model",
+                "currentValue": "[\"deepseek\",\"deepseek-reasoner\"]",
+                "options": [
+                    {
+                        "group": "deepseek",
+                        "options": [
+                            {"value": "[\"deepseek\",\"deepseek-chat\"]", "name": "DeepSeek Chat"},
+                            {"value": "[\"deepseek\",\"deepseek-reasoner\"]", "name": "DeepSeek Reasoner"}
+                        ]
+                    },
+                    {
+                        "group": "openai",
+                        "options": [
+                            {"value": "[\"openai\",\"deepseek-chat\"]", "name": "Dup"}
+                        ]
+                    }
+                ]
+            },
+            {
+                "id": "reasoning_effort",
+                "options": [{"value": "low"}, {"value": "high"}]
+            }
+        ]"#;
+        let parsed = Json::parse(raw).expect("valid json");
+        let opts = parsed.as_array().expect("array");
+
+        assert_eq!(format_model_label(opts), "deepseek/deepseek-reasoner");
+        assert_eq!(
+            resolve_model_value(opts, "deepseek-reasoner").unwrap(),
+            "[\"deepseek\",\"deepseek-reasoner\"]"
+        );
+        assert_eq!(
+            resolve_model_value(opts, "deepseek/deepseek-chat").unwrap(),
+            "[\"deepseek\",\"deepseek-chat\"]"
+        );
+        // 重名裸 model_id 报歧义错误
+        assert!(resolve_model_value(opts, "deepseek-chat").is_err());
+        assert!(resolve_model_value(opts, "unknown").is_err());
+
+        assert_eq!(resolve_effort_value(opts, "high").unwrap(), "high");
+        assert!(resolve_effort_value(opts, "ultra").is_err());
+    }
+}

@@ -543,6 +543,7 @@ mod display_link;
 pub use display_link::DisplayLink;
 
 /// 直接零拷贝挂载 `winc-app` 的 macOS 剪贴板图片读写模块（通过符号链接支持 `pasteboard/tests.rs` 解析）。
+#[allow(dead_code)]
 mod pasteboard;
 
 #[allow(unused_imports)]
