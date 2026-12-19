@@ -129,7 +129,7 @@ pub(super) fn draw_about_page(
             "Type ? on empty prompt for 19 headless Agents",
         ))
     };
-    let ai_rows: [(&str, &str); 10] = [
+    let ai_rows: [(&str, &str); 11] = [
         (tr("终端快捷指令", "Inline Commands"), inline_cmd_desc.as_ref()),
         (tr("Agent 面板", "Agent Panel"), tr("左侧栏：活跃 Agent 监控、一键批准与锁定", "Sidebar: active Agents, approve & lock")),
         (tr("一键发给 Agent", "Send to Agent"), tr("快捷键或右键发送选区或失败命令块", "Shortcut or right-click to send selection or block")),
@@ -137,6 +137,13 @@ pub(super) fn draw_about_page(
         (tr("状态与通知", "Status & Alerts"), tr("OSC 7501 状态条、通知与快速跳转", "OSC 7501 status, alerts & quick jump")),
         (tr("多 Agent 集成", "Multi-Agent Setup"), tr("19 种 Agent Skill、本地与远程 Hooks", "19 Agent Skills; local & remote Hooks")),
         (tr("内置 MCP", "Built-in MCP"), tr("tinc mcp（stdio），暴露 9 个终端工具", "tinc mcp (stdio) with 9 terminal tools")),
+        (
+            tr("内置 dsh-tty", "Built-in dsh-tty"),
+            tr(
+                "tinc dsh-tty 零依赖 ACP 桥接 DeepSeek Harness",
+                "tinc dsh-tty ACP bridge for DeepSeek Harness",
+            ),
+        ),
         (tr("CLI 控制", "CLI Control"), "tinc ls / new / split / send / focus / close / clear / zoom"),
         (tr("结构化捕获", "Structured Capture"), tr("tinc capture --last-command（OSC 133）", "tinc capture --last-command (OSC 133)")),
         (tr("事件等待", "Event Wait"), tr("tinc wait（any|all）与 send --wait", "tinc wait (any|all) & send --wait")),

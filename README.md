@@ -23,12 +23,14 @@ Tinc 基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 的终端与渲染
 ### 2. 内置 MCP Server 与自动化 CLI
 GUI 启动时会自动创建仅当前用户可读写的本地 Unix Domain Socket，并向终端内注入 `TERM_PROGRAM=tinc`、`TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE` 环境变量：
 - **内置零依赖 MCP Server**：通过 `tinc mcp` 启动标准 stdio JSON-RPC 2.0 服务（可用 `tinc mcp --print-config` 打印客户端配置）。
+- **内置 `DeepSeek` Harness 终端桥接（`tinc dsh-tty`）**：零外部依赖将 `dsh --profile acp`（同时兼容 Web/CLI 版 `dsh` 与 macOS 桌面版 `DeepSeek Harness.app`）桥接为交互式 TTY，原生输出 OSC 7501 状态/权限审批、OSC 133 命令块、OSC 7/2 与流式 Markdown（含 OSC 8 可点击链接）；支持 `--once` / `--quiet` 单次静默执行，顶栏「新建 Agent 终端」与行内快捷指令在缺少原生 `tui` profile 或 `dsh` 命令时自动兜底接入。
 - **多 Agent Hooks 与 Skill 安装**：内置 `tinc hooks`（一键安装本地 Claude / Codex / Antigravity → OSC 7501 桥接，并支持 `tmux` DCS 透传与 `tinc hooks --print-remote | ssh <host> sh` 远端零依赖部署）与 `tinc skill`（支持 19 种常见 Agent 的 Skill 安装）。
 - **完整的 CLI 控制命令**：
   - `tinc ls [--json]`：列出所有窗口、标签与窗格状态
   - `tinc new [--env KEY=VAL]` / `tinc split`：新建标签（支持注入环境变量）或水平/垂直拆分窗格，支持绑定语义 `--tag`
   - `tinc send [--paste] [--tags <t,t>]` / `tinc wait`：向指定窗格或批量标签窗格发送文本（可选括号粘贴编码）并事件驱动等待完成（阻塞时自动拒绝发送）
   - `tinc capture [--last-command] [--ansi]`：抓取最近终端输出（可选保留 ANSI SGR 样式/颜色）或上一条 OSC 133 命令块输出
+  - `tinc dsh-tty [--profile <p>] [--model <m>] [--effort <e>] [--approve] [--once] [--quiet] [prompt]`：将 DeepSeek Harness（`dsh --profile acp`）桥接为交互式 TTY 或单次无交互命令（支持 OSC 7501/133/7/2 与流式 Markdown）
   - `tinc preview [--close] <file...>`：进程内调起 macOS 原生 Quick Look（`QLPreviewPanel`）速览图片、PDF、音视频与文档（支持 `-` 标准输入与 `--close` 关闭，无 GUI 时自动回退 `qlmanage`）
   - `tinc focus` / `tinc close` / `tinc clear` / `tinc zoom` / `tinc rename` / `tinc tag` / `tinc status`
 
