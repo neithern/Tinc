@@ -157,6 +157,8 @@ pub enum MenuCommand {
     DefaultAgent(usize),
     /// 切换行内快捷指令的目标 Agent 为 [`crate::agent_setup::AgentKind::ALL`] 中指定下标的 Agent。
     InlineAgentTarget(usize),
+    /// 新建一个直接运行指定 Agent 交互式 TUI 的终端标签。
+    NewAgentTab(usize),
 }
 
 const RENAME_BASE: isize = 10_000;
@@ -182,6 +184,7 @@ const SETTING_CHOICE_BASE: isize = 1_600_000;
 const DUPLICATE_TAB_BASE: isize = 1_700_000;
 const DEFAULT_AGENT_BASE: isize = 1_800_000;
 const INLINE_AGENT_BASE: isize = 1_900_000;
+const NEW_AGENT_TAB_BASE: isize = 2_000_000;
 
 impl MenuCommand {
     /// 编码为 `NSMenuItem.tag` 使用的整数编号。
@@ -264,6 +267,7 @@ impl MenuCommand {
             Self::DuplicateTab(i) => DUPLICATE_TAB_BASE + i as isize,
             Self::DefaultAgent(i) => DEFAULT_AGENT_BASE + i as isize,
             Self::InlineAgentTarget(i) => INLINE_AGENT_BASE + i as isize,
+            Self::NewAgentTab(i) => NEW_AGENT_TAB_BASE + i as isize,
         }
     }
 
@@ -298,6 +302,9 @@ impl MenuCommand {
 
     /// 从 `NSMenuItem.tag` 解码命令。
     pub fn from_tag(tag: isize) -> Option<Self> {
+        if tag >= NEW_AGENT_TAB_BASE {
+            return Some(Self::NewAgentTab((tag - NEW_AGENT_TAB_BASE) as usize));
+        }
         if tag >= INLINE_AGENT_BASE {
             return Some(Self::InlineAgentTarget((tag - INLINE_AGENT_BASE) as usize));
         }

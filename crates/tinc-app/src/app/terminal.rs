@@ -219,6 +219,25 @@ pub(crate) fn command_words(command: &str) -> Option<(String, Vec<String>)> {
     Some((iter.next()?, iter.collect()))
 }
 
+/// 将 `(程序, 参数列表)` 格式化为可被 [`command_words`] 无损还原的命令行字符串。
+pub(crate) fn format_command_words(program: &str, args: &[String]) -> String {
+    let quote = |s: &str| {
+        if s.is_empty()
+            || s.chars()
+                .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | '\\'))
+        {
+            let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
+            format!("\"{escaped}\"")
+        } else {
+            s.to_owned()
+        }
+    };
+    std::iter::once(quote(program))
+        .chain(args.iter().map(|a| quote(a)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// 从程序路径中提取用于展示的短名称。
 pub(crate) fn program_name(program: &str) -> String {
     std::path::Path::new(program)

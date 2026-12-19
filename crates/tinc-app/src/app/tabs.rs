@@ -1624,7 +1624,10 @@ impl TincApp {
                 req.shell.is_some(),
                 !req.env.is_empty(),
             );
-            let explicit_label = req.shell.as_ref().map(|(p, _)| p.clone());
+            let explicit_label = req
+                .shell
+                .as_ref()
+                .map(|(p, args)| terminal::format_command_words(p, args));
             let (output_name, remote_target) = if use_hc {
                 if let Some((target @ None, _)) = &mut self.welcome_replay {
                     *target = Some(id);

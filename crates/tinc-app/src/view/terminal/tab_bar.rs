@@ -30,14 +30,15 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
 
     let find = Rect::new(header.right() - BUTTONS_END - BUTTON, button_y, BUTTON, BUTTON);
     let connect = Rect::new(find.x - bar_gap - BUTTON, button_y, BUTTON, BUTTON);
+    let new_agent = Rect::new(connect.x - bar_gap - BUTTON, button_y, BUTTON, BUTTON);
     let broadcast_pill = app.active_tab_broadcast().map(|total| {
         let text = crate::i18n::tr_fmt!("广播 {total}", "廣播 {total}", "Broadcast {total}");
         let tw = frame.measure(Font::ui(app.fonts.ui_small), &text);
         let pw = (tw + 14.0).ceil();
-        let rect = Rect::new(connect.x - bar_gap - pw, button_y, pw, BUTTON);
+        let rect = Rect::new(new_agent.x - bar_gap - pw, button_y, pw, BUTTON);
         (rect, text)
     });
-    let right_edge = broadcast_pill.as_ref().map_or(connect.x, |(r, _)| r.x);
+    let right_edge = broadcast_pill.as_ref().map_or(new_agent.x, |(r, _)| r.x);
     let room = (right_edge - bar_gap - BUTTON - bar_gap - left).max(0.0);
     let area = Rect::new(left, header.y, room, header.h).intersect(header);
     app.tab_area = area;
@@ -61,6 +62,16 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let new_color = if new_hovered { p.text } else { p.text_muted };
     icons::plus(frame, center(new), 9.0, new_color, header);
     hits.push((new, HeaderHit::New));
+
+    let new_agent_hovered = app.hover == Some(HeaderHit::NewAgentTab);
+    draw_button(frame, p, new_agent, header, new_agent_hovered, false);
+    let new_agent_color = if new_agent_hovered {
+        p.text
+    } else {
+        p.text_muted
+    };
+    icons::sparkle(frame, center(new_agent), new_agent_color, header);
+    hits.push((new_agent, HeaderHit::NewAgentTab));
 
     let connect_hovered = app.hover == Some(HeaderHit::ConnectMenu);
     draw_button(frame, p, connect, header, connect_hovered, false);

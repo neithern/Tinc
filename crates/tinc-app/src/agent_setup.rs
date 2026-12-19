@@ -434,6 +434,75 @@ impl AgentKind {
             | Self::Dsh => None,
         }
     }
+
+    /// 返回该 Agent 启动交互式 TUI / 终端会话所需的子命令参数（空切片表示直接运行主二进制）。
+    pub const fn tui_launch_args(self) -> &'static [&'static str] {
+        match self {
+            Self::Goose => &["session"],
+            Self::Dsh => &["tui"],
+            Self::Claude
+            | Self::Codex
+            | Self::Agy
+            | Self::OpenCode
+            | Self::Copilot
+            | Self::GrokBuild
+            | Self::Qwen
+            | Self::Kimi
+            | Self::Aider
+            | Self::Amp
+            | Self::Crush
+            | Self::Droid
+            | Self::Cline
+            | Self::Kiro
+            | Self::OpenHands
+            | Self::Pi
+            | Self::Pig => &[],
+        }
+    }
+}
+
+/// 构造用于新建终端标签并直接运行指定 Agent 交互式 TUI 的 `(shell, args)` 启动参数：
+/// 通过用户登录交互式 Shell（`-lic`）先加载 `PATH` 与环境变量，再 `exec` 替换为目标 Agent 进程，
+/// 既保证各类运行时/密钥环境完整，又让终端进程身份与退出行为直接归属该 Agent。
+pub fn build_agent_tui_shell(
+    kind: AgentKind,
+    bin: &str,
+    user_shell: Option<&str>,
+) -> (String, Vec<String>) {
+    let bin_token = if bin.trim().is_empty() {
+        kind.default_binary_name().to_owned()
+    } else {
+        crate::paths::shell_quote_path(Path::new(bin.trim()))
+    };
+    let mut exec_cmd = format!("exec {bin_token}");
+    for arg in kind.tui_launch_args() {
+        exec_cmd.push(' ');
+        exec_cmd.push_str(arg);
+    }
+    let is_supported_shell = |s: &str| {
+        let name = Path::new(s)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        matches!(name, "zsh" | "bash" | "fish")
+    };
+    let shell_prog = user_shell
+        .and_then(|s| s.split_whitespace().next())
+        .filter(|s| is_supported_shell(s))
+        .map(str::to_owned)
+        .or_else(|| {
+            std::env::var("SHELL")
+                .ok()
+                .filter(|s| is_supported_shell(s))
+        })
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "macos") {
+                "/bin/zsh".to_owned()
+            } else {
+                "/bin/sh".to_owned()
+            }
+        });
+    (shell_prog, vec!["-lic".to_owned(), exec_cmd])
 }
 
 /// 严格对齐 19 种 Agent 的官方无交互 CLI 参数约定，并统一将 `<prompt>`（含其前置选项）
@@ -1633,6 +1702,26 @@ mod tests {
             build_headless_command(AgentKind::OpenCode, "opencode", "follow up", AgentPermissionMode::Safe, "--session=s1", true),
             "opencode run --session=s1 'follow up'"
         );
+    }
+
+    #[test]
+    fn build_agent_tui_shell_covers_bare_and_subcommand_agents() {
+        let (sh, args) = build_agent_tui_shell(AgentKind::Claude, "/opt/bin/claude", Some("/bin/zsh"));
+        assert_eq!(sh, "/bin/zsh");
+        assert_eq!(args, vec!["-lic", "exec /opt/bin/claude"]);
+
+        let (sh, args) = build_agent_tui_shell(AgentKind::Goose, "/opt/my bin/goose", Some("/bin/bash"));
+        assert_eq!(sh, "/bin/bash");
+        assert_eq!(args, vec!["-lic", "exec '/opt/my bin/goose' session"]);
+        // 往返序列化/反序列化后，点击「重启」可无损恢复完整 Agent 启动参数
+        let saved = crate::app::terminal::format_command_words(&sh, &args);
+        assert_eq!(crate::app::terminal::command_words(&saved), Some((sh, args)));
+
+        let (_, args) = build_agent_tui_shell(AgentKind::Dsh, "dsh", Some("/bin/zsh"));
+        assert_eq!(args, vec!["-lic", "exec dsh tui"]);
+
+        let (_, args) = build_agent_tui_shell(AgentKind::OpenCode, "", Some("/bin/zsh"));
+        assert_eq!(args, vec!["-lic", "exec opencode"]);
     }
 
     #[test]

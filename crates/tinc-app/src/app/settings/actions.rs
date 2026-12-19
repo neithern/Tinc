@@ -758,14 +758,15 @@ pub(crate) fn default_agent_menu_entries(
     menu
 }
 
-/// 构造终端行内快捷指令的原生 Agent 选择菜单（复用与设置页相同的图标与选中态样式）。
+/// 按位掩码构造带官方图标的原生 Agent 选择菜单（供行内快捷指令与顶栏「新建 Agent 终端」菜单共用）。
 #[cfg(target_os = "macos")]
-pub(crate) fn inline_agent_menu_entries(
+pub(crate) fn agent_menu_entries(
     mask: u32,
     current: Option<crate::agent_setup::AgentKind>,
+    make_cmd: impl Fn(usize) -> MenuCommand,
 ) -> Vec<PopupEntry> {
     let mut menu = Vec::new();
-    append_agent_menu_entries(&mut menu, mask, current, MenuCommand::InlineAgentTarget);
+    append_agent_menu_entries(&mut menu, mask, current, make_cmd);
     menu
 }
 
@@ -918,21 +919,7 @@ pub(crate) fn apply_setting_choice(
 
 /// 将 [`ShellChoice`] 格式化为 `terminal.shell` 配置字符串（与 `command_words` 互逆）。
 pub(crate) fn format_shell_command(choice: &ShellChoice) -> String {
-    let quote = |s: &str| {
-        if s.is_empty()
-            || s.chars()
-                .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | '\\'))
-        {
-            let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
-            format!("\"{escaped}\"")
-        } else {
-            s.to_owned()
-        }
-    };
-    std::iter::once(quote(&choice.program))
-        .chain(choice.args.iter().map(|a| quote(a)))
-        .collect::<Vec<_>>()
-        .join(" ")
+    crate::app::terminal::format_command_words(&choice.program, &choice.args)
 }
 
 /// 选中主字体：替换列表首位，保留原有后备字体（若新主字体原本在后备中则移去）。

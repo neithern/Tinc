@@ -558,7 +558,7 @@ impl TincApp {
     }
 
     /// 返回当前已知的本机已安装 Agent 位掩码（兼顾设置页最新探测列表）。
-    fn effective_installed_agents_mask(&self) -> u32 {
+    pub(crate) fn effective_installed_agents_mask(&self) -> u32 {
         self.installed_agents_mask
             | crate::agent_setup::installed_agents_mask(&self.settings.installed_agents)
     }

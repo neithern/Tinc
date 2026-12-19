@@ -266,6 +266,11 @@ impl TincApp {
                     self.set_inline_agent_target(kind);
                 }
             }
+            MenuCommand::NewAgentTab(i) => {
+                if let Some(&kind) = crate::agent_setup::AgentKind::ALL.get(i) {
+                    self.open_new_agent_tab(kind);
+                }
+            }
             MenuCommand::SettingChoice(idx) => {
                 if let Some(key) = self.settings.active_popup_key.take() {
                     match settings::apply_setting_choice(
@@ -496,11 +501,27 @@ impl TincApp {
     #[cfg(not(target_os = "macos"))]
     pub(super) fn show_default_agent_menu(&mut self) {}
 
+    /// 在当前活动目录新建一个直接运行指定 Agent 交互式 TUI 的终端标签。
+    pub(super) fn open_new_agent_tab(&mut self, kind: crate::agent_setup::AgentKind) {
+        let bin = crate::agent_setup::resolve_agent_binary(kind)
+            .unwrap_or_else(|| kind.default_binary_name().to_owned());
+        let shell = crate::agent_setup::build_agent_tui_shell(
+            kind,
+            &bin,
+            self.config.terminal_shell.as_deref(),
+        );
+        self.new_tab_with_shell(self.active_cwd(), Some(shell));
+    }
+
     /// 点击行内快捷指令的 Agent 图标时，在图标下方弹出与设置页同款的原生 Agent 选择菜单。
     #[cfg(target_os = "macos")]
     pub(super) fn show_inline_agent_menu(&mut self, rect: Rect) {
         let current = self.inline_agent.active.as_ref().and_then(|p| p.target_agent);
-        let entries = settings::inline_agent_menu_entries(self.inline_agent_target_mask(), current);
+        let entries = settings::agent_menu_entries(
+            self.inline_agent_target_mask(),
+            current,
+            MenuCommand::InlineAgentTarget,
+        );
         if !entries.is_empty() {
             self.popup_menu_at(rect.x, rect.bottom() + MENU_BELOW_OFFSET, &entries);
         }
@@ -509,6 +530,38 @@ impl TincApp {
     #[cfg(not(target_os = "macos"))]
     pub(super) fn show_inline_agent_menu(&mut self, _rect: Rect) {
         self.cycle_inline_agent_target();
+    }
+
+    /// 点击顶栏「新建 Agent 终端」按钮时，复用同款原生 Agent 菜单选择已安装 Agent 并新建终端运行。
+    #[cfg(target_os = "macos")]
+    pub(super) fn show_new_agent_tab_menu(&mut self, rect: Rect) {
+        let entries = settings::agent_menu_entries(
+            self.effective_installed_agents_mask(),
+            None,
+            MenuCommand::NewAgentTab,
+        );
+        if entries.is_empty() {
+            self.show_notice_level(
+                super::NoticeLevel::Info,
+                tr(
+                    "未检测到已安装的 AI Agent，请先在设置中安装或配置",
+                    "No installed AI Agent detected; configure one in Settings",
+                )
+                .to_owned(),
+            );
+            (self.open_settings_cb)(Some(settings::Page::Agent));
+            return;
+        }
+        self.popup_menu_below_right(rect, &entries);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn show_new_agent_tab_menu(&mut self, _rect: Rect) {
+        if let Some(kind) =
+            crate::agent_setup::first_agent_in_mask(self.effective_installed_agents_mask())
+        {
+            self.open_new_agent_tab(kind);
+        }
     }
 
     #[cfg(target_os = "macos")]

@@ -341,6 +341,8 @@ pub(crate) enum HeaderHit {
     GlobalFindCard,
     /// 全局查找浮层：背景遮罩（点击关闭浮层）。
     GlobalFindBackdrop,
+    /// 顶栏右侧「新建 Agent 终端」下拉菜单按钮。
+    NewAgentTab,
     /// 终端行内 Agent 快捷指令胶囊：输入框区域。
     InlineAgentField,
     /// 终端行内 Agent 快捷指令胶囊：点击 Agent 图标/标识切换下一个已安装 Agent。

@@ -84,6 +84,7 @@ impl TincApp {
         use shortcuts::ShortcutAction as A;
         Some(match hit {
             HeaderHit::New => (tr("新建终端", "New Terminal"), self.shortcut_tip(A::NewTab)),
+            HeaderHit::NewAgentTab => (tr("新建 Agent 终端", "New Agent Terminal"), None),
             HeaderHit::ConnectMenu => (
                 if self.hc_available {
                     tr("连接到 SSH / herdr-core", "Connect to SSH / herdr-core")
@@ -716,6 +717,7 @@ impl TincApp {
         !matches!(
             hit,
             HeaderHit::Tab(_)
+                | HeaderHit::NewAgentTab
                 | HeaderHit::ConnectMenu
                 | HeaderHit::FindHistory
                 | HeaderHit::FindBar
@@ -856,6 +858,7 @@ impl TincApp {
                 (self.open_settings_cb)(Some(settings::Page::Agent));
             }
             HeaderHit::Tab(_)
+            | HeaderHit::NewAgentTab
             | HeaderHit::ConnectMenu
             | HeaderHit::FindHistory
             | HeaderHit::FindBar
@@ -1359,6 +1362,9 @@ impl TincApp {
                                 };
                             }
                         }
+                    }
+                    HeaderHit::NewAgentTab => {
+                        self.show_new_agent_tab_menu(rect);
                     }
                     HeaderHit::ConnectMenu => {
                         self.show_connect_menu(
