@@ -33,6 +33,8 @@ libc = "0.2"
 roxmltree = "0.20"
 resvg = { version = "0.51", default-features = false }
 png = "0.18"
+memchr = "2"
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

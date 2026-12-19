@@ -129,7 +129,7 @@ pub(super) fn draw_about_page(
             "Type ? on empty prompt for 19 headless Agents",
         ))
     };
-    let ai_rows: [(&str, &str); 11] = [
+    let ai_rows: [(&str, &str); 12] = [
         (tr("终端快捷指令", "Inline Commands"), inline_cmd_desc.as_ref()),
         (tr("Agent 面板", "Agent Panel"), tr("左侧栏：活跃 Agent 监控、一键批准与锁定", "Sidebar: active Agents, approve & lock")),
         (tr("一键发给 Agent", "Send to Agent"), tr("快捷键或右键发送选区或失败命令块", "Shortcut or right-click to send selection or block")),
@@ -142,6 +142,13 @@ pub(super) fn draw_about_page(
             tr(
                 "tinc dsh-tty 零依赖 ACP 桥接 DeepSeek Harness",
                 "tinc dsh-tty ACP bridge for DeepSeek Harness",
+            ),
+        ),
+        (
+            tr("终端 Markdown", "Terminal Markdown"),
+            tr(
+                "tinc md-render 自动探测并流式渲染 Markdown 表格与样式",
+                "tinc md-render auto-detects & streams Markdown tables and styles",
             ),
         ),
         (tr("CLI 控制", "CLI Control"), "tinc ls / new / split / send / focus / close / clear / zoom"),

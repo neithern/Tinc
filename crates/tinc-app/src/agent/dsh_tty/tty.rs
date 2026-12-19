@@ -110,6 +110,15 @@ fn decode_utf8_incremental(utf8_buf: &mut Vec<u8>, out: &mut String) {
     }
 }
 
+/// 判断输入行是否为本地退出命令（`quit` / `exit` / `/quit` / `/exit`，忽略首尾空白与大小写）。
+fn is_local_exit_command(text: &str) -> bool {
+    let trimmed = text.trim();
+    trimmed.eq_ignore_ascii_case("quit")
+        || trimmed.eq_ignore_ascii_case("exit")
+        || trimmed.eq_ignore_ascii_case("/quit")
+        || trimmed.eq_ignore_ascii_case("/exit")
+}
+
 pub(super) fn char_display_width(ch: char) -> usize {
     let mut buf = [0u8; 4];
     let s = ch.encode_utf8(&mut buf);
@@ -287,6 +296,9 @@ impl TtyEditor {
                     if ui.has_pending_permission() {
                         ui.write_stdout("\n");
                         ui.resolve_permission_input(&text);
+                    } else if !ui.busy.load(Ordering::SeqCst) && is_local_exit_command(&text) {
+                        ui.write_stdout("\n");
+                        return true;
                     } else if !text.trim().is_empty() {
                         ui.write_stdout("\n");
                         ui.submit(&text);
@@ -449,10 +461,13 @@ pub(super) fn run_pipe_loop(ui: &Arc<TerminalUI>) {
         if ui.stop.load(Ordering::SeqCst) {
             break;
         }
-        if let Ok(text) = line
-            && !text.trim().is_empty()
-        {
-            ui.submit(&text);
+        if let Ok(text) = line {
+            if is_local_exit_command(&text) {
+                break;
+            }
+            if !text.trim().is_empty() {
+                ui.submit(&text);
+            }
         }
     }
     ui.queue.push(None);
@@ -476,5 +491,16 @@ mod tests {
     fn char_display_width_handles_ascii_and_cjk() {
         assert_eq!(char_display_width('a'), 1);
         assert_eq!(char_display_width('中'), 2);
+    }
+
+    #[test]
+    fn local_exit_command_matches_exact_quit_and_exit_variants() {
+        assert!(is_local_exit_command("quit"));
+        assert!(is_local_exit_command("  EXIT "));
+        assert!(is_local_exit_command("/quit"));
+        assert!(is_local_exit_command("/Exit"));
+        assert!(!is_local_exit_command(""));
+        assert!(!is_local_exit_command("quit now"));
+        assert!(!is_local_exit_command("please exit"));
     }
 }

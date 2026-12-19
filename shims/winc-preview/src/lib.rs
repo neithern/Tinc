@@ -1,9 +1,81 @@
 //! `tinc-app` 用的轻量 `winc-preview` 替代包。
 //!
-//! 仅实现零拷贝挂载的 `winc-app/src/app/terminal/images.rs` 所需的最小图片接口
-//! （`Pixels`、`decode_bytes`、`inflate_zlib`、`resize`）；在 macOS 上直接使用系统
-//! `ImageIO` 与 `CoreGraphics` 解码和缩放图片，避免引入 `winc-backend`、`pulldown-cmark`
-//! 等重型预览依赖。
+//! - 图片部分：仅实现零拷贝挂载的 `winc-app/src/app/terminal/images.rs` 所需的最小图片接口
+//!   （`Pixels`、`decode_bytes`、`inflate_zlib`、`resize`）；在 macOS 上直接使用系统
+//!   `ImageIO` 与 `CoreGraphics` 解码和缩放图片，避免引入 `winc-backend`、`winc-i18n`、
+//!   `zeno` 等重型预览依赖；
+//! - Markdown 部分：通过 `#[path]` 零拷贝直接挂载上游 `vendor/winc/crates/winc-preview/src/markdown.rs`
+//!   与 `convert.rs`，完整复用 Winc 的 `CommonMark` + GFM 解析器与 `SourceMap`。
+
+#[path = "../../../vendor/winc/crates/winc-preview/src"]
+#[allow(unused_imports, clippy::needless_range_loop)]
+mod upstream {
+    #[allow(dead_code)]
+    pub(crate) mod convert;
+    /// 零拷贝挂载上游 `winc-preview::markdown` 解析模块。
+    pub mod markdown;
+}
+
+#[allow(unused_imports)]
+pub(crate) use upstream::convert;
+pub use upstream::markdown;
+
+/// 供上游 `markdown/html.rs` 解析内联 HTML 颜色属性使用的轻量颜色解析器（不引入 `zeno`）。
+pub(crate) mod svg {
+    pub(crate) mod syntax {
+        /// 解析 `#rgb` / `#rgba` / `#rrggbb` / `#rrggbbaa` 与常见 CSS 色名为 RGBA8。
+        pub(crate) fn color(text: &str) -> Option<[u8; 4]> {
+            let s = text.trim();
+            if let Some(hex) = s.strip_prefix('#') {
+                let bytes = hex.as_bytes();
+                let nibble = |b: u8| -> Option<u8> {
+                    match b {
+                        b'0'..=b'9' => Some(b - b'0'),
+                        b'a'..=b'f' => Some(b - b'a' + 10),
+                        b'A'..=b'F' => Some(b - b'A' + 10),
+                        _ => None,
+                    }
+                };
+                return match bytes.len() {
+                    3 | 4 => {
+                        let r = nibble(bytes[0])? * 17;
+                        let g = nibble(bytes[1])? * 17;
+                        let b = nibble(bytes[2])? * 17;
+                        let a = if bytes.len() == 4 {
+                            nibble(bytes[3])? * 17
+                        } else {
+                            255
+                        };
+                        Some([r, g, b, a])
+                    }
+                    6 | 8 => {
+                        let byte = |i: usize| Some((nibble(bytes[i])? << 4) | nibble(bytes[i + 1])?);
+                        let r = byte(0)?;
+                        let g = byte(2)?;
+                        let b = byte(4)?;
+                        let a = if bytes.len() == 8 { byte(6)? } else { 255 };
+                        Some([r, g, b, a])
+                    }
+                    _ => None,
+                };
+            }
+            match s.to_ascii_lowercase().as_str() {
+                "black" => Some([0, 0, 0, 255]),
+                "white" => Some([255, 255, 255, 255]),
+                "red" => Some([255, 0, 0, 255]),
+                "green" => Some([0, 128, 0, 255]),
+                "blue" => Some([0, 0, 255, 255]),
+                "yellow" => Some([255, 255, 0, 255]),
+                "cyan" | "aqua" => Some([0, 255, 255, 255]),
+                "magenta" | "fuchsia" => Some([255, 0, 255, 255]),
+                "orange" => Some([255, 165, 0, 255]),
+                "purple" => Some([128, 0, 128, 255]),
+                "gray" | "grey" => Some([128, 128, 128, 255]),
+                _ => None,
+            }
+        }
+    }
+}
 
 /// 终端内联图片（Kitty 图形协议）所需的位图解码、解压与缩放接口。
 pub mod image {

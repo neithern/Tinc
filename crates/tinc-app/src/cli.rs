@@ -30,6 +30,7 @@ pub fn try_run(args: &[String]) -> Option<ExitCode> {
         "tag" => Some(cmd_tag(&args[1..])),
         "mcp" => Some(cmd_mcp(&args[1..])),
         "dsh-tty" => Some(crate::agent::dsh_tty::run(&args[1..])),
+        "md-render" => Some(crate::markdown::run_md_render_cli(&args[1..])),
         "preview" => Some(cmd_preview(&args[1..])),
         "status" => Some(cmd_status(&args[1..])),
         "hooks" => Some(cmd_hooks(&args[1..])),
@@ -78,6 +79,7 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
   tinc mcp [--print-config]           启动内置 stdio MCP Server，或打印客户端配置片段
   tinc dsh-tty [--profile <p>] [--model <m>] [--effort <e>] [--approve] [--once] [--quiet] [prompt]
                                       将 DeepSeek Harness（Web / 桌面版 `dsh --profile acp`）桥接为交互式 TUI（含 OSC 7501 状态）
+  tinc md-render [--auto | --force]   自动探测 stdin 中的 Markdown 并流式渲染为 ANSI 样式与 Unicode 表格（非 Markdown 或已有 ANSI 原样透传）
   tinc preview [--close] <file...>    调起 macOS Quick Look 速览本地文件/图片/PDF（支持 - 从 stdin 读取，--close 关闭）
   tinc status [--pane <id>] [--json]  查看窗格的 OSC 7501 程序状态
   tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote]
@@ -120,6 +122,7 @@ Usage:
   tinc mcp [--print-config]           Start built-in stdio MCP Server, or print client config snippet
   tinc dsh-tty [--profile <p>] [--model <m>] [--effort <e>] [--approve] [--once] [--quiet] [prompt]
                                       Bridge DeepSeek Harness (web / desktop `dsh --profile acp`) into an interactive TUI with OSC 7501
+  tinc md-render [--auto | --force]   Auto-detect Markdown from stdin and stream ANSI styles + Unicode tables (passthrough ANSI/JSON/plain text)
   tinc preview [--close] <file...>    Preview local files, images, or PDFs via macOS Quick Look (supports - from stdin, --close)
   tinc status [--pane <id>] [--json]  Inspect OSC 7501 program status of panes
   tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote]

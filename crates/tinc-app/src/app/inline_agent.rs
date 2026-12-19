@@ -510,6 +510,49 @@ pub(crate) fn format_failed_command_context(
     out.trim_end().to_owned()
 }
 
+/// 判断用户自定义 `extra_args` 是否请求了机器可读格式（JSON / stream-json 等），此时跳过 `md-render` 管道。
+fn extra_args_requests_machine_output(extra_args: &str) -> bool {
+    let mut prev_output_flag = false;
+    for tok in extra_args.split_whitespace() {
+        let lower = tok.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "--json" | "--jsonl" | "--ndjson" | "--output-format=json" | "--output-format=stream-json" | "--format=json"
+        ) {
+            return true;
+        }
+        if prev_output_flag && matches!(lower.as_str(), "json" | "stream-json" | "jsonl" | "ndjson") {
+            return true;
+        }
+        prev_output_flag = matches!(lower.as_str(), "--output-format" | "--format" | "-o");
+    }
+    false
+}
+
+/// 为本地行内 `?` Agent 无交互命令按需拼接 `| <tinc> md-render` 管道（返回 `(最终命令, 是否已接入管道)`）。
+///
+/// - 远端 SSH/容器窗格跳过管道（远端无本地 `tinc` 二进制，由终端渲染层 `style_terminal_line` 兜底）；
+/// - 已经走内置 `tinc dsh-tty` 的命令跳过管道（`dsh-tty` 自身已内置 `StreamAnsiRenderer`）；
+/// - 用户 `extra_args` 指定 JSON 等机器格式时跳过管道。
+pub(crate) fn wrap_inline_md_render(
+    cmd: &str,
+    is_remote: bool,
+    extra_args: &str,
+    tinc_exe: Option<&std::path::Path>,
+) -> (String, bool) {
+    if is_remote
+        || cmd.contains(" dsh-tty ")
+        || extra_args_requests_machine_output(extra_args)
+    {
+        return (cmd.to_owned(), false);
+    }
+    let Some(exe) = tinc_exe else {
+        return (cmd.to_owned(), false);
+    };
+    let exe_token = crate::paths::shell_quote_path(exe);
+    (format!("{cmd} | {exe_token} md-render"), true)
+}
+
 /// 将可选的失败命令上下文与用户自然语言指令安全拼装为最终传给 Agent 的 prompt。
 pub(crate) fn compose_inline_prompt(user_prompt: &str, failed_ctx: Option<&str>) -> String {
     let clean_prompt = strip_control_chars(user_prompt).trim().to_owned();
@@ -1083,7 +1126,7 @@ impl TincApp {
                 .map(|b| b.id);
             (t.cwd.clone(), t.modes.has(Modes::BRACKETED_PASTE), block_id)
         });
-        let cmd = resolve_headless_command(
+        let base_cmd = resolve_headless_command(
             kind,
             is_remote,
             &final_prompt,
@@ -1091,12 +1134,20 @@ impl TincApp {
             &self.prefs.inline_agent_extra_args,
             continue_session,
         );
+        let current_exe = std::env::current_exe().ok();
+        let (cmd, piped_md_render) = wrap_inline_md_render(
+            &base_cmd,
+            is_remote,
+            &self.prefs.inline_agent_extra_args,
+            current_exe.as_deref(),
+        );
         self.cancel_inline_agent();
         // 始终定向发送到绑定窗格，避免广播模式下将单窗格 `?` 指令误群发到其他分屏。
         if let Some((cwd, bracketed_paste, block_id)) = pane_ctx {
             let bytes = encode_inline_submit_bytes(&cmd, bracketed_paste);
             self.inline_agent.record_pane_agent(pane_id, kind);
-            if let Some(bid) = block_id {
+            // 本地已走 `tinc md-render` 管道时无需在终端网格层二次着色；远端/回退场景继续由 `style_terminal_line` 兜底。
+            if !piped_md_render && let Some(bid) = block_id {
                 self.inline_agent.record_md_block(pane_id, bid);
             }
             if kind.supports_headless_continue() {
@@ -1510,6 +1561,35 @@ mod tests {
             next_installed_agent(ALL_AGENTS_MASK, Some(AgentKind::Claude)),
             Some(AgentKind::Codex)
         );
+    }
+
+    #[test]
+    fn wrap_inline_md_render_pipes_local_agents_and_skips_remote_dsh_tty_and_json() {
+        let exe = std::path::Path::new("/Applications/Tinc.app/Contents/MacOS/tinc");
+        let (local, piped) = wrap_inline_md_render("claude -p 'hi'", false, "", Some(exe));
+        assert!(piped);
+        assert_eq!(
+            local,
+            "claude -p 'hi' | /Applications/Tinc.app/Contents/MacOS/tinc md-render"
+        );
+
+        let (remote, piped) = wrap_inline_md_render("claude -p 'hi'", true, "", Some(exe));
+        assert!(!piped);
+        assert_eq!(remote, "claude -p 'hi'");
+
+        let (dsh, piped) = wrap_inline_md_render(
+            "/Applications/Tinc.app/Contents/MacOS/tinc dsh-tty --once --quiet -- 'hi'",
+            false,
+            "",
+            Some(exe),
+        );
+        assert!(!piped);
+        assert!(!dsh.contains("md-render"));
+
+        let (json_out, piped) =
+            wrap_inline_md_render("claude --output-format json -p 'hi'", false, "--output-format json", Some(exe));
+        assert!(!piped);
+        assert!(!json_out.contains("md-render"));
     }
 
     #[test]
