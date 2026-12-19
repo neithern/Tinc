@@ -211,7 +211,11 @@ impl TincApp {
         match Client::start(&path, move || wake()) {
             Ok(client) => {
                 client.send(&ToHelper::Theme(pty_theme(&self.terminal_palette)));
-                self.daemon_pool.aux_pipe = Some(client);
+                if self.client.is_none() {
+                    self.client = Some(PtyTransport::Pipe(client));
+                } else {
+                    self.daemon_pool.aux_pipe = Some(client);
+                }
                 true
             }
             Err(_) => false,
@@ -434,6 +438,39 @@ impl TincApp {
             .values()
             .map(|(_, sock)| sock.as_str())
             .collect();
+        let has_deferred_on = |sock: Option<&Path>| {
+            self.deferred_tab_spawns.iter().any(|batch| {
+                batch.panes.iter().any(|item| {
+                    let tabs::DeferredPaneSpawn::Local {
+                        pane_id,
+                        daemon_session,
+                        daemon_socket,
+                        ..
+                    } = item
+                    else {
+                        return false;
+                    };
+                    let exists = self
+                        .tabs
+                        .iter()
+                        .flat_map(|t| t.panes())
+                        .any(|p| p.id == *pane_id);
+                    if !exists {
+                        return false;
+                    }
+                    match sock {
+                        Some(target) => daemon_socket
+                            .as_deref()
+                            .is_some_and(|s| Path::new(s) == target),
+                        None => {
+                            daemon_session.is_some()
+                                || (self.hc_config.backend == hc::TerminalBackend::Local
+                                    && self.hc_config.local_keep_alive != hc::LocalKeepAlive::Off)
+                        }
+                    }
+                })
+            })
+        };
         let has_route_on = |sock: Option<&Path>| {
             self.tabs.iter().flat_map(|t| t.panes()).any(|p| {
                 p.ended.is_none()
@@ -446,19 +483,28 @@ impl TincApp {
             })
         };
         self.daemon_pool.aux_daemons.retain(|sock, _| {
-            active_sockets.contains(sock.to_string_lossy().as_ref()) || has_route_on(Some(sock))
+            active_sockets.contains(sock.to_string_lossy().as_ref())
+                || has_route_on(Some(sock))
+                || has_deferred_on(Some(sock))
         });
         if self.daemon_pool.pane_sessions.is_empty()
             && !has_route_on(None)
+            && !has_deferred_on(None)
             && matches!(self.client, Some(PtyTransport::Daemon(_)))
         {
-            self.client = None;
-            self.ready = false;
+            if let Some(pipe) = self.daemon_pool.aux_pipe.take() {
+                // 同窗仍有存活的 Pipe/Herdr 窗格时将其提升为主传输，保持 `self.ready = true`（避免阻塞缩放/新建）。
+                self.client = Some(PtyTransport::Pipe(pipe));
+            } else {
+                self.client = None;
+                self.ready = false;
+            }
         }
     }
 
     /// 显式关闭单个窗格（`⌘W` / 关闭标签 / IPC `tinc close`）：保活窗格非阻塞发送 `Kill`，普通窗格发送 `ToHelper::Close`。
     pub(super) fn kill_or_close_pane_transport(&mut self, pane_id: u16, had_output: bool) {
+        self.drain_daemon_ctrl_events();
         if had_output {
             self.send_to_pane_transport(
                 pane_id,
@@ -473,16 +519,15 @@ impl TincApp {
             if let Some(dc) = self.daemon_client_for_socket(&sock) {
                 let _ = dc.send_ctrl(&CtrlRequest::Kill { session_id });
             }
-            self.daemon_pool.pane_routes.remove(&pane_id);
-            self.release_idle_daemon_transports();
-            return;
+        } else {
+            self.send_to_pane_transport(pane_id, &ToHelper::Close { tab: pane_id });
         }
-        self.send_to_pane_transport(pane_id, &ToHelper::Close { tab: pane_id });
         self.daemon_pool.pane_routes.remove(&pane_id);
+        self.release_idle_daemon_transports();
     }
 
     /// 处理守护进程控制响应（记录 `SessionCreated` 映射到 `daemon_pool.pane_sessions`）。
-    fn drain_daemon_ctrl_events(&mut self) {
+    pub(super) fn drain_daemon_ctrl_events(&mut self) {
         let mut created: Vec<(u16, String, String)> = Vec::new();
         if let Some(client) = &self.client
             && let Some(sock) = client.socket_path().map(|p| p.to_string_lossy().into_owned())
@@ -504,17 +549,21 @@ impl TincApp {
         if !created.is_empty() {
             let mut recorded = false;
             for (tab, session_id, sock) in created {
-                if self.pane_by_id(tab).is_none() {
-                    // 窗格在 `SessionCreated` 到达前已关闭：补发 `Kill` 避免孤儿会话残留。
-                    let sock_path = PathBuf::from(&sock);
-                    if let Some(dc) = self.daemon_client_for_socket(&sock_path) {
-                        let _ = dc.send_ctrl(&CtrlRequest::Kill { session_id });
+                match self.pane_by_id(tab) {
+                    None => {
+                        // 窗格在 `SessionCreated` 到达前已关闭：补发 `Kill` 避免孤儿会话残留。
+                        let sock_path = PathBuf::from(&sock);
+                        if let Some(dc) = self.daemon_client_for_socket(&sock_path) {
+                            let _ = dc.send_ctrl(&CtrlRequest::Kill { session_id });
+                        }
                     }
-                } else if !self.hc_panes.contains_key(&tab) {
-                    self.daemon_pool
-                        .pane_sessions
-                        .insert(tab, (session_id, sock));
-                    recorded = true;
+                    Some(pane) if pane.ended.is_none() && !self.hc_panes.contains_key(&tab) => {
+                        self.daemon_pool
+                            .pane_sessions
+                            .insert(tab, (session_id, sock));
+                        recorded = true;
+                    }
+                    Some(_) => {}
                 }
             }
             if recorded {

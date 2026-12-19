@@ -45,6 +45,15 @@ pub(crate) fn pop_deferred_tab_for_pane(
     queue.remove(idx)
 }
 
+/// 采集会话快照的时机与保活过滤策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SnapshotMode {
+    /// 运行期防抖保存：保留所有存活的本地保活会话，以防崩溃/强杀丢恢复。
+    Runtime,
+    /// 优雅关窗或退出前保存：按 `LocalKeepAlive` 仅保留将 Detach 的保活会话，与随后 `Kill` 严格一致。
+    Closing,
+}
+
 impl TincApp {
     /// 标记会话状态已变更，延迟防抖后自动写回 `state.json`（防强杀/断电丢失工作区）。
     pub(crate) fn mark_state_dirty(&mut self) {
@@ -56,82 +65,133 @@ impl TincApp {
 
     /// 采集当前窗口的会话快照（运行期防抖保存，保留存活 daemon 会话以防崩溃丢恢复）。
     pub(crate) fn snapshot_state(&mut self) -> Option<state::SavedWindow> {
-        self.snapshot_state_with_closing(false)
+        self.snapshot_window(SnapshotMode::Runtime)
     }
 
-    /// 采集当前窗口的会话快照：`closing == false` 时保留所有存活 daemon 会话，
-    /// `closing == true` 时按 `should_keep_daemon_pane_on_close` 过滤（与优雅关窗/退出 `Kill` 严格一致）。
-    pub(crate) fn snapshot_state_with_closing(
-        &mut self,
-        closing: bool,
-    ) -> Option<state::SavedWindow> {
+    /// 查找尚未完成错峰附加的后台标签窗格所记录的 `(daemon_session, daemon_socket)`。
+    fn deferred_daemon_session(&self, pane_id: u16) -> Option<(&str, Option<&str>)> {
+        for batch in &self.deferred_tab_spawns {
+            for item in &batch.panes {
+                if let DeferredPaneSpawn::Local {
+                    pane_id: id,
+                    daemon_session: Some(sid),
+                    daemon_socket,
+                    ..
+                } = item
+                    && *id == pane_id
+                {
+                    return Some((sid.as_str(), daemon_socket.as_deref()));
+                }
+            }
+        }
+        None
+    }
+
+    /// 采集单个窗格的持久化快照。
+    fn snapshot_pane(&self, pane: &TermTab, mode: SnapshotMode) -> state::SavedPane {
+        let hp = self.hc_panes.get(&pane.id);
+        let hc_addr = hp.filter(|h| !h.addr.is_empty()).map(|h| h.addr.clone());
+        let hc_attached = hp.is_some_and(|h| h.mode == hc::HcMode::Attached);
+        let (daemon_session, daemon_socket) = if hc_addr.is_some() {
+            (None, None)
+        } else if let Some((sid, sock)) = self.daemon_pool.pane_sessions.get(&pane.id) {
+            let keep = match mode {
+                SnapshotMode::Runtime => pane.ended.is_none(),
+                SnapshotMode::Closing => self.should_keep_daemon_pane_on_close(pane),
+            };
+            if keep {
+                (Some(sid.clone()), Some(sock.clone()))
+            } else {
+                (None, None)
+            }
+        } else if let Some((sid, sock)) = self.deferred_daemon_session(pane.id) {
+            // 后台延迟标签页尚未附加回本窗口，退出时若未关闭保活则原样保留其会话指针避免丢失。
+            let keep = match mode {
+                SnapshotMode::Runtime => true,
+                SnapshotMode::Closing => {
+                    self.hc_config.local_keep_alive != hc::LocalKeepAlive::Off
+                }
+            };
+            if keep {
+                (Some(sid.to_owned()), sock.map(str::to_owned))
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+        state::SavedPane {
+            cwd: String::from_utf8_lossy(&pane.cwd).into_owned(),
+            share: pane.share,
+            hc: hc_addr,
+            hc_attached,
+            daemon_session,
+            daemon_socket,
+            output: pane.output.clone(),
+            locked: self.locked_panes.contains(&pane.id),
+            tag: self.pane_tags.get(&pane.id).cloned(),
+        }
+    }
+
+    /// 采集单个标签页（含分屏树与全部窗格）的持久化快照。
+    fn snapshot_tab(&self, tab_idx: usize, tab: &TermTab, mode: SnapshotMode) -> state::SavedTab {
+        let ordered = tab.split_order();
+        let pane_ids: Vec<u16> = ordered.iter().map(|p| p.id).collect();
+        let panes = ordered
+            .into_iter()
+            .map(|p| self.snapshot_pane(p, mode))
+            .collect();
+        let (layout, pinned, broadcast, zoomed) = self
+            .split_layouts
+            .get(tab_idx)
+            .map(|l| {
+                let zoomed = l
+                    .zoomed
+                    .and_then(|zid| pane_ids.iter().position(|&id| id == zid));
+                (l.root.to_saved(&pane_ids), l.pinned, l.broadcast, zoomed)
+            })
+            .unwrap_or((None, false, false, None));
+        state::SavedTab {
+            name: tab.name.clone(),
+            panes,
+            pane_at: tab.pane_at(),
+            layout,
+            pinned,
+            broadcast,
+            zoomed,
+        }
+    }
+
+    /// 采集当前窗口（含全部标签页与窗格）的持久化快照。
+    pub(crate) fn snapshot_window(&mut self, mode: SnapshotMode) -> Option<state::SavedWindow> {
         self.state_save_due = None;
         if self.is_settings_window {
             return None;
         }
+        // 先排空待处理的 `SessionCreated`，确保刚启动的保活窗格在快照与清理阶段一致可见。
+        self.drain_daemon_ctrl_events();
         // 下拉终端位置由屏幕与停靠设置决定，不记录窗口框架。
         let window = if self.is_quick_terminal {
             None
         } else {
             self.window_frame_now()
         };
-        let mut saved_tabs = Vec::new();
-        for (ti, tab) in self.tabs.iter().enumerate() {
-            let ordered = tab.split_order();
-            let pane_ids: Vec<u16> = ordered.iter().map(|p| p.id).collect();
-            let panes = ordered
-                .into_iter()
-                .map(|p| {
-                    let hp = self.hc_panes.get(&p.id);
-                    let hc_addr = hp.filter(|h| !h.addr.is_empty()).map(|h| h.addr.clone());
-                    let hc_attached = hp.is_some_and(|h| h.mode == hc::HcMode::Attached);
-                    let keep_daemon = if closing {
-                        self.should_keep_daemon_pane_on_close(p)
-                    } else {
-                        p.ended.is_none()
-                    };
-                    let (daemon_session, daemon_socket) =
-                        if hc_addr.is_some() || !keep_daemon {
-                            (None, None)
-                        } else if let Some((sid, sock)) = self.daemon_pool.pane_sessions.get(&p.id)
-                        {
-                            (Some(sid.clone()), Some(sock.clone()))
-                        } else {
-                            (None, None)
-                        };
-                    state::SavedPane {
-                        cwd: String::from_utf8_lossy(&p.cwd).into_owned(),
-                        share: p.share,
-                        hc: hc_addr,
-                        hc_attached,
-                        daemon_session,
-                        daemon_socket,
-                        output: p.output.clone(),
-                        locked: self.locked_panes.contains(&p.id),
-                        tag: self.pane_tags.get(&p.id).cloned(),
-                    }
-                })
-                .collect();
-            let (layout, pinned, broadcast, zoomed) = self
-                .split_layouts
-                .get(ti)
-                .map(|l| {
-                    let zoomed = l
-                        .zoomed
-                        .and_then(|zid| pane_ids.iter().position(|&id| id == zid));
-                    (l.root.to_saved(&pane_ids), l.pinned, l.broadcast, zoomed)
-                })
-                .unwrap_or((None, false, false, None));
-            saved_tabs.push(state::SavedTab {
-                name: tab.name.clone(),
-                panes,
-                pane_at: tab.pane_at(),
-                layout,
-                pinned,
-                broadcast,
-                zoomed,
-            });
+        // 窗口尚在等待首轮 `Hello` 恢复标签时，沿用未消费的 `restore_state`，避免中途退出清空标签。
+        if self.tabs.is_empty()
+            && let Some(mut pending) = self.restore_state.as_deref().cloned()
+            && !pending.tabs.is_empty()
+        {
+            if window.is_some() {
+                pending.window = window;
+            }
+            return Some(pending);
         }
+        let saved_tabs: Vec<state::SavedTab> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(ti, tab)| self.snapshot_tab(ti, tab, mode))
+            .collect();
         let agent_sidebar_width = ((self.agent_panel.width - agent_panel::DEFAULT_SIDEBAR_WIDTH).abs() > 0.5)
             .then_some(self.agent_panel.width);
         Some(state::SavedWindow {
@@ -358,26 +418,8 @@ impl TincApp {
             Some(out) => (Some(out.name), Some(out.record)),
             None => (None, None),
         };
-        if self.has_any_transport() {
-            self.kill_or_close_pane_transport(old_id, had_output);
-            let spawn_msg = ToHelper::Spawn {
-                tab: new_id,
-                program,
-                args,
-                login: !cfg!(windows),
-                cwd: cwd.clone(),
-                env,
-                scrollback,
-                size,
-                integration,
-                banner: Vec::new(),
-                replay: Vec::new(),
-                record,
-            };
-            self.spawn_local_on_routed_transport(new_id, &spawn_msg);
-        }
         let mut fresh = TermTab::new(new_id, size);
-        fresh.cwd = cwd;
+        fresh.cwd = cwd.clone();
         fresh.name = name;
         fresh.shell = saved_shell;
         fresh.output = output_name;
@@ -390,22 +432,35 @@ impl TincApp {
         if let Some(layout) = self.split_layouts.get_mut(self.active) {
             layout.replace_pane(old_id, new_id);
         }
+        // 先在目标传输通道拉起新窗格（传输已释放时自动重建，并避免把存活 daemon 先断开再冷拉），
+        // 再回收旧窗格传输，确保 `old_id` 已离开 `self.tabs` 不会与迟到的 `SessionCreated` 竞态。
+        let spawn_msg = ToHelper::Spawn {
+            tab: new_id,
+            program,
+            args,
+            login: !cfg!(windows),
+            cwd,
+            env,
+            scrollback,
+            size,
+            integration,
+            banner: Vec::new(),
+            replay: Vec::new(),
+            record,
+        };
+        self.spawn_local_on_routed_transport(new_id, &spawn_msg);
+        self.kill_or_close_pane_transport(old_id, had_output);
         if let Some(tag) = self.pane_tags.remove(&old_id) {
             self.pane_tags.insert(new_id, tag);
         }
         if self.locked_panes.remove(&old_id) {
             self.locked_panes.insert(new_id);
         }
-        self.pane_shell_titles.remove(&old_id);
-        self.pane_command_titles.remove(&old_id);
         self.hc_panes.remove(&old_id);
-        self.pane_ssh.remove(&old_id);
         self.discard_inline_agent_for_pane(old_id);
-        self.external_writes.remove(&old_id);
-        self.bell_flashes.remove(&old_id);
-        self.requests.retain(|_, &mut (tid, _)| tid != old_id);
-        self.notify_ipc_waiters(old_id, WaitEvent::Closed);
+        self.cleanup_pane_metadata(old_id);
         self.invalidate_agent_panel_cache();
+        self.sync_terminal_sizes();
         self.mark_state_dirty();
         self.request_redraw();
     }
@@ -948,7 +1003,6 @@ impl TincApp {
             );
             return;
         }
-        self.save_state();
         self.should_close = true;
     }
 
@@ -1040,14 +1094,11 @@ impl TincApp {
             .iter()
             .position(|t| t.panes().any(|pane| pane.id == id))
         else {
+            // `!self.ready` 期间通过 IPC 预分配但尚未落地的窗格：直接取消待启动项。
+            self.pending_spawns.retain(|req| req.id != Some(id));
             return;
         };
-        if self.tabs.len() == 1
-            && self.tabs[index].pane_count() == 1
-            && self.pending_spawns.is_empty()
-        {
-            self.save_state();
-        }
+        let had_output = self.pane_by_id(id).is_some_and(|p| p.output.is_some());
         self.pane_ssh.remove(&id);
         self.discard_inline_agent_for_pane(id);
         if let Some(hp) = self.hc_panes.remove(&id)
@@ -1056,8 +1107,8 @@ impl TincApp {
         {
             hc::spawn_kill(self.hc_config.clone(), hp.addr);
         }
-        let had_output = self.pane_by_id(id).is_some_and(|p| p.output.is_some());
-        self.kill_or_close_pane_transport(id, had_output);
+        // 先将窗格从 `self.tabs` 移除，再发关闭/清理并释放空闲传输，
+        // 防止期间排空的 `SessionCreated` 看到窗格仍在 `self.tabs` 中而误写回 `pane_sessions`。
         let (mut all, at) = take_group(&mut self.tabs, index);
         if let Some(pos) = all.iter().position(|t| t.id == id) {
             let removed = all.remove(pos);
@@ -1084,6 +1135,7 @@ impl TincApp {
                 }
             }
         }
+        self.kill_or_close_pane_transport(id, had_output);
         self.cleanup_pane_metadata(id);
         if let Some(active_pane_id) = self.tabs.get(self.active).map(|t| t.id) {
             self.spawn_deferred_tab_for_pane(active_pane_id);
@@ -1295,24 +1347,25 @@ impl TincApp {
     }
 
     pub(super) fn restore_session_tabs(&mut self) {
+        if !self.ready || self.client.is_none() {
+            return;
+        }
         let Some(saved) = self.restore_state.take() else {
             return;
         };
-        if saved.tabs.is_empty() || !self.ready || self.client.is_none() {
+        if saved.tabs.is_empty() {
             return;
         }
         if !self.is_quick_terminal {
-            self.agent_panel.open = saved.agent_sidebar_open;
-            if let Some(w) = saved.agent_sidebar_width {
-                self.agent_panel.width = w.max(crate::theme::MIN_PANEL_WIDTH);
-            }
-            self.agent_panel.motion = None;
+            self.agent_panel
+                .restore_layout(saved.agent_sidebar_open, saved.agent_sidebar_width);
         }
         let scrollback = self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
         let integration = integration_dir(&self.config);
         let fallback_cwd = self.terminal_start_dir();
         let (program, args) = self.spawn_shell(None);
-        let size = self.default_grid_size();
+        let body = self.body_rect();
+        let default_size = self.default_grid_size();
         let needs_hc = self.hc_config.backend == hc::TerminalBackend::HerdrCore
             || saved
                 .tabs
@@ -1328,12 +1381,51 @@ impl TincApp {
         };
         let active_tab_idx = saved.active.min(saved.tabs.len().saturating_sub(1));
         for (tab_idx, saved_tab) in saved.tabs.into_iter().enumerate() {
+            if saved_tab.panes.is_empty() {
+                continue;
+            }
             let is_active_tab = tab_idx == active_tab_idx;
-            let mut panes = Vec::new();
+            // 先预分配窗格 ID 并构建分屏布局树，算出各窗格真实目标尺寸，
+            // 避免多窗格恢复时先以整窗尺寸 `Attach`/`Spawn` 再触发二次 `SIGWINCH`。
+            let pane_ids: Vec<u16> = (0..saved_tab.panes.len())
+                .map(|_| self.alloc_pane_id())
+                .collect();
+            let shares: Vec<(u16, f32)> = pane_ids
+                .iter()
+                .copied()
+                .zip(saved_tab.panes.iter().map(|p| p.share))
+                .collect();
+            let mut layout = saved_tab
+                .layout
+                .as_ref()
+                .and_then(|saved| layout::SplitNode::from_saved(saved, &pane_ids))
+                .map(|root| TabLayout {
+                    root,
+                    zoomed: None,
+                    broadcast: false,
+                    pinned: false,
+                })
+                .unwrap_or_else(|| TabLayout::from_horizontal_panes(&shares));
+            layout.pinned = saved_tab.pinned;
+            layout.broadcast = saved_tab.broadcast && pane_ids.len() > 1;
+            layout.zoomed = saved_tab
+                .zoomed
+                .and_then(|idx| pane_ids.get(idx).copied())
+                .filter(|_| pane_ids.len() > 1);
+            let (pane_rects, _) = layout.compute(body, &pane_ids);
+            let mut panes = Vec::with_capacity(saved_tab.panes.len());
             let mut tab_deferred = Vec::new();
             let active_pane_idx = saved_tab.pane_at.min(saved_tab.panes.len().saturating_sub(1));
-            for (pane_idx, saved_pane) in saved_tab.panes.into_iter().enumerate() {
-                let id = self.alloc_pane_id();
+            for (pane_idx, (id, saved_pane)) in pane_ids
+                .iter()
+                .copied()
+                .zip(saved_tab.panes)
+                .enumerate()
+            {
+                let size = pane_rects
+                    .get(pane_idx)
+                    .and_then(|r| *r)
+                    .map_or(default_size, |r| self.grid_size_for(r));
                 if saved_pane.locked {
                     self.locked_panes.insert(id);
                 }
@@ -1384,46 +1476,19 @@ impl TincApp {
                     }
                 } else {
                     if is_active_tab {
-                        let attached_daemon = saved_pane
-                            .daemon_session
-                            .as_deref()
-                            .is_some_and(|sid| {
-                                self.try_attach_daemon_pane(
-                                    id,
-                                    sid,
-                                    saved_pane.daemon_socket.as_deref(),
-                                    size,
-                                )
-                            });
-                        let output_name = if attached_daemon {
-                            None
-                        } else {
-                            let output = self.start_pane_output(saved_pane.output.as_deref());
-                            let (output_name, mut replay, record) = match output {
-                                Some(out) => (Some(out.name), out.replay, Some(out.record)),
-                                None => (None, Vec::new(), None),
-                            };
-                            if is_active_pane {
-                                replay.extend_from_slice(&self.take_welcome_replay_for(id));
-                            }
-                            let env = local_env(&self.config, self.window_key, id);
-                            let spawn_msg = ToHelper::Spawn {
-                                tab: id,
-                                program: program.clone(),
-                                args: args.clone(),
-                                login: !cfg!(windows),
-                                cwd: cwd.clone(),
-                                env,
-                                scrollback,
-                                size,
-                                integration: integration.clone(),
-                                banner: Vec::new(),
-                                replay,
-                                record,
-                            };
-                            self.spawn_local_on_routed_transport(id, &spawn_msg);
-                            output_name
-                        };
+                        let output_name = self.restore_or_spawn_local_pane(
+                            id,
+                            size,
+                            saved_pane.daemon_session.as_deref(),
+                            saved_pane.daemon_socket.as_deref(),
+                            saved_pane.output.as_deref(),
+                            program.clone(),
+                            args.clone(),
+                            cwd.clone(),
+                            scrollback,
+                            integration.clone(),
+                            is_active_pane,
+                        );
                         let mut pane = TermTab::new(id, size);
                         pane.cwd = cwd;
                         pane.share = saved_pane.share;
@@ -1458,35 +1523,14 @@ impl TincApp {
                 pane.name = saved_tab.name.clone();
                 panes.push(pane);
             }
-            if !panes.is_empty() {
-                let pane_ids: Vec<u16> = panes.iter().map(|p| p.id).collect();
-                let shares: Vec<(u16, f32)> = panes.iter().map(|p| (p.id, p.share)).collect();
-                let mut layout = saved_tab
-                    .layout
-                    .as_ref()
-                    .and_then(|saved| layout::SplitNode::from_saved(saved, &pane_ids))
-                    .map(|root| TabLayout {
-                        root,
-                        zoomed: None,
-                        broadcast: false,
-                        pinned: false,
-                    })
-                    .unwrap_or_else(|| TabLayout::from_horizontal_panes(&shares));
-                layout.pinned = saved_tab.pinned;
-                layout.broadcast = saved_tab.broadcast && pane_ids.len() > 1;
-                layout.zoomed = saved_tab
-                    .zoomed
-                    .and_then(|idx| pane_ids.get(idx).copied())
-                    .filter(|_| pane_ids.len() > 1);
-                let index = self.tabs.len();
-                put_group(&mut self.tabs, index, panes, saved_tab.pane_at);
-                self.split_layouts.push(layout);
-                if !tab_deferred.is_empty() {
-                    self.deferred_tab_spawns.push_back(DeferredTabSpawn {
-                        pane_ids,
-                        panes: tab_deferred,
-                    });
-                }
+            let index = self.tabs.len();
+            put_group(&mut self.tabs, index, panes, saved_tab.pane_at);
+            self.split_layouts.push(layout);
+            if !tab_deferred.is_empty() {
+                self.deferred_tab_spawns.push_back(DeferredTabSpawn {
+                    pane_ids,
+                    panes: tab_deferred,
+                });
             }
         }
         if !self.deferred_tab_spawns.is_empty() {
@@ -1496,13 +1540,63 @@ impl TincApp {
             self.active = saved.active.min(self.tabs.len() - 1);
             self.invalidate_agent_panel_cache();
             self.sync_terminal_sizes();
+            if self.deferred_tab_spawns.is_empty() {
+                self.release_idle_daemon_transports();
+            }
             self.mark_state_dirty();
         }
     }
 
+    /// 恢复单个本地窗格：优先附加已保存的保活 daemon 会话，失败时平滑回退为新起本地 Shell 并返回崩溃输出文件名。
+    #[allow(clippy::too_many_arguments)]
+    fn restore_or_spawn_local_pane(
+        &mut self,
+        pane_id: u16,
+        size: Size,
+        daemon_session: Option<&str>,
+        daemon_socket: Option<&str>,
+        output_saved: Option<&str>,
+        program: Option<Vec<u8>>,
+        args: Vec<Vec<u8>>,
+        cwd: Vec<u8>,
+        scrollback: u32,
+        integration: Option<Vec<u8>>,
+        is_active_pane: bool,
+    ) -> Option<String> {
+        let attached_daemon = daemon_session
+            .is_some_and(|sid| self.try_attach_daemon_pane(pane_id, sid, daemon_socket, size));
+        if attached_daemon {
+            return None;
+        }
+        let output = self.start_pane_output(output_saved);
+        let (output_name, mut replay, record) = match output {
+            Some(out) => (Some(out.name), out.replay, Some(out.record)),
+            None => (None, Vec::new(), None),
+        };
+        if is_active_pane {
+            replay.extend_from_slice(&self.take_welcome_replay_for(pane_id));
+        }
+        let env = local_env(&self.config, self.window_key, pane_id);
+        let spawn_msg = ToHelper::Spawn {
+            tab: pane_id,
+            program,
+            args,
+            login: !cfg!(windows),
+            cwd,
+            env,
+            scrollback,
+            size,
+            integration,
+            banner: Vec::new(),
+            replay,
+            record,
+        };
+        self.spawn_local_on_routed_transport(pane_id, &spawn_msg);
+        output_name
+    }
+
     /// 执行单个延迟后台标签页内全部窗格的 PTY/`hc` 拉起（已关闭的窗格自动跳过）。
     fn execute_deferred_tab_spawn(&mut self, batch: DeferredTabSpawn) {
-        let size = self.default_grid_size();
         let mut spawned_any = false;
         for item in batch.panes {
             match item {
@@ -1521,43 +1615,24 @@ impl TincApp {
                     if self.pane_by_id(pane_id).is_none() {
                         continue;
                     }
-                    let attached_daemon = daemon_session.as_deref().is_some_and(|sid| {
-                        self.try_attach_daemon_pane(pane_id, sid, daemon_socket.as_deref(), size)
-                    });
-                    if attached_daemon {
-                        if let Some(pane) = self.pane_by_id_mut(pane_id) {
-                            pane.output = None;
-                        }
-                        spawned_any = true;
-                        continue;
-                    }
-                    let output = self.start_pane_output(output_saved.as_deref());
-                    let (output_name, mut replay, record) = match output {
-                        Some(out) => (Some(out.name), out.replay, Some(out.record)),
-                        None => (None, Vec::new(), None),
-                    };
-                    if is_active_pane {
-                        replay.extend_from_slice(&self.take_welcome_replay_for(pane_id));
-                    }
-                    if let Some(pane) = self.pane_by_id_mut(pane_id) {
-                        pane.output = output_name;
-                    }
-                    let env = local_env(&self.config, self.window_key, pane_id);
-                    let spawn_msg = ToHelper::Spawn {
-                        tab: pane_id,
+                    let size = self.grid_size_for_pane(pane_id);
+                    let output_name = self.restore_or_spawn_local_pane(
+                        pane_id,
+                        size,
+                        daemon_session.as_deref(),
+                        daemon_socket.as_deref(),
+                        output_saved.as_deref(),
                         program,
                         args,
-                        login: !cfg!(windows),
                         cwd,
-                        env,
                         scrollback,
-                        size,
                         integration,
-                        banner: Vec::new(),
-                        replay,
-                        record,
-                    };
-                    self.spawn_local_on_routed_transport(pane_id, &spawn_msg);
+                        is_active_pane,
+                    );
+                    if let Some(pane) = self.pane_by_id_mut(pane_id) {
+                        pane.size = size;
+                        pane.output = output_name;
+                    }
                     spawned_any = true;
                 }
                 DeferredPaneSpawn::Hc {
@@ -1584,6 +1659,9 @@ impl TincApp {
         }
         if spawned_any {
             self.sync_terminal_sizes();
+        }
+        if self.deferred_tab_spawns.is_empty() {
+            self.release_idle_daemon_transports();
         }
     }
 

@@ -895,7 +895,8 @@ impl DaemonServer {
                 }
                 let prog_bytes = program
                     .filter(|p| !p.is_empty())
-                    .or_else(|| std::env::var_os("SHELL").map(|s| s.as_bytes().to_vec()))
+                    .or_else(|| std::env::var_os("SHELL").filter(|s| !s.is_empty()).map(|s| s.as_bytes().to_vec()))
+                    .or_else(user_login_shell)
                     .unwrap_or_else(|| b"/bin/sh".to_vec());
                 let Some(resolved) = resolve_executable(&prog_bytes, &env) else {
                     if let Some(c) = self.clients.get_mut(&client_id) {
@@ -919,7 +920,7 @@ impl DaemonServer {
                     )
                 });
                 match spawn_unix_pty(&resolved, &prog_bytes, &args, login, &cwd, &env, size) {
-                    Ok((master, child_pid)) => {
+                    Ok((master, child_pid, effective_cwd)) => {
                         let sid = format!("s-{}-{}", self.pid, self.next_session_seq);
                         self.next_session_seq += 1;
                         let mut term = Terminal::new(
@@ -938,7 +939,7 @@ impl DaemonServer {
                         if !banner.is_empty() {
                             term.feed(&banner);
                         }
-                        let cwd_str = String::from_utf8_lossy(&cwd).into_owned();
+                        let cwd_str = effective_cwd;
                         let record_path = record
                             .filter(|r| !r.is_empty())
                             .map(|r| PathBuf::from(std::ffi::OsStr::from_bytes(&r)));
@@ -1746,6 +1747,47 @@ fn resolve_executable(program: &[u8], extra_env: &[(Vec<u8>, Vec<u8>)]) -> Optio
 }
 
 #[cfg(unix)]
+fn current_user_passwd_bytes(field: fn(&libc::passwd) -> *const libc::c_char) -> Option<Vec<u8>> {
+    // SAFETY: `getpwuid` 在单线程辅助进程中调用，判空后立即复制字节。
+    unsafe {
+        let pw = libc::getpwuid(libc::getuid());
+        if pw.is_null() {
+            return None;
+        }
+        let ptr = field(&*pw);
+        if ptr.is_null() {
+            return None;
+        }
+        let bytes = std::ffi::CStr::from_ptr(ptr).to_bytes();
+        (!bytes.is_empty()).then(|| bytes.to_vec())
+    }
+}
+
+#[cfg(unix)]
+fn valid_dir_cstring(bytes: &[u8]) -> Option<CString> {
+    if bytes.is_empty() || !Path::new(std::ffi::OsStr::from_bytes(bytes)).is_dir() {
+        return None;
+    }
+    CString::new(bytes).ok()
+}
+
+#[cfg(unix)]
+fn user_login_shell() -> Option<Vec<u8>> {
+    current_user_passwd_bytes(|pw| pw.pw_shell)
+}
+
+#[cfg(unix)]
+fn resolve_spawn_cwd(cwd: &[u8], env_map: &BTreeMap<Vec<u8>, Vec<u8>>) -> Option<CString> {
+    valid_dir_cstring(cwd)
+        .or_else(|| {
+            env_map
+                .get(b"HOME".as_slice())
+                .and_then(|home| valid_dir_cstring(home))
+        })
+        .or_else(|| current_user_passwd_bytes(|pw| pw.pw_dir).and_then(|d| valid_dir_cstring(&d)))
+}
+
+#[cfg(unix)]
 fn spawn_unix_pty(
     resolved_program: &Path,
     raw_program: &[u8],
@@ -1754,7 +1796,7 @@ fn spawn_unix_pty(
     cwd: &[u8],
     extra_env: &[(Vec<u8>, Vec<u8>)],
     size: Size,
-) -> Result<(OwnedFd, libc::pid_t), String> {
+) -> Result<(OwnedFd, libc::pid_t, String), String> {
     let mut master_fd: RawFd = -1;
     let mut slave_fd: RawFd = -1;
     let mut ws = libc::winsize {
@@ -1824,6 +1866,7 @@ fn spawn_unix_pty(
     for (k, v) in extra_env {
         env_map.insert(k.clone(), v.clone());
     }
+    let cwd_c = resolve_spawn_cwd(cwd, &env_map);
     let mut env_c: Vec<CString> = Vec::with_capacity(env_map.len());
     for (k, v) in env_map {
         let mut kv = Vec::with_capacity(k.len() + 1 + v.len());
@@ -1836,12 +1879,6 @@ fn spawn_unix_pty(
     }
     let mut env_ptrs: Vec<*const libc::c_char> = env_c.iter().map(|s| s.as_ptr()).collect();
     env_ptrs.push(std::ptr::null());
-
-    let cwd_c = if cwd.is_empty() {
-        None
-    } else {
-        CString::new(cwd).ok()
-    };
 
     // SAFETY: 所有指针已在 fork 前分配完备；子进程仅执行 async-signal-safe 系统调用并立即 `execve` 或 `_exit`。
     let pid = unsafe { libc::fork() };
@@ -1876,7 +1913,11 @@ fn spawn_unix_pty(
         }
     }
     drop(slave);
-    Ok((master, pid))
+    let effective_cwd = cwd_c
+        .as_ref()
+        .map(|cs| String::from_utf8_lossy(cs.as_bytes()).into_owned())
+        .unwrap_or_else(|| String::from_utf8_lossy(cwd).into_owned());
+    Ok((master, pid, effective_cwd))
 }
 
 #[cfg(all(test, unix))]
@@ -2157,6 +2198,26 @@ mod tests {
         );
         assert!(!sock.exists(), "daemon socket should be removed on exit");
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn resolve_spawn_cwd_falls_back_to_home_when_empty_or_missing() {
+        let tmp = std::env::temp_dir();
+        let mut env_map = BTreeMap::new();
+        env_map.insert(b"HOME".to_vec(), tmp.as_os_str().as_bytes().to_vec());
+
+        // 空 cwd 时回退到 $HOME。
+        let resolved_empty = resolve_spawn_cwd(b"", &env_map).expect("fallback to HOME");
+        assert_eq!(resolved_empty.as_bytes(), tmp.as_os_str().as_bytes());
+
+        // 不存在的目录也回退到 $HOME。
+        let resolved_missing =
+            resolve_spawn_cwd(b"/nonexistent/tinc-dir-xyz", &env_map).expect("fallback to HOME");
+        assert_eq!(resolved_missing.as_bytes(), tmp.as_os_str().as_bytes());
+
+        // 合法目录按原样保留。
+        let resolved_valid = resolve_spawn_cwd(b"/", &env_map).expect("explicit valid dir");
+        assert_eq!(resolved_valid.as_bytes(), b"/");
     }
 
     #[test]

@@ -182,6 +182,8 @@ pub struct TincShell {
     initial_focused: usize,
     show_welcome_help: bool,
     running_marker: Option<std::path::PathBuf>,
+    /// 退出收尾是否已执行（防止 `RelaunchApp` → `exiting()` 重复执行）。
+    exit_prepared: bool,
     /// 每日自动检查更新的最早触发时刻（含启动延迟与失败退避）。
     auto_update_not_before: std::time::Instant,
     /// 升级后首次启动等待主窗口出现再展示的提示文案。
@@ -340,6 +342,7 @@ impl TincShell {
             initial_focused,
             show_welcome_help,
             running_marker,
+            exit_prepared: false,
             auto_update_not_before: std::time::Instant::now() + std::time::Duration::from_secs(3),
             pending_upgrade_notice: None,
             update_state: crate::app::update::UpdateUiState::default(),
@@ -393,15 +396,11 @@ impl TincShell {
 
     /// 汇总当前所有普通窗口状态与焦点索引并写回 `state.json`（运行期防抖保存）。
     fn save_all_windows(&mut self) {
-        self.save_all_windows_with_closing(false);
+        self.persist_windows_state(crate::app::tabs::SnapshotMode::Runtime);
     }
 
-    /// 优雅关窗或退出前汇总写入 `state.json`（按 `LocalKeepAlive` 过滤将要清理的空闲/关闭会话）。
-    fn save_all_windows_for_close(&mut self) {
-        self.save_all_windows_with_closing(true);
-    }
-
-    fn save_all_windows_with_closing(&mut self, closing: bool) {
+    /// 采集所有终端窗口（普通窗口、未恢复的错峰窗口队列与下拉终端）的完整持久化状态。
+    fn collect_windows_state(&mut self, mode: crate::app::tabs::SnapshotMode) -> Option<TincState> {
         let has_open_normal = self.windows.iter().any(|s| {
             !s.app.is_quick_terminal && !s.app.is_settings_window && !s.app.should_close
         });
@@ -412,19 +411,19 @@ impl TincShell {
             if slot.app.is_settings_window {
                 continue;
             }
+            // 仍有其他普通窗口打开时跳过正在关闭的窗口；若全部窗口都在退出，则完整采集它们（含下拉终端）。
+            if has_open_normal && slot.app.should_close {
+                continue;
+            }
             if slot.app.is_quick_terminal {
-                if !slot.app.should_close
-                    && let Some(snapshot) = slot.app.snapshot_state_with_closing(closing)
+                if let Some(snapshot) = slot.app.snapshot_window(mode)
                     && !snapshot.tabs.is_empty()
                 {
                     quick = Some(snapshot);
                 }
                 continue;
             }
-            if has_open_normal && slot.app.should_close {
-                continue;
-            }
-            if let Some(snapshot) = slot.app.snapshot_state_with_closing(closing) {
+            if let Some(snapshot) = slot.app.snapshot_window(mode) {
                 if self.focused_key == Some(slot.key) {
                     focused = saved.len();
                 }
@@ -441,13 +440,18 @@ impl TincShell {
         } else {
             self.quick_saved = quick.clone();
         }
-        if let Some(state) = build_state_for_save(
+        build_state_for_save(
             saved,
             focused,
             quick,
             self.search_history.clone(),
             TincState::load,
-        ) {
+        )
+    }
+
+    /// 采集并落盘当前全部窗口、标签页与窗格状态到 `state.json`。
+    fn persist_windows_state(&mut self, mode: crate::app::tabs::SnapshotMode) {
+        if let Some(state) = self.collect_windows_state(mode) {
             state.save();
         }
     }
@@ -1133,11 +1137,8 @@ impl TincShell {
             return;
         }
         for slot in &mut self.windows {
-            if slot.app.should_close {
-                slot.app.flush_pending_config_saves();
-                if Some(slot.key) == self.settings_key {
-                    self.settings_key = None;
-                }
+            if slot.app.should_close && Some(slot.key) == self.settings_key {
+                self.settings_key = None;
             }
         }
         // 最后一个普通终端窗口关闭时，连带关闭独立设置窗口和已隐藏的下拉终端并退出应用。
@@ -1150,21 +1151,43 @@ impl TincShell {
                 if (slot.app.is_settings_window || slot.app.is_quick_terminal)
                     && !slot.app.should_close
                 {
-                    slot.app.flush_pending_config_saves();
                     slot.app.should_close = true;
                 }
             }
             self.settings_key = None;
             self.quick_key = None;
         }
-        let has_open_normal = self.windows.iter().any(|s| {
-            !s.app.is_quick_terminal && !s.app.is_settings_window && !s.app.should_close
-        });
-        self.save_all_windows_for_close();
+        let all_closing = self.windows.iter().all(|slot| slot.app.should_close);
+        if all_closing {
+            // 即将退出整个应用：直接走统一退出收尾，避免随后 `exiting()` 重复保存与清理。
+            self.prepare_app_exit();
+        } else {
+            let has_open_normal = self.windows.iter().any(|s| {
+                !s.app.is_quick_terminal && !s.app.is_settings_window && !s.app.should_close
+            });
+            for slot in &mut self.windows {
+                if slot.app.should_close {
+                    slot.app.flush_pending_config_saves();
+                    slot.app.discard_terminal_outputs();
+                }
+            }
+            // 仍有其他普通窗口存活时，磁盘快照里保留的都是运行中窗口，应按 `Runtime` 保留其全部存活保活会话；
+            // 若是最后一个普通窗口关闭（仅剩可见的下拉终端），则按 `Closing` 保存末窗并与下方 `force_kill = false` 一致。
+            let mode = if has_open_normal {
+                crate::app::tabs::SnapshotMode::Runtime
+            } else {
+                crate::app::tabs::SnapshotMode::Closing
+            };
+            self.persist_windows_state(mode);
+            for slot in &mut self.windows {
+                if slot.app.should_close {
+                    let force_kill = !slot.app.is_quick_terminal && has_open_normal;
+                    slot.app.cleanup_daemon_sessions_on_close(force_kill);
+                }
+            }
+        }
         for slot in &mut self.windows {
             if slot.app.should_close {
-                let force_kill = !slot.app.is_quick_terminal && has_open_normal;
-                slot.app.cleanup_daemon_sessions_on_close(force_kill);
                 // 先释放挂载在 NSView 上的渲染器，再隐藏窗口，避免析构顺序倒置与
                 // `windowShouldClose:` 栈帧内直接释放 NSWindow 触发 NSThemeFrame 崩溃。
                 slot.app.renderer = None;
@@ -1173,7 +1196,7 @@ impl TincShell {
                 }
             }
         }
-        if self.windows.iter().all(|slot| slot.app.should_close) {
+        if all_closing {
             event_loop.exit();
         }
     }
@@ -1713,13 +1736,18 @@ impl TincShell {
             let _ = self.windows[idx].app.jump_next_attention();
         }
     }
-    /// 统一应用退出收尾（`exiting` 与更新重启 `RelaunchApp` 共用，可幂等重复调用）：
-    /// 刷盘配置/会话状态 → 清理非保活 daemon 会话并释放连接 → 排空异步写队列 → 标记正常退出。
+    /// 统一应用退出收尾（`exiting`、更新重启 `RelaunchApp` 与关闭末窗共用，严格只执行一次）：
+    /// 刷盘配置并取消崩溃输出录制 → 排空 `SessionCreated` 并保存全部窗口/标签/窗格状态 → 清理非保活 daemon 会话并释放连接 → 排空异步写队列 → 标记正常退出。
     fn prepare_app_exit(&mut self) {
+        if self.exit_prepared {
+            return;
+        }
+        self.exit_prepared = true;
         for slot in &mut self.windows {
             slot.app.flush_pending_config_saves();
+            slot.app.discard_terminal_outputs();
         }
-        self.save_all_windows_for_close();
+        self.persist_windows_state(crate::app::tabs::SnapshotMode::Closing);
         for slot in &mut self.windows {
             slot.app.cleanup_daemon_sessions_on_close(false);
         }

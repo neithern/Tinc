@@ -1017,6 +1017,13 @@ impl TincApp {
             }]
         };
         let saved_config = config.clone();
+        let mut agent_panel = agent_panel::AgentPanelUi::default();
+        if has_restore
+            && let Some(saved) = restore_state.as_ref()
+        {
+            agent_panel.restore_layout(saved.agent_sidebar_open, saved.agent_sidebar_width);
+        }
+        let restore_state = has_restore.then_some(restore_state).flatten();
         let (hc_tx, hc_rx) = mpsc::channel();
         let (paste_tx, paste_rx) = mpsc::channel();
         Self {
@@ -1109,7 +1116,7 @@ impl TincApp {
             locked_panes: HashSet::new(),
             external_writes: HashMap::new(),
             bell_flashes: HashMap::new(),
-            agent_panel: agent_panel::AgentPanelUi::default(),
+            agent_panel,
             hc_config,
             shortcuts: Arc::new(shortcuts::ShortcutMap::from_prefs(&prefs)),
             prefs,
@@ -1198,6 +1205,12 @@ impl TincApp {
 
     /// 绑定系统窗口并初始化渲染器与 `tinc-pty`；`show_background` 为真时以不抢焦方式显示（供多窗口错峰恢复）。
     pub fn attach_window(&mut self, window: Arc<Window>, show_background: bool) {
+        if show_background {
+            self.focused = false;
+        }
+        if self.is_quick_terminal {
+            self.agent_panel.open = false;
+        }
         if let Some(theme) = window.theme() {
             self.apply_system_theme(theme);
         }

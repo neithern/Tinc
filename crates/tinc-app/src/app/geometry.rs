@@ -469,8 +469,21 @@ impl TincApp {
         self.grid_size_for(self.body_rect())
     }
 
+    /// 计算指定 `pane_id` 在所属标签分屏布局下的目标网格尺寸（未命中或放大隐藏时回退默认整窗尺寸）。
+    pub(super) fn grid_size_for_pane(&self, pane_id: u16) -> Size {
+        for (index, tab) in self.tabs.iter().enumerate() {
+            if let Some(pos) = tab.split_order().iter().position(|p| p.id == pane_id) {
+                if let Some(Some(rect)) = self.pane_rects_opt(index, tab).get(pos).copied() {
+                    return self.grid_size_for(rect);
+                }
+                break;
+            }
+        }
+        self.default_grid_size()
+    }
+
     pub(super) fn sync_terminal_sizes(&mut self) {
-        if !self.ready {
+        if !self.ready && !self.has_any_transport() {
             return;
         }
         let Some(tab) = self.tabs.get(self.active) else {

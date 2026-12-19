@@ -316,6 +316,15 @@ impl Default for AgentPanelUi {
 }
 
 impl AgentPanelUi {
+    /// 从持久化窗口快照恢复侧边栏展开状态与宽度。
+    pub(crate) fn restore_layout(&mut self, open: bool, width: Option<f32>) {
+        self.open = open;
+        if let Some(w) = width {
+            self.width = w.max(crate::theme::MIN_PANEL_WIDTH);
+        }
+        self.motion = None;
+    }
+
     /// 命中测试边栏内坐标。
     pub(crate) fn hit_at(&self, x: f32, y: f32) -> Option<AgentPanelHit> {
         self.hits

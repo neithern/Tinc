@@ -147,7 +147,6 @@ impl TincApp {
                 }
             }
             ConfirmAction::CloseWindow => {
-                self.save_state();
                 self.should_close = true;
             }
             ConfirmAction::Paste { pane, text } => {
