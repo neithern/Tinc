@@ -283,6 +283,16 @@ pub fn build_headless_command(
         cmd.push(' ');
         cmd.push_str(flag);
     }
+    // 对以位置参数接收 prompt 的 CLI（含 `-p` 为布尔开关的 `agy`/`pi`/`pig` 与子命令 `crush run`），
+    // 当 prompt 以 `-` 开头时补 `--` 分隔符，防止被目标 CLI 误解析为选项标志。
+    let positional_prompt = prompt_flag.is_none()
+        || matches!(
+            kind,
+            AgentKind::Crush | AgentKind::Agy | AgentKind::Pi | AgentKind::Pig
+        );
+    if positional_prompt && prompt.starts_with('-') {
+        cmd.push_str(" --");
+    }
     cmd.push(' ');
     cmd.push_str(&quoted_prompt);
 
@@ -362,7 +372,7 @@ mod tests {
             (
                 AgentKind::OpenCode,
                 "opencode run 'fix bug'",
-                "opencode run 'fix bug'",
+                "opencode run --auto 'fix bug'",
             ),
             (
                 AgentKind::Copilot,
@@ -441,6 +451,40 @@ mod tests {
                 "write mode mismatch for {kind:?}"
             );
         }
+        assert_eq!(
+            build_headless_command(
+                AgentKind::OpenCode,
+                "opencode",
+                "--help 是什么",
+                AgentPermissionMode::Safe,
+                "",
+                false,
+            ),
+            "opencode run -- '--help 是什么'"
+        );
+        assert_eq!(
+            build_headless_command(
+                AgentKind::Pig,
+                "pig",
+                "-v",
+                AgentPermissionMode::Safe,
+                "",
+                false,
+            ),
+            "pig -p -- '-v'"
+        );
+        // `-p <prompt>` 取值型 CLI 不在 `-p` 与 prompt 之间插 `--`，避免把 `--` 当成提示词。
+        assert_eq!(
+            build_headless_command(
+                AgentKind::Claude,
+                "claude",
+                "-v",
+                AgentPermissionMode::Safe,
+                "",
+                false,
+            ),
+            "claude -p '-v'"
+        );
         assert_eq!(
             build_headless_command(
                 AgentKind::Claude,

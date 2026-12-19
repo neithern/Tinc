@@ -106,6 +106,33 @@ pub(super) struct TerminalUI {
     pub(super) wake_w: libc::c_int,
 }
 
+/// 从 ACP `session/request_permission` 的 `params.options` 中按语义 `kind` 挑选服务端实际定义的 `optionId`，
+/// 找不到时回退标准默认值 `"allow-once"` / `"reject-once"`，避免因 ID 命名差异导致审批回复被服务端忽略或卡死。
+fn pick_permission_option(params: &Json, allow: bool) -> String {
+    let preferred_kinds: &[&str] = if allow {
+        &["allow_once", "allow_always"]
+    } else {
+        &["reject_once", "reject_always"]
+    };
+    if let Some(options) = params.get("options").and_then(Json::as_array) {
+        for wanted in preferred_kinds {
+            if let Some(id) = options.iter().find_map(|opt| {
+                let kind = opt.get("kind").and_then(Json::as_str)?;
+                (kind == *wanted)
+                    .then(|| opt.get("optionId").and_then(Json::as_str))
+                    .flatten()
+            }) {
+                return id.to_owned();
+            }
+        }
+    }
+    if allow {
+        "allow-once".to_owned()
+    } else {
+        "reject-once".to_owned()
+    }
+}
+
 impl TerminalUI {
     pub(super) fn new(
         skip_permissions: bool,
@@ -330,10 +357,10 @@ impl TerminalUI {
 
     pub(super) fn on_permission(&self, params: &Json) -> Option<String> {
         if self.skip_permissions {
-            return Some("allow-once".to_owned());
+            return Some(pick_permission_option(params, true));
         }
         if !self.is_tty || !self.interactive {
-            return Some("reject-once".to_owned());
+            return Some(pick_permission_option(params, false));
         }
         let tc = params.get("toolCall");
         let summary = tc
@@ -370,7 +397,8 @@ impl TerminalUI {
             }
         } else {
             None
-        };
+        }
+        .map(|choice| pick_permission_option(params, choice == "allow-once"));
         let next_state = if self.busy.load(Ordering::SeqCst) {
             "working"
         } else {
@@ -550,6 +578,16 @@ mod tests {
         assert_eq!(
             approved_ui.on_permission(&Json::Null).as_deref(),
             Some("allow-once")
+        );
+
+        let custom = Json::parse(
+            r#"{"options":[{"optionId":"opt_yes","kind":"allow_once"},{"optionId":"opt_no","kind":"reject_once"}]}"#,
+        )
+        .expect("valid json");
+        assert_eq!(ui.on_permission(&custom).as_deref(), Some("opt_no"));
+        assert_eq!(
+            approved_ui.on_permission(&custom).as_deref(),
+            Some("opt_yes")
         );
     }
 }

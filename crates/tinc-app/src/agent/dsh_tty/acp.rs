@@ -204,6 +204,13 @@ impl AcpBridge {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // 独立进程组，便于退出或强杀时连同 `dsh-ptc-runtime-node` 等孙进程一并回收，
+            // 防止孤儿孙进程长期持有 stdout 管道或驻留后台。
+            cmd.process_group(0);
+        }
 
         let mut child = cmd
             .spawn()
@@ -462,7 +469,7 @@ impl AcpBridge {
         }
     }
 
-    fn mark_eof(&self) {
+    pub(super) fn mark_eof(&self) {
         if let Ok(mut st) = self.pending.lock() {
             st.eof = true;
             for (_, slot) in st.slots.drain() {

@@ -183,12 +183,23 @@ fn shutdown_session(
             break;
         }
         if Instant::now() >= wait_deadline {
+            #[cfg(unix)]
+            // SAFETY: `child` 在独立进程组（`process_group(0)`）中启动，向负 PID 发送 SIGKILL 回收整棵子树。
+            unsafe {
+                let _ = libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+            }
             let _ = child.kill();
             let _ = child.wait();
             break;
         }
         thread::sleep(Duration::from_millis(20));
     }
+    #[cfg(unix)]
+    // SAFETY: `child` 在独立进程组中启动，即使主进程优雅退出也补清理残留的孙进程（如 `dsh-ptc-runtime-node`）。
+    unsafe {
+        let _ = libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
+    }
+    bridge.mark_eof();
     if let Some(h) = worker {
         let _ = h.join();
     }
@@ -304,6 +315,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
 
         if args.once {
             if let Some(h) = worker.take() {
+                let mut cancelled = false;
                 while !h.is_finished() {
                     #[cfg(unix)]
                     if tty::signal_stop_requested() {
@@ -312,11 +324,25 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
                         let _ = bridge.notify("session/cancel", |w| {
                             w.field_str("sessionId", &sid);
                         });
+                        cancelled = true;
                         break;
                     }
                     thread::sleep(Duration::from_millis(25));
                 }
-                let _ = h.join();
+                if cancelled {
+                    // 短暂等待 `session/cancel` 优雅收尾；若仍未返回则交由 `shutdown_session` 关管道并强杀子树后再 join，避免 Ctrl-C 死锁。
+                    let grace = Instant::now() + Duration::from_millis(500);
+                    while !h.is_finished() && Instant::now() < grace {
+                        thread::sleep(Duration::from_millis(25));
+                    }
+                    if h.is_finished() {
+                        let _ = h.join();
+                    } else {
+                        worker = Some(h);
+                    }
+                } else {
+                    let _ = h.join();
+                }
             }
         } else {
             #[cfg(unix)]

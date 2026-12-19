@@ -123,7 +123,7 @@ const SPECS: [AgentSpec; 19] = [
         supports_hooks: false,
         tui_launch_args: &[],
         headless_continue_flag: Some("--continue"),
-        shared_write_permission_flag: None,
+        shared_write_permission_flag: Some("--auto"),
         skill_dir_parts: &[".config", "opencode", "skills"],
     },
     // Copilot
