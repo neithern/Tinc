@@ -438,15 +438,45 @@ pub fn popup_menu(
             return;
         };
         let block = RcBlock::new(move || {
-            // SAFETY: 已退出 `winit` 事件回调，在主运行循环默认模式下执行；先确认视图仍挂载于窗口。
+            // SAFETY: 已退出 `winit` 事件回调，在主运行循环默认模式下执行；先确认视图仍挂载于窗口，
+            // 再将翻转视图坐标换算为屏幕坐标并以 `inView: nil` 弹出（对齐上游 Winc #2080，
+            // 避免屏幕底部弹出时触发 AppKit 翻转定位错误导致菜单跳顶、高度塌陷与无法滚动）。
             let ns_win: *mut AnyObject = msg_send![&*view, window];
             if !ns_win.is_null() {
+                let window_point: CGPoint = msg_send![
+                    &*view,
+                    convertPoint: point,
+                    toView: std::ptr::null::<AnyObject>()
+                ];
+                let screen_point: CGPoint = msg_send![
+                    ns_win,
+                    convertPointToScreen: window_point
+                ];
+                // `inView: nil` 不继承窗口外观：弹出期间临时同步 `NSApp` 外观为窗口外观，关闭后还原。
+                let ns_app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
+                let prev_app = (!ns_app.is_null())
+                    .then(|| {
+                        let appearance: *mut AnyObject = msg_send![ns_app, appearance];
+                        Retained::retain(appearance)
+                    })
+                    .flatten();
+                let win_app: *mut AnyObject = msg_send![ns_win, appearance];
+                let prev_ptr = prev_app
+                    .as_deref()
+                    .map_or(std::ptr::null::<AnyObject>(), std::ptr::from_ref);
+                let synced = !ns_app.is_null() && prev_ptr != win_app.cast_const();
+                if synced {
+                    let () = msg_send![ns_app, setAppearance: win_app];
+                }
                 let _: bool = msg_send![
                     &*menu,
                     popUpMenuPositioningItem: None::<&AnyObject>,
-                    atLocation: point,
-                    inView: &*view
+                    atLocation: screen_point,
+                    inView: std::ptr::null::<AnyObject>()
                 ];
+                if synced {
+                    let () = msg_send![ns_app, setAppearance: prev_ptr];
+                }
             }
         });
         let run_loop: *mut AnyObject = msg_send![class!(NSRunLoop), mainRunLoop];

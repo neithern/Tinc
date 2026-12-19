@@ -77,6 +77,9 @@ pub(crate) enum TincEvent {
 struct WindowSlot {
     key: u32,
     app: TincApp,
+    /// 持有 `text_input` 返回的 `InputContext`，确保窗口存活期间 `firstRectForCharacterRange:` 与原生文字事件保持有效。
+    #[cfg(target_os = "macos")]
+    _text_input: Option<std::rc::Rc<crate::macos::InputContext>>,
 }
 
 /// 校验并计算新建窗口的位置与尺寸（对齐 Winc `app/lifecycle/placement.rs`）。
@@ -599,7 +602,7 @@ impl TincShell {
         let window = Arc::new(window);
         window.set_ime_allowed(true);
         #[cfg(target_os = "macos")]
-        {
+        let text_input = {
             crate::macos::keep_title_bar_drags(&window);
             crate::macos::expose_selection(&window);
             if quick {
@@ -608,10 +611,15 @@ impl TincShell {
             let text_proxy = self.proxy.clone();
             crate::macos::hook_text_input(&window, move |text| {
                 let _ = text_proxy.send_event(TincEvent::NativeText(key, text));
-            });
-        }
+            })
+        };
         app.attach_window(window, background);
-        self.windows.push(WindowSlot { key, app });
+        self.windows.push(WindowSlot {
+            key,
+            app,
+            #[cfg(target_os = "macos")]
+            _text_input: text_input,
+        });
         if self.deferred_warmup_at.is_none()
             && (!self.fonts_warmed
                 || !self.ssh_hosts_refreshed

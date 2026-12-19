@@ -535,7 +535,7 @@ use files::ns_string;
 #[allow(dead_code)]
 mod text_input;
 
-pub use text_input::with_inserted_text;
+pub use text_input::{InputContext, with_inserted_text};
 
 /// 直接零拷贝挂载 `winc-app` 的 macOS `CADisplayLink`（VSync 60–120Hz）模块（通过符号链接支持 `display_link/tests.rs` 解析）。
 mod display_link;
@@ -633,47 +633,25 @@ pub use accessibility::{SelectedText, expose_selection, publish_selection};
 #[path = "../../../vendor/winc/crates/winc-app/src/macos/tests.rs"]
 mod tests;
 
-static SELECTED_RANGE_HOOKED: OnceLock<()> = OnceLock::new();
-
-/// 覆盖 `winit` 默认返回 `{NSNotFound, 0}` 的 `selectedRange`，改为返回 `{0, 0}`，
-/// 使 macOS 系统听写识别到有效插入点并向视图派发听写文本。
-fn install_selected_range_hook(class: &AnyClass) {
-    type SelectedRange = extern "C-unwind" fn(*mut AnyObject, Sel) -> NSRange;
-
-    extern "C-unwind" fn selected_range(_this: *mut AnyObject, _cmd: Sel) -> NSRange {
-        NSRange {
-            location: 0,
-            length: 0,
-        }
-    }
-
-    SELECTED_RANGE_HOOKED.get_or_init(|| {
-        // SAFETY: `class` 为有效的 `WinitView` 类对象；`selectedRange` 签名与 `SelectedRange`
-        // 一致（返回 `NSRange`，参数为 `self` 和 `_cmd`），与 `Imp` 同为 `extern "C-unwind"` 函数指针。
-        unsafe {
-            let method = ffi::class_getInstanceMethod(class, sel!(selectedRange));
-            if !method.is_null() {
-                let imp = std::mem::transmute::<SelectedRange, Imp>(selected_range);
-                let _ = ffi::method_setImplementation(method, imp);
-            }
-        }
-    });
-}
-
 /// 截获内容视图的按键与输入法提交，补足 `winit` 对系统字符面板（Emoji）、系统听写与输入法直出文字的处理。
+///
+/// 通过上游 [`InputContext::update`] 写入空文档光标 `{0, 0}`，复用 `text_input` 内置的 `selectedRange` 挂钩：
+/// 未组字时向系统听写返回 `{0, 0}` 有效插入点，组字期间自动回退给 `winit` 原实现。
+/// 调用方必须在窗口存活期间持有返回的 [`InputContext`]（内部仅保存 `Weak` 引用，
+/// 若丢弃会导致 `firstRectForCharacterRange:` 判定窗口已关闭并返回 `CGRect::ZERO`，使输入法选框掉到屏幕左下角）。
+#[must_use]
 pub fn hook_text_input(
     window: &Arc<Window>,
     on_text: impl Fn(String) + Send + Sync + 'static,
-) {
-    if let Some(view) = ns_view(window) {
-        install_selected_range_hook(view.class());
-    }
-    let _ = text_input::hook_text_input(
+) -> Option<std::rc::Rc<InputContext>> {
+    let ctx = text_input::hook_text_input(
         window,
         Some(crate::winc::WindowProxy::new(
             move |crate::app::UserEvent::NativeText(text)| on_text(text),
         )),
-    );
+    )?;
+    ctx.update(Some((&ropey::Rope::new(), winc_core::Selection::point(0))));
+    Some(ctx)
 }
 
 

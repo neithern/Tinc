@@ -1,7 +1,7 @@
 //! `tinc-app` 用的轻量 `winc-syntax` 桩实现。
 
 /// 语法标记种类（与 `winc-app/src/theme.rs` 保持签名一致）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TokenKind {
     /// 正文。
     Text,
@@ -17,6 +17,8 @@ pub enum TokenKind {
     Comment,
     /// 函数。
     Function,
+    /// 宏。
+    Macro,
     /// 装饰器与注解。
     Decorator,
     /// 属性名。
@@ -25,6 +27,14 @@ pub enum TokenKind {
     Interpolation,
     /// 变量。
     Variable,
+    /// 参数。
+    Parameter,
+    /// 常量。
+    Constant,
+    /// 命名空间与模块。
+    Namespace,
+    /// 运算符。
+    Operator,
     /// 类型。
     Type,
     /// 转义。

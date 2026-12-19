@@ -1785,15 +1785,6 @@ impl TincApp {
         if self.try_wheel_zoom(delta, phase) {
             return;
         }
-        let delta_lines = match delta {
-            MouseScrollDelta::LineDelta(_, y) => y * 3.0,
-            MouseScrollDelta::PixelDelta(pos) => {
-                pos.y as f32 / scale / self.fonts.terminal_line_height.max(1.0)
-            }
-        };
-        if delta_lines.abs() < 1e-4 {
-            return;
-        }
         let target_id = self
             .pane_and_rect_at(self.mouse.0, self.mouse.1)
             .map(|(p, _)| p.id)
@@ -1803,8 +1794,19 @@ impl TincApp {
         };
         let wants_mouse = self
             .pane_by_id(target_id)
-            .is_some_and(|t| input::wants_mouse(t.modes))
+            .is_some_and(|t| t.ended.is_none() && input::wants_mouse(t.modes))
             && !self.modifiers.shift_key();
+        // 与上游 Winc #2162 对齐：程序开启鼠标上报时每格滚轮发送 1 次上报，由程序决定滚动距离。
+        let line_mult = if wants_mouse { 1.0 } else { 3.0 };
+        let delta_lines = match delta {
+            MouseScrollDelta::LineDelta(_, y) => y * line_mult,
+            MouseScrollDelta::PixelDelta(pos) => {
+                pos.y as f32 / scale / self.fonts.terminal_line_height.max(1.0)
+            }
+        };
+        if delta_lines.abs() < 1e-4 {
+            return;
+        }
         if wants_mouse && let Some(cell) = self.screen_cell_at(self.mouse.0, self.mouse.1) {
             let steps = if let Some(tab) = self.pane_by_id_mut(target_id) {
                 tab.scroll_rest += delta_lines;
@@ -1827,9 +1829,9 @@ impl TincApp {
             return;
         }
         // 备用屏开启 ALT_SCROLL 时（如 less/man/git diff），把滚轮转成 Up/Down 方向键。
-        let alt_scroll = self
-            .pane_by_id(target_id)
-            .is_some_and(|t| t.modes.has(Modes::ALT_SCREEN) && t.modes.has(Modes::ALT_SCROLL));
+        let alt_scroll = self.pane_by_id(target_id).is_some_and(|t| {
+            t.ended.is_none() && t.modes.has(Modes::ALT_SCREEN) && t.modes.has(Modes::ALT_SCROLL)
+        });
         if alt_scroll {
             let (steps, modes, keyboard) = if let Some(tab) = self.pane_by_id_mut(target_id) {
                 tab.scroll_rest += delta_lines;
