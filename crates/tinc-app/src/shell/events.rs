@@ -255,7 +255,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 self.themes = Arc::clone(&themes);
                 for slot in &mut self.windows {
                     slot.app.themes = Arc::clone(&themes);
-                    if slot.app.is_settings_window {
+                    if slot.app.is_settings_window || slot.app.settings.open {
                         slot.app.request_redraw();
                     }
                 }

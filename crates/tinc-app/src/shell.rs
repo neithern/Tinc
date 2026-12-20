@@ -315,22 +315,47 @@ impl TincShell {
         Some(now_inst + std::time::Duration::from_secs(rem))
     }
 
-    /// 在首帧空闲或打开设置窗口时后台预热系统字体列表，避免冷启动阶段与主线程 `FontSystem::new()` 争抢 CoreText 锁。
-    fn trigger_fonts_warmup(&mut self) {
-        if self.fonts_warmed {
+    /// 首次打开设置窗口时在单条后台线程中按需预热自定义主题与系统字体列表
+    /// （先加载自定义主题回填外观页，再枚举系统字体供字体菜单使用，普通终端启动零额外开销）。
+    pub(super) fn trigger_settings_warmup(&mut self) {
+        let need_themes = !self.custom_themes_loaded && !self.custom_themes_loading;
+        let need_fonts = !self.fonts_warmed;
+        if !need_themes && !need_fonts {
             return;
         }
-        self.fonts_warmed = true;
-        let _ = std::thread::Builder::new()
-            .name("tinc-fonts-warmup".to_owned())
-            .spawn(|| {
-                let _ = cpui_render::installed_fonts();
-            });
+        if need_themes {
+            self.custom_themes_loading = true;
+        }
+        if need_fonts {
+            self.fonts_warmed = true;
+        }
+        let proxy = self.proxy.clone();
+        if std::thread::Builder::new()
+            .name("tinc-settings-warmup".to_owned())
+            .spawn(move || {
+                if need_themes {
+                    let themes_dir = crate::paths::themes_dir();
+                    let (loaded, _) = Themes::load(themes_dir.as_deref());
+                    let _ = proxy.send_event(TincEvent::ThemesLoaded(Arc::new(loaded)));
+                }
+                if need_fonts {
+                    let _ = cpui_render::installed_fonts();
+                }
+            })
+            .is_err()
+        {
+            if need_themes {
+                self.custom_themes_loading = false;
+            }
+            if need_fonts {
+                self.fonts_warmed = false;
+            }
+        }
     }
 
-    /// 后台异步探测完整本地 Shell 列表、（如尚未探测）`hc` 可用性、自定义主题目录与 `~/.ssh/config` 主机列表，完成后回填到全部窗口。
+    /// 后台异步探测完整本地 Shell 列表、（如尚未探测）`hc` 可用性与 `~/.ssh/config` 主机列表，完成后回填到全部窗口。
     ///
-    /// 本机已安装 AI Agent 探测延迟至首次使用相关入口时由 [`Self::trigger_agents_probe`] 按需异步触发。
+    /// 系统字体枚举、自定义主题扫描与本机已安装 AI Agent 探测均延迟至首次使用相关入口时按需异步触发。
     fn trigger_deferred_probes(&mut self) {
         if !self.ssh_hosts_refreshed {
             self.ssh_hosts_refreshed = true;
@@ -338,8 +363,7 @@ impl TincShell {
         }
         let need_shells = self.shells.is_none() && !self.shells_probing;
         let need_hc = !self.hc_probed;
-        let need_themes = !self.custom_themes_loaded && !self.custom_themes_loading;
-        if !need_shells && !need_hc && !need_themes {
+        if !need_shells && !need_hc {
             return;
         }
         if need_shells {
@@ -348,12 +372,9 @@ impl TincShell {
         if need_hc {
             self.hc_probed = true;
         }
-        if need_themes {
-            self.custom_themes_loading = true;
-        }
         let proxy = self.proxy.clone();
         let hc_config = need_hc.then(|| self.hc_config.clone());
-        let _ = std::thread::Builder::new()
+        if std::thread::Builder::new()
             .name("tinc-startup-probe".to_owned())
             .spawn(move || {
                 if need_shells {
@@ -364,12 +385,16 @@ impl TincShell {
                     let available = crate::app::hc::is_available(&cfg);
                     let _ = proxy.send_event(TincEvent::HcAvailabilityProbed(available));
                 }
-                if need_themes {
-                    let themes_dir = crate::paths::themes_dir();
-                    let (loaded, _) = Themes::load(themes_dir.as_deref());
-                    let _ = proxy.send_event(TincEvent::ThemesLoaded(Arc::new(loaded)));
-                }
-            });
+            })
+            .is_err()
+        {
+            if need_shells {
+                self.shells_probing = false;
+            }
+            if need_hc {
+                self.hc_probed = false;
+            }
+        }
     }
 
     /// 首次使用 Agent 相关入口（新建 Agent 终端、行内 `?` 指令、设置页）或点击「重新检测」时，
@@ -415,12 +440,11 @@ impl TincShell {
         }
     }
 
-    /// 轮询首帧后的延迟后台预热定时点；到期后一次性触发字体预热与环境探测。
+    /// 轮询首帧后的延迟后台预热定时点；到期后一次性触发环境探测。
     fn poll_deferred_warmup(&mut self) -> Option<std::time::Instant> {
         let at = self.deferred_warmup_at?;
         if std::time::Instant::now() >= at {
             self.deferred_warmup_at = None;
-            self.trigger_fonts_warmup();
             self.trigger_deferred_probes();
             None
         } else {

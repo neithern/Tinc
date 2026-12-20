@@ -301,11 +301,9 @@ impl TincShell {
             _text_input: text_input,
         });
         if self.deferred_warmup_at.is_none()
-            && (!self.fonts_warmed
-                || !self.ssh_hosts_refreshed
+            && (!self.ssh_hosts_refreshed
                 || (!self.shells_probing && self.shells.is_none())
-                || !self.hc_probed
-                || (!self.custom_themes_loaded && !self.custom_themes_loading))
+                || !self.hc_probed)
         {
             self.deferred_warmup_at =
                 Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
@@ -384,7 +382,7 @@ impl TincShell {
         page: Option<crate::app::settings::Page>,
     ) {
         self.deferred_warmup_at = None;
-        self.trigger_fonts_warmup();
+        self.trigger_settings_warmup();
         self.trigger_deferred_probes();
         if let Some(key) = self.settings_key
             && let Some(slot) = self
