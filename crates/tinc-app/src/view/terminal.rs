@@ -44,6 +44,15 @@ const RESTART_ICON: f32 = icons::RETURN_KEY_WIDTH + 5.0;
 /// 显示命令时长的下限（毫秒）。
 const MIN_SHOWN_DURATION: u32 = 50;
 
+/// 当前帧转菊花图标的归一化角度（关闭动画时固定为 `0.0`）。
+pub(super) fn spinner_turn(app: &App) -> f32 {
+    if app.animations_enabled() {
+        icons::spin_turn()
+    } else {
+        0.0
+    }
+}
+
 /// 绘制 Tinc 主窗口的顶栏标签、终端窗格、查找条与浮动提示条。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     app.header_hits.clear();
@@ -950,16 +959,11 @@ fn draw_inline_agent_capsule(
         }
     } else if app.agents_probe_started_at.is_some() {
         // 首次按需异步检测本机已安装 Agent 进行中：在左侧绘制转菊花，探测完成后自动切换为输入框。
-        let turn = if app.animations_enabled() {
-            icons::spin_turn()
-        } else {
-            0.0
-        };
         icons::spinner(
             frame,
             (card.x + 11.0, card.y + card.h * 0.5),
             4.5,
-            turn,
+            spinner_turn(app),
             p.accent,
             card,
         );

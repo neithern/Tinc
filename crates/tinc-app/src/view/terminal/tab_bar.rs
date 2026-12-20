@@ -57,42 +57,33 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     }
 
     let new = Rect::new(new_x, button_y, BUTTON, BUTTON);
-    let new_hovered = app.hover == Some(HeaderHit::New);
-    draw_button(frame, p, new, header, new_hovered, false);
-    let new_color = if new_hovered { p.text } else { p.text_muted };
-    icons::plus(frame, center(new), 9.0, new_color, header);
-    hits.push((new, HeaderHit::New));
+    draw_header_icon_button(app, frame, new, header, HeaderHit::New, false, &mut hits, |f, c, col, clip| {
+        icons::plus(f, c, 9.0, col, clip);
+    });
 
-    let new_agent_hovered = app.hover == Some(HeaderHit::NewAgentTab);
     let new_agent_loading =
         app.pending_new_agent_tab_menu.is_some() && app.agents_probe_started_at.is_some();
-    draw_button(frame, p, new_agent, header, new_agent_hovered, false);
-    if new_agent_loading {
-        let turn = if app.animations_enabled() {
-            icons::spin_turn()
-        } else {
-            0.0
-        };
-        icons::spinner(frame, center(new_agent), 5.5, turn, p.accent, header);
-    } else {
-        let new_agent_color = if new_agent_hovered {
-            p.text
-        } else {
-            p.text_muted
-        };
-        icons::sparkle(frame, center(new_agent), new_agent_color, header);
-    }
-    hits.push((new_agent, HeaderHit::NewAgentTab));
+    draw_header_icon_button(
+        app,
+        frame,
+        new_agent,
+        header,
+        HeaderHit::NewAgentTab,
+        new_agent_loading,
+        &mut hits,
+        icons::sparkle,
+    );
 
-    let connect_hovered = app.hover == Some(HeaderHit::ConnectMenu);
-    draw_button(frame, p, connect, header, connect_hovered, false);
-    let connect_color = if connect_hovered {
-        p.text
-    } else {
-        p.text_muted
-    };
-    icons::remote(frame, center(connect), connect_color, header);
-    hits.push((connect, HeaderHit::ConnectMenu));
+    draw_header_icon_button(
+        app,
+        frame,
+        connect,
+        header,
+        HeaderHit::ConnectMenu,
+        app.pending_connect_menu.is_some(),
+        &mut hits,
+        icons::remote,
+    );
 
     draw_button(
         frame,
@@ -105,13 +96,42 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     icons::search(frame, center(find), 1.0, p.text_muted, header);
     hits.push((find, HeaderHit::Find));
 
-    let sidebar_hovered = app.hover == Some(HeaderHit::AgentPanel);
-    draw_button(frame, p, sidebar_btn, full_header, sidebar_hovered, false);
-    let sidebar_color = if sidebar_hovered { p.text } else { p.text_muted };
-    icons::sidebar(frame, center(sidebar_btn), app.agent_panel.open, sidebar_color, full_header);
-    hits.push((sidebar_btn, HeaderHit::AgentPanel));
+    draw_header_icon_button(
+        app,
+        frame,
+        sidebar_btn,
+        full_header,
+        HeaderHit::AgentPanel,
+        false,
+        &mut hits,
+        |f, c, col, clip| icons::sidebar(f, c, app.agent_panel.open, col, clip),
+    );
 
     app.header_hits = hits;
+}
+
+/// 绘制顶栏单个图标按钮（统一处理悬停态、异步探测转菊花与点击命中区域登记）。
+#[allow(clippy::too_many_arguments)]
+fn draw_header_icon_button(
+    app: &App,
+    frame: &mut Frame<'_>,
+    rect: Rect,
+    clip: Rect,
+    hit: HeaderHit,
+    loading: bool,
+    hits: &mut Vec<(Rect, HeaderHit)>,
+    draw_icon: impl FnOnce(&mut Frame<'_>, (f32, f32), Color, Rect),
+) {
+    let p = &app.palette;
+    let hovered = app.hover == Some(hit);
+    draw_button(frame, p, rect, clip, hovered, false);
+    if loading {
+        icons::spinner(frame, center(rect), 5.5, super::spinner_turn(app), p.accent, clip);
+    } else {
+        let color = if hovered { p.text } else { p.text_muted };
+        draw_icon(frame, center(rect), color, clip);
+    }
+    hits.push((rect, hit));
 }
 
 /// 绘制横向标签列表：按名称自适应宽度（[`fit_named_tabs`]）、超出时横向滚动与两端渐隐。

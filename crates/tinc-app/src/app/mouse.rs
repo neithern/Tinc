@@ -1375,10 +1375,7 @@ impl TincApp {
                         self.show_new_agent_tab_menu(rect);
                     }
                     HeaderHit::ConnectMenu => {
-                        self.show_connect_menu(
-                            rect.right(),
-                            rect.bottom() + menu_ops::MENU_BELOW_OFFSET,
-                        );
+                        self.show_connect_menu(rect);
                     }
                     HeaderHit::FindHistory => {
                         let anchor = self.find_bar_rect().unwrap_or(rect);

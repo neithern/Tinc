@@ -70,8 +70,10 @@ pub(crate) enum TincEvent {
     InstalledAgentsDetected(Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>),
     /// 窗口首次使用 Agent 相关入口或设置页点击刷新时，按需请求后台异步探测本机已安装 AI Agent（`force = true` 强制重扫）。
     ProbeInstalledAgents(bool),
-    /// 后台异步探测完成后的 `herdr-core` (`hc`) 可用性结果。
-    HcAvailabilityProbed(bool),
+    /// 窗口首次点击顶栏「连接到…」按钮时按需请求后台探测 `~/.ssh/config` 与 `hc` 可用性。
+    ProbeConnectMenu,
+    /// 按需「连接到…」后台探测完成（附带本次探测到的 `hc` 可用性）。
+    ConnectMenuReady(Option<bool>),
     /// 后台异步加载完成后的完整主题列表（含自定义主题目录）。
     ThemesLoaded(Arc<Themes>),
     /// 错峰恢复下一个尚未创建的后台会话窗口（每次 1 个，避免阻塞首窗绘制与抢占焦点）。
@@ -113,18 +115,16 @@ pub struct TincShell {
     hc_config: crate::app::hc::HcConfig,
     hc_available: bool,
     hc_probed: bool,
+    connect_probing: bool,
     shells: Option<Vec<crate::app::terminal::ShellChoice>>,
     shells_probing: bool,
     installed_agents: Option<Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>>,
     agents_probing: bool,
     fonts_warmed: bool,
-    ssh_hosts_refreshed: bool,
     custom_themes_loaded: bool,
     custom_themes_loading: bool,
     /// 后台预热的 `tinc-pty` 传输句柄接收端（`Daemon` 与 `Pipe` 模式统一在 `tinc-pty-prewarm` 线程并行启动，首窗创建时认领）。
     prewarmed_transport_rx: Option<(u32, mpsc::Receiver<crate::app::helper::PtyTransport>)>,
-    /// 首帧完成后的后台延迟预热（字体列表、本地 Shell、`hc` 可用性、自定义主题）触发时刻。
-    deferred_warmup_at: Option<std::time::Instant>,
     themes: Arc<Themes>,
     /// 启动期后台线程预加载的字体句柄（首窗初始化 `FontSystem::from_preload` 时认领，与事件循环/PTY 预热并行）。
     font_preload: Option<std::thread::JoinHandle<Result<cpui_render::FontPreload, cpui_render::Error>>>,
@@ -243,16 +243,15 @@ impl TincShell {
             hc_config,
             hc_available,
             hc_probed: probe_hc_now,
+            connect_probing: false,
             shells: None,
             shells_probing: false,
             installed_agents: None,
             agents_probing: false,
             fonts_warmed: false,
-            ssh_hosts_refreshed: false,
             custom_themes_loaded,
             custom_themes_loading: false,
             prewarmed_transport_rx,
-            deferred_warmup_at: None,
             themes,
             font_preload,
             font_system: None,
@@ -315,16 +314,20 @@ impl TincShell {
         Some(now_inst + std::time::Duration::from_secs(rem))
     }
 
-    /// 首次打开设置窗口时在单条后台线程中按需预热自定义主题与系统字体列表
-    /// （先加载自定义主题回填外观页，再枚举系统字体供字体菜单使用，普通终端启动零额外开销）。
+    /// 首次打开设置窗口时在单条后台线程中按需预热自定义主题、完整本地 Shell 列表与系统字体列表
+    /// （先加载自定义主题与 Shell 列表回填设置页，再枚举系统字体供字体菜单使用，普通终端启动零额外开销）。
     pub(super) fn trigger_settings_warmup(&mut self) {
         let need_themes = !self.custom_themes_loaded && !self.custom_themes_loading;
+        let need_shells = self.shells.is_none() && !self.shells_probing;
         let need_fonts = !self.fonts_warmed;
-        if !need_themes && !need_fonts {
+        if !need_themes && !need_shells && !need_fonts {
             return;
         }
         if need_themes {
             self.custom_themes_loading = true;
+        }
+        if need_shells {
+            self.shells_probing = true;
         }
         if need_fonts {
             self.fonts_warmed = true;
@@ -338,6 +341,10 @@ impl TincShell {
                     let (loaded, _) = Themes::load(themes_dir.as_deref());
                     let _ = proxy.send_event(TincEvent::ThemesLoaded(Arc::new(loaded)));
                 }
+                if need_shells {
+                    let shells = crate::app::terminal::detect_local_shells();
+                    let _ = proxy.send_event(TincEvent::ShellsDetected(shells));
+                }
                 if need_fonts {
                     let _ = cpui_render::installed_fonts();
                 }
@@ -347,52 +354,49 @@ impl TincShell {
             if need_themes {
                 self.custom_themes_loading = false;
             }
+            if need_shells {
+                self.shells_probing = false;
+            }
             if need_fonts {
                 self.fonts_warmed = false;
             }
         }
     }
 
-    /// 后台异步探测完整本地 Shell 列表、（如尚未探测）`hc` 可用性与 `~/.ssh/config` 主机列表，完成后回填到全部窗口。
-    ///
-    /// 系统字体枚举、自定义主题扫描与本机已安装 AI Agent 探测均延迟至首次使用相关入口时按需异步触发。
-    fn trigger_deferred_probes(&mut self) {
-        if !self.ssh_hosts_refreshed {
-            self.ssh_hosts_refreshed = true;
-            crate::app::ssh_config::spawn_refresh_ssh_hosts();
-        }
-        let need_shells = self.shells.is_none() && !self.shells_probing;
-        let need_hc = !self.hc_probed;
-        if !need_shells && !need_hc {
+    /// 首次点击顶栏「连接到…」按钮时按需在后台异步扫描 `~/.ssh/config` 与（如尚未探测）`hc` 可用性。
+    pub(super) fn trigger_connect_probe(&mut self) {
+        if self.connect_probing {
             return;
         }
-        if need_shells {
-            self.shells_probing = true;
+        let need_ssh = !crate::app::ssh_config::is_ssh_hosts_cached();
+        let need_hc = !self.hc_probed;
+        if !need_ssh && !need_hc {
+            for slot in &mut self.windows {
+                if !slot.app.connect_probed || slot.app.pending_connect_menu.is_some() {
+                    slot.app.adopt_connect_ready(Some(self.hc_available));
+                }
+            }
+            return;
         }
-        if need_hc {
-            self.hc_probed = true;
-        }
+        self.connect_probing = true;
         let proxy = self.proxy.clone();
         let hc_config = need_hc.then(|| self.hc_config.clone());
         if std::thread::Builder::new()
-            .name("tinc-startup-probe".to_owned())
+            .name("tinc-connect-probe".to_owned())
             .spawn(move || {
-                if need_shells {
-                    let shells = crate::app::terminal::detect_local_shells();
-                    let _ = proxy.send_event(TincEvent::ShellsDetected(shells));
+                if need_ssh {
+                    crate::app::ssh_config::refresh_ssh_hosts_blocking();
                 }
-                if let Some(cfg) = hc_config {
-                    let available = crate::app::hc::is_available(&cfg);
-                    let _ = proxy.send_event(TincEvent::HcAvailabilityProbed(available));
-                }
+                let hc_avail = hc_config.map(|cfg| crate::app::hc::is_available(&cfg));
+                let _ = proxy.send_event(TincEvent::ConnectMenuReady(hc_avail));
             })
             .is_err()
         {
-            if need_shells {
-                self.shells_probing = false;
-            }
-            if need_hc {
-                self.hc_probed = false;
+            self.connect_probing = false;
+            for slot in &mut self.windows {
+                if slot.app.pending_connect_menu.take().is_some() {
+                    slot.app.request_redraw();
+                }
             }
         }
     }
@@ -437,18 +441,6 @@ impl TincShell {
             for slot in &mut self.windows {
                 slot.app.agents_probe_started_at = None;
             }
-        }
-    }
-
-    /// 轮询首帧后的延迟后台预热定时点；到期后一次性触发环境探测。
-    fn poll_deferred_warmup(&mut self) -> Option<std::time::Instant> {
-        let at = self.deferred_warmup_at?;
-        if std::time::Instant::now() >= at {
-            self.deferred_warmup_at = None;
-            self.trigger_deferred_probes();
-            None
-        } else {
-            Some(at)
         }
     }
 }

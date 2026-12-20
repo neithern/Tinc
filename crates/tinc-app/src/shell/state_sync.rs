@@ -72,22 +72,31 @@ impl TincShell {
     }
 
     pub(super) fn sync_config_from(&mut self, from_key: u32) {
-        let Some((config, mut prefs, hc_config, from_agents, sync_agents, source_has_renderer)) =
-            self.slot(from_key).map(|s| {
-                let agents = s.app.settings.installed_agents.clone();
-                let sync_agents = s.app.agents_probed
-                    && s.app.agents_probe_started_at.is_none()
-                    && self.installed_agents.as_ref() != Some(&agents);
-                (
-                    s.app.config.clone(),
-                    s.app.prefs.clone(),
-                    s.app.hc_config.clone(),
-                    agents,
-                    sync_agents,
-                    s.app.renderer.is_some(),
-                )
-            })
-        else {
+        let Some((
+            config,
+            mut prefs,
+            hc_config,
+            from_hc_available,
+            from_hc_probed,
+            from_agents,
+            sync_agents,
+            source_has_renderer,
+        )) = self.slot(from_key).map(|s| {
+            let agents = s.app.settings.installed_agents.clone();
+            let sync_agents = s.app.agents_probed
+                && s.app.agents_probe_started_at.is_none()
+                && self.installed_agents.as_ref() != Some(&agents);
+            (
+                s.app.config.clone(),
+                s.app.prefs.clone(),
+                s.app.hc_config.clone(),
+                s.app.hc_available,
+                s.app.connect_probed || s.app.settings.hc_bin_path.is_some(),
+                agents,
+                sync_agents,
+                s.app.renderer.is_some(),
+            )
+        }) else {
             return;
         };
         if sync_agents {
@@ -113,7 +122,16 @@ impl TincShell {
         let new_quick_chord = self
             .shortcuts
             .chord(crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal);
+        let hc_config_changed = self.hc_config != hc_config;
         self.hc_config = hc_config.clone();
+        if hc_config_changed {
+            self.hc_available = crate::app::hc::is_available(&self.hc_config);
+            self.hc_probed = true;
+        } else if from_hc_probed && (!self.hc_probed || self.hc_available != from_hc_available) {
+            self.hc_available = from_hc_available;
+            self.hc_probed = true;
+        }
+        let hc_avail_sync = self.hc_probed.then_some(self.hc_available);
         if auto_update_enabled_now {
             self.auto_update_not_before = std::time::Instant::now();
         }
@@ -148,7 +166,7 @@ impl TincShell {
                 slot.app
                     .adopt_synced_config((*config).clone(), source_has_renderer);
                 slot.app.adopt_prefs(prefs.clone());
-                slot.app.adopt_hc_config(hc_config.clone());
+                slot.app.adopt_hc_config(hc_config.clone(), hc_avail_sync);
                 if sync_agents {
                     slot.app.adopt_installed_agents(from_agents.clone());
                 }

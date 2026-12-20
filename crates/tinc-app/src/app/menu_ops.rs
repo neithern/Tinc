@@ -637,13 +637,19 @@ impl TincApp {
     }
 
     #[cfg(target_os = "macos")]
-    pub(super) fn show_connect_menu(&mut self, x: f32, y: f32) {
+    pub(super) fn show_connect_menu(&mut self, rect: Rect) {
+        if !self.connect_probed {
+            self.pending_connect_menu = Some(rect);
+            (self.request_connect_probe)();
+            self.request_redraw();
+            return;
+        }
         let entries = self.build_connect_menu_entries(true);
-        self.popup_menu_right(x, y, &entries);
+        self.popup_menu_below_right(rect, &entries);
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_connect_menu(&mut self, _x: f32, _y: f32) {}
+    pub(super) fn show_connect_menu(&mut self, _rect: Rect) {}
 
     #[cfg(target_os = "macos")]
     pub(super) fn show_search_history_menu(&mut self, rect: Rect) {
@@ -687,6 +693,15 @@ impl TincApp {
     #[cfg(target_os = "macos")]
     fn show_tab_bar_context_menu(&mut self, x: f32, y: f32) {
         use crate::menu::PopupEntry;
+        if !self.shells_probed {
+            self.shells = terminal::detect_local_shells();
+            self.shells_probed = true;
+        }
+        if !self.connect_probed {
+            ssh_config::refresh_ssh_hosts_blocking();
+            self.hc_available = hc::is_available(&self.hc_config);
+            self.connect_probed = true;
+        }
         let can_reopen = !self.closed_tabs.is_empty();
 
         let mut entries = vec![PopupEntry::item(

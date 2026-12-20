@@ -19,6 +19,23 @@ fn ssh_hosts_cache() -> &'static Mutex<Option<SshHostsCache>> {
     SSH_HOSTS_CACHE.get_or_init(|| Mutex::new(None))
 }
 
+/// 查询进程级 SSH 主机缓存是否已至少填充过一次。
+pub(crate) fn is_ssh_hosts_cached() -> bool {
+    ssh_hosts_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some()
+}
+
+/// 在后台线程同步扫描 `~/.ssh/config` 并写入进程级缓存（供按需「连接到…」探测复用）。
+pub(crate) fn refresh_ssh_hosts_blocking() {
+    let hosts = local_ssh_hosts();
+    *ssh_hosts_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(SshHostsCache {
+        hosts,
+        updated_at: Instant::now(),
+    });
+}
+
 /// 进程级带 TTL 缓存的 SSH 主机列表：缓存命中直接返回，过期或冷启动时后台异步刷新，避免阻塞 UI。
 pub(super) fn local_ssh_hosts_cached() -> Vec<String> {
     let guard = ssh_hosts_cache().lock().unwrap_or_else(|e| e.into_inner());
@@ -47,11 +64,7 @@ pub(crate) fn spawn_refresh_ssh_hosts() {
     let spawned = std::thread::Builder::new()
         .name("tinc-ssh-hosts".to_owned())
         .spawn(|| {
-            let hosts = local_ssh_hosts();
-            *ssh_hosts_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(SshHostsCache {
-                hosts,
-                updated_at: Instant::now(),
-            });
+            refresh_ssh_hosts_blocking();
             SSH_HOSTS_REFRESHING.store(false, Ordering::Release);
         });
     if spawned.is_err() {

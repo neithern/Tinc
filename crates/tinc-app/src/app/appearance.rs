@@ -273,16 +273,23 @@ impl TincApp {
         self.sync_terminal_sizes();
     }
 
-    /// 采用同步过来的 `herdr-core` 后端配置。
-    pub(crate) fn adopt_hc_config(&mut self, hc_config: hc::HcConfig) {
+    /// 采用同步过来的 `herdr-core` 后端配置（若外壳已探测到可用性则直接复用，避免无关配置同步重复扫描文件系统）。
+    pub(crate) fn adopt_hc_config(&mut self, hc_config: hc::HcConfig, hc_available: Option<bool>) {
+        let changed = self.hc_config != hc_config;
         self.hc_config = hc_config;
-        self.release_idle_daemon_transports();
+        if changed {
+            self.release_idle_daemon_transports();
+        }
         if self.focus != Focus::SettingsHcPath {
             self.settings
                 .hc_path
                 .set_text(self.hc_config.hc_path.as_deref().unwrap_or(""));
         }
-        self.hc_available = hc::is_available(&self.hc_config);
+        if let Some(available) = hc_available {
+            self.hc_available = available;
+        } else if changed {
+            self.hc_available = hc::is_available(&self.hc_config);
+        }
         self.request_redraw();
     }
 
@@ -362,22 +369,50 @@ impl TincApp {
             self.request_redraw();
         }
         if let Some(saved_rect) = self.pending_new_agent_tab_menu.take()
-            && self.focused
-            && !self.should_close
-            && !self.settings.open
-            && self.confirm.is_none()
+            && let Some(rect) =
+                self.resolve_pending_header_menu(super::HeaderHit::NewAgentTab, saved_rect)
         {
-            let rect = self
-                .header_hits
-                .iter()
-                .rev()
-                .find_map(|&(r, hit)| (hit == super::HeaderHit::NewAgentTab).then_some(r))
-                .unwrap_or(saved_rect);
             self.show_new_agent_tab_menu(rect);
         }
         if was_probing || self.is_settings_window || self.settings.open {
             self.request_redraw();
         }
+    }
+
+    /// 采用外壳后台按需探测到的「连接到…」就绪结果（`~/.ssh/config` 缓存与 `hc` 可用性）。
+    pub(crate) fn adopt_connect_ready(&mut self, hc_avail: Option<bool>) {
+        self.connect_probed = true;
+        if let Some(available) = hc_avail {
+            self.hc_available = available;
+        }
+        if let Some(saved_rect) = self.pending_connect_menu.take() {
+            if let Some(rect) =
+                self.resolve_pending_header_menu(super::HeaderHit::ConnectMenu, saved_rect)
+            {
+                self.show_connect_menu(rect);
+            }
+            self.request_redraw();
+        } else if hc_avail.is_some() && (self.is_settings_window || self.settings.open) {
+            self.request_redraw();
+        }
+    }
+
+    /// 异步探测就绪后，校验窗口仍处于可弹出菜单的活跃状态，并返回最新的顶栏按钮矩形。
+    fn resolve_pending_header_menu(
+        &self,
+        target: super::HeaderHit,
+        saved_rect: cpui_render::Rect,
+    ) -> Option<cpui_render::Rect> {
+        if !self.focused || self.should_close || self.settings.open || self.confirm.is_some() {
+            return None;
+        }
+        Some(
+            self.header_hits
+                .iter()
+                .rev()
+                .find_map(|&(r, hit)| (hit == target).then_some(r))
+                .unwrap_or(saved_rect),
+        )
     }
 
     /// 统一应用 Tinc 独立偏好变更：重置命令预览复制态、防抖保存、按需刷新布局外观并跨窗口广播。

@@ -222,7 +222,8 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 self.shells = Some(shells.clone());
                 for slot in &mut self.windows {
                     slot.app.shells = shells.clone();
-                    if slot.app.is_settings_window {
+                    slot.app.shells_probed = true;
+                    if slot.app.is_settings_window || slot.app.settings.open {
                         slot.app.request_redraw();
                     }
                 }
@@ -237,16 +238,17 @@ impl ApplicationHandler<TincEvent> for TincShell {
             TincEvent::ProbeInstalledAgents(force) => {
                 self.trigger_agents_probe(force);
             }
-            TincEvent::HcAvailabilityProbed(available) => {
-                self.hc_available = available;
-                for slot in &mut self.windows {
-                    slot.app.hc_available = available;
-                    if slot.app.is_settings_window {
-                        slot.app.request_redraw();
-                    }
+            TincEvent::ProbeConnectMenu => {
+                self.trigger_connect_probe();
+            }
+            TincEvent::ConnectMenuReady(hc_avail) => {
+                self.connect_probing = false;
+                if let Some(available) = hc_avail {
+                    self.hc_probed = true;
+                    self.hc_available = available;
                 }
-                if available && let Some(app) = self.terminal_window_mut() {
-                    app.maybe_show_hc_guide_notice();
+                for slot in &mut self.windows {
+                    slot.app.adopt_connect_ready(hc_avail);
                 }
             }
             TincEvent::ThemesLoaded(themes) => {
@@ -423,13 +425,11 @@ impl ApplicationHandler<TincEvent> for TincShell {
             }
         }
         let update_wake = self.poll_auto_update_check();
-        let warmup_wake = self.poll_deferred_warmup();
         let wake = self
             .windows
             .iter_mut()
             .filter_map(|slot| slot.app.next_wake())
             .chain(update_wake)
-            .chain(warmup_wake)
             .min();
         event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }

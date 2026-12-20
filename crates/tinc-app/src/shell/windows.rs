@@ -223,6 +223,10 @@ impl TincShell {
         let request_agents_probe = Arc::new(move |force| {
             let _ = agents_probe_proxy.send_event(TincEvent::ProbeInstalledAgents(force));
         });
+        let connect_probe_proxy = self.proxy.clone();
+        let request_connect_probe = Arc::new(move || {
+            let _ = connect_probe_proxy.send_event(TincEvent::ProbeConnectMenu);
+        });
         #[cfg(target_os = "macos")]
         let notify_shell_command = {
             let sc_proxy = self.proxy.clone();
@@ -250,6 +254,7 @@ impl TincShell {
             notify_update_state,
             relaunch_cb,
             request_agents_probe,
+            request_connect_probe,
             #[cfg(target_os = "macos")]
             notify_shell_command,
             restored,
@@ -268,6 +273,10 @@ impl TincShell {
         } else if self.agents_probing {
             app.agents_probe_started_at = Some(std::time::Instant::now());
         }
+        if self.hc_probed && crate::app::ssh_config::is_ssh_hosts_cached() {
+            app.connect_probed = true;
+        }
+        app.shells_probed = self.shells.is_some();
         (key, app)
     }
 
@@ -300,14 +309,6 @@ impl TincShell {
             #[cfg(target_os = "macos")]
             _text_input: text_input,
         });
-        if self.deferred_warmup_at.is_none()
-            && (!self.ssh_hosts_refreshed
-                || (!self.shells_probing && self.shells.is_none())
-                || !self.hc_probed)
-        {
-            self.deferred_warmup_at =
-                Some(std::time::Instant::now() + std::time::Duration::from_millis(500));
-        }
     }
 
     pub(super) fn spawn_window_inner(
@@ -381,9 +382,7 @@ impl TincShell {
         event_loop: &ActiveEventLoop,
         page: Option<crate::app::settings::Page>,
     ) {
-        self.deferred_warmup_at = None;
         self.trigger_settings_warmup();
-        self.trigger_deferred_probes();
         if let Some(key) = self.settings_key
             && let Some(slot) = self
                 .windows

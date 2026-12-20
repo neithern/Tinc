@@ -678,6 +678,12 @@ pub struct TincApp {
     pub(crate) pending_new_agent_tab_menu: Option<Rect>,
     /// 本机已安装 AI Agent 异步探测的开始时刻（驱动触发按钮转菊花动效，探测完成后清零停帧）。
     pub(crate) agents_probe_started_at: Option<Instant>,
+    /// 「连接到…」菜单所需的 `~/.ssh/config` 与 `hc` 可用性是否已完成首次按需探测。
+    pub(crate) connect_probed: bool,
+    /// 完整本地 Shell 列表（`/etc/shells` 等）是否已完成首次按需探测。
+    pub(crate) shells_probed: bool,
+    /// 首次点击顶栏「连接到…」按钮时尚未完成探测时暂存的按钮区域，探测完成后自动弹出菜单。
+    pub(crate) pending_connect_menu: Option<Rect>,
     /// 当前键盘焦点。
     pub(crate) focus: Focus,
     /// 光标闪烁可见状态。
@@ -906,6 +912,8 @@ pub struct TincApp {
     relaunch_cb: Arc<dyn Fn(PathBuf) + Send + Sync>,
     /// 向外壳请求按需在后台异步探测本机已安装 AI Agent（参数 `force` 控制是否忽略缓存强制重扫）。
     request_agents_probe: Arc<dyn Fn(bool) + Send + Sync>,
+    /// 向外壳请求按需在后台异步探测 `~/.ssh/config` 与 `hc` 可用性（供首次点击「连接到…」使用）。
+    request_connect_probe: Arc<dyn Fn() + Send + Sync>,
     /// 通知外壳命令行入口授权安装/卸载已完成。
     #[cfg(target_os = "macos")]
     notify_shell_command: Arc<dyn Fn(crate::shell_command::Done) + Send + Sync>,
@@ -989,6 +997,7 @@ impl TincApp {
         notify_update_state: Arc<dyn Fn(update::UpdateUiState) + Send + Sync>,
         relaunch_cb: Arc<dyn Fn(PathBuf) + Send + Sync>,
         request_agents_probe: Arc<dyn Fn(bool) + Send + Sync>,
+        request_connect_probe: Arc<dyn Fn() + Send + Sync>,
         #[cfg(target_os = "macos")] notify_shell_command: Arc<
             dyn Fn(crate::shell_command::Done) + Send + Sync,
         >,
@@ -1150,6 +1159,9 @@ impl TincApp {
             agents_probed: false,
             pending_new_agent_tab_menu: None,
             agents_probe_started_at: None,
+            connect_probed: false,
+            shells_probed: false,
+            pending_connect_menu: None,
             hc_panes: HashMap::new(),
             next_hc_gen: 1,
             hc_live_in_flight: false,
@@ -1187,6 +1199,7 @@ impl TincApp {
             notify_update_state,
             relaunch_cb,
             request_agents_probe,
+            request_connect_probe,
             #[cfg(target_os = "macos")]
             notify_shell_command,
             cached_frame_interval: Duration::from_micros(16_667),

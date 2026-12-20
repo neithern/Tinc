@@ -212,17 +212,18 @@ impl TincApp {
                 .is_some_and(|vis| vis < agent_panel::POPUP_IN + settle)
     }
 
-    /// 当前窗口是否正显示已安装 Agent 异步探测转菊花（仅实际可见时驱动动画，避免后台窗口空转）。
-    fn has_visible_agents_spinner(&self) -> bool {
-        self.agents_probe_started_at.is_some()
-            && (self.pending_new_agent_tab_menu.is_some()
-                || self
-                    .inline_agent
-                    .active
-                    .as_ref()
-                    .is_some_and(|p| p.target_agent.is_none())
-                || ((self.is_settings_window || self.settings.open)
-                    && self.settings.page == settings::Page::Agent))
+    /// 当前窗口是否正显示按需后台探测转菊花（仅实际可见时驱动动画，避免后台窗口空转）。
+    fn has_visible_probe_spinner(&self) -> bool {
+        self.pending_connect_menu.is_some()
+            || (self.agents_probe_started_at.is_some()
+                && (self.pending_new_agent_tab_menu.is_some()
+                    || self
+                        .inline_agent
+                        .active
+                        .as_ref()
+                        .is_some_and(|p| p.target_agent.is_none())
+                    || ((self.is_settings_window || self.settings.open)
+                        && self.settings.page == settings::Page::Agent)))
     }
 
     /// 当前是否有需要逐帧推进的 UI 动画（用于决定是否保持 `DisplayLink` 运行）。
@@ -253,7 +254,7 @@ impl TincApp {
             .motion
             .is_some_and(|(_, at)| at.elapsed() < agent_panel::SIDEBAR_ANIM)
             || self.has_active_popup_animation()
-            || self.has_visible_agents_spinner()
+            || self.has_visible_probe_spinner()
         {
             return true;
         }
@@ -636,7 +637,7 @@ impl TincApp {
             self.toolbar_leaving = None;
             redraw = true;
         }
-        if animations && (self.has_active_popup_animation() || self.has_visible_agents_spinner()) {
+        if animations && (self.has_active_popup_animation() || self.has_visible_probe_spinner()) {
             anim_running = true;
         }
         if anim_running {
