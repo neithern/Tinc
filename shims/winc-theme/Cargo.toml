@@ -1,0 +1,23 @@
+[package]
+name = "tinc-winc-theme"
+description = "tinc-app 用的 winc-theme 轻量封装：零拷贝挂载 vendor/winc/crates/winc-theme，链接精简版 shims。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[lib]
+name = "winc_theme"
+path = "../../vendor/winc/crates/winc-theme/src/lib.rs"
+
+[dependencies]
+cpui-render.workspace = true
+roxmltree.workspace = true
+winc-core.workspace = true
+winc-config = { package = "tinc-winc-config", path = "../winc-config" }
+winc-backend = { package = "tinc-stub-backend", path = "../winc-backend" }
+winc-i18n = { package = "tinc-stub-i18n", path = "../winc-i18n" }
+winc-syntax = { package = "tinc-stub-syntax", path = "../winc-syntax" }
+
+[lints]
+workspace = true

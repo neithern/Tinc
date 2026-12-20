@@ -676,6 +676,10 @@ pub struct TincApp {
     pub(crate) blink: Blink,
     /// 下次光标翻转时刻。
     blink_at: Instant,
+    /// 下一帧是否仅因光标闪烁翻转触发（满足条件时配合 `damage_next_frame` 局部重绘）。
+    blink_only_redraw: bool,
+    /// 上一次完整帧记录的闪烁光标逻辑矩形（含 1px 抗锯齿外扩）。
+    blink_rects: std::cell::RefCell<Vec<Rect>>,
     /// 拖选超出视口上下边界时的下次自动滚动时刻。
     auto_scroll_at: Option<Instant>,
     /// 终端输入法组字文本。
@@ -1055,6 +1059,8 @@ impl TincApp {
             focus: Focus::Terminal,
             blink: Blink { visible: true },
             blink_at: Instant::now() + BLINK,
+            blink_only_redraw: false,
+            blink_rects: std::cell::RefCell::new(Vec::new()),
             auto_scroll_at: None,
             preedit: String::new(),
             ime: ImeState::default(),

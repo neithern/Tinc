@@ -33,9 +33,8 @@ pub(crate) mod view;
 #[allow(dead_code, missing_docs, unused_imports)]
 pub(crate) mod icons;
 
-/// 直接挂载 `winc-app` 的主题与配色模块。
-#[allow(dead_code, unused_imports)]
-pub(crate) mod theme;
+/// 复用的上游 `winc-theme` 主题与配色 crate（零拷贝封装于 `shims/winc-theme`）。
+pub(crate) use winc_theme as theme;
 
 /// 直接挂载 `winc-app` 的单行/多行输入框模块（通过符号链接保持 `field/tests.rs` 子模块解析）。
 #[allow(dead_code)]

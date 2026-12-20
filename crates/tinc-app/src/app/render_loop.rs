@@ -9,24 +9,44 @@ impl TincApp {
     }
 
     pub(super) fn request_redraw_with(&mut self, cause: perf::RedrawCause) {
+        self.request_redraw_inner(cause, false);
+    }
+
+    /// 仅因光标闪烁翻转请求局部重绘；若本帧已有其他重绘请求，保持整帧重绘。
+    fn request_blink_redraw(&mut self) {
+        self.request_redraw_inner(perf::RedrawCause::Timer, true);
+    }
+
+    fn request_redraw_inner(&mut self, cause: perf::RedrawCause, blink_only: bool) {
         let Some(window) = &self.window else {
             return;
         };
         let was_dirty = self.dirty;
+        if !blink_only {
+            self.blink_only_redraw = false;
+            if matches!(cause, perf::RedrawCause::Pty) {
+                self.settings.invalidate_backdrop_pty(Instant::now());
+            } else {
+                self.pty_redraw_at = None;
+            }
+        }
         if let Some(perf) = &mut self.perf {
             perf.record_request(was_dirty, cause);
-        }
-        if matches!(cause, perf::RedrawCause::Pty) {
-            self.settings.invalidate_backdrop_pty(Instant::now());
-        } else {
-            self.pty_redraw_at = None;
         }
         if was_dirty {
             return;
         }
+        self.blink_only_redraw = blink_only;
         self.dirty = true;
         if !self.is_hidden() {
             window.request_redraw();
+        }
+    }
+
+    /// 记录一处参与闪烁的光标矩形（完整帧期间由 `view::fields` 调用，供 `damage_next_frame` 局部重绘）。
+    pub(crate) fn note_blink_rect(&self, rect: Rect) {
+        if !self.blink_only_redraw && rect.w > 0.0 && rect.h > 0.0 {
+            self.blink_rects.borrow_mut().push(rect.inset(-1.0, -1.0));
         }
     }
 
@@ -280,6 +300,7 @@ impl TincApp {
     pub fn redraw(&mut self) {
         self.refresh_minimized();
         if self.is_hidden() {
+            self.blink_only_redraw = false;
             self.set_display_link_running(false);
             self.pty_redraw_at = None;
             if self.pty_pending_redraw {
@@ -328,10 +349,23 @@ impl TincApp {
             return;
         };
         self.window_size = renderer.logical_size();
+        let partial_blink = self.blink_only_redraw
+            && !pty_tick
+            && !self.has_active_animation()
+            && !self.blink_rects.borrow().is_empty();
+        if partial_blink {
+            for &rect in self.blink_rects.borrow().iter() {
+                renderer.damage_next_frame(rect);
+            }
+        } else {
+            self.blink_only_redraw = false;
+            self.blink_rects.borrow_mut().clear();
+        }
         let t_draw = t_redraw.map(|_| Instant::now());
         let _ = renderer.draw(|frame| {
             crate::view::draw(self, frame);
         });
+        self.blink_only_redraw = false;
         let draw_us = t_draw.map_or(0, |t| t.elapsed().as_micros() as u64);
         self.renderer = Some(renderer);
         let ime_allowed = self.takes_ime();
@@ -761,16 +795,17 @@ impl TincApp {
                 | Focus::SettingsAgentArgs => true,
                 Focus::AgentPanel | Focus::ShortcutRecord => false,
             };
+        let mut blink_redraw = false;
         if needs_blink {
             if now >= self.blink_at {
                 self.blink.visible = !self.blink.visible;
                 self.blink_at = now + BLINK;
-                redraw = true;
+                blink_redraw = true;
             }
             due = Some(due.map_or(self.blink_at, |d| d.min(self.blink_at)));
         } else if !self.blink.visible {
             self.blink.visible = true;
-            redraw = true;
+            blink_redraw = true;
         }
 
         if let Some(perf) = &mut self.perf {
@@ -780,6 +815,8 @@ impl TincApp {
             self.request_redraw_with(perf::RedrawCause::Pty);
         } else if redraw {
             self.request_redraw_with(perf::RedrawCause::Timer);
+        } else if blink_redraw {
+            self.request_blink_redraw();
         }
         due
     }

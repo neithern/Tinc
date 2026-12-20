@@ -2033,7 +2033,6 @@ dependencies = [
  "objc2-core-foundation",
  "resvg",
  "ropey",
- "roxmltree 0.20.0",
  "tempfile",
  "tinc-pty",
  "tinc-stub-backend",
@@ -2043,6 +2042,7 @@ dependencies = [
  "tinc-stub-syntax",
  "tinc-version",
  "tinc-winc-config",
+ "tinc-winc-theme",
  "unicode-segmentation",
  "winc-core",
  "winc-emoji",
@@ -2102,6 +2102,19 @@ dependencies = [
  "tinc-stub-i18n",
  "tinc-stub-syntax",
  "winc-backend",
+]
+
+[[package]]
+name = "tinc-winc-theme"
+version = "0.0.0"
+dependencies = [
+ "cpui-render",
+ "roxmltree 0.20.0",
+ "tinc-stub-backend",
+ "tinc-stub-i18n",
+ "tinc-stub-syntax",
+ "tinc-winc-config",
+ "winc-core",
 ]
 
 [[package]]
