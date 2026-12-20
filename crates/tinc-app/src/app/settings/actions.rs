@@ -1003,9 +1003,45 @@ mod tests {
             | AgentKind::Claude.bit()
             | AgentKind::Dsh.bit()
             | AgentKind::Aider.bit();
-        let entries = agent_menu_entries(mask, None, MenuCommand::NewAgentTab);
+        let entries = agent_menu_entries(mask, None, MenuCommand::InlineAgentTarget);
         assert_eq!(
             extract(&entries),
+            vec![
+                (
+                    "Aider",
+                    MenuCommand::InlineAgentTarget(AgentKind::Aider as usize),
+                    Some(AgentKind::Aider),
+                ),
+                (
+                    "Claude Code",
+                    MenuCommand::InlineAgentTarget(AgentKind::Claude as usize),
+                    Some(AgentKind::Claude),
+                ),
+                (
+                    "DeepSeek",
+                    MenuCommand::InlineAgentTarget(AgentKind::Dsh as usize),
+                    Some(AgentKind::Dsh),
+                ),
+                (
+                    "DeepSeek (TTY)",
+                    MenuCommand::InlineAgentTarget(AgentKind::DshTty as usize),
+                    Some(AgentKind::DshTty),
+                ),
+                (
+                    "Pi",
+                    MenuCommand::InlineAgentTarget(AgentKind::Pi as usize),
+                    Some(AgentKind::Pi),
+                ),
+            ]
+        );
+
+        let tui_entries = agent_menu_entries(
+            AgentKind::filter_tui_mask(mask),
+            None,
+            MenuCommand::NewAgentTab,
+        );
+        assert_eq!(
+            extract(&tui_entries),
             vec![
                 (
                     "Aider",
@@ -1016,11 +1052,6 @@ mod tests {
                     "Claude Code",
                     MenuCommand::NewAgentTab(AgentKind::Claude as usize),
                     Some(AgentKind::Claude),
-                ),
-                (
-                    "DeepSeek",
-                    MenuCommand::NewAgentTab(AgentKind::Dsh as usize),
-                    Some(AgentKind::Dsh),
                 ),
                 (
                     "DeepSeek (TTY)",

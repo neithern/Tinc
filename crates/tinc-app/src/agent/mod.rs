@@ -330,6 +330,16 @@ impl AgentKind {
         AgentKind::DshTty,
     ];
 
+    /// 是否支持作为交互式终端 TUI 启动（`DeepSeek` 原版 `dsh` 无内置 TUI，仅用于行内无交互快捷指令，交互 TUI 由 `DshTty` 提供）。
+    pub const fn supports_tui(self) -> bool {
+        !matches!(self, Self::Dsh)
+    }
+
+    /// 从 Agent 位掩码中过滤出支持交互式 TUI 的子集（供顶栏「新建 Agent 终端」菜单使用）。
+    pub const fn filter_tui_mask(mask: u32) -> u32 {
+        mask & !Self::Dsh.bit()
+    }
+
     pub(crate) const fn spec(self) -> &'static AgentSpec {
         &SPECS[self as usize]
     }

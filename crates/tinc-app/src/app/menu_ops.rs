@@ -267,7 +267,9 @@ impl TincApp {
                 }
             }
             MenuCommand::NewAgentTab(i) => {
-                if let Some(&kind) = crate::agent::AgentKind::ALL.get(i) {
+                if let Some(&kind) = crate::agent::AgentKind::ALL.get(i)
+                    && kind.supports_tui()
+                {
                     self.open_new_agent_tab(kind);
                 }
             }
@@ -537,14 +539,12 @@ impl TincApp {
         );
     }
 
-    /// 点击顶栏「新建 Agent 终端」按钮时，复用同款原生 Agent 菜单选择已安装 Agent 并新建终端运行。
+    /// 点击顶栏「新建 Agent 终端」按钮时，复用同款原生 Agent 菜单选择已安装且支持交互式 TUI 的 Agent 并新建终端运行。
     #[cfg(target_os = "macos")]
     pub(super) fn show_new_agent_tab_menu(&mut self, rect: Rect) {
-        let entries = settings::agent_menu_entries(
-            self.effective_installed_agents_mask(),
-            None,
-            MenuCommand::NewAgentTab,
-        );
+        let tui_mask =
+            crate::agent::AgentKind::filter_tui_mask(self.effective_installed_agents_mask());
+        let entries = settings::agent_menu_entries(tui_mask, None, MenuCommand::NewAgentTab);
         if entries.is_empty() {
             self.notify_no_installed_agent();
             return;
@@ -554,9 +554,9 @@ impl TincApp {
 
     #[cfg(not(target_os = "macos"))]
     pub(super) fn show_new_agent_tab_menu(&mut self, _rect: Rect) {
-        if let Some(kind) =
-            crate::agent::first_agent_in_mask(self.effective_installed_agents_mask())
-        {
+        let tui_mask =
+            crate::agent::AgentKind::filter_tui_mask(self.effective_installed_agents_mask());
+        if let Some(kind) = crate::agent::first_agent_in_mask(tui_mask) {
             self.open_new_agent_tab(kind);
         }
     }
