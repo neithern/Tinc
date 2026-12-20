@@ -412,7 +412,7 @@ impl AcpBridge {
                 .lock()
                 .map_err(|_| "pending lock poisoned".to_owned())?;
             if st.eof {
-                return Err("dsh ACP process has exited".to_owned());
+                return Err("ACP process has exited".to_owned());
             }
             st.next_id += 1;
             let id = st.next_id;
@@ -462,7 +462,7 @@ impl AcpBridge {
         }
         match std::mem::replace(&mut *guard, PendingSlot::Eof) {
             PendingSlot::Response(msg) => Ok(msg),
-            PendingSlot::Eof | PendingSlot::Waiting => Err("dsh ACP connection closed".to_owned()),
+            PendingSlot::Eof | PendingSlot::Waiting => Err("ACP connection closed".to_owned()),
         }
     }
 

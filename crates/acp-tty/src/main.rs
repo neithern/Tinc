@@ -213,30 +213,98 @@ fn parse_run_args(argv: &[String]) -> Result<RunArgs, String> {
 fn print_help() {
     println!(
         "\
-acp-tty — Generic ACP (Agent Client Protocol) interactive TTY bridge & Markdown renderer
+acp-tty {version} — Standalone ACP (Agent Client Protocol) interactive TTY bridge & Markdown renderer
 
-Usage:
-  acp-tty [OPTIONS] [PROMPT]
-  acp-tty list [--json] [--probe]
-  acp-tty probe [<agent-id> | --cmd <program> [args...]]
-  acp-tty md-render [--auto | --force]
+USAGE:
+  acp-tty [OPTIONS] [--] [PROMPT]
+  acp-tty <COMMAND> [ARGS]
 
-Options:
-  -a, --agent <id>                  ACP agent preset or custom id from ~/.config/acp-tty/servers.json (default: dsh)
+COMMANDS:
+  list [--json] [--probe]                   List detected local ACP servers (presets + servers.json)
+  probe [<agent-id> | --cmd <prog> [args]]  Verify a single ACP server via live `initialize` handshake
+  md-render [--auto | --force]              Stream Markdown from stdin to ANSI styles & Unicode tables
+  help [list | probe | md-render]           Show general or subcommand help
+  version                                   Show version
+
+OPTIONS:
+  -a, --agent <id>                  ACP preset or custom server id (default: dsh)
   --cmd <program> [args...]         Connect directly to a custom stdio ACP server command
-  --app <name>                      Override OSC 7501 app identifier
-  --profile <name>                  dsh profile when using --agent dsh (default: $HCS_DSH_PROFILE or acp)
+  --app <name>                      Override OSC 7501 app identifier (default: derived from server)
+  --profile <name>                  dsh profile for `--agent dsh` (default: $HCS_DSH_PROFILE or acp)
   --model <id>                      Initial model id or substring
   --effort <level>                  Initial reasoning effort (low|medium|high|max)
   --cwd <dir>                       Working directory (default: current directory)
   --name <title>                    Initial terminal window/tab title
   --approve, --dangerously-skip-permissions
                                     Auto-approve ACP permission prompts
-  --no-tinc-mcp                     Disable automatic Tinc MCP server injection into ACP session/new
+  --no-tinc-mcp                     Disable automatic Tinc MCP (`tinc mcp`) injection into session/new
   --once                            Send initial PROMPT, wait for completion, and exit
   -q, --quiet                       Suppress thinking/tool chatter (emit final text only)
-  -v, --version                     Show version
-  -h, --help                        Show this help"
+  -v, -V, --version                 Show version
+  -h, --help                        Show this help
+
+BUILT-IN ACP PRESETS (--agent):
+  dsh (deepseek), opencode, goose, kiro, kimi, qwen, gemini (agy), copilot, claude-acp, codex-acp
+
+CUSTOM SERVERS CONFIG (~/.config/acp-tty/servers.json):
+  {{ \"servers\": {{ \"my-acp\": {{ \"name\": \"My ACP\", \"app\": \"myacp\", \"command\": \"my-acp\", \"args\": [\"--acp\"], \"env\": {{}} }} }} }}
+
+INTERACTIVE COMMANDS & KEYS:
+  /model, /thinking, /clear, /help, /quit   Slash commands & inline keyboard pickers
+  Ctrl-C                                    Cancel active turn or clear input
+  Ctrl-D                                    Exit interactive session on empty input
+
+TERMINAL INTEGRATION:
+  Emits OSC 133 (collapsible tool blocks & #/## headings), OSC 7501 (status), OSC 7 (cwd), and OSC 2 (title).
+  Automatically injects sibling/PATH `tinc mcp` into ACP `session/new` unless `--no-tinc-mcp` is set.
+
+EXAMPLES:
+  acp-tty                                   Start interactive DeepSeek Harness (dsh) session
+  acp-tty -a opencode                       Start interactive OpenCode ACP session
+  acp-tty --cmd my-acp --stdio -- \"hello\"   Connect to a custom ACP server with an initial prompt
+  acp-tty -a dsh --once -q -- \"explain git\" One-shot headless run (final answer only)
+  acp-tty list --probe                      Discover and handshake-verify all local ACP servers
+  cat README.md | acp-tty md-render --force Render Markdown stream to ANSI with Unicode tables",
+        version = winc_version::VERSION
+    );
+}
+
+fn print_list_help() {
+    println!(
+        "\
+acp-tty list — Discover available local ACP servers
+
+USAGE:
+  acp-tty list [OPTIONS]
+
+OPTIONS:
+  --json        Output machine-readable JSON array
+  --probe       Run live ACP `initialize` handshake (3s timeout) in parallel against each candidate
+  -h, --help    Show this help
+
+DISCOVERY ORDER:
+  1. Built-in presets in $PATH and standard macOS/Unix install directories (plus DeepSeek Harness.app)
+  2. Custom entries from ~/.config/acp-tty/servers.json (same id overrides built-in)"
+    );
+}
+
+fn print_probe_help() {
+    println!(
+        "\
+acp-tty probe — Verify a single local ACP server via live `initialize` handshake
+
+USAGE:
+  acp-tty probe [<agent-id>]
+  acp-tty probe --cmd <program> [args...]
+
+OPTIONS:
+  --cmd <program> [args...]   Probe an arbitrary stdio ACP command directly
+  -h, --help                  Show this help
+
+EXAMPLES:
+  acp-tty probe dsh
+  acp-tty probe opencode
+  acp-tty probe --cmd /usr/local/bin/my-acp --acp"
     );
 }
 
@@ -285,11 +353,7 @@ fn cmd_list(argv: &[String]) -> ExitCode {
             "--json" => as_json = true,
             "--probe" => do_probe = true,
             "-h" | "--help" => {
-                println!(
-                    "Usage: acp-tty list [--json] [--probe]\n\n\
-                     Lists available local ACP servers (built-in presets + ~/.config/acp-tty/servers.json).\n\
-                     Pass --probe to verify each candidate via a live ACP `initialize` handshake."
-                );
+                print_list_help();
                 return ExitCode::SUCCESS;
             }
             other => {
@@ -392,10 +456,7 @@ fn cmd_list(argv: &[String]) -> ExitCode {
 
 fn cmd_probe(argv: &[String]) -> ExitCode {
     if argv.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
-        println!(
-            "Usage: acp-tty probe [<agent-id> | --cmd <program> [args...]]\n\n\
-             Verifies a single local ACP server via an ACP `initialize` handshake."
-        );
+        print_probe_help();
         return ExitCode::SUCCESS;
     }
     let spec = if let Some(first) = argv.first()
@@ -683,12 +744,39 @@ fn run_session(argv: &[String]) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+fn cmd_help(argv: &[String]) -> ExitCode {
+    match argv.first().map(String::as_str) {
+        Some("list") => {
+            print_list_help();
+            ExitCode::SUCCESS
+        }
+        Some("probe") => {
+            print_probe_help();
+            ExitCode::SUCCESS
+        }
+        Some("md-render") => md_render::run_md_render_cli(&["--help".to_owned()]),
+        None => {
+            print_help();
+            ExitCode::SUCCESS
+        }
+        Some(other) => {
+            eprintln!("acp-tty help: unknown command `{other}`");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {
         Some("md-render") => md_render::run_md_render_cli(&argv[1..]),
         Some("list") => cmd_list(&argv[1..]),
         Some("probe") => cmd_probe(&argv[1..]),
+        Some("help") => cmd_help(&argv[1..]),
+        Some("version") => {
+            println!("acp-tty {}", winc_version::VERSION);
+            ExitCode::SUCCESS
+        }
         _ => run_session(&argv),
     }
 }

@@ -296,6 +296,10 @@ impl Page {
                 title: SectionTitle::Tr("跨端与远程", "Cross-Device & Remote"),
                 items: &[K::TerminalBackend, K::HcPath],
             },
+            SettingSection {
+                title: SectionTitle::Tr("MCP 与远程", "MCP & Remote"),
+                items: &[K::RemoteMdRender],
+            },
         ];
 
         match self {
@@ -454,6 +458,7 @@ pub(crate) enum SettingKey {
     QuickTerminalHideOnBlur,
     /// 启用终端 `!` / `！` 行内 Agent 快捷指令。
     InlineAgentEnabled,
+    RemoteMdRender,
     /// 行内快捷指令默认使用的 AI Agent。
     DefaultAgent,
     /// 行内快捷指令权限模式（默认安全 / 允许修改工作区 / 全部允许）。
@@ -469,7 +474,7 @@ pub(crate) enum SettingKey {
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 49] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 50] = [
     SettingKey::Language,
     SettingKey::ThemeMode,
     SettingKey::Zoom,
@@ -513,6 +518,7 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 49] = [
     SettingKey::QuickTerminalAnimate,
     SettingKey::QuickTerminalHideOnBlur,
     SettingKey::InlineAgentEnabled,
+    SettingKey::RemoteMdRender,
     SettingKey::DefaultAgent,
     SettingKey::InlineAgentPermissionMode,
     SettingKey::InlineAgentExtraArgs,
@@ -740,10 +746,10 @@ impl SettingKey {
             ),
             SettingKey::Osc52Write => (
                 Page::Interaction,
-                tr("OSC 52 剪贴板写入", "OSC 52 Clipboard Write"),
+                tr("剪贴板写入", "Clipboard Write"),
                 Some(tr(
-                    "允许终端程序通过控制序列写入系统剪贴板",
-                    "Allow programs to write system clipboard via OSC 52",
+                    "允许终端程序写入系统剪贴板",
+                    "Allow terminal programs to write to the system clipboard",
                 )),
                 "osc52 clipboard copy security paste 剪贴板 写入 安全",
             ),
@@ -828,6 +834,15 @@ impl SettingKey {
                 )),
                 "agent inline command question prompt headless 快捷指令 问号 行内 指令 ? ？ 呼出",
             ),
+            SettingKey::RemoteMdRender => (
+                Page::Integration,
+                tr("远程 Markdown 渲染", "Remote Markdown Render"),
+                Some(tr(
+                    "SSH/远程快捷指令经本机 acp-tty md-render 流式渲染",
+                    "Stream remote inline Agent output via local acp-tty md-render",
+                )),
+                "remote ssh markdown md-render acp-tty osc 7502 远程 渲染 表格 流式",
+            ),
             SettingKey::DefaultAgent => (
                 Page::Agent,
                 tr("默认 Agent", "Default Agent"),
@@ -860,7 +875,7 @@ impl SettingKey {
             ),
             SettingKey::InlineAgentAttachErrorContext => (
                 Page::Agent,
-                tr("附带上一条失败命令上下文（OSC 133）", "Attach Last Failed Command Context (OSC 133)"),
+                tr("附带上一条失败命令上下文", "Attach Last Failed Command Context"),
                 None,
                 "agent error context osc 133 failed command 上下文 失败 命令 自动附带",
             ),
@@ -976,6 +991,7 @@ pub(crate) enum Hit {
     QuickTerminalHideOnBlur,
     /// 切换启用终端 `!` / `！` 快捷指令。
     InlineAgentEnabled,
+    RemoteMdRender,
     /// 打开「默认 Agent」选择菜单。
     DefaultAgentMenu,
     /// 点击「附加 CLI 参数」输入框。

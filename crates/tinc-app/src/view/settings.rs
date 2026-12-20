@@ -1009,6 +1009,16 @@ fn draw_setting_row(
             Hit::InlineAgentEnabled,
             clip,
         ),
+        SettingKey::RemoteMdRender => draw_switch_row(
+            app,
+            frame,
+            row,
+            label,
+            Some(key),
+            app.prefs.remote_md_render,
+            Hit::RemoteMdRender,
+            clip,
+        ),
         SettingKey::DefaultAgent => draw_default_agent_row(app, frame, row, clip),
         SettingKey::InlineAgentExtraArgs => draw_agent_extra_args_row(app, frame, row, clip),
         SettingKey::InlineAgentContinue => draw_switch_row(

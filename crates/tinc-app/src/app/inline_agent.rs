@@ -503,19 +503,21 @@ fn extra_args_requests_machine_output(extra_args: &str) -> bool {
     false
 }
 
-/// 为本地行内 `?` Agent 无交互命令按需拼接 `| <acp-tty> md-render` 管道（返回 `(最终命令, 是否已接入管道)`）。
+/// 为行内 `?` Agent 无交互命令按需接入 `acp-tty md-render`（返回 `(最终命令, 是否已接入)`）。
 ///
-/// - 远端 SSH/容器窗格跳过管道（远端无本地 `acp-tty` 二进制）；
-/// - 已经走独立 `acp-tty` 的命令跳过管道（`acp-tty` 自身已内置流式 Markdown 渲染）；
-/// - 用户 `extra_args` 指定 JSON 等机器格式时跳过管道。
+/// - 本地窗格：拼接 `| <acp-tty> md-render` 管道；
+/// - 远端 SSH/容器窗格：当启用 `remote_md_render` 且本机存在 `acp-tty` 时，使用私有 OSC 7502
+///   起止定界符包裹命令，由本地 `tinc-pty` 旁路拉起 `acp-tty md-render --tty` 流式渲染；
+/// - 已经走独立 `acp-tty` 或用户 `extra_args` 指定 JSON 等机器格式时跳过。
 pub(crate) fn wrap_inline_md_render(
     cmd: &str,
     is_remote: bool,
+    remote_md_render: bool,
     extra_args: &str,
     acp_tty_exe: Option<&std::path::Path>,
 ) -> (String, bool) {
-    if is_remote
-        || cmd.contains("acp-tty ")
+    if cmd.contains("acp-tty ")
+        || cmd.contains("acp-tty' ")
         || extra_args_requests_machine_output(extra_args)
     {
         return (cmd.to_owned(), false);
@@ -523,6 +525,17 @@ pub(crate) fn wrap_inline_md_render(
     let Some(exe) = acp_tty_exe else {
         return (cmd.to_owned(), false);
     };
+    if is_remote {
+        if !remote_md_render {
+            return (cmd.to_owned(), false);
+        }
+        return (
+            format!(
+                "printf '\\033]7502;md=start\\007'; {cmd}; printf '\\033]7502;md=end\\007'"
+            ),
+            true,
+        );
+    }
     let exe_token = crate::paths::shell_quote_path(exe);
     (format!("{cmd} | {exe_token} md-render"), true)
 }
@@ -1105,6 +1118,7 @@ impl TincApp {
         let (cmd, _piped_md_render) = wrap_inline_md_render(
             &base_cmd,
             is_remote,
+            self.prefs.remote_md_render,
             &self.prefs.inline_agent_extra_args,
             acp_tty_exe.as_deref(),
         );
@@ -1539,19 +1553,31 @@ mod tests {
     #[test]
     fn wrap_inline_md_render_pipes_local_agents_and_skips_remote_acp_tty_and_json() {
         let exe = std::path::Path::new("/Applications/Tinc.app/Contents/MacOS/acp-tty");
-        let (local, piped) = wrap_inline_md_render("claude -p 'hi'", false, "", Some(exe));
+        let (local, piped) = wrap_inline_md_render("claude -p 'hi'", false, false, "", Some(exe));
         assert!(piped);
         assert_eq!(
             local,
             "claude -p 'hi' | /Applications/Tinc.app/Contents/MacOS/acp-tty md-render"
         );
 
-        let (remote, piped) = wrap_inline_md_render("claude -p 'hi'", true, "", Some(exe));
+        let (remote_off, piped) =
+            wrap_inline_md_render("claude -p 'hi'", true, false, "", Some(exe));
         assert!(!piped);
-        assert_eq!(remote, "claude -p 'hi'");
+        assert_eq!(remote_off, "claude -p 'hi'");
+
+        let (remote_on, piped) =
+            wrap_inline_md_render("claude -p 'hi'", true, true, "", Some(exe));
+        assert!(piped);
+        assert_eq!(
+            remote_on,
+            "printf '\\033]7502;md=start\\007'; claude -p 'hi'; printf '\\033]7502;md=end\\007'"
+        );
+        assert_eq!(tinc_pty::md_filter::START_MARKER, b"\x1b]7502;md=start\x07");
+        assert_eq!(tinc_pty::md_filter::END_MARKER, b"\x1b]7502;md=end\x07");
 
         let (dsh, piped) = wrap_inline_md_render(
             "/Applications/Tinc.app/Contents/MacOS/acp-tty --agent dsh --once --quiet -- 'hi'",
+            false,
             false,
             "",
             Some(exe),
@@ -1559,8 +1585,23 @@ mod tests {
         assert!(!piped);
         assert!(!dsh.contains("md-render"));
 
-        let (json_out, piped) =
-            wrap_inline_md_render("claude --output-format json -p 'hi'", false, "--output-format json", Some(exe));
+        let (quoted_dsh, piped) = wrap_inline_md_render(
+            "'/Users/My User/Tinc.app/Contents/MacOS/acp-tty' --agent dsh --once --quiet -- 'hi'",
+            false,
+            false,
+            "",
+            Some(exe),
+        );
+        assert!(!piped);
+        assert!(!quoted_dsh.contains("md-render"));
+
+        let (json_out, piped) = wrap_inline_md_render(
+            "claude --output-format json -p 'hi'",
+            false,
+            true,
+            "--output-format json",
+            Some(exe),
+        );
         assert!(!piped);
         assert!(!json_out.contains("md-render"));
     }

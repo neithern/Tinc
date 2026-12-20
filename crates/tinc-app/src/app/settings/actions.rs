@@ -77,6 +77,7 @@ pub(crate) fn is_changed(
         SettingKey::QuickTerminalAnimate => !prefs.quick_terminal_animate,
         SettingKey::QuickTerminalHideOnBlur => !prefs.quick_terminal_hide_on_blur,
         SettingKey::InlineAgentEnabled => !prefs.inline_agent_enabled,
+        SettingKey::RemoteMdRender => prefs.remote_md_render,
         SettingKey::DefaultAgent => prefs.default_agent.is_some(),
         SettingKey::InlineAgentPermissionMode => {
             prefs.inline_agent_permission != crate::agent::AgentPermissionMode::Safe
@@ -393,6 +394,10 @@ pub(crate) fn apply_hit(
             prefs.inline_agent_enabled = !prefs.inline_agent_enabled;
             HitEffect::PrefsChanged
         }
+        Hit::RemoteMdRender => {
+            prefs.remote_md_render = !prefs.remote_md_render;
+            HitEffect::PrefsChanged
+        }
         Hit::DefaultAgentMenu => HitEffect::OpenDefaultAgentMenu,
         Hit::AgentExtraArgsInput => HitEffect::FocusAgentExtraArgs,
         Hit::InlineAgentAttachErrorContext => {
@@ -501,6 +506,10 @@ pub(crate) fn apply_hit(
                 }
                 SettingKey::InlineAgentEnabled => {
                     prefs.inline_agent_enabled = true;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::RemoteMdRender => {
+                    prefs.remote_md_render = false;
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::DefaultAgent => {

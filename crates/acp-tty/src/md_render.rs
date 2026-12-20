@@ -1107,19 +1107,22 @@ fn write_stdout_or_exit(writer: &mut impl Write, text: &str) -> Option<ExitCode>
 /// 运行 `acp-tty md-render [--auto | --force]` 子命令：从 stdin 流式读取文本并按自动探测或强制模式渲染到 stdout。
 pub(crate) fn run_md_render_cli(args: &[String]) -> ExitCode {
     let mut force = false;
+    let mut treat_as_tty = false;
     for arg in args {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
                     "acp-tty md-render — Stream Markdown from stdin to ANSI terminal output\n\n\
-                     Usage:\n  acp-tty md-render [--auto | --force]\n\n\
+                     Usage:\n  acp-tty md-render [--auto | --tty | --force]\n\n\
                      Options:\n  \
                        --auto    Auto-detect Markdown vs ANSI/JSON/plain text (default; passthrough if stdout is not a TTY)\n  \
+                       --tty     Auto-detect Markdown even when stdout is piped (used by tinc-pty remote filter)\n  \
                        --force   Force Markdown rendering even when stdout is not a TTY"
                 );
                 return ExitCode::SUCCESS;
             }
             "--force" => force = true,
+            "--tty" => treat_as_tty = true,
             "--auto" => force = false,
             other => {
                 eprintln!("acp-tty md-render: unknown option: {other}");
@@ -1130,7 +1133,7 @@ pub(crate) fn run_md_render_cli(args: &[String]) -> ExitCode {
 
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let stdout_is_tty = stdout.is_terminal();
+    let stdout_is_tty = treat_as_tty || stdout.is_terminal();
 
     let mut reader = io::BufReader::new(stdin.lock());
     let mut writer = stdout.lock();

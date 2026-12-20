@@ -308,14 +308,15 @@ fn resolve_builtin(
     None
 }
 
-/// 查找同目录或 `PATH` 中的 `tinc` 可执行文件路径（用于在 ACP `session/new` 中注入 Tinc MCP 服务）。
+/// 查找同目录（穿透符号链接）或 `PATH` 中的 `tinc` 可执行文件路径（用于在 ACP `session/new` 中注入 Tinc MCP 服务）。
 pub(crate) fn resolve_tinc_binary() -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        let sibling = dir.join("tinc");
-        if is_executable_file(&sibling) {
-            return Some(sibling);
+    if let Ok(exe) = std::env::current_exe() {
+        let real = std::fs::canonicalize(&exe).unwrap_or(exe);
+        if let Some(dir) = real.parent() {
+            let sibling = dir.join("tinc");
+            if is_executable_file(&sibling) {
+                return Some(sibling);
+            }
         }
     }
     let home = home_dir();

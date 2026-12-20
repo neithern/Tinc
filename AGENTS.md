@@ -13,6 +13,7 @@
   - **终端 `?` / `？` 行内无交互指令与独立 `Agent` 设置页**：在空命令行提示符输入 `?` / `？` 原位呼出浮动胶囊（仅 `Focus::Terminal`、非替代屏幕、非前台运行命令且非活跃 Agent 窗格触发；连按 `??` 逃逸透传 `?`），按官方无交互 CLI 模板覆盖全部 19 种 Agent，支持 `Tab` 切换已安装 Agent、20 条历史、OSC 133 上一条失败命令上下文自动截断拼装及当前窗格直接执行；独立 `Page::Agent` 设置页集中管理快捷指令、默认 Agent（含原生菜单官方徽标）、权限模式、附加 CLI 参数、命令预览、通知与 MCP / Hooks / Skill 集成。
   - **可停靠/可缩放左侧 Agent 边栏（`⇧⌘A`）**：按窗格平铺展示活跃的 CLI Agent（实时识别 19 种 Agent：Claude、Codex、Antigravity、DeepSeek、OpenCode、Grok Build 等；远程 SSH / 容器 / `herdr-core` 窗格支持 OSC 7501、标题与屏幕特征兜底识别），支持一键批准、外部写入高亮、窗格写入锁定（`⇧⌘L`，拦截外部写入但允许人工输入）、选中内容/命令块一键发送给 Agent（`⇧⌘E`）以及 `tmux` DCS 透传与 `tinc hooks --print-remote` 远端部署；多窗格缩略小网格浮窗由顶部多窗格标签悬停触发。
   - **内置零依赖 MCP Server（`tinc mcp`）**：通过 stdio 提供标准 JSON-RPC 2.0 MCP 服务，暴露 9 个带 `readOnlyHint`/`destructiveHint` 注解的工具，直接桥接本地 Unix Socket IPC。
+  - **独立零 GUI 通用 ACP 桥接器（`crates/acp-tty/`，`acp-tty`）**：零拷贝挂载上游 `winc-preview::markdown`，支持内置预设 + `~/.config/acp-tty/servers.json` + `--cmd` 直连 + `list --probe` / `probe` 真实 ACP `initialize` 探活、极简交互 TUI（OSC 133 工具块与 `#`/`##` 标题折叠、OSC 7501 状态、斜杠命令选择器）、自动注入 `tinc mcp` 以及独立 `acp-tty md-render` 流式管道渲染；`tinc-app` 主程序本身彻底不引入 `pulldown-cmark` 与 Markdown 解析。
   - **本地 Unix Socket IPC & CLI**：GUI 启动时创建仅当前用户可读写的 Unix Domain Socket，并向每个 PTY 注入 `$TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE`、`TERM_PROGRAM=tinc`，支持 `tinc ls / new / split / send / wait / capture / focus / close / clear / zoom / tag / cat / preview`。
   - **语义协议支持**：支持 OSC 133 命令块结构化提取（命令文本、CWD、退出码、耗时、输出）以及 OSC 7501 任务状态/进度通知（关闭 / 系统通知 / 仅提示音）。
 - **会话保活与终端后端**
@@ -35,6 +36,7 @@
    - `crates/tinc/`（二进制入口）
    - `crates/tinc-app/`（应用主体）
    - `crates/tinc-pty/`（独立零 GUI 终端辅助进程与 `--daemon` 后台保活守护进程）
+   - `crates/acp-tty/`（独立零 GUI 通用 ACP 终端桥接器与流式 Markdown 渲染器）
    - `shims/winc-*`（轻量替代层与桩 crate：`winc-config`、`winc-i18n`、`winc-preview`、`winc-version`、`winc-backend`、`winc-editor`、`winc-syntax`）
    - `xtask/` 与 `.github/workflows/`
 2. **严禁修改上游子仓**：不得改动 `vendor/winc/` 下的任何文件。
@@ -82,7 +84,7 @@
 - **渲染视图层（`view.rs` & `view/`）**：
   - 基于 `cpui-render` 的自绘 UI：`view/terminal.rs` & `view/terminal/{tab_bar,overlays}.rs`、`view/agent_panel.rs`、`view/agent_icons.rs`、`view/settings.rs` & `view/settings/{about,agent,integration,shortcuts,widgets}.rs`、`view/confirm.rs`、`view/tooltip.rs`。
 - **控制通道与平台桥接**：
-  - `ipc.rs`（Unix Socket 服务端/客户端，内置零中间分配流式 `JsonWriter` 与转义辅助供 `mcp.rs`/`app/ipc_ops.rs`/`shell.rs` 复用）、`mcp.rs`（stdio MCP Server）、`cli.rs`（CLI 子命令）、`agent_setup.rs`（多 Agent Hooks/Skill/MCP 探测安装）。
+  - `ipc.rs`（Unix Socket 服务端/客户端，内置零中间分配流式 `JsonWriter` 与转义辅助供 `mcp.rs`/`app/ipc_ops.rs`/`shell.rs` 复用）、`mcp.rs`（stdio MCP Server）、`cli.rs`（CLI 子命令）、`agent/{mod,command,setup}.rs`（多 Agent 抽象、探测、命令构造与 Hooks/Skill/MCP 安装）。
   - `macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance}.rs`（AppKit/Carbon 原生菜单、Dock/右键菜单、下拉终端与全局热键、Quick Look 预览、外观/毛玻璃与剪贴板/通知桥接；原有 `vendor/winc/` 符号链接子模块保持原位）、`paths.rs`（Tinc 独立配置与缓存目录）、`i18n.rs` & `i18n/zh_hant.rs`（多语言文案）。
 
 ---

@@ -321,6 +321,23 @@ struct Session {
     record_save: bool,
     record_buf: VecDeque<u8>,
     last_process: Option<(libc::pid_t, String)>,
+    md_filter: crate::md_filter::MdFilter,
+}
+
+fn append_record_buf(record_buf: &mut VecDeque<u8>, bytes: &[u8]) {
+    if bytes.is_empty() {
+        return;
+    }
+    if bytes.len() >= MAX_RECORD_BYTES {
+        record_buf.clear();
+        record_buf.extend(&bytes[bytes.len() - MAX_RECORD_BYTES..]);
+        return;
+    }
+    let overflow = (record_buf.len() + bytes.len()).saturating_sub(MAX_RECORD_BYTES);
+    if overflow > 0 {
+        record_buf.drain(..overflow);
+    }
+    record_buf.extend(bytes);
 }
 
 #[cfg(unix)]
@@ -367,8 +384,7 @@ impl Session {
             let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), want) };
             if n > 0 {
                 let n = n as usize;
-                self.term.feed(&buf[..n]);
-                self.append_record(&buf[..n]);
+                self.with_md_filter(|filter, sink| filter.feed(&buf[..n], sink));
                 remaining = remaining.saturating_sub(n);
             } else if n == 0 {
                 self.eof = true;
@@ -414,21 +430,37 @@ impl Session {
         process_short_name(pgid).map(|name| (pgid, name))
     }
 
+    #[cfg(test)]
     fn append_record(&mut self, bytes: &[u8]) {
-        if self.record_path.is_none() || !self.record_save || bytes.is_empty() {
-            return;
+        if self.record_path.is_some() && self.record_save {
+            append_record_buf(&mut self.record_buf, bytes);
         }
-        if bytes.len() >= MAX_RECORD_BYTES {
-            self.record_buf.clear();
-            self.record_buf
-                .extend(&bytes[bytes.len() - MAX_RECORD_BYTES..]);
-            return;
+    }
+
+    fn with_md_filter(
+        &mut self,
+        op: impl FnOnce(&mut crate::md_filter::MdFilter, &mut dyn FnMut(&[u8])),
+    ) {
+        let term = &mut self.term;
+        let record_active = self.record_path.is_some() && self.record_save;
+        let record_buf = &mut self.record_buf;
+        let mut sink = |chunk: &[u8]| {
+            term.feed(chunk);
+            if record_active {
+                append_record_buf(record_buf, chunk);
+            }
+        };
+        op(&mut self.md_filter, &mut sink);
+    }
+
+    fn drain_md_filter(&mut self) {
+        if self.md_filter.is_active() {
+            self.with_md_filter(|filter, sink| filter.drain_output(sink));
         }
-        let overflow = (self.record_buf.len() + bytes.len()).saturating_sub(MAX_RECORD_BYTES);
-        if overflow > 0 {
-            self.record_buf.drain(..overflow);
-        }
-        self.record_buf.extend(bytes);
+    }
+
+    fn finish_md_filter(&mut self) {
+        self.with_md_filter(|filter, sink| filter.finish(sink));
     }
 
     fn flush_record(&self) {
@@ -969,6 +1001,7 @@ impl DaemonServer {
                                 record_save,
                                 record_buf: VecDeque::new(),
                                 last_process: None,
+                                md_filter: crate::md_filter::MdFilter::default(),
                             },
                         );
                         if let Some(c) = self.clients.get_mut(&client_id) {
@@ -1162,6 +1195,7 @@ impl DaemonServer {
                 continue;
             };
             sess.read_output_budget(&mut self.buf, READ_BUDGET);
+            sess.finish_md_filter();
             sess.term.process_exited();
             sess.child_pid = None;
             sess.master = None;
@@ -1205,6 +1239,7 @@ impl DaemonServer {
     fn dispatch_session_outputs(&mut self) {
         let mut outgoing: Vec<(u64, FromHelper)> = Vec::new();
         for sess in self.sessions.values_mut() {
+            sess.drain_md_filter();
             // 先处理终端自动回复（如 DA1/CPR 查询）写回 PTY。
             let responses = sess.term.take_responses();
             if !responses.is_empty()
@@ -1343,6 +1378,14 @@ impl DaemonServer {
         }
     }
 
+    fn poll_timeout_ms(&self) -> libc::c_int {
+        if self.sessions.values().any(|s| s.md_filter.is_active()) {
+            16
+        } else {
+            50
+        }
+    }
+
     fn tick_after_poll(&mut self) {
         self.reap_children();
         self.settle_closing();
@@ -1463,7 +1506,7 @@ fn run_server(cfg: ServerConfig, external_stop: Option<Arc<AtomicBool>>) -> Resu
         }
         server.append_session_poll_fds(&mut poll_fds, &mut session_order);
 
-        let timeout_ms: libc::c_int = 50;
+        let timeout_ms = server.poll_timeout_ms();
         // SAFETY: `poll_fds` 指向有效连续 `pollfd` 数组，长度与 `nfds` 一致。
         let ret = unsafe {
             libc::poll(
@@ -1582,7 +1625,11 @@ pub fn run_stdio_pipe() -> Result<(), String> {
 
             // SAFETY: `poll_fds` 指向有效连续 `pollfd` 数组。
             let ret = unsafe {
-                libc::poll(poll_fds.as_mut_ptr(), poll_fds.len() as libc::nfds_t, 50)
+                libc::poll(
+                    poll_fds.as_mut_ptr(),
+                    poll_fds.len() as libc::nfds_t,
+                    server.poll_timeout_ms(),
+                )
             };
             if ret < 0 {
                 let err = io::Error::last_os_error();
@@ -2111,6 +2158,7 @@ mod tests {
             record_save: false,
             record_buf: VecDeque::new(),
             last_process: None,
+            md_filter: crate::md_filter::MdFilter::default(),
         };
         srv.sessions
             .insert("exited-detached".to_owned(), make_session("exited-detached", None, Some(0)));
@@ -2252,6 +2300,7 @@ mod tests {
             record_save: true,
             record_buf: VecDeque::new(),
             last_process: None,
+            md_filter: crate::md_filter::MdFilter::default(),
         };
 
         let head = vec![b'A'; 600 * 1024];
@@ -2305,6 +2354,7 @@ mod tests {
             record_save: true,
             record_buf: VecDeque::new(),
             last_process: None,
+            md_filter: crate::md_filter::MdFilter::default(),
         };
         sess.append_record(b"fresh bytes");
         srv.sessions.insert("rec-2".to_owned(), sess);

@@ -484,28 +484,17 @@ fn find_agent_binary_in_dirs(kind: AgentKind, dirs: &[PathBuf]) -> Option<(&'sta
     None
 }
 
-/// 在当前 `tinc` 同目录或指定目录列表中查找独立 `acp-tty` 可执行文件。
-fn resolve_acp_tty_binary_in(dirs: &[PathBuf]) -> Option<PathBuf> {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-        && let Some(found) = crate::paths::find_in_dirs("acp-tty", std::iter::once(dir))
-    {
-        return Some(found);
-    }
-    crate::paths::find_in_dirs("acp-tty", dirs.iter().map(PathBuf::as_path))
-}
-
-/// 查找与当前 `tinc` 同目录或位于 `$PATH` 中的独立 `acp-tty` 可执行文件。
+/// 查找与当前 `tinc` 同目录（穿透符号链接）或位于 `$PATH` / 常见安装目录中的独立 `acp-tty` 可执行文件。
+///
+/// 直接复用 `tinc_pty::md_filter::resolve_acp_tty_binary`，避免与 `tinc-pty` 重复维护查找逻辑。
 pub(crate) fn resolve_acp_tty_binary() -> Option<PathBuf> {
-    let home = home_dir().ok();
-    let dirs = search_path_dirs(home.as_deref());
-    resolve_acp_tty_binary_in(&dirs)
+    tinc_pty::md_filter::resolve_acp_tty_binary()
 }
 
 /// 通过独立 `acp-tty probe dsh` 验证本机存在可正常完成 ACP `initialize` 握手的 `DeepSeek` 服务
 /// （统一复用 `acp-tty` 的预设探测、自定义 `servers.json` 与桌面版 `DeepSeek Harness.app` 逻辑）。
-fn is_dsh_tty_available_in(dirs: &[PathBuf]) -> bool {
-    let Some(acp_tty) = resolve_acp_tty_binary_in(dirs) else {
+fn is_dsh_tty_available() -> bool {
+    let Some(acp_tty) = resolve_acp_tty_binary() else {
         return false;
     };
     std::process::Command::new(acp_tty)
@@ -523,7 +512,7 @@ fn is_dsh_tty_available_in(dirs: &[PathBuf]) -> bool {
 /// - `AgentKind::DshTty` 通过独立 `acp-tty probe dsh` 确认本机存在可用 ACP 服务后才视为可用。
 pub(crate) fn is_agent_installed_in(kind: AgentKind, dirs: &[PathBuf]) -> bool {
     if kind == AgentKind::DshTty {
-        return is_dsh_tty_available_in(dirs);
+        return is_dsh_tty_available();
     }
     find_agent_binary_in_dirs(kind, dirs).is_some()
 }

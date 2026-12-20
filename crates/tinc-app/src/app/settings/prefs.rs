@@ -276,6 +276,8 @@ pub(crate) struct TincPrefs {
     pub hc_guide_dismissed: bool,
     /// 是否启用终端行首 `?` / `？` 无交互 Agent 快捷指令（默认 `true`）。
     pub inline_agent_enabled: bool,
+    /// SSH/远程窗格的行内快捷指令是否通过本机 `acp-tty md-render` 流式渲染（OSC 7502 定界，默认 `false`）。
+    pub remote_md_render: bool,
     /// 行内快捷指令默认使用的 AI Agent（`None` 表示自动选择首个已安装 Agent）。
     pub default_agent: Option<crate::agent::AgentKind>,
     /// 行内快捷指令权限模式（默认安全 / 允许修改工作区 / 全部允许）。
@@ -313,6 +315,7 @@ impl Default for TincPrefs {
             last_update_check_secs: 0,
             hc_guide_dismissed: false,
             inline_agent_enabled: true,
+            remote_md_render: false,
             default_agent: None,
             inline_agent_permission: crate::agent::AgentPermissionMode::Safe,
             inline_agent_extra_args: String::new(),
@@ -473,6 +476,10 @@ impl TincPrefs {
             .get("inlineAgentEnabled")
             .and_then(winc_config::Json::as_bool)
             .unwrap_or(true);
+        let remote_md_render = obj
+            .get("remoteMdRender")
+            .and_then(winc_config::Json::as_bool)
+            .unwrap_or(false);
         let default_agent = obj
             .get("defaultAgent")
             .and_then(winc_config::Json::as_str)
@@ -552,6 +559,7 @@ impl TincPrefs {
             last_update_check_secs,
             hc_guide_dismissed,
             inline_agent_enabled,
+            remote_md_render,
             default_agent,
             inline_agent_permission,
             inline_agent_extra_args,
@@ -641,6 +649,9 @@ impl TincPrefs {
             }
             if self.inline_agent_enabled != def.inline_agent_enabled {
                 w.field_bool("inlineAgentEnabled", self.inline_agent_enabled);
+            }
+            if self.remote_md_render != def.remote_md_render {
+                w.field_bool("remoteMdRender", self.remote_md_render);
             }
             if let Some(agent) = self.default_agent {
                 w.field_str("defaultAgent", agent.cli_flag());

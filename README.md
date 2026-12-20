@@ -23,18 +23,21 @@ Tinc 基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 的终端与渲染
 ### 2. 内置 MCP Server 与自动化 CLI
 GUI 启动时会自动创建仅当前用户可读写的本地 Unix Domain Socket，并向终端内注入 `TERM_PROGRAM=tinc`、`TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE` 环境变量：
 - **内置零依赖 MCP Server**：通过 `tinc mcp` 启动标准 stdio JSON-RPC 2.0 服务（可用 `tinc mcp --print-config` 打印客户端配置）。
-- **内置 `DeepSeek` Harness 终端桥接（`tinc dsh-tty`）**：零外部依赖将 `dsh --profile acp`（同时兼容 Web/CLI 版 `dsh` 与 macOS 桌面版 `DeepSeek Harness.app`）桥接为交互式 TTY，原生输出 OSC 7501 状态/权限审批、OSC 133 命令块、OSC 7/2 与流式 Markdown（含 OSC 8 可点击链接）；支持 `--once` / `--quiet` 单次静默执行，顶栏「新建 Agent 终端」与行内快捷指令在缺少原生 `tui` profile 或 `dsh` 命令时自动兜底接入。
-- **内置流式 Markdown 渲染器（`tinc md-render`）**：直接复用上游 `winc-preview::markdown`（零拷贝挂载），支持自动探测 stdin 中的 Markdown 与 ANSI/JSON/diff/纯文本（非 Markdown、已有原生 ANSI 或非 TTY 重定向时自动原样透传），流式输出 Unicode 框线对齐表格、任务勾选框、GFM 提示块、emoji 短码、`==高亮==`、CJK 强调与 OSC 8 可点击链接；本地行内 `?` 快捷 Agent 任务自动通过管道接入，远端 SSH/容器窗格无缝回退到终端视图原位列对齐着色。
+- **独立零 GUI 通用 ACP 桥接器与流式 Markdown 渲染器（`acp-tty`）**：随 `Tinc.app/Contents/MacOS/acp-tty` 一并分发，不链接任何 GUI 框架，可独立在任意终端或 Linux 远端机运行：
+  - **三层 ACP 服务发现与探活**：内置常见本地 ACP 预设（`dsh` / `DeepSeek Harness.app`、`opencode`、`goose`、`kiro`、`kimi`、`qwen`、`gemini`、`copilot`、`claude-acp`、`codex-acp`），支持 `~/.config/acp-tty/servers.json` 自定义服务与 `--cmd` 直连；`acp-tty list [--json] [--probe]` / `acp-tty probe` 支持并行发送标准 ACP `initialize` 真实握手探活（Tinc 菜单中的 `DeepSeek (TTY)` 仅在本机探活通过时展示）。
+  - **极简交互 TUI 与 Tinc 深度联动**：支持 `/model`、`/thinking`、`/clear`、`/help`、`/quit` 斜杠命令与内联选择器，原生输出 OSC 7501 状态/权限审批、OSC 133 可折叠工具块（`▸` 前缀默认自动折叠）与 `#`/`##` Markdown 标题折叠、OSC 7/2，并在 ACP `session/new` 时自动注入 `tinc mcp`（可用 `--no-tinc-mcp` 关闭）。
+  - **流式 Markdown 管道渲染（`acp-tty md-render`）**：零拷贝复用上游 `winc-preview::markdown`，自动探测 stdin 中的 Markdown 与 ANSI/JSON/diff/纯文本，流式输出 Unicode 框线对齐表格、任务勾选框、GFM 提示块、emoji 短码、`==高亮==`、CJK 强调与 OSC 8 可点击链接；本地行内 `?` 快捷 Agent 任务自动通过 `| acp-tty md-render` 管道接入，`tinc-app` 主程序本身彻底剥离 Markdown 解析。
 - **多 Agent Hooks 与 Skill 安装**：内置 `tinc hooks`（一键安装本地 Claude / Codex / Antigravity → OSC 7501 桥接，并支持 `tmux` DCS 透传与 `tinc hooks --print-remote | ssh <host> sh` 远端零依赖部署）与 `tinc skill`（支持 19 种常见 Agent 的 Skill 安装）。
 - **完整的 CLI 控制命令**：
   - `tinc ls [--json]`：列出所有窗口、标签与窗格状态
   - `tinc new [--env KEY=VAL]` / `tinc split`：新建标签（支持注入环境变量）或水平/垂直拆分窗格，支持绑定语义 `--tag`
   - `tinc send [--paste] [--tags <t,t>]` / `tinc wait`：向指定窗格或批量标签窗格发送文本（可选括号粘贴编码）并事件驱动等待完成（阻塞时自动拒绝发送）
   - `tinc capture [--last-command] [--ansi]`：抓取最近终端输出（可选保留 ANSI SGR 样式/颜色）或上一条 OSC 133 命令块输出
-  - `tinc dsh-tty [--profile <p>] [--model <m>] [--effort <e>] [--approve] [--once] [--quiet] [prompt]`：将 DeepSeek Harness（`dsh --profile acp`）桥接为交互式 TTY 或单次无交互命令（支持 OSC 7501/133/7/2 与流式 Markdown）
-  - `tinc md-render [--auto | --force]`：自动探测 stdin 中的 Markdown 并流式渲染为 ANSI 样式、Unicode 框线表格与 OSC 8 超链接（非 Markdown / 已有 ANSI / 非 TTY 默认原样透传）
   - `tinc preview [--close] <file...>`：进程内调起 macOS 原生 Quick Look（`QLPreviewPanel`）速览图片、PDF、音视频与文档（支持 `-` 标准输入与 `--close` 关闭，无 GUI 时自动回退 `qlmanage`）
   - `tinc focus` / `tinc close` / `tinc clear` / `tinc zoom` / `tinc rename` / `tinc tag` / `tinc status`
+  - `acp-tty [--agent <id> | --cmd <prog> [args]] [--model <m>] [--effort <e>] [--approve] [--no-tinc-mcp] [--once] [--quiet] [prompt]`：连接本机任意 stdio ACP 服务，提供交互式 TUI 或单次无交互执行
+  - `acp-tty list [--json] [--probe]` / `acp-tty probe [<id> | --cmd ...]`：列出并握手探活本机可用 ACP 服务
+  - `acp-tty md-render [--auto | --force]`：自动探测 stdin 中的 Markdown 并流式渲染为 ANSI 样式、Unicode 框线表格与 OSC 8 超链接
 
 ### 3. 终端内联图片与剪贴板协同
 - **Kitty 图形协议 & iTerm2 OSC 1337**：支持在终端窗格内直接渲染 PNG、JPEG、GIF、WebP、BMP、HEIC 等内联图片；在 macOS 上通过轻量替代层 `shims/winc-preview` 直接调用系统 **ImageIO / CoreGraphics** 解码与高质量缩放，不引入第三方重型图像库。
@@ -70,8 +73,9 @@ Tinc/
 ├── VERSION                            # Tinc 独立版本号
 ├── crates/
 │   ├── tinc/                          # 二进制入口（GUI + CLI + MCP）
-│   ├── tinc-app/                      # 核心应用（复用 vendor/winc 终端与渲染模块）
-│   └── tinc-pty/                      # 独立零 GUI 终端辅助进程与 --daemon 后台保活守护进程
+│   ├── tinc-app/                      # 核心应用（复用 vendor/winc 终端与渲染模块，零 Markdown 解析依赖）
+│   ├── tinc-pty/                      # 独立零 GUI 终端辅助进程与 --daemon 后台保活守护进程
+│   └── acp-tty/                       # 独立零 GUI 通用 ACP 终端桥接器与流式 Markdown 渲染器（md-render）
 ├── shims/                             # 上游 winc-* 轻量替代层
 │   ├── winc-config/                   # 轻量配置加载与序列化替代层
 │   ├── winc-i18n/                     # 静态有序词条表替代层（免 Fluent 运行时开销）
@@ -102,10 +106,10 @@ git submodule update --init --recursive
 ### 编译、检查与测试
 ```bash
 # 类型与构建检查
-cargo check --offline -p tinc -p tinc-app -p tinc-pty -p xtask
+cargo check --offline -p tinc -p tinc-app -p tinc-pty -p acp-tty -p xtask
 
 # 运行单元测试
-cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app
+cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty
 
 # 校验上游子仓挂载路径
 cargo xtask check-links
@@ -123,8 +127,8 @@ cargo xtask tinc-dmg
 ### 同步上游 Winc 更新
 ```bash
 git submodule update --remote vendor/winc
-cargo check --offline -p tinc -p tinc-app -p tinc-pty -p xtask
-cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app
+cargo check --offline -p tinc -p tinc-app -p tinc-pty -p acp-tty -p xtask
+cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty
 ```
 
 ---

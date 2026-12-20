@@ -74,16 +74,20 @@ pub(super) fn draw_integration_page(
     draw_setting_row(app, frame, r_path, SettingKey::HcPath, clip);
     let y = herdr_group.bottom();
 
-    // 3. MCP 与远程分组（内置 MCP Server 与远程 SSH/tmux Hooks）。
+    // 3. MCP 与远程分组（内置 MCP Server、远程 SSH/tmux Hooks 与远程 Markdown 流式渲染）。
     let y = y + SETTINGS_GROUP_GAP;
     let y = draw_heading(app, frame, x, y, w, tr("MCP 与远程", "MCP & Remote"), clip);
-    let mcp_group = Rect::new(x, y, w, SETTINGS_ROW * 2.0);
+    let remote_md_h = setting_row_height(SettingKey::RemoteMdRender);
+    let mcp_group = Rect::new(x, y, w, SETTINGS_ROW * 2.0 + remote_md_h);
     frame.rect_clipped(mcp_group, RADIUS_CARD, p.group_bg, clip);
     let r_mcp = Rect::new(x, y, w, SETTINGS_ROW);
     draw_mcp_server_row(app, frame, r_mcp, clip);
     draw_separator(frame, p, x, r_mcp.bottom(), w, clip);
     let r_remote = Rect::new(x, r_mcp.bottom(), w, SETTINGS_ROW);
     draw_remote_hooks_row(app, frame, r_remote, clip);
+    draw_separator(frame, p, x, r_remote.bottom(), w, clip);
+    let r_remote_md = Rect::new(x, r_remote.bottom(), w, remote_md_h);
+    draw_setting_row(app, frame, r_remote_md, SettingKey::RemoteMdRender, clip);
     let y = mcp_group.bottom();
 
     // 4. 系统分组（macOS：默认终端与 tinc 命令）。
