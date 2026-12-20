@@ -1,0 +1,437 @@
+//! `winit::application::ApplicationHandler` 事件分发（窗口事件、自定义事件、菜单与空闲调度）。
+
+use std::sync::Arc;
+
+use winit::application::ApplicationHandler;
+use winit::event::{Ime, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
+use winit::window::WindowId;
+
+use super::{TincEvent, TincShell, take_focused_pending_window};
+use crate::menu::MenuCommand;
+
+impl TincShell {
+    fn handle_menu_command(&mut self, event_loop: &ActiveEventLoop, cmd: MenuCommand) {
+        match cmd {
+            MenuCommand::NewWindow => self.spawn_and_raise_window(event_loop),
+            MenuCommand::Settings => {
+                if let Some(skey) = self.settings_key
+                    && self.focused_key == Some(skey)
+                    && let Some(slot) = self.slot_mut(skey)
+                    && !slot.app.should_close
+                {
+                    slot.app.close_settings();
+                } else {
+                    self.open_settings_window(event_loop, None);
+                }
+            }
+            MenuCommand::Shortcuts => {
+                self.open_settings_window(event_loop, Some(crate::app::settings::Page::Shortcuts));
+            }
+            MenuCommand::OpenGitHub => {
+                crate::app::open_url(&crate::app::update::repo_url());
+            }
+            MenuCommand::About => {
+                self.open_settings_window(event_loop, Some(crate::app::settings::Page::About));
+            }
+            MenuCommand::NextAttention => self.jump_next_attention(),
+            MenuCommand::ToggleQuickTerminal => {
+                #[cfg(target_os = "macos")]
+                self.toggle_quick_terminal(event_loop);
+            }
+            MenuCommand::CheckForUpdates => {
+                if self.focused_key.is_some()
+                    && self.focused_key == self.settings_key
+                    && let Some(sk) = self.settings_key
+                    && let Some(slot) = self.windows.iter_mut().find(|s| s.key == sk)
+                    && slot.app.settings.page != crate::app::settings::Page::About
+                {
+                    slot.app
+                        .open_settings_page(Some(crate::app::settings::Page::About));
+                }
+                let suppress_toast = self.is_settings_focused();
+                self.with_update_host(|app| {
+                    app.start_update_check_with(true, suppress_toast);
+                });
+            }
+            other => {
+                if self.focused_key.is_some() && self.focused_key == self.settings_key {
+                    if matches!(other, MenuCommand::Find)
+                        && let Some(app) = self.target_window_mut()
+                    {
+                        app.set_focus(crate::app::Focus::SettingsSearch);
+                        app.request_redraw();
+                        return;
+                    }
+                    if !other.is_settings_window_command() {
+                        return;
+                    }
+                }
+                let target = if other.is_settings_window_command() {
+                    self.target_window_mut()
+                } else {
+                    self.terminal_window_mut()
+                };
+                if let Some(app) = target {
+                    app.execute_menu_command(other);
+                }
+            }
+        }
+    }
+}
+
+impl ApplicationHandler<TincEvent> for TincShell {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.windows.is_empty() {
+            if let Some(focused_win) =
+                take_focused_pending_window(&mut self.pending_windows, self.initial_focused)
+            {
+                if let Some(key) =
+                    self.spawn_window_inner(event_loop, false, Some(focused_win), false)
+                {
+                    self.raise_window(key);
+                }
+                if !self.pending_windows.is_empty() {
+                    let _ = self.proxy.send_event(TincEvent::RestoreNextWindow);
+                }
+            } else {
+                self.spawn_window(event_loop);
+            }
+        }
+        if !self.menus_installed {
+            self.menus_installed = true;
+            #[cfg(target_os = "macos")]
+            {
+                let proxy = self.proxy.clone();
+                crate::macos::install_menus(Arc::clone(&self.shortcuts), move |cmd| {
+                    let _ = proxy.send_event(TincEvent::MenuCommand(cmd));
+                });
+                let hotkey_proxy = self.proxy.clone();
+                let quick_chord = self
+                    .shortcuts
+                    .chord(crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal);
+                let _ = crate::macos::install_quick_hotkey(quick_chord, move || {
+                    let _ = hotkey_proxy.send_event(TincEvent::ToggleQuickTerminal);
+                });
+            }
+        }
+        self.deliver_pending_upgrade_notice();
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: TincEvent) {
+        match event {
+            TincEvent::Terminal(key) => {
+                if let Some(slot) = self.slot_mut(key) {
+                    slot.app.poll_terminal();
+                }
+            }
+            TincEvent::NewWindow => self.spawn_and_raise_window(event_loop),
+            TincEvent::OpenSettings(page) => {
+                self.open_settings_window(event_loop, page);
+            }
+            TincEvent::ConfigChanged(key) => {
+                self.sync_config_from(key);
+            }
+            TincEvent::SearchHistoryChanged(key) => {
+                self.sync_search_history_from(key);
+            }
+            TincEvent::SaveState => {
+                self.save_all_windows();
+            }
+            TincEvent::MenuCommand(cmd) => {
+                self.handle_menu_command(event_loop, cmd);
+            }
+            TincEvent::Ipc(req, reply) => {
+                self.handle_ipc(req, reply, event_loop);
+            }
+            #[cfg(target_os = "macos")]
+            TincEvent::NativeText(key, text) => {
+                if let Some(slot) = self.slot_mut(key) {
+                    slot.app.on_ime_commit(&text);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            TincEvent::OpenTargets(targets) => {
+                if !self.windows.iter().any(super::WindowSlot::is_open_normal) {
+                    self.spawn_window(event_loop);
+                }
+                let target_key = self
+                    .focused_key
+                    .filter(|&k| self.slot(k).is_some_and(super::WindowSlot::is_open_normal))
+                    .or_else(|| {
+                        self.windows
+                            .iter()
+                            .find(|s| s.is_open_normal())
+                            .map(|s| s.key)
+                    });
+                if let Some(key) = target_key {
+                    if let Some(slot) = self.slot_mut(key) {
+                        slot.app.open_targets(&targets);
+                    }
+                    self.raise_window(key);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            TincEvent::ShellCommandDone(key, done) => {
+                if let Some(slot) = self.slot_mut(key) {
+                    slot.app.on_shell_command_done(done);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            TincEvent::ToggleQuickTerminal => {
+                self.toggle_quick_terminal(event_loop);
+            }
+            #[cfg(target_os = "macos")]
+            TincEvent::RepositionTrafficLights(key) => {
+                if let Some(slot) = self.slot_mut(key) {
+                    slot.app.place_traffic_lights();
+                    slot.app.request_redraw();
+                }
+            }
+            TincEvent::PostUpgradeNotice(msg) => {
+                self.pending_upgrade_notice = Some(msg);
+                self.deliver_pending_upgrade_notice();
+            }
+            TincEvent::UpdateStateChanged(state) => {
+                self.update_state = state.clone();
+                for slot in &mut self.windows {
+                    slot.app.adopt_update_state(state.clone());
+                }
+            }
+            TincEvent::InstallUpdate(version, release_url) => {
+                let suppress_toast = self.is_settings_focused();
+                self.with_update_host(|app| {
+                    app.start_update_download_with(version, release_url, suppress_toast);
+                });
+            }
+            TincEvent::RelaunchApp(app_path) => {
+                self.prepare_app_exit();
+                #[cfg(target_os = "macos")]
+                if let Some(path_str) = app_path.to_str() {
+                    let _ = std::process::Command::new("sh")
+                        .args(["-c", "sleep 0.3 && open -n \"$1\"", "_", path_str])
+                        .spawn();
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = app_path;
+                event_loop.exit();
+                return;
+            }
+            TincEvent::ShellsDetected(shells) => {
+                self.shells_probing = false;
+                self.shells = Some(shells.clone());
+                for slot in &mut self.windows {
+                    slot.app.shells = shells.clone();
+                    if slot.app.is_settings_window {
+                        slot.app.request_redraw();
+                    }
+                }
+            }
+            TincEvent::InstalledAgentsDetected(agents) => {
+                self.agents_probing = false;
+                self.installed_agents = Some(agents.clone());
+                for slot in &mut self.windows {
+                    slot.app.adopt_installed_agents(agents.clone());
+                }
+            }
+            TincEvent::HcAvailabilityProbed(available) => {
+                self.hc_available = available;
+                for slot in &mut self.windows {
+                    slot.app.hc_available = available;
+                    if slot.app.is_settings_window {
+                        slot.app.request_redraw();
+                    }
+                }
+                if available && let Some(app) = self.terminal_window_mut() {
+                    app.maybe_show_hc_guide_notice();
+                }
+            }
+            TincEvent::ThemesLoaded(themes) => {
+                self.custom_themes_loading = false;
+                self.custom_themes_loaded = true;
+                self.themes = Arc::clone(&themes);
+                for slot in &mut self.windows {
+                    slot.app.themes = Arc::clone(&themes);
+                    if slot.app.is_settings_window {
+                        slot.app.request_redraw();
+                    }
+                }
+            }
+            TincEvent::RestoreNextWindow => {
+                if !self.pending_windows.is_empty() {
+                    let next_win = self.pending_windows.remove(0);
+                    let prev_focused = self.focused_key;
+                    let _ = self.spawn_window_inner(event_loop, false, Some(next_win), true);
+                    if let Some(fkey) = prev_focused
+                        && self
+                            .windows
+                            .iter()
+                            .any(|s| s.key == fkey && !s.app.should_close)
+                    {
+                        self.focused_key = Some(fkey);
+                        #[cfg(not(target_os = "macos"))]
+                        self.raise_window(fkey);
+                    }
+                    if !self.pending_windows.is_empty() {
+                        let _ = self.proxy.send_event(TincEvent::RestoreNextWindow);
+                    }
+                }
+            }
+        }
+        self.drop_closed(event_loop);
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(pos) = self
+            .windows
+            .iter()
+            .position(|s| s.app.window.as_ref().is_some_and(|w| w.id() == id))
+        else {
+            return;
+        };
+        let key = self.windows[pos].key;
+        if matches!(event, WindowEvent::Focused(true)) {
+            self.focused_key = Some(key);
+        }
+        let mut check_all_hidden = false;
+        let app = &mut self.windows[pos].app;
+        if app.should_close {
+            return;
+        }
+        match event {
+            WindowEvent::CloseRequested => {
+                app.request_close_window();
+            }
+            WindowEvent::Moved(_) => {
+                app.on_moved();
+            }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                app.on_resized();
+            }
+            WindowEvent::Occluded(occluded) => {
+                app.on_occluded(occluded);
+                check_all_hidden = occluded;
+            }
+            WindowEvent::ThemeChanged(theme) => {
+                app.apply_system_theme(theme);
+                #[cfg(target_os = "macos")]
+                let _ = self
+                    .proxy
+                    .send_event(TincEvent::RepositionTrafficLights(key));
+            }
+            WindowEvent::Focused(focused) => {
+                app.on_focus(focused);
+                #[cfg(target_os = "macos")]
+                if !focused
+                    && Some(key) == self.quick_key
+                    && self.prefs.quick_terminal_hide_on_blur
+                    && !app.settings.open
+                    && app.confirm.is_none()
+                    && let Some(window) = &app.window
+                    && crate::macos::is_window_visible(window)
+                {
+                    crate::macos::hide_quick_window(
+                        window,
+                        false,
+                        self.prefs.quick_terminal_position,
+                        self.prefs.quick_terminal_animate,
+                    );
+                    app.release_offscreen_caches();
+                    if self.focused_key == Some(key) {
+                        self.focused_key = None;
+                    }
+                }
+            }
+            WindowEvent::ModifiersChanged(mods) => {
+                app.on_modifiers_changed(mods.state());
+            }
+            WindowEvent::DroppedFile(path) => {
+                app.on_dropped_file(&path);
+            }
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } => {
+                app.track_option_side(&event);
+                #[cfg(target_os = "macos")]
+                let event = crate::macos::with_inserted_text(event);
+                app.on_key(&event);
+            }
+            WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
+                app.on_ime_preedit(&text, cursor);
+            }
+            WindowEvent::Ime(Ime::Commit(text)) => {
+                app.on_ime_commit(&text);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let scale = app.renderer.as_ref().map_or(1.0, |r| r.scale());
+                app.on_cursor_moved(position.x as f32 / scale, position.y as f32 / scale);
+            }
+            WindowEvent::CursorLeft { .. } => {
+                app.on_cursor_left();
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                app.on_mouse_input(state, button);
+            }
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                app.on_wheel(delta, phase);
+            }
+            WindowEvent::PinchGesture { delta, .. } => {
+                app.on_pinch(delta as f32);
+            }
+            WindowEvent::RedrawRequested => {
+                app.redraw();
+            }
+            _ => {}
+        }
+        app.settle_focus();
+        if check_all_hidden
+            && self
+                .windows
+                .iter()
+                .all(|s| s.app.should_close || s.app.is_hidden())
+        {
+            crate::view::agent_icons::clear_rgba_cache();
+            crate::view::clear_about_logo_caches();
+        }
+        self.drop_closed(event_loop);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        // 在 window_event 完全返回 AppKit 后再真正释放已关闭窗口，避免在
+        // `windowShouldClose:` 回调栈内析构 NSWindow / NSThemeFrame。
+        if self.windows.iter().any(|slot| slot.app.should_close) {
+            self.windows.retain(|slot| !slot.app.should_close);
+            if let Some(skey) = self.settings_key
+                && !self.windows.iter().any(|slot| slot.key == skey)
+            {
+                self.settings_key = None;
+                crate::view::clear_about_logo_caches();
+            }
+            if let Some(qkey) = self.quick_key
+                && !self.windows.iter().any(|slot| slot.key == qkey)
+            {
+                self.quick_key = None;
+            }
+            if self.windows.is_empty() {
+                event_loop.exit();
+                return;
+            }
+        }
+        let update_wake = self.poll_auto_update_check();
+        let warmup_wake = self.poll_deferred_warmup();
+        let wake = self
+            .windows
+            .iter_mut()
+            .filter_map(|slot| slot.app.next_wake())
+            .chain(update_wake)
+            .chain(warmup_wake)
+            .min();
+        event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.prepare_app_exit();
+    }
+}
