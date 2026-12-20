@@ -1,4 +1,4 @@
-//! `tinc dsh-tty` 终端输出状态机、流式 Markdown 渲染、权限审批与提示词执行队列。
+//! `acp-tty` 终端输出状态机、流式 Markdown 渲染、权限审批与提示词执行队列。
 
 #![allow(unsafe_code)]
 
@@ -38,7 +38,7 @@ struct OutputState {
     tool_started_at: Option<Instant>,
     /// 当前打开的 `OSC 133` 区块类型（互斥状态，确保整轮块与分段工具块不会重叠嵌套）。
     osc133_block: Osc133Block,
-    md: crate::markdown::StreamAnsiRenderer,
+    md: crate::md_render::StreamAnsiRenderer,
 }
 
 impl OutputState {
@@ -118,6 +118,7 @@ impl PromptQueue {
 }
 
 pub(super) struct TerminalUI {
+    app_name: String,
     skip_permissions: bool,
     is_tty: bool,
     quiet: bool,
@@ -167,6 +168,7 @@ fn pick_permission_option(params: &Json, allow: bool) -> String {
 
 impl TerminalUI {
     pub(super) fn new(
+        app_name: String,
         skip_permissions: bool,
         is_tty: bool,
         quiet: bool,
@@ -191,6 +193,7 @@ impl TerminalUI {
             (fds[0], fds[1])
         };
         Ok(Self {
+            app_name,
             skip_permissions,
             is_tty,
             quiet,
@@ -200,7 +203,7 @@ impl TerminalUI {
                 need_newline: false,
                 tool_started_at: None,
                 osc133_block: Osc133Block::None,
-                md: crate::markdown::StreamAnsiRenderer::default(),
+                md: crate::md_render::StreamAnsiRenderer::default(),
             }),
             stop: AtomicBool::new(false),
             busy: AtomicBool::new(false),
@@ -251,7 +254,7 @@ impl TerminalUI {
         title: Option<&str>,
         msg: Option<&str>,
     ) {
-        self.write_stdout(&format_osc7501(state, kind, title, msg));
+        self.write_stdout(&format_osc7501(&self.app_name, state, kind, title, msg));
     }
 
     pub(super) fn emit_title(&self, title: &str) {
@@ -304,7 +307,7 @@ impl TerminalUI {
 
     /// 输出极简 1 行会话头；`with_rule` 为 `true` 时附带细分隔线（避免与紧随其后的 `emit_prompt` 叠出双横线）。
     pub(super) fn emit_session_header(&self, cwd: &Path, with_rule: bool) {
-        let cwd_short = crate::paths::shorten_home(&cwd.to_string_lossy());
+        let cwd_short = crate::registry::shorten_home(&cwd.to_string_lossy());
         if self.is_tty {
             let head = format!("\x1b[1;36m◆\x1b[0m \x1b[1mDeepSeek TTY\x1b[0m \x1b[2m· {cwd_short}\x1b[0m");
             if with_rule {
@@ -384,6 +387,7 @@ impl TerminalUI {
                     .map(|v| summarize_tool_input_plain(v, 140))
                     .unwrap_or_default();
                 let osc = format_osc7501(
+                    &self.app_name,
                     "working",
                     None,
                     Some(title),
@@ -521,7 +525,7 @@ impl TerminalUI {
                             let _ = stdout.write_all(rendered.as_bytes());
                             if opened_heading {
                                 // `OSC 133;A` 会清除瞬态 `working` 状态，补发保持运行中指示。
-                                let osc = format_osc7501("working", None, None, None);
+                                let osc = format_osc7501(&self.app_name, "working", None, None, None);
                                 let _ = stdout.write_all(osc.as_bytes());
                             }
                             let _ = stdout.flush();
@@ -565,7 +569,7 @@ impl TerminalUI {
         if let Ok(mut st) = self.out.lock() {
             let mut stdout = io::stdout().lock();
             st.begin_block_line(&mut stdout, self.is_tty);
-            let osc = format_osc7501("blocked", Some("permission"), Some(summary), None);
+            let osc = format_osc7501(&self.app_name, "blocked", Some("permission"), Some(summary), None);
             let _ = stdout.write_all(osc.as_bytes());
             let _ = writeln!(stdout, "\x1b[J\x1b[1;33m▲ Permission · {summary}\x1b[0m{raw_block}");
             let _ = write!(
@@ -649,7 +653,7 @@ impl TerminalUI {
         }
     }
 
-    fn finish_active_block(&self, exit_code: i32) {
+    pub(super) fn finish_active_block(&self, exit_code: i32) {
         if !self.interactive {
             return;
         }
@@ -773,10 +777,11 @@ mod tests {
 
     #[test]
     fn non_interactive_once_mode_never_blocks_on_permission_in_tty() {
-        let ui = TerminalUI::new(false, true, true, false).expect("ui");
+        let ui = TerminalUI::new("dsh".to_owned(), false, true, true, false).expect("ui");
         assert_eq!(ui.on_permission(&Json::Null).as_deref(), Some("reject-once"));
 
-        let approved_ui = TerminalUI::new(true, true, true, false).expect("approved ui");
+        let approved_ui =
+            TerminalUI::new("dsh".to_owned(), true, true, true, false).expect("approved ui");
         assert_eq!(
             approved_ui.on_permission(&Json::Null).as_deref(),
             Some("allow-once")

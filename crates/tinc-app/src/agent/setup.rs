@@ -75,7 +75,7 @@ pub fn detect_installed_agents() -> Vec<(AgentKind, AgentStatus)> {
     let dirs = search_path_dirs(home.as_deref());
     AgentKind::ALL
         .into_iter()
-        .filter(|&kind| is_agent_installed_in(kind, &dirs, home.as_deref()))
+        .filter(|&kind| is_agent_installed_in(kind, &dirs))
         .map(|kind| (kind, detect_status_in(kind, home.as_deref())))
         .collect()
 }

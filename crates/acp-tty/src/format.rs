@@ -1,4 +1,4 @@
-//! `tinc dsh-tty` 工具调用参数（`rawInput`）的语义结构化格式化与纯文本摘要辅助。
+//! `acp-tty` 工具调用参数（`rawInput`）的语义结构化格式化与纯文本摘要辅助。
 
 use std::collections::BTreeMap;
 
@@ -172,7 +172,7 @@ fn format_command_object(
         if let Some(Json::String(dir)) = map.get(cwd_key)
             && !dir.trim().is_empty()
         {
-            meta_parts.push(crate::paths::shorten_home(dir.trim()));
+            meta_parts.push(crate::registry::shorten_home(dir.trim()));
             consumed.push(cwd_key);
             break;
         }
@@ -232,7 +232,7 @@ fn format_file_object(
     ansi: bool,
 ) -> (String, Vec<String>) {
     let mut consumed = vec![path_key];
-    let short_path = crate::paths::shorten_home(path_str.trim());
+    let short_path = crate::registry::shorten_home(path_str.trim());
     let mut header_suffix = format!(" {short_path}");
 
     let start_line = map

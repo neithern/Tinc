@@ -154,8 +154,7 @@ pub fn build_agent_tui_shell(
 
 fn resolve_local_command_bin(kind: AgentKind) -> String {
     if kind == AgentKind::DshTty {
-        std::env::current_exe()
-            .ok()
+        super::resolve_acp_tty_binary()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| kind.default_binary_name().to_owned())
     } else {
@@ -256,7 +255,7 @@ pub fn build_headless_command(
         AgentKind::Kiro => (Some("chat --no-interactive"), None),
         AgentKind::OpenHands => (Some("--headless"), Some("-t")),
         AgentKind::Dsh => (Some("--profile headless"), None),
-        AgentKind::DshTty => (Some("dsh-tty --once --quiet"), None),
+        AgentKind::DshTty => (Some("--agent dsh --once --quiet"), None),
     };
 
     let mut cmd = if kind == AgentKind::Goose && allow_write {
@@ -422,8 +421,8 @@ mod tests {
             (AgentKind::Pig, "pig -p 'fix bug'", "pig -p 'fix bug'"),
             (
                 AgentKind::DshTty,
-                "tinc dsh-tty --once --quiet 'fix bug'",
-                "tinc dsh-tty --once --quiet 'fix bug'",
+                "acp-tty --agent dsh --once --quiet 'fix bug'",
+                "acp-tty --agent dsh --once --quiet 'fix bug'",
             ),
         ];
         assert_eq!(cases.len(), AgentKind::ALL.len());
@@ -528,13 +527,13 @@ mod tests {
         assert_eq!(
             build_headless_command(
                 AgentKind::DshTty,
-                "tinc",
+                "acp-tty",
                 "fix bug",
                 AgentPermissionMode::AllowAll,
                 "",
                 false,
             ),
-            "tinc dsh-tty --once --quiet --approve 'fix bug'"
+            "acp-tty --agent dsh --once --quiet --approve 'fix bug'"
         );
     }
 
@@ -666,13 +665,16 @@ mod tests {
 
         let (sh, args) = build_agent_tui_shell(
             AgentKind::DshTty,
-            "/Applications/Tinc.app/Contents/MacOS/tinc",
+            "/Applications/Tinc.app/Contents/MacOS/acp-tty",
             Some("/bin/zsh"),
         );
         assert_eq!(sh, "/bin/zsh");
         assert_eq!(
             args,
-            vec!["-lic", "exec /Applications/Tinc.app/Contents/MacOS/tinc dsh-tty"]
+            vec![
+                "-lic",
+                "exec /Applications/Tinc.app/Contents/MacOS/acp-tty --agent dsh"
+            ]
         );
     }
 

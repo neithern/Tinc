@@ -61,8 +61,6 @@ pub(crate) struct InlineAgentState {
     pub pane_agents: Vec<(u16, AgentKind)>,
     /// 每个窗格最近一次通过快捷指令提交的 `(pane_id, agent_kind, cwd)`，用于同窗格同目录自动续接对话。
     pub pane_sessions: Vec<(u16, AgentKind, Vec<u8>)>,
-    /// 由行内 `?` 快捷指令触发的 OSC 133 命令块 `(pane_id, block_id)`，用于终端渲染层轻量 Markdown 着色。
-    pub md_blocks: Vec<(u16, u32)>,
     /// 当前处于 Shell Vi 模式 `Esc` 后抑制态的 `pane_id` 集合（空提示符按 `Esc` 后屏蔽单字符 `?`，
     /// 避免截获 `Esc -> ?` Vi 反向搜索历史；回到插入态或提交/中止命令时自动清除）。
     pub vi_esc_panes: Vec<u16>,
@@ -154,33 +152,6 @@ impl InlineAgentState {
         self.pane_sessions.retain(|(id, _, _)| *id != pane_id);
     }
 
-    /// 记录由行内 `?` 快捷指令提交的 OSC 133 命令块，供终端渲染层识别无 ANSI 样式的 Markdown 输出。
-    pub(crate) fn record_md_block(&mut self, pane_id: u16, block_id: u32) {
-        if !self.md_blocks.contains(&(pane_id, block_id)) {
-            if self.md_blocks.len() >= 64 {
-                self.md_blocks.remove(0);
-            }
-            self.md_blocks.push((pane_id, block_id));
-        }
-    }
-
-    /// 判断指定窗格是否存在行内快捷指令产生的 Markdown 命令块（用于普通终端 O(1) 快速跳过）。
-    #[inline]
-    pub(crate) fn has_md_blocks(&self, pane_id: u16) -> bool {
-        self.md_blocks.iter().any(|&(id, _)| id == pane_id)
-    }
-
-    /// 判断指定 `(pane_id, block_id)` 是否为行内快捷指令产生的命令块。
-    #[inline]
-    pub(crate) fn is_md_block(&self, pane_id: u16, block_id: u32) -> bool {
-        self.md_blocks.contains(&(pane_id, block_id))
-    }
-
-    /// 清除指定窗格记录的行内快捷指令 Markdown 命令块。
-    pub(crate) fn clear_md_blocks(&mut self, pane_id: u16) {
-        self.md_blocks.retain(|(id, _)| *id != pane_id);
-    }
-
     /// 按终端按键分类结果更新指定窗格的 Vi `Esc` 抑制态；替代屏幕下不置位也不改写。
     pub(crate) fn apply_vi_esc_action(
         &mut self,
@@ -254,7 +225,7 @@ pub(crate) fn classify_vi_esc_key(
     ViEscAction::Keep
 }
 
-/// 远端 SSH/容器窗格允许切换的 CLI Agent 全量位掩码（排除仅本机可用的内置 `tinc dsh-tty`）。
+/// 远端 SSH/容器窗格允许切换的 CLI Agent 全量位掩码（排除仅本机可用的独立 `acp-tty`）。
 const REMOTE_AGENTS_MASK: u32 = ((1u32 << AgentKind::ALL.len()) - 1) & !AgentKind::DshTty.bit();
 
 /// 根据用户配置的默认 Agent 与本机已安装位掩码解析本地窗格初始目标 Agent。
@@ -532,24 +503,24 @@ fn extra_args_requests_machine_output(extra_args: &str) -> bool {
     false
 }
 
-/// 为本地行内 `?` Agent 无交互命令按需拼接 `| <tinc> md-render` 管道（返回 `(最终命令, 是否已接入管道)`）。
+/// 为本地行内 `?` Agent 无交互命令按需拼接 `| <acp-tty> md-render` 管道（返回 `(最终命令, 是否已接入管道)`）。
 ///
-/// - 远端 SSH/容器窗格跳过管道（远端无本地 `tinc` 二进制，由终端渲染层 `style_terminal_line` 兜底）；
-/// - 已经走内置 `tinc dsh-tty` 的命令跳过管道（`dsh-tty` 自身已内置 `StreamAnsiRenderer`）；
+/// - 远端 SSH/容器窗格跳过管道（远端无本地 `acp-tty` 二进制）；
+/// - 已经走独立 `acp-tty` 的命令跳过管道（`acp-tty` 自身已内置流式 Markdown 渲染）；
 /// - 用户 `extra_args` 指定 JSON 等机器格式时跳过管道。
 pub(crate) fn wrap_inline_md_render(
     cmd: &str,
     is_remote: bool,
     extra_args: &str,
-    tinc_exe: Option<&std::path::Path>,
+    acp_tty_exe: Option<&std::path::Path>,
 ) -> (String, bool) {
     if is_remote
-        || cmd.contains(" dsh-tty ")
+        || cmd.contains("acp-tty ")
         || extra_args_requests_machine_output(extra_args)
     {
         return (cmd.to_owned(), false);
     }
-    let Some(exe) = tinc_exe else {
+    let Some(exe) = acp_tty_exe else {
         return (cmd.to_owned(), false);
     };
     let exe_token = crate::paths::shell_quote_path(exe);
@@ -972,7 +943,6 @@ impl TincApp {
         self.inline_agent.clear_vi_esc(pane_id);
         self.inline_agent.clear_pane_agent(pane_id);
         self.inline_agent.clear_pane_session(pane_id);
-        self.inline_agent.clear_md_blocks(pane_id);
         self.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
         if self
             .inline_agent
@@ -994,7 +964,6 @@ impl TincApp {
         self.inline_agent.vi_esc_panes.clear();
         self.inline_agent.pane_agents.clear();
         self.inline_agent.pane_sessions.clear();
-        self.inline_agent.md_blocks.clear();
         self.inline_agent.stashed.clear();
         if self.inline_agent.active.take().is_some() {
             self.ime.field_preedit.clear();
@@ -1121,14 +1090,9 @@ impl TincApp {
         };
         let final_prompt = compose_inline_prompt(&text, failed_ctx.as_deref());
         push_inline_agent_history(&mut self.inline_agent.history, &text);
-        let pane_ctx = self.pane_by_id(pane_id).map(|t| {
-            let block_id = t
-                .blocks
-                .last()
-                .filter(|b| !b.running() && b.output.is_none())
-                .map(|b| b.id);
-            (t.cwd.clone(), t.modes.has(Modes::BRACKETED_PASTE), block_id)
-        });
+        let pane_ctx = self
+            .pane_by_id(pane_id)
+            .map(|t| (t.cwd.clone(), t.modes.has(Modes::BRACKETED_PASTE)));
         let base_cmd = resolve_headless_command(
             kind,
             is_remote,
@@ -1137,22 +1101,18 @@ impl TincApp {
             &self.prefs.inline_agent_extra_args,
             continue_session,
         );
-        let current_exe = std::env::current_exe().ok();
-        let (cmd, piped_md_render) = wrap_inline_md_render(
+        let acp_tty_exe = crate::agent::resolve_acp_tty_binary();
+        let (cmd, _piped_md_render) = wrap_inline_md_render(
             &base_cmd,
             is_remote,
             &self.prefs.inline_agent_extra_args,
-            current_exe.as_deref(),
+            acp_tty_exe.as_deref(),
         );
         self.cancel_inline_agent();
         // 始终定向发送到绑定窗格，避免广播模式下将单窗格 `?` 指令误群发到其他分屏。
-        if let Some((cwd, bracketed_paste, block_id)) = pane_ctx {
+        if let Some((cwd, bracketed_paste)) = pane_ctx {
             let bytes = encode_inline_submit_bytes(&cmd, bracketed_paste);
             self.inline_agent.record_pane_agent(pane_id, kind);
-            // 本地已走 `tinc md-render` 管道时无需在终端网格层二次着色；远端/回退场景继续由 `style_terminal_line` 兜底。
-            if !piped_md_render && let Some(bid) = block_id {
-                self.inline_agent.record_md_block(pane_id, bid);
-            }
             if kind.supports_headless_continue() {
                 self.inline_agent.record_pane_session(pane_id, kind, cwd);
             }
@@ -1577,13 +1537,13 @@ mod tests {
     }
 
     #[test]
-    fn wrap_inline_md_render_pipes_local_agents_and_skips_remote_dsh_tty_and_json() {
-        let exe = std::path::Path::new("/Applications/Tinc.app/Contents/MacOS/tinc");
+    fn wrap_inline_md_render_pipes_local_agents_and_skips_remote_acp_tty_and_json() {
+        let exe = std::path::Path::new("/Applications/Tinc.app/Contents/MacOS/acp-tty");
         let (local, piped) = wrap_inline_md_render("claude -p 'hi'", false, "", Some(exe));
         assert!(piped);
         assert_eq!(
             local,
-            "claude -p 'hi' | /Applications/Tinc.app/Contents/MacOS/tinc md-render"
+            "claude -p 'hi' | /Applications/Tinc.app/Contents/MacOS/acp-tty md-render"
         );
 
         let (remote, piped) = wrap_inline_md_render("claude -p 'hi'", true, "", Some(exe));
@@ -1591,7 +1551,7 @@ mod tests {
         assert_eq!(remote, "claude -p 'hi'");
 
         let (dsh, piped) = wrap_inline_md_render(
-            "/Applications/Tinc.app/Contents/MacOS/tinc dsh-tty --once --quiet -- 'hi'",
+            "/Applications/Tinc.app/Contents/MacOS/acp-tty --agent dsh --once --quiet -- 'hi'",
             false,
             "",
             Some(exe),

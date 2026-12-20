@@ -1,4 +1,4 @@
-//! `tinc dsh-tty` 的 OSC 7501 / OSC 7 / Base64 编码与终端列宽辅助。
+//! `acp-tty` 的 OSC 7501 / OSC 7 / Base64 编码与终端列宽辅助。
 
 #![allow(unsafe_code)]
 
@@ -49,12 +49,14 @@ fn encode_osc7501_text(text: &str, max_decoded_bytes: usize) -> Option<String> {
 }
 
 pub(super) fn format_osc7501(
+    app: &str,
     state: &str,
     kind: Option<&str>,
     title: Option<&str>,
     msg: Option<&str>,
 ) -> String {
-    let mut seq = format!("\x1b]7501;state={state}:app=dsh");
+    let app_token = if app.trim().is_empty() { "acp" } else { app.trim() };
+    let mut seq = format!("\x1b]7501;state={state}:app={app_token}");
     if let Some(k) = kind {
         seq.push_str(":kind=");
         seq.push_str(k);
@@ -169,7 +171,7 @@ mod tests {
         assert_eq!(base64_encode(b"fo"), "Zm8=");
         assert_eq!(base64_encode(b"foo"), "Zm9v");
 
-        let seq = format_osc7501("blocked", Some("permission"), Some("Run\x07 bash"), Some("ls"));
+        let seq = format_osc7501("dsh", "blocked", Some("permission"), Some("Run\x07 bash"), Some("ls"));
         assert_eq!(
             seq,
             "\x1b]7501;state=blocked:app=dsh:kind=permission:title=UnVuIGJhc2g=:msg=bHM=\x07"

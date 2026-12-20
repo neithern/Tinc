@@ -2,7 +2,7 @@
 //!
 //! 完整复用 Winc 的 `CommonMark` + GFM 解析器（表格、任务列表、删除线、脚注、`> [!NOTE]` 提示块、
 //! 自动链接、emoji 短码、`==高亮==`、CJK 强调修正、内联 HTML 及 `SourceMap`），同时服务两处场景：
-//! 1. [`StreamAnsiRenderer`]：供 `tinc dsh-tty`（含交互模式与 `--once`）在 TTY 下将流式 Markdown
+//! 1. [`StreamAnsiRenderer`]：供 `acp-tty`（含交互模式与 `--once`）在 TTY 下将流式 Markdown
 //!    渲染为 ANSI 样式、Unicode 框线对齐表格、任务勾选框、GFM 提示块与 OSC 8 可点击超链接；
 //! 2. [`style_terminal_line`]：供 Tinc 终端视图层对「行内 `?` Agent 快捷指令」产出的纯文本
 //!    OSC 133 命令块做无侵入的列对齐高亮（绝不修改 `line.text` 字符与列宽，不覆盖原生 ANSI 配色）。
@@ -11,8 +11,7 @@ use std::io::{self, BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 
 use winc_core::text::fence::{info_at, language_in_info};
-use winc_preview::markdown::{self, Alert, Align, Block, IMAGE_MARK, Inline, Style as MdStyle};
-use winc_pty::protocol::{Attrs, Color as TermColor, Line, Run, Style, Underline};
+use crate::upstream_md::markdown::{self, Alert, Align, Block, IMAGE_MARK, Inline, Style as MdStyle};
 use winc_pty::width::cells;
 
 /// 内联解析使用的 ASCII 段落前缀（避免把剥离后的行内文本误判为标题/列表/缩进代码块）。
@@ -52,16 +51,6 @@ const fn alert_ansi_badge(kind: Alert) -> &'static str {
         Alert::Important => "\x1b[1;35m★ Important\x1b[0m",
         Alert::Warning => "\x1b[1;33m▲ Warning\x1b[0m",
         Alert::Caution => "\x1b[1;31m✖ Caution\x1b[0m",
-    }
-}
-
-const fn alert_term_color(kind: Alert) -> TermColor {
-    match kind {
-        Alert::Note => TermColor::Indexed(4),
-        Alert::Tip => TermColor::Indexed(2),
-        Alert::Important => TermColor::Indexed(5),
-        Alert::Warning => TermColor::Indexed(3),
-        Alert::Caution => TermColor::Indexed(1),
     }
 }
 
@@ -369,7 +358,7 @@ fn is_safe_link_url(url: &str) -> bool {
         && !url.bytes().any(|b| b <= b' ' || b == 0x7f)
 }
 
-/// 供 `tinc dsh-tty` 使用的流式 Markdown → ANSI（+ OSC 8 超链接 + Unicode 框线表格）渲染器。
+/// 供 `acp-tty` 使用的流式 Markdown → ANSI（+ OSC 8 超链接 + Unicode 框线表格）渲染器。
 #[derive(Default)]
 pub(crate) struct StreamAnsiRenderer {
     state: MdBlockState,
@@ -829,377 +818,6 @@ fn render_winc_inline_ansi(
     width
 }
 
-fn is_plain_unstyled(line: &Line) -> bool {
-    let default = Style::default();
-    line.runs.iter().all(|r| r.style == default)
-}
-
-fn style_with(fg: TermColor, attr_bits: u16, underline: Underline) -> Style {
-    let mut attrs = Attrs(attr_bits);
-    if underline != Underline::None {
-        attrs.set_underline(underline);
-    }
-    Style {
-        fg,
-        bg: TermColor::Default,
-        underline_color: TermColor::Default,
-        attrs,
-        link: 0,
-    }
-}
-
-/// 供 Tinc 终端渲染层使用：对行内 `?` Agent 命令块中的无样式纯文本行进行轻量 Markdown 着色。
-///
-/// - 若该行已带有原生 ANSI 样式（如 `tinc dsh-tty` / `opencode` 自身输出），返回 `None` 原样保留；
-/// - `is_continuation` 为真时表示该行是上一行软折行（`wrapped`）的续行，不触发新的块级语法识别（避免误判标题/列表/围栏）；
-/// - 绝不修改 `line.text` 字符内容与列宽，确保选区、复制、查找高亮与链接提示 100% 像素对齐。
-pub(crate) fn style_terminal_line(
-    line: &Line,
-    state: &mut MdBlockState,
-    is_continuation: bool,
-) -> Option<Line> {
-    if !is_plain_unstyled(line) {
-        return None;
-    }
-    let text = line.text.as_str();
-    if text.trim().is_empty() {
-        return None;
-    }
-
-    let kind = if is_continuation {
-        if state.in_code_fence() {
-            MdLineKind::CodeLine(text)
-        } else {
-            MdLineKind::Paragraph(text)
-        }
-    } else {
-        state.classify_line(text)
-    };
-
-    let dim = style_with(TermColor::Default, Attrs::DIM, Underline::None);
-    let code_style = style_with(TermColor::Indexed(6), 0, Underline::None);
-    let heading_style = |level: u8| {
-        let fg = if level <= 2 {
-            TermColor::Indexed(6)
-        } else {
-            TermColor::Indexed(4)
-        };
-        style_with(fg, Attrs::BOLD, Underline::None)
-    };
-
-    let mut styles: Vec<Option<Style>> = vec![None; text.len()];
-    let styled_any = match kind {
-        MdLineKind::FenceStart { .. }
-        | MdLineKind::FenceEnd
-        | MdLineKind::Rule
-        | MdLineKind::TableSeparator => {
-            fill_range(&mut styles, 0, text.len(), dim);
-            true
-        }
-        MdLineKind::CodeLine(_) => {
-            fill_range(&mut styles, 0, text.len(), code_style);
-            true
-        }
-        MdLineKind::Heading {
-            level,
-            prefix_bytes,
-            text: body,
-        } => {
-            fill_range(&mut styles, 0, prefix_bytes, dim);
-            let _ = apply_inline_byte_styles(body, prefix_bytes, heading_style(level), &mut styles);
-            true
-        }
-        MdLineKind::Blockquote {
-            prefix_bytes,
-            alert,
-            alert_marker_end,
-            text: body,
-            ..
-        } => {
-            let prefix_style = alert.map_or(dim, |kind| {
-                style_with(alert_term_color(kind), 0, Underline::None)
-            });
-            fill_range(&mut styles, 0, prefix_bytes, prefix_style);
-            if let (Some(kind), Some(marker_end)) = (alert, alert_marker_end) {
-                let badge_style = style_with(alert_term_color(kind), Attrs::BOLD, Underline::None);
-                fill_range(&mut styles, prefix_bytes, marker_end, badge_style);
-                let body_offset = text.len().saturating_sub(body.len());
-                let _ = apply_inline_byte_styles(body, body_offset, Style::default(), &mut styles);
-            } else {
-                let base = if alert.is_some() {
-                    Style::default()
-                } else {
-                    style_with(TermColor::Default, Attrs::ITALIC, Underline::None)
-                };
-                let _ = apply_inline_byte_styles(body, prefix_bytes, base, &mut styles);
-            }
-            true
-        }
-        MdLineKind::ListItem {
-            indent_bytes,
-            marker_end_bytes,
-            task,
-            text: body,
-            ..
-        } => {
-            let marker_style = style_with(TermColor::Indexed(6), Attrs::BOLD, Underline::None);
-            fill_range(&mut styles, indent_bytes, marker_end_bytes, marker_style);
-            let body_offset = if let Some(t) = task {
-                let box_style = if t.checked {
-                    style_with(TermColor::Indexed(2), Attrs::BOLD, Underline::None)
-                } else {
-                    dim
-                };
-                fill_range(&mut styles, t.box_start, t.box_end, box_style);
-                t.body_start
-            } else {
-                marker_end_bytes
-            };
-            let _ = apply_inline_byte_styles(body, body_offset, Style::default(), &mut styles);
-            true
-        }
-        MdLineKind::TableRow(row) => {
-            let mut seg_start = 0usize;
-            for idx in table_pipe_positions(row) {
-                if idx > seg_start {
-                    let _ = apply_inline_byte_styles(
-                        &row[seg_start..idx],
-                        seg_start,
-                        Style::default(),
-                        &mut styles,
-                    );
-                }
-                fill_range(&mut styles, idx, idx + 1, dim);
-                seg_start = idx + 1;
-            }
-            if seg_start < row.len() {
-                let _ = apply_inline_byte_styles(
-                    &row[seg_start..],
-                    seg_start,
-                    Style::default(),
-                    &mut styles,
-                );
-            }
-            true
-        }
-        MdLineKind::Paragraph(body) => {
-            apply_inline_byte_styles(body, 0, Style::default(), &mut styles)
-        }
-    };
-
-    if !styled_any {
-        return None;
-    }
-
-    let runs = byte_style_map_to_runs(text, &styles);
-    if runs.is_empty() {
-        return None;
-    }
-    Some(Line {
-        text: line.text.clone(),
-        runs,
-        wrapped: line.wrapped,
-        marks: line.marks,
-    })
-}
-
-/// 找出表格行中属于单元格边框的 `|` 字节位置（忽略 `\|` 转义与反引号行内代码内部的 `|`）。
-fn table_pipe_positions(row: &str) -> Vec<usize> {
-    let bytes = row.as_bytes();
-    let mut pipes = Vec::new();
-    let mut i = 0usize;
-    let mut code_ticks = 0usize;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'\\' && code_ticks == 0 && i + 1 < bytes.len() {
-            i += 2;
-            continue;
-        }
-        if b == b'`' {
-            let run = bytes[i..].iter().take_while(|&&c| c == b'`').count();
-            if code_ticks == 0 {
-                code_ticks = run;
-            } else if run == code_ticks {
-                code_ticks = 0;
-            }
-            i += run;
-            continue;
-        }
-        if b == b'|' && code_ticks == 0 {
-            pipes.push(i);
-        }
-        i += 1;
-    }
-    pipes
-}
-
-fn fill_range(styles: &mut [Option<Style>], start: usize, end: usize, style: Style) {
-    let from = start.min(styles.len());
-    let to = end.min(styles.len());
-    for slot in &mut styles[from..to] {
-        *slot = Some(style);
-    }
-}
-
-fn map_md_style_to_term(md: MdStyle, inline: &Inline, base: Style) -> Style {
-    if md.has(MdStyle::CODE) || md.has(MdStyle::MATH) {
-        let mut s = style_with(TermColor::Indexed(6), 0, Underline::None);
-        if md.has(MdStyle::STRIKE) {
-            s.attrs.set(Attrs::STRIKE, true);
-        }
-        return s;
-    }
-    let mut s = base;
-    if md.link > 0 {
-        s.fg = TermColor::Indexed(4);
-        s.attrs.set_underline(Underline::Single);
-    }
-    if md.has(MdStyle::STRONG) {
-        s.attrs.set(Attrs::BOLD, true);
-    }
-    if md.has(MdStyle::EMPHASIS) {
-        s.attrs.set(Attrs::ITALIC, true);
-    }
-    if md.has(MdStyle::STRIKE) {
-        s.attrs.set(Attrs::STRIKE, true);
-    }
-    if md.has(MdStyle::UNDERLINE) {
-        s.attrs.set_underline(Underline::Single);
-    }
-    if md.has(MdStyle::MARK) {
-        s.bg = TermColor::Indexed(3);
-        s.fg = TermColor::Indexed(0);
-    }
-    if md.has(MdStyle::NOTE) {
-        s.attrs.set(Attrs::DIM, true);
-    }
-    if md.color > 0
-        && let Some(&[r, g, b, _]) = inline.colors.get(usize::from(md.color - 1))
-    {
-        s.fg = TermColor::Rgb(r, g, b);
-    }
-    if md.background > 0
-        && let Some(&[r, g, b, _]) = inline.colors.get(usize::from(md.background - 1))
-    {
-        s.bg = TermColor::Rgb(r, g, b);
-    }
-    s
-}
-
-/// 复用上游 `winc_preview::markdown` 的 [`Inline`] 与 `SourceMap`，在不改变原字符的前提下为正文着色。
-fn apply_inline_byte_styles(
-    body: &str,
-    offset: usize,
-    base: Style,
-    styles: &mut [Option<Style>],
-) -> bool {
-    if body.is_empty() {
-        return false;
-    }
-    if base != Style::default() {
-        fill_range(styles, offset, offset + body.len(), base);
-    }
-    let Some(inline) = parse_winc_inline(body) else {
-        return base != Style::default();
-    };
-
-    let dim = style_with(TermColor::Default, Attrs::DIM, Underline::None);
-    let mut mapped = vec![false; body.len()];
-    let mut has_md = !inline.images.is_empty();
-
-    for (range, md_style) in inline.runs() {
-        if range.end <= INLINE_PREFIX_LEN {
-            continue;
-        }
-        let styled_run = md_style.flags != 0
-            || md_style.link != 0
-            || md_style.color != 0
-            || md_style.background != 0;
-        if styled_run {
-            has_md = true;
-        }
-        let term_style = map_md_style_to_term(md_style, &inline, base);
-        let start = range.start.max(INLINE_PREFIX_LEN);
-        for (rel_i, ch) in inline.text[start..range.end].char_indices() {
-            if ch == IMAGE_MARK {
-                continue;
-            }
-            let at = start + rel_i;
-            let Some(src_prefixed) = inline.char_source_of(at) else {
-                continue;
-            };
-            if src_prefixed < INLINE_PREFIX_LEN {
-                continue;
-            }
-            let src = src_prefixed - INLINE_PREFIX_LEN;
-            let ch_len = ch.len_utf8();
-            if src + ch_len <= body.len()
-                && body.is_char_boundary(src)
-                && body[src..].starts_with(ch)
-            {
-                mapped[src..src + ch_len].fill(true);
-                if term_style != Style::default() {
-                    fill_range(styles, offset + src, offset + src + ch_len, term_style);
-                }
-            } else if body.as_bytes().get(src) == Some(&b':')
-                && let Some(rel_end) = body[src + 1..].find(':')
-                && rel_end > 0
-                && body[src + 1..src + 1 + rel_end]
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+'))
-            {
-                // 上游把 `:rocket:` 替换成了 Unicode emoji（原文字节不相同），将其视为正文而非语法定界符。
-                let end = src + 1 + rel_end + 1;
-                mapped[src..end].fill(true);
-                if term_style != Style::default() {
-                    fill_range(styles, offset + src, offset + end, term_style);
-                }
-            }
-        }
-    }
-
-    if has_md {
-        for (i, &is_mapped) in mapped.iter().enumerate() {
-            if !is_mapped && let Some(slot) = styles.get_mut(offset + i) {
-                *slot = Some(dim);
-            }
-        }
-    }
-
-    has_md || base != Style::default()
-}
-
-/// 将逐字节样式表映射为以显示列号 `start` 递增的 [`Run`] 列表（精准处理 CJK 宽字符）。
-fn byte_style_map_to_runs(text: &str, styles: &[Option<Style>]) -> Vec<Run> {
-    let mut runs: Vec<Run> = Vec::new();
-    let mut push_run = |col: u16, style: Style| {
-        if let Some(last) = runs.last_mut() {
-            if last.start == col {
-                last.style = style;
-                return;
-            }
-            if last.style == style {
-                return;
-            }
-        }
-        runs.push(Run { start: col, style });
-    };
-
-    let default = Style::default();
-    let mut byte_idx = 0usize;
-    let mut col = 0u16;
-
-    push_run(0, default);
-    for (ch, width) in cells(text) {
-        let style = styles.get(byte_idx).copied().flatten().unwrap_or(default);
-        push_run(col, style);
-        byte_idx += ch.len_utf8();
-        col = col.saturating_add(width as u16);
-    }
-    runs
-}
-
-/// 自动探测流上限：前 12 个非空行或 2 KiB 内仍未命中足够 Markdown 信号则原样透传，避免长流卡顿。
 const AUTO_DETECT_MAX_NONEMPTY_LINES: usize = 12;
 const AUTO_DETECT_MAX_BYTES: usize = 2048;
 
@@ -1215,7 +833,7 @@ enum AutoMode {
     Markdown(StreamAnsiRenderer),
 }
 
-/// 带自动格式探测的流式 Markdown 渲染器（供 `tinc md-render` 使用）。
+/// 带自动格式探测的流式 Markdown 渲染器（供 `acp-tty md-render` 使用）。
 ///
 /// - 检测到原生 ANSI 转义（`\x1b`）、JSON 对象/数组开头或 `diff --git` 立即原样透传；
 /// - 命中强 Markdown 结构（围栏代码块、标题、GFM 表格分隔行、提示块、任务列表）或累计 ≥2 处
@@ -1486,15 +1104,15 @@ fn write_stdout_or_exit(writer: &mut impl Write, text: &str) -> Option<ExitCode>
     None
 }
 
-/// 运行 `tinc md-render [--auto | --force]` 子命令：从 stdin 流式读取文本并按自动探测或强制模式渲染到 stdout。
+/// 运行 `acp-tty md-render [--auto | --force]` 子命令：从 stdin 流式读取文本并按自动探测或强制模式渲染到 stdout。
 pub(crate) fn run_md_render_cli(args: &[String]) -> ExitCode {
     let mut force = false;
     for arg in args {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!(
-                    "tinc md-render — Stream Markdown from stdin to ANSI terminal output\n\n\
-                     Usage:\n  tinc md-render [--auto | --force]\n\n\
+                    "acp-tty md-render — Stream Markdown from stdin to ANSI terminal output\n\n\
+                     Usage:\n  acp-tty md-render [--auto | --force]\n\n\
                      Options:\n  \
                        --auto    Auto-detect Markdown vs ANSI/JSON/plain text (default; passthrough if stdout is not a TTY)\n  \
                        --force   Force Markdown rendering even when stdout is not a TTY"
@@ -1504,7 +1122,7 @@ pub(crate) fn run_md_render_cli(args: &[String]) -> ExitCode {
             "--force" => force = true,
             "--auto" => force = false,
             other => {
-                eprintln!("tinc md-render: unknown option: {other}");
+                eprintln!("acp-tty md-render: unknown option: {other}");
                 return ExitCode::FAILURE;
             }
         }
@@ -1552,7 +1170,6 @@ pub(crate) fn run_md_render_cli(args: &[String]) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winc_pty::protocol::Marks;
 
     #[test]
     fn stream_ansi_renderer_formats_blocks_inline_and_osc8_links() {
@@ -1647,177 +1264,6 @@ mod tests {
         );
         assert!(sp_out.contains("$HOME/$\x1b[0mUSER"));
         assert!(sp_out.contains("\x1b[48;2;51;102;153mbg\x1b[0m"));
-    }
-
-    #[test]
-    fn style_terminal_line_maps_cjk_columns_and_preserves_native_ansi() {
-        let mut state = MdBlockState::default();
-        let plain = Line {
-            text: "中文 `code` 文本".to_owned(),
-            runs: vec![Run {
-                start: 0,
-                style: Style::default(),
-            }],
-            wrapped: false,
-            marks: Marks::default(),
-        };
-        let styled = style_terminal_line(&plain, &mut state, false).expect("should style markdown");
-        assert_eq!(styled.text, plain.text);
-        // "中文 " 占 5 列（2+2+1），第 5 列为反引号（DIM），第 6 列为 `code`（Indexed(6)）
-        assert!(
-            styled
-                .runs
-                .iter()
-                .any(|r| r.start == 5 && r.style.attrs.has(Attrs::DIM))
-        );
-        assert!(
-            styled
-                .runs
-                .iter()
-                .any(|r| r.start == 6 && r.style.fg == TermColor::Indexed(6))
-        );
-
-        // 软折行续行不触发块级标题/列表误判
-        let wrapped_cont = Line {
-            text: "# not a heading".to_owned(),
-            runs: vec![Run {
-                start: 0,
-                style: Style::default(),
-            }],
-            wrapped: false,
-            marks: Marks::default(),
-        };
-        assert!(style_terminal_line(&wrapped_cont, &mut state, true).is_none());
-
-        // 已有原生 ANSI 样式的行直接跳过（返回 None）
-        let native_ansi = Line {
-            text: "## already colored".to_owned(),
-            runs: vec![Run {
-                start: 0,
-                style: style_with(TermColor::Indexed(2), 0, Underline::None),
-            }],
-            wrapped: false,
-            marks: Marks::default(),
-        };
-        assert!(style_terminal_line(&native_ansi, &mut state, false).is_none());
-    }
-
-    #[test]
-    fn style_terminal_line_supports_tasks_alerts_tables_and_nested_emphasis() {
-        let mut state = MdBlockState::default();
-
-        // 任务列表 `[x]` 绿色加粗
-        let task = Line {
-            text: "- [x] **bold** task".to_owned(),
-            runs: vec![Run {
-                start: 0,
-                style: Style::default(),
-            }],
-            wrapped: false,
-            marks: Marks::default(),
-        };
-        let styled_task = style_terminal_line(&task, &mut state, false).expect("task styled");
-        assert_eq!(styled_task.text, task.text);
-        assert!(
-            styled_task
-                .runs
-                .iter()
-                .any(|r| r.start == 2 && r.style.fg == TermColor::Indexed(2))
-        );
-
-        // GFM 提示块 `[!NOTE]` 蓝色加粗
-        let alert = Line {
-            text: "> [!NOTE] important".to_owned(),
-            runs: vec![Run {
-                start: 0,
-                style: Style::default(),
-            }],
-            wrapped: false,
-            marks: Marks::default(),
-        };
-        let styled_alert = style_terminal_line(&alert, &mut state, false).expect("alert styled");
-        assert_eq!(styled_alert.text, alert.text);
-        assert!(styled_alert.runs.iter().any(|r| {
-            r.start == 2 && r.style.fg == TermColor::Indexed(4) && r.style.attrs.has(Attrs::BOLD)
-        }));
-
-        // 表格行淡化 `|` 并高亮单元格内行内代码
-        let row = Line {
-            text: "| Name | `ok` |".to_owned(),
-            runs: vec![Run {
-                start: 0,
-                style: Style::default(),
-            }],
-            wrapped: false,
-            marks: Marks::default(),
-        };
-        let styled_row = style_terminal_line(&row, &mut state, false).expect("table row styled");
-        assert_eq!(styled_row.text, row.text);
-        assert!(
-            styled_row
-                .runs
-                .iter()
-                .any(|r| r.start == 0 && r.style.attrs.has(Attrs::DIM))
-        );
-        assert!(
-            styled_row
-                .runs
-                .iter()
-                .any(|r| r.start == 10 && r.style.fg == TermColor::Indexed(6))
-        );
-
-        // 表格行单元格内含 `|` 的行内代码不会被误切分
-        let code_pipe_row = Line {
-            text: "| Cmd | `a | b` |".to_owned(),
-            runs: vec![Run {
-                start: 0,
-                style: Style::default(),
-            }],
-            wrapped: false,
-            marks: Marks::default(),
-        };
-        let styled_cp =
-            style_terminal_line(&code_pipe_row, &mut state, false).expect("code pipe row styled");
-        assert!(
-            styled_cp
-                .runs
-                .iter()
-                .any(|r| r.start == 9 && r.style.fg == TermColor::Indexed(6))
-        );
-
-        // `**bold** :rocket:` 中的 emoji 短码不会被误标为 DIM 语法定界符
-        let emoji_line = Line {
-            text: "**bold** :rocket:".to_owned(),
-            runs: vec![Run {
-                start: 0,
-                style: Style::default(),
-            }],
-            wrapped: false,
-            marks: Marks::default(),
-        };
-        let styled_emoji =
-            style_terminal_line(&emoji_line, &mut state, false).expect("emoji line styled");
-        assert!(
-            !styled_emoji
-                .runs
-                .iter()
-                .any(|r| r.start >= 9 && r.style.attrs.has(Attrs::DIM))
-        );
-
-        // 嵌套粗斜体 `***mix***` 同时拥有 BOLD 与 ITALIC
-        let nested = Line {
-            text: "***mix***".to_owned(),
-            runs: vec![Run {
-                start: 0,
-                style: Style::default(),
-            }],
-            wrapped: false,
-            marks: Marks::default(),
-        };
-        let styled_nested = style_terminal_line(&nested, &mut state, false).expect("nested styled");
-        assert!(styled_nested.runs.iter().any(|r| {
-            r.start == 3 && r.style.attrs.has(Attrs::BOLD) && r.style.attrs.has(Attrs::ITALIC)
-        }));
     }
 
     #[test]

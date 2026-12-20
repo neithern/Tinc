@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 
 use winc_config::Json;
 
-use crate::ipc::JsonWriter;
+use crate::json_writer::JsonWriter;
+use crate::registry::AcpServerSpec;
 
 use super::ui::TerminalUI;
 
@@ -274,8 +275,7 @@ pub(super) struct AcpBridge {
 
 impl AcpBridge {
     pub(super) fn spawn(
-        spec: &super::DshLaunchSpec,
-        profile: &str,
+        spec: &AcpServerSpec,
         cwd: &Path,
         skip_permissions: bool,
         ui: Arc<TerminalUI>,
@@ -284,12 +284,11 @@ impl AcpBridge {
         for arg in &spec.args {
             cmd.arg(arg);
         }
-        cmd.arg("--profile").arg(profile);
         cmd.current_dir(cwd);
-        for &(k, v) in &spec.env {
+        for (k, v) in &spec.env {
             cmd.env(k, v);
         }
-        if skip_permissions {
+        if skip_permissions && spec.dsh_approve_env {
             cmd.env("DSH_PERMISSION_MODE", "danger-full-access");
         }
         cmd.stdin(Stdio::piped())
@@ -606,34 +605,56 @@ pub(super) fn set_acp_config_option(
     Ok(())
 }
 
-/// 完成 ACP `initialize` + `session/new` 握手并按需应用 `--model` / `--effort` 覆盖，返回 `(session_id, config_options)`。
-pub(super) fn initialize_session(
-    bridge: &AcpBridge,
-    cwd_str: &str,
-    model: Option<&str>,
-    effort: Option<&str>,
-) -> Result<(String, Vec<Json>), String> {
-    let r_init = bridge.request(
+/// 发送标准 ACP `initialize` 握手请求并返回其 `result` 对象（供会话启动与探活共用）。
+fn send_initialize(bridge: &AcpBridge, timeout: Duration) -> Result<Json, String> {
+    let resp = bridge.request(
         "initialize",
         |w| {
             w.field_display("protocolVersion", 1);
             w.field_object("clientCapabilities", |_| {});
             w.field_object("clientInfo", |w| {
-                w.field_str("name", "tinc-dsh-tty");
+                w.field_str("name", "acp-tty");
                 w.field_str("version", winc_version::VERSION);
             });
         },
-        Some(Duration::from_secs(30)),
+        Some(timeout),
     )?;
-    if let Some(err) = r_init.get("error") {
+    if let Some(err) = resp.get("error") {
         return Err(format!("ACP initialize failed: {}", err.compact()));
     }
+    resp.get("result")
+        .cloned()
+        .ok_or_else(|| "ACP initialize response missing result".to_owned())
+}
+
+/// 完成 ACP `initialize` + `session/new` 握手（按需注入 Tinc MCP 服务并应用 `--model` / `--effort` 覆盖），
+/// 返回 `(session_id, config_options)`。
+pub(super) fn initialize_session(
+    bridge: &AcpBridge,
+    cwd_str: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    tinc_mcp_bin: Option<&Path>,
+) -> Result<(String, Vec<Json>), String> {
+    let _ = send_initialize(bridge, Duration::from_secs(30))?;
 
     let r_new = bridge.request(
         "session/new",
         |w| {
             w.field_str("cwd", cwd_str);
-            w.field_array("mcpServers", |_| {});
+            w.field_array("mcpServers", |w| {
+                if let Some(tinc_bin) = tinc_mcp_bin {
+                    let cmd = tinc_bin.to_string_lossy();
+                    w.object(|w| {
+                        w.field_str("name", "tinc");
+                        w.field_str("command", &cmd);
+                        w.field_array("args", |w| {
+                            w.val_str("mcp");
+                        });
+                        w.field_array("env", |_| {});
+                    });
+                }
+            });
         },
         Some(Duration::from_secs(30)),
     )?;
@@ -663,6 +684,47 @@ pub(super) fn initialize_session(
         set_acp_config_option(bridge, &sid, "reasoning_effort", &eff, &mut config_opts)?;
     }
     Ok((sid, config_opts))
+}
+
+/// `acp-tty list --probe` / `acp-tty probe` 返回的真实 ACP 握手结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ProbeInfo {
+    pub protocol_version: Option<u64>,
+    pub agent_name: Option<String>,
+    pub agent_version: Option<String>,
+}
+
+/// 拉起候选 ACP 服务并发送标准 `initialize` 请求进行真实探活，随后立即回收子进程。
+pub(crate) fn probe_server(
+    spec: &AcpServerSpec,
+    cwd: &Path,
+    timeout: Duration,
+) -> Result<ProbeInfo, String> {
+    let ui = Arc::new(TerminalUI::new(spec.app_name.clone(), true, false, true, false)?);
+    let (bridge, mut child) = AcpBridge::spawn(spec, cwd, false, Arc::clone(&ui))?;
+    let init_res = send_initialize(&bridge, timeout);
+    bridge.close_stdin();
+    super::terminate_child(&mut child, Duration::from_millis(400));
+    bridge.mark_eof();
+
+    let result = init_res?;
+    let protocol_version = result
+        .get("protocolVersion")
+        .and_then(|v| v.compact().parse::<u64>().ok());
+    let info = result.get("agentInfo");
+    let agent_name = info
+        .and_then(|i| i.get("name"))
+        .and_then(Json::as_str)
+        .map(str::to_owned);
+    let agent_version = info
+        .and_then(|i| i.get("version"))
+        .and_then(Json::as_str)
+        .map(str::to_owned);
+    Ok(ProbeInfo {
+        protocol_version,
+        agent_name,
+        agent_version,
+    })
 }
 
 #[cfg(test)]

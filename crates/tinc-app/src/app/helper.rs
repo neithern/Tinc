@@ -1324,18 +1324,18 @@ impl TincApp {
         (None, Vec::new())
     }
 
-    /// 在 `FromHelper::Frame` / `FromHelper::Blocks` 更新后，自动折叠 `dsh-tty` 新完成的多行工具块
-    /// （仅当 `tab.line(b.prompt)` 已渲染出工具前缀时折叠，且每块仅默认折叠一次，不覆盖用户手动展开）。
+    /// 在 `FromHelper::Frame` / `FromHelper::Blocks` 更新后，自动折叠 `acp-tty` 新完成的多行工具块
+    /// （仅当 `tab.line(b.prompt)` 已渲染出 `▸` 工具前缀时折叠，且每块仅默认折叠一次，不覆盖用户手动展开）。
     fn auto_fold_dsh_tool_blocks(&mut self, id: u16) -> bool {
-        let prefix = crate::agent::dsh_tty::TOOL_BLOCK_PREFIX;
+        let prefix = crate::agent::TOOL_BLOCK_PREFIX;
         let Some((live_ids, candidates)) = self.pane_by_id(id).and_then(|tab| {
-            let is_dsh = tab
+            let is_agent = tab
                 .status
                 .as_ref()
                 .and_then(|s| s.app.as_deref())
-                .is_some_and(|app| app.eq_ignore_ascii_case("dsh"))
-                || ipc_ops::detect_agent_name(tab) == Some("dsh");
-            if !is_dsh {
+                .is_some_and(|app| !app.is_empty())
+                || ipc_ops::detect_agent_name(tab).is_some();
+            if !is_agent {
                 return None;
             }
             let live: Vec<u32> = if self.dsh_seen_tool_blocks.is_empty() {

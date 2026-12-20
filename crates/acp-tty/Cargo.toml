@@ -1,0 +1,26 @@
+[package]
+name = "acp-tty"
+description = "独立零 GUI 依赖的通用 ACP (Agent Client Protocol) 终端 TUI 桥接器与流式 Markdown 渲染器。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "acp-tty"
+path = "src/main.rs"
+
+[dependencies]
+memchr.workspace = true
+pulldown-cmark.workspace = true
+winc-core.workspace = true
+winc-pty.workspace = true
+winc-version.workspace = true
+winc-config = { package = "tinc-winc-config", path = "../../shims/winc-config" }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true

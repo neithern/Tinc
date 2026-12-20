@@ -13,8 +13,6 @@ pub(crate) mod cli;
 pub(crate) mod i18n;
 /// 本地 Unix Socket IPC 通道。
 pub(crate) mod ipc;
-/// 轻量流式 Markdown 解析与终端着色（供 `dsh-tty` 与行内快捷指令命令块共用）。
-pub(crate) mod markdown;
 /// 内置 stdio JSON-RPC 2.0 MCP Server。
 pub(crate) mod mcp;
 /// macOS 原生菜单栏与右键菜单。

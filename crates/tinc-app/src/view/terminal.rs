@@ -540,9 +540,6 @@ fn draw_pane(
     };
     let count = tab.grid_rows() as u64 + 2;
     let mut cursor_y = None;
-    let pane_has_md = app.inline_agent.has_md_blocks(tab.id);
-    let mut md_block_id: Option<u32> = None;
-    let mut md_state = crate::markdown::MdBlockState::default();
     marks.clear();
 
     if !tab.images.is_empty() {
@@ -615,38 +612,7 @@ fn draw_pane(
         }
 
         let baseline = baseline_in(row, ascent, descent);
-        let styled_md_line = if pane_has_md
-            && let Some(block) = block_index.and_then(|i| tab.blocks.get(i))
-            && let Some(out_start) = block.output
-            && number >= out_start
-            && app.inline_agent.is_md_block(tab.id, block.id)
-        {
-            if md_block_id != Some(block.id) {
-                md_block_id = Some(block.id);
-                md_state = crate::markdown::MdBlockState::default();
-                // 向上预扫最多 200 行以准确继承视口上方已开启的围栏代码块状态（跳过软折行续行）。
-                let scan_from = number.saturating_sub(200).max(out_start);
-                let mut prev_wrapped = scan_from > out_start
-                    && tab.line(scan_from - 1).is_some_and(|p| p.wrapped);
-                for prev_no in scan_from..number {
-                    if let Some(prev_line) = tab.line(prev_no) {
-                        if !prev_wrapped {
-                            let _ = md_state.classify_line(&prev_line.text);
-                        }
-                        prev_wrapped = prev_line.wrapped;
-                    } else {
-                        prev_wrapped = false;
-                    }
-                }
-            }
-            let is_continuation =
-                number > out_start && tab.line(number - 1).is_some_and(|p| p.wrapped);
-            crate::markdown::style_terminal_line(line, &mut md_state, is_continuation)
-        } else {
-            None
-        };
-        let draw_target = styled_md_line.as_ref().unwrap_or(line);
-        draw_line(app, frame, &colors, draw_target, row, baseline, marks, view);
+        draw_line(app, frame, &colors, line, row, baseline, marks, view);
 
         // 按住 ⌘ 悬停在 OSC 8 或纯文本网址链接上时画强调色下划线（支持折行多段）。
         if let Some(link) = app.hover_link.as_ref().filter(|l| l.tab == tab.id) {

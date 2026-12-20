@@ -1,17 +1,18 @@
 //! 多 AI Coding Agent 统一抽象、探测、命令构造与集成安装模块。
 //!
 //! 子模块划分：
-//! - [`command`]：交互式 TUI、内置 `tinc dsh-tty` 与行内无交互（headless）命令构造及权限/续接策略；
-//! - [`setup`]：Skill、OSC 7501 Hooks 与 MCP 配置探测及一键安装；
-//! - [`dsh_tty`]：内置 `tinc dsh-tty`（ACP → TTY）桥接器。
+//! - [`command`]：交互式 TUI、独立 `acp-tty` 与行内无交互（headless）命令构造及权限/续接策略；
+//! - [`setup`]：Skill、OSC 7501 Hooks 与 MCP 配置探测及一键安装。
 
 pub(crate) mod command;
-pub(crate) mod dsh_tty;
 pub(crate) mod setup;
 
 use std::path::{Path, PathBuf};
 
 use crate::i18n::tr;
+
+/// `acp-tty` 发出的工具调用命令块首字符前缀（供 Tinc 识别并默认自动折叠多行工具块）。
+pub(crate) const TOOL_BLOCK_PREFIX: char = '▸';
 
 pub(crate) use command::{
     AgentPermissionMode, extra_args_has_session_flag, headless_command_preview,
@@ -64,7 +65,7 @@ pub enum AgentKind {
     Pi = 17,
     /// Pig (`~/.pig/`).
     Pig = 18,
-    /// `DeepSeek` Harness 内置 ACP → TTY 桥接（`tinc dsh-tty`，`~/.dsh/`）。
+    /// `DeepSeek` Harness 独立 ACP → TTY 桥接（`acp-tty --agent dsh`，`~/.dsh/`）。
     DshTty = 19,
 }
 
@@ -297,7 +298,7 @@ const SPECS: [AgentSpec; 20] = [
         cli_flag: "dsh-tty",
         binary_names: &["dsh"],
         supports_hooks: false,
-        tui_launch_args: &["dsh-tty"],
+        tui_launch_args: &["--agent", "dsh"],
         headless_continue_flag: None,
         shared_write_permission_flag: None,
         skill_dir_parts: &[".dsh", "skills"],
@@ -397,7 +398,7 @@ impl AgentKind {
     /// 首选默认可执行文件名（零 I/O，供命令预览与兜底使用）。
     pub fn default_binary_name(self) -> &'static str {
         if self == Self::DshTty {
-            "tinc"
+            "acp-tty"
         } else {
             self.binary_names().first().copied().unwrap_or(self.cli_flag())
         }
@@ -483,19 +484,48 @@ fn find_agent_binary_in_dirs(kind: AgentKind, dirs: &[PathBuf]) -> Option<(&'sta
     None
 }
 
-/// 使用预先构建好的 `dirs` 与 `home` 检测指定 Agent 是否已安装（供批量探测复用，避免重复切分 `$PATH`）。
-///
-/// 所有 CLI Agent（含 `dsh`）统一走 `find_agent_binary_in_dirs`；
-/// 仅内置桥接 `AgentKind::DshTty` 额外支持 macOS `DeepSeek Harness.app` 桌面版。
-pub(crate) fn is_agent_installed_in(
-    kind: AgentKind,
-    dirs: &[PathBuf],
-    home: Option<&Path>,
-) -> bool {
-    if find_agent_binary_in_dirs(kind, dirs).is_some() {
-        return true;
+/// 在当前 `tinc` 同目录或指定目录列表中查找独立 `acp-tty` 可执行文件。
+fn resolve_acp_tty_binary_in(dirs: &[PathBuf]) -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+        && let Some(found) = crate::paths::find_in_dirs("acp-tty", std::iter::once(dir))
+    {
+        return Some(found);
     }
-    kind == AgentKind::DshTty && dsh_tty::has_desktop_app_in(home)
+    crate::paths::find_in_dirs("acp-tty", dirs.iter().map(PathBuf::as_path))
+}
+
+/// 查找与当前 `tinc` 同目录或位于 `$PATH` 中的独立 `acp-tty` 可执行文件。
+pub(crate) fn resolve_acp_tty_binary() -> Option<PathBuf> {
+    let home = home_dir().ok();
+    let dirs = search_path_dirs(home.as_deref());
+    resolve_acp_tty_binary_in(&dirs)
+}
+
+/// 通过独立 `acp-tty probe dsh` 验证本机存在可正常完成 ACP `initialize` 握手的 `DeepSeek` 服务
+/// （统一复用 `acp-tty` 的预设探测、自定义 `servers.json` 与桌面版 `DeepSeek Harness.app` 逻辑）。
+fn is_dsh_tty_available_in(dirs: &[PathBuf]) -> bool {
+    let Some(acp_tty) = resolve_acp_tty_binary_in(dirs) else {
+        return false;
+    };
+    std::process::Command::new(acp_tty)
+        .args(["probe", "dsh"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// 使用预先构建好的 `dirs` 检测指定 Agent 是否已安装（供批量探测复用，避免重复切分 `$PATH`）。
+///
+/// - 所有标准 CLI Agent（含 `dsh`）统一走 `find_agent_binary_in_dirs`；
+/// - `AgentKind::DshTty` 通过独立 `acp-tty probe dsh` 确认本机存在可用 ACP 服务后才视为可用。
+pub(crate) fn is_agent_installed_in(kind: AgentKind, dirs: &[PathBuf]) -> bool {
+    if kind == AgentKind::DshTty {
+        return is_dsh_tty_available_in(dirs);
+    }
+    find_agent_binary_in_dirs(kind, dirs).is_some()
 }
 
 /// 检测指定 Agent 是否已安装在本机（在 `$PATH` 与常见安装目录中查找候选可执行文件）。
@@ -505,19 +535,12 @@ pub(crate) fn is_agent_installed_in(
 pub fn is_agent_installed(kind: AgentKind) -> bool {
     let home = home_dir().ok();
     let dirs = search_path_dirs(home.as_deref());
-    is_agent_installed_in(kind, &dirs, home.as_deref())
+    is_agent_installed_in(kind, &dirs)
 }
 
 /// 按候选顺序在指定目录列表中查找指定 Agent 真实存在的可执行文件名。
 pub(crate) fn resolve_agent_binary_in_dirs(kind: AgentKind, dirs: &[PathBuf]) -> Option<String> {
     find_agent_binary_in_dirs(kind, dirs).map(|(bin, _)| bin.to_owned())
-}
-
-/// 按候选顺序在 `$PATH` 与常见安装目录查找指定 Agent 真实存在的可执行文件完整路径。
-pub(crate) fn resolve_agent_binary_path(kind: AgentKind) -> Option<PathBuf> {
-    let home = home_dir().ok();
-    let dirs = search_path_dirs(home.as_deref());
-    find_agent_binary_in_dirs(kind, &dirs).map(|(_, path)| path)
 }
 
 /// 优先按顺序在 `$PATH` 与常见安装目录查找指定 Agent 真实存在的可执行文件名

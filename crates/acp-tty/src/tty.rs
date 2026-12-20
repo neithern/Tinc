@@ -1,4 +1,4 @@
-//! `tinc dsh-tty` 原始终端模式（termios）、Unix 信号处理、CSI/UTF-8 增量解码与极简底部输入循环。
+//! `acp-tty` 原始终端模式（termios）、Unix 信号处理、CSI/UTF-8 增量解码与极简底部输入循环。
 
 #![allow(unsafe_code)]
 

@@ -129,7 +129,7 @@ pub(super) fn draw_about_page(
             "Type ? on empty prompt for 19 headless Agents",
         ))
     };
-    let ai_rows: [(&str, &str); 12] = [
+    let ai_rows: [(&str, &str); 11] = [
         (tr("终端快捷指令", "Inline Commands"), inline_cmd_desc.as_ref()),
         (tr("Agent 面板", "Agent Panel"), tr("左侧栏：活跃 Agent 监控、一键批准与锁定", "Sidebar: active Agents, approve & lock")),
         (tr("一键发给 Agent", "Send to Agent"), tr("快捷键或右键发送选区或失败命令块", "Shortcut or right-click to send selection or block")),
@@ -138,17 +138,10 @@ pub(super) fn draw_about_page(
         (tr("多 Agent 集成", "Multi-Agent Setup"), tr("19 种 Agent Skill、本地与远程 Hooks", "19 Agent Skills; local & remote Hooks")),
         (tr("内置 MCP", "Built-in MCP"), tr("tinc mcp（stdio），暴露 9 个终端工具", "tinc mcp (stdio) with 9 terminal tools")),
         (
-            tr("内置 dsh-tty", "Built-in dsh-tty"),
+            tr("独立 acp-tty", "Standalone acp-tty"),
             tr(
-                "tinc dsh-tty 零依赖 ACP 桥接 DeepSeek Harness",
-                "tinc dsh-tty ACP bridge for DeepSeek Harness",
-            ),
-        ),
-        (
-            tr("终端 Markdown", "Terminal Markdown"),
-            tr(
-                "tinc md-render 自动探测并流式渲染 Markdown 表格与样式",
-                "tinc md-render auto-detects & streams Markdown tables and styles",
+                "acp-tty 通用 ACP 终端桥接与 md-render 流式渲染（自动注入 Tinc MCP）",
+                "acp-tty generic ACP bridge & md-render streamer (auto-injects Tinc MCP)",
             ),
         ),
         (tr("CLI 控制", "CLI Control"), "tinc ls / new / split / send / focus / close / clear / zoom"),

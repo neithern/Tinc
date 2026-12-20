@@ -55,8 +55,10 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
     std::fs::create_dir_all(contents.join("Resources")).map_err(io)?;
 
     let helper = contents.join("MacOS/tinc-pty");
+    let acp_tty = contents.join("MacOS/acp-tty");
     std::fs::copy(built.join("tinc"), contents.join("MacOS/tinc")).map_err(io)?;
     std::fs::copy(built.join("tinc-pty"), &helper).map_err(io)?;
+    std::fs::copy(built.join("acp-tty"), &acp_tty).map_err(io)?;
     std::fs::write(contents.join("Info.plist"), info_plist(version)).map_err(io)?;
     std::fs::write(contents.join("PkgInfo"), "APPL????").map_err(io)?;
     write_services_menu(&contents.join("Resources"))?;
@@ -71,6 +73,7 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
 
     let (identity, is_dev_id) = resolve_sign_identity();
     sign_item(&helper, &identity, is_dev_id)?;
+    sign_item(&acp_tty, &identity, is_dev_id)?;
     sign_item(&app, &identity, is_dev_id)?;
     run(Command::new("codesign")
         .args(["--verify", "--strict", "--deep"])

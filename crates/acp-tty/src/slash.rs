@@ -1,4 +1,4 @@
-//! `tinc dsh-tty` 交互斜杠命令（`/model`、`/thinking`、`/clear`、`/help`、`/quit`）与内联键盘选择器。
+//! `acp-tty` 交互斜杠命令（`/model`、`/thinking`、`/clear`、`/help`、`/quit`）与内联键盘选择器。
 
 #![cfg(unix)]
 
