@@ -1,10 +1,8 @@
-//! `tinc dsh-tty` 的 OSC 7501 / OSC 7 / Base64 编码与紧凑文本/JSON 格式化辅助。
+//! `tinc dsh-tty` 的 OSC 7501 / OSC 7 / Base64 编码与终端列宽辅助。
+
+#![allow(unsafe_code)]
 
 use std::path::Path;
-
-use winc_config::Json;
-
-use crate::ipc::JsonWriter;
 
 pub(super) fn sanitize_title(text: &str) -> String {
     text.chars().filter(|&ch| ch >= ' ' && ch != '\x7f').collect()
@@ -92,6 +90,56 @@ pub(super) fn format_osc7_cwd(path: &Path) -> String {
     encoded
 }
 
+/// 查询当前标准输出 TTY 列宽（失败或非 Unix 时回退 72）。
+pub(super) fn terminal_cols() -> usize {
+    #[cfg(unix)]
+    {
+        // SAFETY: `winsize` 为 C POD 结构体，零初始化后交由 `TIOCGWINSZ` 写入。
+        let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+        // SAFETY: `STDOUT_FILENO` 与 `&raw mut ws` 均为有效参数。
+        if unsafe { libc::ioctl(libc::STDOUT_FILENO, libc::TIOCGWINSZ, &raw mut ws) } == 0
+            && ws.ws_col >= 20
+        {
+            return usize::from(ws.ws_col);
+        }
+    }
+    72
+}
+
+/// 生成铺满当前终端可用列宽的极简细分隔线。
+pub(super) fn hairline_rule(cols: usize, ansi: bool) -> String {
+    let width = cols.max(1);
+    let rule = "─".repeat(width);
+    if ansi {
+        format!("\x1b[2m{rule}\x1b[0m")
+    } else {
+        rule
+    }
+}
+
+/// 按终端视觉列宽（复用 `winc_pty::width::cells`）截断单行文本，防止窄窗格折行导致光标错位。
+pub(super) fn truncate_display_width(text: &str, max_cols: usize) -> String {
+    if max_cols == 0 {
+        return String::new();
+    }
+    let total_cols: usize = winc_pty::width::cells(text).map(|(_, w)| w).sum();
+    if total_cols <= max_cols {
+        return text.to_owned();
+    }
+    let budget = max_cols.saturating_sub(1);
+    let mut used = 0usize;
+    let mut out = String::new();
+    for (ch, w) in winc_pty::width::cells(text) {
+        if used + w > budget {
+            break;
+        }
+        used += w;
+        out.push(ch);
+    }
+    out.push('…');
+    out
+}
+
 pub(super) fn preview_text(text: &str, limit: usize) -> String {
     let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.chars().count() <= limit {
@@ -101,42 +149,6 @@ pub(super) fn preview_text(text: &str, limit: usize) -> String {
     let mut out: String = flat.chars().take(keep).collect();
     out.push_str("...");
     out
-}
-
-/// 将任意 `Json` 值序列化为紧凑单行 JSON（供 `tool_call.rawInput` 预览与 JSON-RPC 响应复用）。
-pub(super) fn format_json_compact(val: &Json) -> String {
-    match val {
-        Json::Null => "null".to_owned(),
-        Json::Bool(b) => if *b { "true" } else { "false" }.to_owned(),
-        Json::Number(n) => {
-            if n.fract() == 0.0 && *n >= i64::MIN as f64 && *n <= i64::MAX as f64 {
-                (*n as i64).to_string()
-            } else {
-                n.to_string()
-            }
-        }
-        Json::String(s) => crate::ipc::json_string(s),
-        Json::Array(items) => {
-            let mut out = String::from("[");
-            for (idx, item) in items.iter().enumerate() {
-                if idx > 0 {
-                    out.push(',');
-                }
-                out.push_str(&format_json_compact(item));
-            }
-            out.push(']');
-            out
-        }
-        Json::Object(map) => {
-            let mut w = JsonWriter::with_capacity(128);
-            w.object(|w| {
-                for (k, v) in map {
-                    w.field_raw(k, &format_json_compact(v));
-                }
-            });
-            w.into_string()
-        }
-    }
 }
 
 #[cfg(test)]
@@ -168,5 +180,17 @@ mod tests {
             cwd,
             "\x1b]7;file://localhost/Users/a/my%20project/%E4%B8%AD%E6%96%87\x07"
         );
+    }
+
+    #[test]
+    fn truncate_display_width_respects_cjk_cell_width_and_never_exceeds_budget() {
+        assert_eq!(truncate_display_width("hello", 10), "hello");
+        assert_eq!(truncate_display_width("abcdef", 4), "abc…");
+        let cjk = truncate_display_width("输入指令，或键入 / 打开命令面板", 10);
+        let cols: usize = winc_pty::width::cells(&cjk).map(|(_, w)| w).sum();
+        assert!(cols <= 10);
+        assert!(cjk.ends_with('…'));
+        assert_eq!(hairline_rule(20, false).chars().count(), 20);
+        assert_eq!(hairline_rule(160, false).chars().count(), 160);
     }
 }

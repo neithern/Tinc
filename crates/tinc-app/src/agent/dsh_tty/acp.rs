@@ -13,7 +13,6 @@ use winc_config::Json;
 use crate::agent::dsh::DshLaunchSpec;
 use crate::ipc::JsonWriter;
 
-use super::osc::format_json_compact;
 use super::ui::TerminalUI;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +29,15 @@ impl ModelOption {
             self.model_id.clone()
         } else {
             format!("{}/{}", self.provider, self.model_id)
+        }
+    }
+
+    fn readable_name(&self) -> String {
+        let name = self.label.trim();
+        if !name.is_empty() {
+            name.to_owned()
+        } else {
+            self.display_id()
         }
     }
 }
@@ -114,6 +122,21 @@ pub(super) fn resolve_model_value(
             .join(", ");
         return Err(format!("ambiguous model {target:?}; use one of: {choices}"));
     }
+    let by_name: Vec<&ModelOption> = entries
+        .iter()
+        .filter(|e| e.readable_name().eq_ignore_ascii_case(target))
+        .collect();
+    if by_name.len() == 1 {
+        return Ok(by_name[0].opaque_value.clone());
+    }
+    if by_name.len() > 1 {
+        let choices = by_name
+            .iter()
+            .map(|e| e.display_id())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(format!("ambiguous model {target:?}; use one of: {choices}"));
+    }
     let avail = entries
         .iter()
         .take(12)
@@ -126,26 +149,68 @@ pub(super) fn resolve_model_value(
 
 pub(super) fn format_model_label(config_options: &[Json]) -> String {
     let (entries, current) = parse_model_options(config_options);
-    if let Some(cur) = current.as_deref() {
+    let model = if let Some(cur) = current.as_deref() {
         if let Some(e) = entries.iter().find(|e| e.opaque_value == cur) {
-            return e.display_id();
+            e.readable_name()
+        } else {
+            cur.to_owned()
         }
-        return cur.to_owned();
+    } else {
+        "default".to_owned()
+    };
+    if let Some((_, effort)) = parse_effort_options(config_options)
+        && !effort.is_empty()
+    {
+        format!("{model} · {effort}")
+    } else {
+        model
     }
-    "default".to_owned()
 }
 
-pub(super) fn resolve_effort_value(
-    config_options: &[Json],
-    effort: &str,
-) -> Result<String, String> {
-    let Some(opt) = config_options
+/// 供 `/model`、`/thinking` 键盘交互选择列表使用的结构化选项。
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PickerOption {
+    pub(super) value: String,
+    pub(super) label: String,
+    pub(super) detail: String,
+    pub(super) is_current: bool,
+}
+
+/// 返回可供交互列表选择的 ACP 模型选项（供 `/model` 键盘选择器使用）。
+#[cfg(unix)]
+pub(super) fn list_model_picker_options(config_options: &[Json]) -> Vec<PickerOption> {
+    let (entries, current) = parse_model_options(config_options);
+    let cur = current.as_deref().unwrap_or("");
+    entries
+        .into_iter()
+        .map(|entry| {
+            let name = entry.readable_name();
+            let id = entry.display_id();
+            let detail = if !id.is_empty() && id != name {
+                id
+            } else {
+                String::new()
+            };
+            PickerOption {
+                is_current: entry.opaque_value == cur,
+                value: entry.opaque_value,
+                label: name,
+                detail,
+            }
+        })
+        .collect()
+}
+
+fn parse_effort_options(config_options: &[Json]) -> Option<(Vec<&str>, &str)> {
+    let opt = config_options
         .iter()
-        .find(|o| o.get("id").and_then(Json::as_str) == Some("reasoning_effort"))
-    else {
-        return Err("active model does not support --effort (no reasoning_effort option)".to_owned());
-    };
-    let valid: Vec<&str> = opt
+        .find(|o| o.get("id").and_then(Json::as_str) == Some("reasoning_effort"))?;
+    let current = opt
+        .get("currentValue")
+        .and_then(Json::as_str)
+        .unwrap_or("");
+    let values = opt
         .get("options")
         .and_then(Json::as_array)
         .map(|arr| {
@@ -154,6 +219,33 @@ pub(super) fn resolve_effort_value(
                 .collect()
         })
         .unwrap_or_default();
+    Some((values, current))
+}
+
+/// 返回可供交互列表选择的思考/推理强度选项（供 `/thinking` 键盘选择器使用）。
+#[cfg(unix)]
+pub(super) fn list_effort_picker_options(config_options: &[Json]) -> Vec<PickerOption> {
+    let Some((values, current)) = parse_effort_options(config_options) else {
+        return Vec::new();
+    };
+    values
+        .into_iter()
+        .map(|v| PickerOption {
+            value: v.to_owned(),
+            label: v.to_owned(),
+            detail: String::new(),
+            is_current: v == current,
+        })
+        .collect()
+}
+
+pub(super) fn resolve_effort_value(
+    config_options: &[Json],
+    effort: &str,
+) -> Result<String, String> {
+    let Some((valid, _)) = parse_effort_options(config_options) else {
+        return Err("active model does not support --effort (no reasoning_effort option)".to_owned());
+    };
     if !valid.is_empty() && !valid.contains(&effort) {
         return Err(format!(
             "unsupported effort {effort:?}; choose from: {}",
@@ -391,7 +483,7 @@ impl AcpBridge {
     }
 
     fn reply_permission(&self, req_id: &Json, option_id: Option<&str>) {
-        let id_raw = format_json_compact(req_id);
+        let id_raw = req_id.compact();
         let mut w = JsonWriter::with_capacity(160);
         w.object(|w| {
             w.field_str("jsonrpc", "2.0");
@@ -412,7 +504,7 @@ impl AcpBridge {
     }
 
     fn reply_error(&self, req_id: &Json, code: i64, message: &str) {
-        let id_raw = format_json_compact(req_id);
+        let id_raw = req_id.compact();
         let mut w = JsonWriter::with_capacity(128);
         w.object(|w| {
             w.field_str("jsonrpc", "2.0");
@@ -502,7 +594,7 @@ pub(super) fn set_acp_config_option(
     if let Some(err) = resp.get("error") {
         return Err(format!(
             "ACP set {config_id} failed: {}",
-            format_json_compact(err)
+            err.compact()
         ));
     }
     if let Some(updated) = resp
@@ -535,7 +627,7 @@ pub(super) fn initialize_session(
         Some(Duration::from_secs(30)),
     )?;
     if let Some(err) = r_init.get("error") {
-        return Err(format!("ACP initialize failed: {}", format_json_compact(err)));
+        return Err(format!("ACP initialize failed: {}", err.compact()));
     }
 
     let r_new = bridge.request(
@@ -547,7 +639,7 @@ pub(super) fn initialize_session(
         Some(Duration::from_secs(30)),
     )?;
     if let Some(err) = r_new.get("error") {
-        return Err(format!("ACP session/new failed: {}", format_json_compact(err)));
+        return Err(format!("ACP session/new failed: {}", err.compact()));
     }
     let res_new = r_new
         .get("result")
@@ -602,13 +694,25 @@ mod tests {
             },
             {
                 "id": "reasoning_effort",
+                "currentValue": "high",
                 "options": [{"value": "low"}, {"value": "high"}]
             }
         ]"#;
         let parsed = Json::parse(raw).expect("valid json");
         let opts = parsed.as_array().expect("array");
 
-        assert_eq!(format_model_label(opts), "deepseek/deepseek-reasoner");
+        assert_eq!(format_model_label(opts), "DeepSeek Reasoner · high");
+        #[cfg(unix)]
+        {
+            let picker_opts = list_model_picker_options(opts);
+            assert_eq!(picker_opts[1].label, "DeepSeek Reasoner");
+            assert_eq!(picker_opts[1].detail, "deepseek/deepseek-reasoner");
+            assert!(picker_opts[1].is_current);
+        }
+        assert_eq!(
+            resolve_model_value(opts, "DeepSeek Reasoner").unwrap(),
+            "[\"deepseek\",\"deepseek-reasoner\"]"
+        );
         assert_eq!(
             resolve_model_value(opts, "deepseek-reasoner").unwrap(),
             "[\"deepseek\",\"deepseek-reasoner\"]"

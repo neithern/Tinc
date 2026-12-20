@@ -380,14 +380,31 @@ pub(crate) struct StreamAnsiRenderer {
 impl StreamAnsiRenderer {
     /// 喂入一段流式文本，返回所有已完整换行并渲染好的 ANSI 字符串。
     pub(crate) fn push(&mut self, chunk: &str) -> String {
+        self.push_inner(chunk, None).0
+    }
+
+    /// 喂入一段流式文本并为一级/二级标题（`#` / `##`）自动切分独立的 `OSC 133` 可折叠章节块，
+    /// 返回 `(rendered, opened_heading)`；`block_open` 与外层 `OSC 133` 区块状态保持同步。
+    pub(crate) fn push_with_osc133_headings(
+        &mut self,
+        chunk: &str,
+        block_open: &mut bool,
+    ) -> (String, bool) {
+        self.push_inner(chunk, Some(block_open))
+    }
+
+    fn push_inner(&mut self, chunk: &str, mut osc133_open: Option<&mut bool>) -> (String, bool) {
         self.pending.push_str(chunk);
         let mut out = String::new();
+        let mut opened_heading = false;
         while let Some(nl) = self.pending.find('\n') {
             let line = self.pending[..nl].trim_end_matches('\r').to_owned();
             self.pending.drain(..=nl);
-            self.process_complete_line(line, &mut out);
+            if self.process_complete_line(line, &mut out, osc133_open.as_deref_mut()) {
+                opened_heading = true;
+            }
         }
-        out
+        (out, opened_heading)
     }
 
     /// 刷新尾部尚未换行的残余文本与缓冲中的表格，并按需重置块级状态（回合结束/切换输出模式时调用）。
@@ -404,7 +421,7 @@ impl StreamAnsiRenderer {
                 self.flush_table_buf(&mut out);
             } else {
                 self.flush_table_buf(&mut out);
-                render_ansi_line(&mut self.state, trimmed, &mut out);
+                render_ansi_line(&mut self.state, trimmed, &mut out, None);
             }
         } else {
             self.flush_table_buf(&mut out);
@@ -415,19 +432,27 @@ impl StreamAnsiRenderer {
         out
     }
 
-    fn process_complete_line(&mut self, line: String, out: &mut String) {
+    fn process_complete_line(
+        &mut self,
+        line: String,
+        out: &mut String,
+        osc133_open: Option<&mut bool>,
+    ) -> bool {
         if !self.state.in_code_fence() && is_table_candidate_line(&line) {
             self.table_buf.push(line);
             if self.table_buf.len() == 2 && !is_table_separator(&self.table_buf[1]) {
                 let first = self.table_buf.remove(0);
-                render_ansi_line(&mut self.state, &first, out);
+                render_ansi_line(&mut self.state, &first, out, None);
                 out.push('\n');
             }
-            return;
+            return false;
         }
         self.flush_table_buf(out);
-        render_ansi_line(&mut self.state, &line, out);
-        out.push('\n');
+        let opened = render_ansi_line(&mut self.state, &line, out, osc133_open);
+        if !opened {
+            out.push('\n');
+        }
+        opened
     }
 
     fn flush_table_buf(&mut self, out: &mut String) {
@@ -442,13 +467,19 @@ impl StreamAnsiRenderer {
             }
         }
         for line in &lines {
-            render_ansi_line(&mut self.state, line, out);
+            render_ansi_line(&mut self.state, line, out, None);
             out.push('\n');
         }
     }
 }
 
-fn render_ansi_line(state: &mut MdBlockState, line: &str, out: &mut String) {
+/// 渲染单行 Markdown；当 `osc133_open` 开启且命中 `#`/`##` 标题时，已自带 `\n\x1b]133;C\x07` 并返回 `true`。
+fn render_ansi_line(
+    state: &mut MdBlockState,
+    line: &str,
+    out: &mut String,
+    osc133_open: Option<&mut bool>,
+) -> bool {
     match state.classify_line(line) {
         MdLineKind::FenceStart { lang } => {
             if lang.is_empty() {
@@ -469,9 +500,25 @@ fn render_ansi_line(state: &mut MdBlockState, line: &str, out: &mut String) {
         }
         MdLineKind::Heading { level, text, .. } => {
             let color = if level <= 2 { "\x1b[1;36m" } else { "\x1b[1;34m" };
+            let wrap_osc133 = level <= 2
+                && match osc133_open {
+                    Some(open) => {
+                        if *open {
+                            out.push_str("\x1b]133;D;0\x07");
+                        }
+                        out.push_str("\x1b]133;A\x07");
+                        *open = true;
+                        true
+                    }
+                    None => false,
+                };
             out.push_str(color);
             render_inline_ansi(text, color, out);
             out.push_str("\x1b[0m");
+            if wrap_osc133 {
+                out.push_str("\x1b]133;B\x07\n\x1b]133;C\x07");
+                return true;
+            }
         }
         MdLineKind::Rule => {
             out.push_str("\x1b[2m────────────────────────\x1b[0m");
@@ -539,6 +586,7 @@ fn render_ansi_line(state: &mut MdBlockState, line: &str, out: &mut String) {
             render_inline_ansi(text, "", out);
         }
     }
+    false
 }
 
 /// 直接复用上游 `winc_preview::markdown::parse` 解析 GFM 表格块并渲染为 Unicode 框线对齐表格。
@@ -1526,6 +1574,23 @@ mod tests {
         let mut h = StreamAnsiRenderer::default();
         let h_out = h.push("### Fix `foo` bug\n");
         assert!(h_out.contains("\x1b[1;34mFix \x1b[36mfoo\x1b[0m\x1b[1;34m bug\x1b[0m"));
+    }
+
+    #[test]
+    fn stream_ansi_renderer_emits_osc133_for_h1_h2_headings_only() {
+        let mut r = StreamAnsiRenderer::default();
+        let mut block_open = true;
+        let (out, opened) = r.push_with_osc133_headings(
+            "## 第一节\n### 子标题\n正文\n```sh\n# code comment\n```\n# 第二节\n", &mut block_open,
+        );
+        assert!(opened);
+        assert!(block_open);
+        assert!(out.starts_with("\x1b]133;D;0\x07\x1b]133;A\x07\x1b[1;36m第一节\x1b[0m\x1b]133;B\x07\n\x1b]133;C\x07"));
+        // 三级标题和代码块内的 `#` 注释不切分 OSC 133 区块
+        assert_eq!(out.matches("\x1b]133;A\x07").count(), 2);
+        assert_eq!(out.matches("\x1b]133;D;0\x07").count(), 2);
+        assert!(out.contains("\x1b[1;34m子标题\x1b[0m"));
+        assert!(out.contains("\x1b[36m# code comment\x1b[0m"));
     }
 
     #[test]

@@ -690,6 +690,8 @@ pub struct TincApp {
     last_ime_cursor: Option<Rect>,
     /// 上次提交给系统的输入法启停状态。
     ime_allowed: Option<bool>,
+    /// 已处理过默认自动折叠的 `dsh-tty` 工具块 `(pane_id, block_id)`，避免覆盖用户手动展开。
+    dsh_seen_tool_blocks: std::collections::HashSet<(u16, u32)>,
     /// 设置浮层状态（仅设置窗口或打开设置时活跃，装箱以减小普通终端窗口常驻内存）。
     pub(crate) settings: Box<settings::SettingsUi>,
     /// 顶栏及查找条命中缓存。
@@ -1060,6 +1062,7 @@ impl TincApp {
             ime_cursor: None,
             last_ime_cursor: None,
             ime_allowed: None,
+            dsh_seen_tool_blocks: std::collections::HashSet::new(),
             settings: Box::new(settings::SettingsUi::default()),
             header_hits: Vec::new(),
             hover: None,

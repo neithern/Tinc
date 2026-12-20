@@ -812,6 +812,7 @@ impl TincApp {
                 if magic == MAGIC && version == VERSION {
                     self.ready = true;
                     self.crashed = false;
+                    self.dsh_seen_tool_blocks.clear();
                     self.restore_session_tabs();
                     self.flush_spawns();
                     self.maybe_show_hc_guide_notice();
@@ -836,6 +837,7 @@ impl TincApp {
                     }
                     tab.credit_due = true;
                 }
+                self.auto_fold_dsh_tool_blocks(id);
                 if let Some(find) = &mut self.find
                     && find.tab == id
                     && find.matcher.is_some()
@@ -930,7 +932,12 @@ impl TincApp {
                         if let Some(tab) = self.pane_by_id_mut(id) {
                             tab.store_history(start, lines);
                         }
-                        self.is_pane_in_active_tab(id)
+                        let active = self.is_pane_in_active_tab(id);
+                        let folded = self.auto_fold_dsh_tool_blocks(id);
+                        if folded && active {
+                            self.fetch_missing_history_for(id);
+                        }
+                        active || folded
                     }
                 }
             }
@@ -1173,12 +1180,16 @@ impl TincApp {
                         }
                     }
                 }
+                let folded = self.auto_fold_dsh_tool_blocks(id);
+                if folded && is_active {
+                    self.fetch_missing_history_for(id);
+                }
                 let restored = self.restore_pane_after_command_exit(id, was_busy);
                 if notify_attention {
                     self.request_attention();
                 }
                 self.notify_ipc_waiters(id, WaitEvent::Blocks);
-                is_active || unseen_changed || restored
+                is_active || unseen_changed || restored || folded
             }
             FromHelper::Process { tab: id, name } => {
                 let mut changed = false;
@@ -1311,6 +1322,66 @@ impl TincApp {
             );
         }
         (None, Vec::new())
+    }
+
+    /// 在 `FromHelper::Frame` / `FromHelper::Blocks` 更新后，自动折叠 `dsh-tty` 新完成的多行工具块
+    /// （仅当 `tab.line(b.prompt)` 已渲染出工具前缀时折叠，且每块仅默认折叠一次，不覆盖用户手动展开）。
+    fn auto_fold_dsh_tool_blocks(&mut self, id: u16) -> bool {
+        let prefix = crate::agent::dsh_tty::TOOL_BLOCK_PREFIX;
+        let Some((live_ids, candidates)) = self.pane_by_id(id).and_then(|tab| {
+            let is_dsh = tab
+                .status
+                .as_ref()
+                .and_then(|s| s.app.as_deref())
+                .is_some_and(|app| app.eq_ignore_ascii_case("dsh"))
+                || ipc_ops::detect_agent_name(tab) == Some("dsh");
+            if !is_dsh {
+                return None;
+            }
+            let live: Vec<u32> = if self.dsh_seen_tool_blocks.is_empty() {
+                Vec::new()
+            } else {
+                tab.blocks.iter().map(|b| b.id).collect()
+            };
+            let cands: Vec<u32> = tab
+                .blocks
+                .iter()
+                .filter(|b| {
+                    b.exit == Some(0)
+                        && !self.dsh_seen_tool_blocks.contains(&(id, b.id))
+                        && b.output
+                            .zip(b.end)
+                            .is_some_and(|(out, end)| end > out.saturating_add(1))
+                        && tab
+                            .line(b.prompt)
+                            .is_some_and(|line| line.text.trim_start().starts_with(prefix))
+                })
+                .map(|b| b.id)
+                .collect();
+            Some((live, cands))
+        }) else {
+            return false;
+        };
+
+        if !self.dsh_seen_tool_blocks.is_empty() {
+            self.dsh_seen_tool_blocks
+                .retain(|&(pane, bid)| pane != id || live_ids.contains(&bid));
+        }
+        let mut to_fold = Vec::new();
+        for bid in candidates {
+            if self.dsh_seen_tool_blocks.insert((id, bid)) {
+                to_fold.push(bid);
+            }
+        }
+        if !to_fold.is_empty()
+            && let Some(tab) = self.pane_by_id_mut(id)
+        {
+            for bid in to_fold {
+                tab.set_folded(bid, true);
+            }
+            return true;
+        }
+        false
     }
 }
 

@@ -8,7 +8,10 @@
 #![allow(unsafe_code)]
 
 mod acp;
+mod format;
 mod osc;
+#[cfg(unix)]
+mod slash;
 mod tty;
 mod ui;
 
@@ -23,6 +26,8 @@ use crate::agent::dsh::resolve_launch_spec as resolve_dsh_launch_spec;
 
 use acp::{AcpBridge, format_model_label, initialize_session};
 use ui::TerminalUI;
+
+pub(crate) const TOOL_BLOCK_PREFIX: char = '▸';
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DshTtyArgs {
@@ -281,7 +286,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
     let mut worker: Option<thread::JoinHandle<()>> = None;
 
     let result: Result<(), String> = (|| {
-        let (sid, config_opts) = initialize_session(
+        let (sid, mut config_opts) = initialize_session(
             &bridge,
             &cwd_str,
             args.model.as_deref(),
@@ -289,19 +294,34 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         )?;
         session_id = Some(sid.clone());
 
+        let initial_prompt = args
+            .prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty());
+
         if !args.once {
             ui.emit_title(&title);
             ui.emit_cwd(&real_cwd);
             let model_label = format_model_label(&config_opts);
-            ui.print_line(&format!("dsh-tty ({}, {model_label}) ready", args.profile));
-            ui.emit_prompt();
+            ui.set_status_model(&model_label);
+            ui.emit_session_header(&real_cwd, initial_prompt.is_some());
+            if let Some(prompt) = initial_prompt {
+                if is_tty {
+                    ui.print_line(&format!("\x1b[1;36m❯\x1b[0m {prompt}"));
+                } else {
+                    ui.print_line(&format!("❯ {prompt}"));
+                }
+            } else {
+                ui.emit_prompt();
+            }
         } else if args.name.is_some() {
             ui.emit_title(&title);
         }
         ui.emit_status("idle", None, None, None);
 
         // 先入队初始 prompt（及 --once 结束哨兵）再启动 worker，消除竞态。
-        if let Some(prompt) = args.prompt.as_deref() {
+        if let Some(prompt) = initial_prompt {
             ui.submit(prompt);
         }
         if args.once {
@@ -347,7 +367,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         } else {
             #[cfg(unix)]
             if is_tty {
-                tty::run_tty_loop(&ui, &bridge, &sid);
+                tty::run_tty_loop(&ui, &bridge, &sid, &mut config_opts);
             } else {
                 tty::run_pipe_loop(&ui);
                 if let Some(h) = worker.take() {

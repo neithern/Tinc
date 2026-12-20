@@ -1100,6 +1100,7 @@ impl TincApp {
         };
         let had_output = self.pane_by_id(id).is_some_and(|p| p.output.is_some());
         self.pane_ssh.remove(&id);
+        self.dsh_seen_tool_blocks.retain(|&(pane, _)| pane != id);
         self.discard_inline_agent_for_pane(id);
         if let Some(hp) = self.hc_panes.remove(&id)
             && hp.mode == hc::HcMode::Owned

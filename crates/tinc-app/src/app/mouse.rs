@@ -1506,6 +1506,7 @@ impl TincApp {
                         .is_some_and(|tab| tab.select_output(block_idx))
                     {
                         self.rect_select = None;
+                        self.fetch_missing_history();
                         self.request_redraw();
                     }
                 } else if let Some(tab) = self.tabs.get_mut(self.active)
@@ -1514,6 +1515,7 @@ impl TincApp {
                     let id = block.id;
                     let folded = !tab.folded.contains(&id);
                     tab.set_folded(id, folded);
+                    self.fetch_missing_history();
                     self.request_redraw();
                 }
                 return;
