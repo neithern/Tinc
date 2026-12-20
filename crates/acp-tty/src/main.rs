@@ -250,7 +250,11 @@ CUSTOM SERVERS CONFIG (~/.config/acp-tty/servers.json):
   {{ \"servers\": {{ \"my-acp\": {{ \"name\": \"My ACP\", \"app\": \"myacp\", \"command\": \"my-acp\", \"args\": [\"--acp\"], \"env\": {{}} }} }} }}
 
 INTERACTIVE COMMANDS & KEYS:
-  /model, /thinking, /clear, /help, /quit   Slash commands & inline keyboard pickers
+  /new, /model, /thinking, /skills, /approve, /clear, /help, /quit
+                                            Slash commands & inline keyboard pickers
+  !cmd                                      Run a local shell command without leaving the session
+  @path + Tab                               Complete workspace file paths inline
+  Shift+Enter / Option+Enter / trailing \\   Insert a newline in multi-line prompts
   Ctrl-C                                    Cancel active turn or clear input
   Ctrl-D                                    Exit interactive session on empty input
 
