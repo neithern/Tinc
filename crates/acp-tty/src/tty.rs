@@ -19,7 +19,8 @@ use super::acp::AcpBridge;
 use super::osc::{hairline_rule, terminal_cols, truncate_display_width};
 #[cfg(unix)]
 use super::slash::{
-    ActivePicker, SlashItem, SlashOutcome, filter_slash_commands, handle_slash_command,
+    ActivePicker, SessionContext, SlashEntry, SlashOutcome, filter_slash_commands,
+    handle_slash_command, scrolling_window,
 };
 use super::ui::TerminalUI;
 
@@ -105,6 +106,7 @@ enum EscKey {
     Delete,
     WordLeft,
     WordRight,
+    Newline,
     Other,
 }
 
@@ -120,6 +122,12 @@ fn classify_esc_seq(seq: &[u8]) -> EscKey {
         b"\x1b[3~" => EscKey::Delete,
         b"\x1b[1;3D" | b"\x1b[1;5D" | b"\x1bb" | b"\x1bB" => EscKey::WordLeft,
         b"\x1b[1;3C" | b"\x1b[1;5C" | b"\x1bf" | b"\x1bF" => EscKey::WordRight,
+        b"\x1b\r"
+        | b"\x1b\n"
+        | b"\x1b[13;2u"
+        | b"\x1b[27;2;13~"
+        | b"\x1b[13;3u"
+        | b"\x1b[27;3;13~" => EscKey::Newline,
         _ => EscKey::Other,
     }
 }
@@ -168,7 +176,13 @@ fn is_word_char(ch: char) -> bool {
 struct RawTermGuard {
     fd: libc::c_int,
     old: libc::termios,
+    raw: libc::termios,
 }
+
+/// 执行 `!cmd` 期间在父进程捕获并忽略 `SIGINT`（POSIX `execve` 会自动为子进程重置为 `SIG_DFL`，
+/// 从而 `Ctrl-C` 只终止本地子命令而不会误杀 `acp-tty` 自身）。
+#[cfg(unix)]
+extern "C" fn on_noop_sigint(_sig: libc::c_int) {}
 
 #[cfg(unix)]
 impl RawTermGuard {
@@ -188,7 +202,30 @@ impl RawTermGuard {
         if unsafe { libc::tcsetattr(fd, libc::TCSADRAIN, &raw const raw) } != 0 {
             return Err("tcsetattr failed".to_owned());
         }
-        Ok(Self { fd, old })
+        Ok(Self { fd, old, raw })
+    }
+
+    /// 临时恢复标准熟终端模式执行本地子命令（支持正常换行、颜色与 `Ctrl-C` 仅中断子命令），结束后切回原始模式。
+    fn with_cooked(&self, f: impl FnOnce()) {
+        {
+            let mut stdout = io::stdout().lock();
+            let _ = stdout.write_all(b"\x1b[?25h\x1b[?2004l");
+            let _ = stdout.flush();
+        }
+        // SAFETY: 恢复合法 `termios` 并临时注册空 `SIGINT` 处理器保护父进程（子进程 `execve` 自动恢复 `SIG_DFL`）。
+        let prev_sigint = unsafe {
+            libc::tcsetattr(self.fd, libc::TCSADRAIN, &raw const self.old);
+            libc::signal(libc::SIGINT, on_noop_sigint as *const () as libc::sighandler_t)
+        };
+        f();
+        // SAFETY: 恢复原 `SIGINT` 处理器并切回原始模式 `termios`。
+        unsafe {
+            libc::signal(libc::SIGINT, prev_sigint);
+            libc::tcsetattr(self.fd, libc::TCSADRAIN, &raw const self.raw);
+        }
+        let mut stdout = io::stdout().lock();
+        let _ = stdout.write_all(b"\x1b[?2004h");
+        let _ = stdout.flush();
     }
 }
 
@@ -221,6 +258,9 @@ struct TtyEditor {
     slash_dismissed: bool,
     picker: Option<ActivePicker>,
 }
+
+#[cfg(unix)]
+const MAX_SLASH_MENU_ROWS: usize = 10;
 
 #[cfg(unix)]
 impl TtyEditor {
@@ -267,14 +307,15 @@ impl TtyEditor {
         self.line_chars.iter().collect()
     }
 
-    fn active_slash_matches(&self) -> Vec<&'static SlashItem> {
+    fn active_slash_matches(&self, ui: &TerminalUI) -> Vec<SlashEntry> {
         if self.slash_dismissed || !self.is_single_line() {
             return Vec::new();
         }
         if self.line_chars.first() != Some(&'/') {
             return Vec::new();
         }
-        filter_slash_commands(&self.line_text())
+        let remote = ui.remote_commands();
+        filter_slash_commands(&self.line_text(), &remote)
     }
 
     fn insert_chars(&mut self, text: &str) {
@@ -333,7 +374,7 @@ impl TtyEditor {
 
         // 仅在输入行未自动折行时绘制下方细分隔线、可选浮层与微状态栏，并按列宽截断每一行避免折行错位。
         if 2 + line_cols < cols {
-            let matches = self.active_slash_matches();
+            let matches = self.active_slash_matches(ui);
             let mut down_lines = 1usize;
             let row_budget = cols.saturating_sub(1);
             let _ = write!(out, "\n{}", hairline_rule(cols, true));
@@ -341,10 +382,14 @@ impl TtyEditor {
                 if self.slash_selected >= matches.len() {
                     self.slash_selected = 0;
                 }
-                for (idx, item) in matches.iter().enumerate() {
+                let (start, end) =
+                    scrolling_window(self.slash_selected, matches.len(), MAX_SLASH_MENU_ROWS);
+                for (idx, item) in matches.iter().enumerate().take(end).skip(start) {
                     down_lines += 1;
-                    let cmd_col = format!("{:<18}", item.cmd);
-                    let desc_fit = truncate_display_width(item.desc, row_budget.saturating_sub(23));
+                    let cmd_fit = truncate_display_width(&item.cmd, 18);
+                    let cmd_col = format!("{cmd_fit:<18}");
+                    let desc_fit =
+                        truncate_display_width(&item.desc, row_budget.saturating_sub(23));
                     if idx == self.slash_selected {
                         let _ = write!(
                             out,
@@ -391,6 +436,13 @@ impl TtyEditor {
         ui.emit_prompt();
     }
 
+    fn prefill_composer(&mut self, ui: &Arc<TerminalUI>, text: &str) {
+        self.line_chars = text.chars().collect();
+        self.cursor = self.line_chars.len();
+        self.slash_dismissed = true;
+        self.redraw_composer(ui);
+    }
+
     fn handle_picker_byte(
         &mut self,
         b: u8,
@@ -405,8 +457,10 @@ impl TtyEditor {
         }
         match b {
             0x0D | 0x0A => {
-                if let Some(picker) = self.picker.take() {
-                    picker.confirm(ui, bridge, session_id, config_opts);
+                if let Some(picker) = self.picker.take()
+                    && let Some(prefill) = picker.confirm(ui, bridge, session_id, config_opts)
+                {
+                    self.prefill_composer(ui, &prefill);
                 }
             }
             0x03 | b'q' | b'Q' => self.cancel_picker(ui),
@@ -447,6 +501,11 @@ impl TtyEditor {
                 ui.write_stdout("\x1b[32m✓ allowed\x1b[0m\n");
                 ui.resolve_permission_input("y");
             }
+            b'a' | b'A' => {
+                self.clear_line_state();
+                ui.write_stdout("\x1b[36m✓ always allowed\x1b[0m\n");
+                ui.resolve_permission_input("a");
+            }
             b'n' | b'N' | 0x0D | 0x0A => {
                 if b == 0x0D && self.raw_buf.first() == Some(&b'\n') {
                     self.raw_buf.drain(..1);
@@ -462,6 +521,68 @@ impl TtyEditor {
             }
             _ => {}
         }
+    }
+
+    /// 在当前输入末尾插入换行（供 `Shift+Enter`、`Option+Enter` 与行尾 `\` 续行共用）。
+    fn insert_newline(&mut self, ui: &Arc<TerminalUI>) {
+        let was_single = self.is_single_line();
+        self.cursor = self.line_chars.len();
+        self.line_chars.push('\n');
+        self.cursor = self.line_chars.len();
+        self.slash_dismissed = true;
+        if was_single {
+            ui.write_stdout("\x1b[J\n  ");
+        } else {
+            ui.write_stdout("\n  ");
+        }
+    }
+
+    /// 若光标前紧邻 `@path` 片段，执行当前目录轻量路径补全；返回 `true` 表示已处理 `Tab`。
+    fn try_complete_at_path(&mut self, ui: &Arc<TerminalUI>, cwd: &std::path::Path) -> bool {
+        if !self.is_single_line() {
+            return false;
+        }
+        let mut start = self.cursor;
+        while start > 0 && !self.line_chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        if start >= self.cursor || self.line_chars[start] != '@' {
+            return false;
+        }
+        let prefix: String = self.line_chars[start + 1..self.cursor].iter().collect();
+        let matches = collect_path_matches(cwd, &prefix);
+        if matches.is_empty() {
+            return true;
+        }
+        let replacement = if matches.len() == 1 {
+            let suffix = if matches[0].ends_with('/') { "" } else { " " };
+            Some(format!("@{}{suffix}", matches[0]))
+        } else {
+            let lcp = longest_common_prefix(&matches);
+            (lcp.len() > prefix.len()).then(|| format!("@{lcp}"))
+        };
+        if let Some(rep) = replacement {
+            let rep_chars: Vec<char> = rep.chars().collect();
+            let rep_len = rep_chars.len();
+            self.line_chars.splice(start..self.cursor, rep_chars);
+            self.cursor = start + rep_len;
+            self.redraw_composer(ui);
+            return true;
+        }
+        // 多候选且无法继续公共前缀补全时，在提示符上方轻量列出前 12 项。
+        let shown: Vec<&str> = matches.iter().take(12).map(String::as_str).collect();
+        let extra = if matches.len() > shown.len() {
+            format!("  …(+{})", matches.len() - shown.len())
+        } else {
+            String::new()
+        };
+        ui.write_stdout(&format!(
+            "\r\x1b[J\x1b[2m@{prefix} → {}{extra}\x1b[0m\n",
+            shown.join("  ")
+        ));
+        ui.emit_prompt();
+        self.redraw_composer(ui);
+        true
     }
 
     fn move_left(&mut self, ui: &Arc<TerminalUI>) {
@@ -557,7 +678,7 @@ impl TtyEditor {
     }
 
     fn history_prev(&mut self, ui: &Arc<TerminalUI>) {
-        let matches = self.active_slash_matches();
+        let matches = self.active_slash_matches(ui);
         if !matches.is_empty() {
             self.slash_selected = (self.slash_selected + matches.len() - 1) % matches.len();
             self.redraw_composer(ui);
@@ -582,7 +703,7 @@ impl TtyEditor {
     }
 
     fn history_next(&mut self, ui: &Arc<TerminalUI>) {
-        let matches = self.active_slash_matches();
+        let matches = self.active_slash_matches(ui);
         if !matches.is_empty() {
             self.slash_selected = (self.slash_selected + 1) % matches.len();
             self.redraw_composer(ui);
@@ -611,9 +732,10 @@ impl TtyEditor {
     fn process_pending(
         &mut self,
         stdin_ready: bool,
+        guard: &RawTermGuard,
         ui: &Arc<TerminalUI>,
         bridge: &Arc<AcpBridge>,
-        session_id: &str,
+        ctx: &SessionContext,
         config_opts: &mut Vec<Json>,
     ) -> bool {
         while !self.raw_buf.is_empty() && !ui.stop.load(Ordering::SeqCst) {
@@ -700,6 +822,7 @@ impl TtyEditor {
                                 EscKey::Delete => self.delete_at_cursor(ui),
                                 EscKey::WordLeft => self.move_word_left(ui),
                                 EscKey::WordRight => self.move_word_right(ui),
+                                EscKey::Newline => self.insert_newline(ui),
                                 EscKey::Other => {}
                             }
                         }
@@ -717,7 +840,7 @@ impl TtyEditor {
                                 ui.write_stdout("\x1b[31m✗ rejected\x1b[0m\n");
                                 ui.resolve_permission_input("n");
                             } else if !ui.busy.load(Ordering::SeqCst)
-                                && !self.active_slash_matches().is_empty()
+                                && !self.active_slash_matches(ui).is_empty()
                             {
                                 self.slash_dismissed = true;
                                 self.redraw_composer(ui);
@@ -731,7 +854,8 @@ impl TtyEditor {
 
             let b = self.raw_buf[0];
             if self.picker.is_some() {
-                self.handle_picker_byte(b, ui, bridge, session_id, config_opts);
+                let sid = ui.current_session_id();
+                self.handle_picker_byte(b, ui, bridge, &sid, config_opts);
                 continue;
             }
             if ui.has_pending_permission() {
@@ -748,14 +872,19 @@ impl TtyEditor {
                 }
                 0x03 => {
                     self.raw_buf.drain(..1);
+                    let was_single = self.is_single_line();
                     self.clear_line_state();
                     if ui.busy.load(Ordering::SeqCst) {
+                        let sid = ui.current_session_id();
                         ui.write_stdout("^C\n");
                         let _ = bridge.notify("session/cancel", |w| {
-                            w.field_str("sessionId", session_id);
+                            w.field_str("sessionId", &sid);
                         });
-                    } else {
+                    } else if was_single {
                         ui.write_stdout("\r\x1b[J\x1b[1;36m❯\x1b[0m ^C\n");
+                        ui.emit_prompt();
+                    } else {
+                        ui.write_stdout("^C\n");
                         ui.emit_prompt();
                     }
                 }
@@ -809,12 +938,15 @@ impl TtyEditor {
                 0x09 => {
                     self.raw_buf.drain(..1);
                     if !ui.busy.load(Ordering::SeqCst) {
-                        let matches = self.active_slash_matches();
-                        if let Some(item) = matches.get(self.slash_selected).copied() {
+                        let matches = self.active_slash_matches(ui);
+                        if let Some(item) = matches.get(self.slash_selected) {
                             self.line_chars = item.insert.chars().collect();
                             self.cursor = self.line_chars.len();
                             self.slash_dismissed = true;
                             self.redraw_composer(ui);
+                            continue;
+                        }
+                        if self.try_complete_at_path(ui, &ctx.cwd) {
                             continue;
                         }
                     }
@@ -832,9 +964,25 @@ impl TtyEditor {
                     }
                     self.flush_utf8();
 
+                    // 行尾 `\` + Enter 续行换行（不发送给模型）。
+                    if !ui.busy.load(Ordering::SeqCst)
+                        && self.cursor == self.line_chars.len()
+                        && self.line_chars.last() == Some(&'\\')
+                    {
+                        self.line_chars.pop();
+                        self.cursor = self.line_chars.len();
+                        if self.is_single_line() {
+                            self.redraw_composer(ui);
+                        } else {
+                            ui.write_stdout("\x08 \x08");
+                        }
+                        self.insert_newline(ui);
+                        continue;
+                    }
+
                     if !ui.busy.load(Ordering::SeqCst) {
-                        let matches = self.active_slash_matches();
-                        if let Some(item) = matches.get(self.slash_selected).copied() {
+                        let matches = self.active_slash_matches(ui);
+                        if let Some(item) = matches.get(self.slash_selected) {
                             let cur = self.line_text();
                             let exact_cmd = item.insert.trim();
                             if !cur.eq_ignore_ascii_case(exact_cmd) {
@@ -852,7 +1000,48 @@ impl TtyEditor {
                     self.slash_dismissed = false;
 
                     if !ui.busy.load(Ordering::SeqCst) {
-                        match handle_slash_command(&text, ui, bridge, session_id, config_opts) {
+                        let trimmed = text.trim();
+                        if let Some(shell_cmd) = trimmed.strip_prefix('!') {
+                            let shell_cmd = shell_cmd.trim();
+                            if shell_cmd.is_empty() {
+                                self.redraw_composer(ui);
+                            } else {
+                                self.push_history(&text);
+                                if text.contains('\n') {
+                                    ui.write_stdout("\n");
+                                } else {
+                                    ui.write_stdout(&format!(
+                                        "\r\x1b[J\x1b[1;33m!\x1b[0m {shell_cmd}\n"
+                                    ));
+                                }
+                                let mut exit_code = 0i32;
+                                guard.with_cooked(|| {
+                                    match std::process::Command::new("sh")
+                                        .args(["-c", shell_cmd])
+                                        .current_dir(&ctx.cwd)
+                                        .status()
+                                    {
+                                        Ok(st) => {
+                                            use std::os::unix::process::ExitStatusExt;
+                                            exit_code = st
+                                                .code()
+                                                .or_else(|| st.signal().map(|s| 128 + s))
+                                                .unwrap_or(1);
+                                        }
+                                        Err(err) => {
+                                            eprintln!("!cmd error: {err}");
+                                            exit_code = 127;
+                                        }
+                                    }
+                                });
+                                if exit_code != 0 {
+                                    ui.print_line(&format!("\x1b[31m[exit {exit_code}]\x1b[0m"));
+                                }
+                                ui.emit_prompt();
+                            }
+                            continue;
+                        }
+                        match handle_slash_command(&text, ui, bridge, ctx, config_opts) {
                             SlashOutcome::Exit => return true,
                             SlashOutcome::Handled => self.push_history(&text),
                             SlashOutcome::OpenPicker(picker) => {
@@ -860,12 +1049,20 @@ impl TtyEditor {
                                 picker.redraw(ui);
                                 self.picker = Some(picker);
                             }
+                            SlashOutcome::Prefill(prefill) => {
+                                self.push_history(&text);
+                                self.prefill_composer(ui, &prefill);
+                            }
                             SlashOutcome::NotHandled => {
-                                if !text.trim().is_empty() {
+                                if !trimmed.is_empty() {
                                     self.push_history(&text);
-                                    ui.write_stdout(&format!(
-                                        "\r\x1b[J\x1b[1;36m❯\x1b[0m {text}\n"
-                                    ));
+                                    if text.contains('\n') {
+                                        ui.write_stdout("\n");
+                                    } else {
+                                        ui.write_stdout(&format!(
+                                            "\r\x1b[J\x1b[1;36m❯\x1b[0m {text}\n"
+                                        ));
+                                    }
                                     ui.submit(&text);
                                 } else {
                                     self.redraw_composer(ui);
@@ -912,7 +1109,8 @@ impl TtyEditor {
                         self.redraw_composer(ui);
                     } else if !ui.busy.load(Ordering::SeqCst) {
                         self.clear_line_state();
-                        self.redraw_composer(ui);
+                        ui.write_stdout("\n");
+                        ui.emit_prompt();
                     }
                 }
                 0x00..=0x1F => {
@@ -946,14 +1144,80 @@ impl TtyEditor {
 }
 
 #[cfg(unix)]
+fn is_ignored_dir(name: &str) -> bool {
+    matches!(name, ".git" | "target" | "node_modules" | ".DS_Store")
+}
+
+#[cfg(unix)]
+fn collect_path_matches(cwd: &std::path::Path, prefix: &str) -> Vec<String> {
+    let (dir_part, name_part) = match prefix.rfind('/') {
+        Some(idx) => (&prefix[..=idx], &prefix[idx + 1..]),
+        None => ("", prefix),
+    };
+    let show_hidden = name_part.starts_with('.');
+    let search_dir = if dir_part.is_empty() {
+        cwd.to_path_buf()
+    } else {
+        cwd.join(dir_part)
+    };
+    let mut matches = Vec::new();
+    let Ok(entries) = std::fs::read_dir(&search_dir) else {
+        return matches;
+    };
+    for entry in entries.flatten().take(256) {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if is_ignored_dir(name_str) || (!show_hidden && name_str.starts_with('.')) {
+            continue;
+        }
+        if name_str.starts_with(name_part) {
+            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+            let mut rel = String::with_capacity(dir_part.len() + name_str.len() + 1);
+            rel.push_str(dir_part);
+            rel.push_str(name_str);
+            if is_dir {
+                rel.push('/');
+            }
+            matches.push(rel);
+        }
+    }
+    matches.sort();
+    matches
+}
+
+#[cfg(unix)]
+fn longest_common_prefix(items: &[String]) -> String {
+    let Some(first) = items.first() else {
+        return String::new();
+    };
+    let mut end = first.len();
+    for s in &items[1..] {
+        end = first
+            .char_indices()
+            .zip(s.chars())
+            .take_while(|((_, a), b)| a == b)
+            .last()
+            .map(|((i, c), _)| i + c.len_utf8())
+            .unwrap_or(0)
+            .min(end);
+        if end == 0 {
+            break;
+        }
+    }
+    first[..end].to_owned()
+}
+
+#[cfg(unix)]
 pub(super) fn run_tty_loop(
     ui: &Arc<TerminalUI>,
     bridge: &Arc<AcpBridge>,
-    session_id: &str,
+    ctx: &SessionContext,
     config_opts: &mut Vec<Json>,
 ) {
     let fd = libc::STDIN_FILENO;
-    let Ok(_guard) = RawTermGuard::enter(fd) else {
+    let Ok(guard) = RawTermGuard::enter(fd) else {
         run_pipe_loop(ui);
         return;
     };
@@ -1023,7 +1287,7 @@ pub(super) fn run_tty_loop(
             continue;
         }
 
-        if editor.process_pending(stdin_ready, ui, bridge, session_id, config_opts) {
+        if editor.process_pending(stdin_ready, &guard, ui, bridge, ctx, config_opts) {
             return;
         }
     }
@@ -1070,6 +1334,29 @@ mod tests {
         assert_eq!(classify_esc_seq(b"\x1b[3~"), EscKey::Delete);
         assert_eq!(classify_esc_seq(b"\x1b[1;3D"), EscKey::WordLeft);
         assert_eq!(classify_esc_seq(b"\x1bf"), EscKey::WordRight);
+        assert_eq!(classify_esc_seq(b"\x1b\r"), EscKey::Newline);
+        assert_eq!(classify_esc_seq(b"\x1b[13;2u"), EscKey::Newline);
+        assert_eq!(classify_esc_seq(b"\x1b[27;2;13~"), EscKey::Newline);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn at_path_completion_matches_files_dirs_and_skips_ignored() {
+        let dir = std::env::temp_dir().join(format!("acp-tty-at-complete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).expect("mkdir src");
+        std::fs::create_dir_all(dir.join("target")).expect("mkdir target");
+        std::fs::create_dir_all(dir.join(".git")).expect("mkdir .git");
+        std::fs::write(dir.join("src/main.rs"), b"").expect("write main");
+        std::fs::write(dir.join("src/mod.rs"), b"").expect("write mod");
+
+        let root_matches = collect_path_matches(&dir, "");
+        assert_eq!(root_matches, vec!["src/"]);
+        let src_matches = collect_path_matches(&dir, "src/m");
+        assert_eq!(src_matches, vec!["src/main.rs", "src/mod.rs"]);
+        assert_eq!(longest_common_prefix(&src_matches), "src/m");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

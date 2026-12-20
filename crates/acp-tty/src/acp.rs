@@ -627,17 +627,13 @@ fn send_initialize(bridge: &AcpBridge, timeout: Duration) -> Result<Json, String
         .ok_or_else(|| "ACP initialize response missing result".to_owned())
 }
 
-/// 完成 ACP `initialize` + `session/new` 握手（按需注入 Tinc MCP 服务并应用 `--model` / `--effort` 覆盖），
-/// 返回 `(session_id, config_options)`。
-pub(super) fn initialize_session(
+/// 仅发送 ACP `session/new`（按需注入 Tinc MCP 服务），
+/// 返回 `(session_id, config_options)`；供首次启动与交互式 `/new` 重置会话共用。
+pub(super) fn create_session(
     bridge: &AcpBridge,
     cwd_str: &str,
-    model: Option<&str>,
-    effort: Option<&str>,
     tinc_mcp_bin: Option<&Path>,
 ) -> Result<(String, Vec<Json>), String> {
-    let _ = send_initialize(bridge, Duration::from_secs(30))?;
-
     let r_new = bridge.request(
         "session/new",
         |w| {
@@ -669,12 +665,25 @@ pub(super) fn initialize_session(
         .and_then(Json::as_str)
         .ok_or_else(|| "ACP session/new missing sessionId".to_owned())?
         .to_owned();
-    let mut config_opts: Vec<Json> = res_new
+    let config_opts: Vec<Json> = res_new
         .get("configOptions")
         .and_then(Json::as_array)
         .map(<[Json]>::to_vec)
         .unwrap_or_default();
+    Ok((sid, config_opts))
+}
 
+/// 完成 ACP `initialize` + `session/new` 握手（按需注入 Tinc MCP 服务并应用 `--model` / `--effort` 覆盖），
+/// 返回 `(session_id, config_options)`。
+pub(super) fn initialize_session(
+    bridge: &AcpBridge,
+    cwd_str: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    tinc_mcp_bin: Option<&Path>,
+) -> Result<(String, Vec<Json>), String> {
+    let _ = send_initialize(bridge, Duration::from_secs(30))?;
+    let (sid, mut config_opts) = create_session(bridge, cwd_str, tinc_mcp_bin)?;
     if let Some(target_model) = model {
         let val = resolve_model_value(&config_opts, target_model)?;
         set_acp_config_option(bridge, &sid, "model", &val, &mut config_opts)?;

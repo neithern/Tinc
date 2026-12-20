@@ -117,12 +117,20 @@ impl PromptQueue {
     }
 }
 
+/// ACP 服务端通过 `available_commands_update` 声明的动态斜杠命令。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RemoteSlashCommand {
+    pub(super) name: String,
+    pub(super) desc: String,
+    pub(super) input_hint: Option<String>,
+}
+
 pub(super) struct TerminalUI {
     app_name: String,
-    skip_permissions: bool,
+    skip_permissions: AtomicBool,
     is_tty: bool,
     quiet: bool,
-    /// 是否为交互模式（非 `--once`）：控制是否由 `dsh-tty` 自身发出 `OSC 133` 命令块与交互提示符，
+    /// 是否为交互模式（非 `--once`）：控制是否由 `acp-tty` 自身发出 `OSC 133` 命令块与交互提示符，
     /// 以及是否允许在 TTY 中阻塞等待权限审批输入（`--once` 模式下无 stdin 读循环，未放权时直接拒绝以防死锁）。
     interactive: bool,
     out: Mutex<OutputState>,
@@ -132,20 +140,30 @@ pub(super) struct TerminalUI {
     pub(super) had_error: AtomicBool,
     pub(super) queue: PromptQueue,
     perm: Mutex<Option<PermPending>>,
+    session_id: Mutex<String>,
     status_model: Mutex<String>,
+    status_usage: Mutex<Option<String>>,
+    remote_commands: Mutex<Vec<RemoteSlashCommand>>,
     #[cfg(unix)]
     pub(super) wake_r: libc::c_int,
     #[cfg(unix)]
     pub(super) wake_w: libc::c_int,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PermissionDecision {
+    AllowOnce,
+    AllowAlways,
+    Reject,
+}
+
 /// 从 ACP `session/request_permission` 的 `params.options` 中按语义 `kind` 挑选服务端实际定义的 `optionId`，
-/// 找不到时回退标准默认值 `"allow-once"` / `"reject-once"`，避免因 ID 命名差异导致审批回复被服务端忽略或卡死。
-fn pick_permission_option(params: &Json, allow: bool) -> String {
-    let preferred_kinds: &[&str] = if allow {
-        &["allow_once", "allow_always"]
-    } else {
-        &["reject_once", "reject_always"]
+/// 找不到时回退标准默认值 `"allow-once"` / `"allow-always"` / `"reject-once"`，避免因 ID 命名差异导致审批回复被服务端忽略或卡死。
+fn pick_permission_option(params: &Json, decision: PermissionDecision) -> String {
+    let preferred_kinds: &[&str] = match decision {
+        PermissionDecision::AllowOnce => &["allow_once", "allow_always"],
+        PermissionDecision::AllowAlways => &["allow_always", "allow_once"],
+        PermissionDecision::Reject => &["reject_once", "reject_always"],
     };
     if let Some(options) = params.get("options").and_then(Json::as_array) {
         for wanted in preferred_kinds {
@@ -159,10 +177,94 @@ fn pick_permission_option(params: &Json, allow: bool) -> String {
             }
         }
     }
-    if allow {
-        "allow-once".to_owned()
+    match decision {
+        PermissionDecision::AllowOnce => "allow-once".to_owned(),
+        PermissionDecision::AllowAlways => "allow-always".to_owned(),
+        PermissionDecision::Reject => "reject-once".to_owned(),
+    }
+}
+
+fn json_u64(v: &Json) -> Option<u64> {
+    v.as_number()
+        .filter(|n| n.is_finite() && *n >= 0.0)
+        .map(|n| n.round() as u64)
+}
+
+/// 从 ACP `usage_update` / `session_info_update` / `session/prompt` 结果中提取总 token 用量。
+fn extract_usage_tokens(val: &Json) -> Option<u64> {
+    let target = val.get("usage").unwrap_or(val);
+    for key in ["totalTokens", "total_tokens", "used", "contextUsed", "tokens"] {
+        if let Some(n) = target.get(key).and_then(json_u64) {
+            return Some(n);
+        }
+    }
+    let input = target
+        .get("inputTokens")
+        .or_else(|| target.get("input_tokens"))
+        .and_then(json_u64);
+    let output = target
+        .get("outputTokens")
+        .or_else(|| target.get("output_tokens"))
+        .and_then(json_u64);
+    match (input, output) {
+        (Some(i), Some(o)) => Some(i.saturating_add(o)),
+        (Some(i), None) => Some(i),
+        (None, Some(o)) => Some(o),
+        (None, None) => None,
+    }
+}
+
+/// 统一格式化输出给终端的标题：`<Agent> - <会话名>`（避免重复拼接前缀）。
+pub(super) fn format_session_title(app_name: &str, session_name: &str) -> String {
+    let prefix = format!("{app_name} - ");
+    if session_name.starts_with(&prefix) {
+        session_name.to_owned()
     } else {
-        "reject-once".to_owned()
+        format!("{prefix}{session_name}")
+    }
+}
+
+/// 解析 ACP `available_commands_update` 中的 `availableCommands` 数组。
+fn parse_available_commands(arr: &[Json]) -> Vec<RemoteSlashCommand> {
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(raw_name) = item.get("name").and_then(Json::as_str) else {
+            continue;
+        };
+        let name = raw_name.trim().trim_start_matches('/');
+        if name.is_empty() || name.chars().any(char::is_whitespace) {
+            continue;
+        }
+        let desc = item
+            .get("description")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        let input_hint = item
+            .get("input")
+            .and_then(|v| v.get("hint"))
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        out.push(RemoteSlashCommand {
+            name: name.to_owned(),
+            desc,
+            input_hint,
+        });
+    }
+    out
+}
+
+/// 将 token 数量格式化为紧凑字符串（如 `850 tok`、`12.4k tok`、`1.2M tok`）。
+fn format_tokens_compact(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        format!("{:.1}M tok", tokens as f64 / 1_000_000.0)
+    } else if tokens >= 1_000 {
+        format!("{:.1}k tok", tokens as f64 / 1_000.0)
+    } else {
+        format!("{tokens} tok")
     }
 }
 
@@ -194,7 +296,7 @@ impl TerminalUI {
         };
         Ok(Self {
             app_name,
-            skip_permissions,
+            skip_permissions: AtomicBool::new(skip_permissions),
             is_tty,
             quiet,
             interactive,
@@ -210,7 +312,10 @@ impl TerminalUI {
             had_error: AtomicBool::new(false),
             queue: PromptQueue::new(),
             perm: Mutex::new(None),
+            session_id: Mutex::new(String::new()),
             status_model: Mutex::new("default".to_owned()),
+            status_usage: Mutex::new(None),
+            remote_commands: Mutex::new(Vec::new()),
             #[cfg(unix)]
             wake_r,
             #[cfg(unix)]
@@ -268,6 +373,66 @@ impl TerminalUI {
 
     pub(super) const INPUT_PLACEHOLDER: &'static str = "输入指令，或键入 / 打开命令面板…";
 
+    pub(super) fn skip_permissions(&self) -> bool {
+        self.skip_permissions.load(Ordering::SeqCst)
+    }
+
+    pub(super) fn set_skip_permissions(&self, enabled: bool) {
+        self.skip_permissions.store(enabled, Ordering::SeqCst);
+    }
+
+    pub(super) fn set_session_id(&self, sid: &str) {
+        if let Ok(mut g) = self.session_id.lock() {
+            *g = sid.to_owned();
+        }
+    }
+
+    pub(super) fn current_session_id(&self) -> String {
+        self.session_id
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn update_usage_from_json(&self, val: &Json) {
+        if let Some(tokens) = extract_usage_tokens(val)
+            && let Ok(mut g) = self.status_usage.lock()
+        {
+            *g = Some(format_tokens_compact(tokens));
+        }
+    }
+
+    pub(super) fn reset_usage(&self) {
+        if let Ok(mut g) = self.status_usage.lock() {
+            *g = None;
+        }
+    }
+
+    pub(super) fn status_usage_label(&self) -> Option<String> {
+        self.status_usage.lock().ok().and_then(|g| g.clone())
+    }
+
+    pub(super) fn set_remote_commands(&self, cmds: Vec<RemoteSlashCommand>) {
+        if let Ok(mut g) = self.remote_commands.lock() {
+            *g = cmds;
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn clear_remote_commands(&self) {
+        if let Ok(mut g) = self.remote_commands.lock() {
+            g.clear();
+        }
+    }
+
+    #[cfg(unix)]
+    pub(super) fn remote_commands(&self) -> Vec<RemoteSlashCommand> {
+        self.remote_commands
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
     pub(super) fn set_status_model(&self, label: &str) {
         if let Ok(mut g) = self.status_model.lock() {
             *g = label.to_owned();
@@ -301,15 +466,26 @@ impl TerminalUI {
     /// 格式化底部 1 行就绪微状态栏。
     pub(super) fn format_ready_footer(&self, cols: usize) -> String {
         let model = self.status_model_label();
-        let rest = format!(" · {model}   Enter 发送 · / 命令 · ↑↓ 历史 · ^D 退出");
-        Self::format_status_footer("\x1b[32m", "● Ready", 7, &rest, cols)
+        let mut meta = format!(" · {model}");
+        if let Some(usage) = self.status_usage_label() {
+            meta.push_str(" · ");
+            meta.push_str(&usage);
+        }
+        if self.skip_permissions() {
+            meta.push_str(" · auto");
+        }
+        meta.push_str("   Enter 发送 · / 命令 · ! 本地 · @ 文件 · ^D 退出");
+        Self::format_status_footer("\x1b[32m", "● Ready", 7, &meta, cols)
     }
 
     /// 输出极简 1 行会话头；`with_rule` 为 `true` 时附带细分隔线（避免与紧随其后的 `emit_prompt` 叠出双横线）。
     pub(super) fn emit_session_header(&self, cwd: &Path, with_rule: bool) {
         let cwd_short = crate::registry::shorten_home(&cwd.to_string_lossy());
         if self.is_tty {
-            let head = format!("\x1b[1;36m◆\x1b[0m \x1b[1mDeepSeek TTY\x1b[0m \x1b[2m· {cwd_short}\x1b[0m");
+            let head = format!(
+                "\x1b[1;36m◆\x1b[0m \x1b[1m{}\x1b[0m \x1b[2m· {cwd_short}\x1b[0m",
+                self.app_name
+            );
             if with_rule {
                 let rule = hairline_rule(terminal_cols(), true);
                 self.print_line(&format!("{head}\n{rule}"));
@@ -317,7 +493,7 @@ impl TerminalUI {
                 self.print_line(&head);
             }
         } else {
-            self.print_line(&format!("DeepSeek TTY · {cwd_short}"));
+            self.print_line(&format!("{} · {cwd_short}", self.app_name));
         }
     }
 
@@ -540,16 +716,90 @@ impl TerminalUI {
                     st.stream_mode = StreamMode::Message;
                 }
             }
+            "plan" => {
+                if !self.quiet
+                    && let Some(entries) = upd.get("entries").and_then(Json::as_array)
+                    && !entries.is_empty()
+                {
+                    st.begin_block_line(&mut stdout, self.is_tty);
+                    if self.is_tty {
+                        let _ = writeln!(stdout, "\x1b[1;36m◆ Plan\x1b[0m");
+                    } else {
+                        let _ = writeln!(stdout, "Plan:");
+                    }
+                    for entry in entries {
+                        let content = entry
+                            .get("content")
+                            .and_then(Json::as_str)
+                            .unwrap_or("")
+                            .trim();
+                        if content.is_empty() {
+                            continue;
+                        }
+                        let status = entry
+                            .get("status")
+                            .and_then(Json::as_str)
+                            .unwrap_or("pending");
+                        if self.is_tty {
+                            let (icon, style) = match status {
+                                "completed" => ("\x1b[32m✓\x1b[0m", "\x1b[2m"),
+                                "in_progress" => ("\x1b[36m◐\x1b[0m", ""),
+                                _ => ("\x1b[2m○\x1b[0m", "\x1b[2m"),
+                            };
+                            let _ = writeln!(stdout, "  {icon} {style}{content}\x1b[0m");
+                        } else {
+                            let icon = match status {
+                                "completed" => "[x]",
+                                "in_progress" => "[~]",
+                                _ => "[ ]",
+                            };
+                            let _ = writeln!(stdout, "  {icon} {content}");
+                        }
+                    }
+                    let _ = stdout.flush();
+                    st.need_newline = false;
+                    st.stream_mode = StreamMode::None;
+                }
+            }
+            "available_commands_update" => {
+                if let Some(arr) = upd.get("availableCommands").and_then(Json::as_array) {
+                    let cmds = parse_available_commands(arr);
+                    self.set_remote_commands(cmds);
+                    drop(stdout);
+                    drop(st);
+                    self.wake();
+                }
+            }
+            "usage_update" | "usage" => {
+                self.update_usage_from_json(upd);
+            }
+            "session_info_update" => {
+                self.update_usage_from_json(upd);
+                if let Some(title) = upd
+                    .get("title")
+                    .and_then(Json::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    let formatted = format_session_title(&self.app_name, title);
+                    let clean = sanitize_title(&formatted);
+                    let _ = write!(stdout, "\x1b]2;{clean}\x07");
+                    let _ = stdout.flush();
+                }
+            }
             _ => {}
         }
     }
 
     pub(super) fn on_permission(&self, params: &Json) -> Option<String> {
-        if self.skip_permissions {
-            return Some(pick_permission_option(params, true));
+        if self.skip_permissions() {
+            return Some(pick_permission_option(
+                params,
+                PermissionDecision::AllowAlways,
+            ));
         }
         if !self.is_tty || !self.interactive {
-            return Some(pick_permission_option(params, false));
+            return Some(pick_permission_option(params, PermissionDecision::Reject));
         }
         let tc = params.get("toolCall");
         let summary = tc
@@ -574,7 +824,7 @@ impl TerminalUI {
             let _ = writeln!(stdout, "\x1b[J\x1b[1;33m▲ Permission · {summary}\x1b[0m{raw_block}");
             let _ = write!(
                 stdout,
-                "\x1b[33m│\x1b[0m \x1b[1;32m[y]\x1b[0m Allow once   \x1b[1;31m[n]\x1b[0m Reject   \x1b[2m(单键确认 · ^C 取消)\x1b[0m "
+                "\x1b[33m│\x1b[0m \x1b[1;32m[y]\x1b[0m Allow once   \x1b[1;36m[a]\x1b[0m Always allow   \x1b[1;31m[n]\x1b[0m Reject   \x1b[2m(单键确认 · ^C 取消)\x1b[0m "
             );
             let _ = stdout.flush();
             st.stream_mode = StreamMode::None;
@@ -595,7 +845,14 @@ impl TerminalUI {
         } else {
             None
         }
-        .map(|choice| pick_permission_option(params, choice == "allow-once"));
+        .map(|choice| {
+            let dec = match choice.as_str() {
+                "allow-once" => PermissionDecision::AllowOnce,
+                "allow-always" => PermissionDecision::AllowAlways,
+                _ => PermissionDecision::Reject,
+            };
+            pick_permission_option(params, dec)
+        });
         let next_state = if self.busy.load(Ordering::SeqCst) {
             "working"
         } else {
@@ -615,10 +872,13 @@ impl TerminalUI {
             return false;
         };
         let ans = answer.trim().to_ascii_lowercase();
-        let choice = if matches!(ans.as_str(), "y" | "yes") {
-            "allow-once"
-        } else {
-            "reject-once"
+        let choice = match ans.as_str() {
+            "y" | "yes" => "allow-once",
+            "a" | "always" => {
+                self.set_skip_permissions(true);
+                "allow-always"
+            }
+            _ => "reject-once",
         };
         let (lock, cvar) = &*p.slot;
         if let Ok(mut g) = lock.lock() {
@@ -664,7 +924,7 @@ impl TerminalUI {
         }
     }
 
-    pub(super) fn worker_loop(self: Arc<Self>, bridge: Arc<AcpBridge>, session_id: String) {
+    pub(super) fn worker_loop(self: Arc<Self>, bridge: Arc<AcpBridge>) {
         while !self.stop.load(Ordering::SeqCst) {
             let Some(item) = self.queue.pop_timeout(Duration::from_millis(200)) else {
                 continue;
@@ -672,6 +932,7 @@ impl TerminalUI {
             let Some(text) = item else {
                 break;
             };
+            let session_id = self.current_session_id();
             self.busy.store(true, Ordering::SeqCst);
             let prompt_preview = preview_text(&text, 80);
             if self.interactive
@@ -710,6 +971,9 @@ impl TerminalUI {
                         let err_preview = preview_text(&msg, 180);
                         self.emit_status("error", None, Some("Error"), Some(&err_preview));
                     } else {
+                        if let Some(result) = resp.get("result") {
+                            self.update_usage_from_json(result);
+                        }
                         let stop_reason = resp
                             .get("result")
                             .and_then(|r| r.get("stopReason"))
@@ -784,7 +1048,7 @@ mod tests {
             TerminalUI::new("dsh".to_owned(), true, true, true, false).expect("approved ui");
         assert_eq!(
             approved_ui.on_permission(&Json::Null).as_deref(),
-            Some("allow-once")
+            Some("allow-always")
         );
 
         let custom = Json::parse(
@@ -796,5 +1060,39 @@ mod tests {
             approved_ui.on_permission(&custom).as_deref(),
             Some("opt_yes")
         );
+
+        let with_always = Json::parse(
+            r#"{"options":[{"optionId":"opt_once","kind":"allow_once"},{"optionId":"opt_always","kind":"allow_always"}]}"#,
+        )
+        .expect("valid json");
+        assert_eq!(
+            pick_permission_option(&with_always, PermissionDecision::AllowOnce),
+            "opt_once"
+        );
+        assert_eq!(
+            pick_permission_option(&with_always, PermissionDecision::AllowAlways),
+            "opt_always"
+        );
+    }
+
+    #[test]
+    fn usage_extraction_formatting_and_footer_badges() {
+        let j1 = Json::parse(r#"{"totalTokens":12450}"#).expect("json");
+        assert_eq!(extract_usage_tokens(&j1), Some(12450));
+        assert_eq!(format_tokens_compact(850), "850 tok");
+        assert_eq!(format_tokens_compact(12450), "12.4k tok");
+        assert_eq!(format_tokens_compact(1_250_000), "1.2M tok");
+
+        let j2 = Json::parse(r#"{"usage":{"input_tokens":300,"output_tokens":700}}"#).expect("json");
+        assert_eq!(extract_usage_tokens(&j2), Some(1000));
+
+        let ui = TerminalUI::new("DeepSeek".to_owned(), false, true, false, true).expect("ui");
+        ui.set_status_model("r1");
+        ui.update_usage_from_json(&j1);
+        ui.set_skip_permissions(true);
+        let footer = ui.format_ready_footer(120);
+        assert!(footer.contains("r1"));
+        assert!(footer.contains("12.4k tok"));
+        assert!(footer.contains("auto"));
     }
 }

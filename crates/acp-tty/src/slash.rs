@@ -1,18 +1,28 @@
-//! `acp-tty` 交互斜杠命令（`/model`、`/thinking`、`/clear`、`/help`、`/quit`）与内联键盘选择器。
+//! `acp-tty` 交互斜杠命令（`/new`、`/model`、`/thinking`、`/approve`、`/clear`、`/help`、`/quit`）与内联键盘选择器。
 
 #![cfg(unix)]
 
 use std::fmt::Write as _;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use winc_config::Json;
 
 use super::acp::{
-    AcpBridge, PickerOption, format_model_label, list_effort_picker_options,
+    AcpBridge, PickerOption, create_session, format_model_label, list_effort_picker_options,
     list_model_picker_options, resolve_effort_value, resolve_model_value, set_acp_config_option,
 };
 use super::osc::{terminal_cols, truncate_display_width};
-use super::ui::TerminalUI;
+use super::ui::{RemoteSlashCommand, TerminalUI};
+
+/// 交互式会话上下文（供 `/new` 重建会话、`/skills` 扫描与 `!cmd` 本地命令共用）。
+pub(super) struct SessionContext {
+    pub(super) agent_id: String,
+    pub(super) cwd: PathBuf,
+    pub(super) default_title: String,
+    pub(super) tinc_mcp_bin: Option<PathBuf>,
+}
 
 const MAX_PICKER_ROWS: usize = 8;
 
@@ -25,6 +35,11 @@ pub(super) struct SlashItem {
 
 pub(super) const SLASH_COMMANDS: &[SlashItem] = &[
     SlashItem {
+        cmd: "/new",
+        insert: "/new",
+        desc: "新建 ACP 会话（重置上下文）",
+    },
+    SlashItem {
         cmd: "/model [name]",
         insert: "/model ",
         desc: "查看或切换当前 ACP 模型",
@@ -33,6 +48,16 @@ pub(super) const SLASH_COMMANDS: &[SlashItem] = &[
         cmd: "/thinking [level]",
         insert: "/thinking ",
         desc: "查看或切换思考/推理强度",
+    },
+    SlashItem {
+        cmd: "/skills [name]",
+        insert: "/skills",
+        desc: "浏览或调用本地 Skill",
+    },
+    SlashItem {
+        cmd: "/approve [on|off]",
+        insert: "/approve",
+        desc: "切换会话内自动审批工具调用",
     },
     SlashItem {
         cmd: "/clear",
@@ -51,28 +76,103 @@ pub(super) const SLASH_COMMANDS: &[SlashItem] = &[
     },
 ];
 
-pub(super) fn filter_slash_commands(input: &str) -> Vec<&'static SlashItem> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SlashEntry {
+    pub(super) cmd: String,
+    pub(super) insert: String,
+    pub(super) desc: String,
+}
+
+pub(super) fn scrolling_window(selected: usize, total: usize, max_rows: usize) -> (usize, usize) {
+    if total <= max_rows {
+        return (0, total);
+    }
+    let start = selected
+        .saturating_sub(max_rows / 2)
+        .min(total - max_rows);
+    (start, start + max_rows)
+}
+
+fn is_builtin_slash_cmd(full: &str) -> bool {
+    SLASH_COMMANDS
+        .iter()
+        .any(|b| b.insert.trim().eq_ignore_ascii_case(full))
+}
+
+fn format_remote_cmd_label(full: &str, hint: Option<&str>) -> String {
+    match hint {
+        Some(h) if h.starts_with('[') || h.starts_with('<') => format!("{full} {h}"),
+        Some(h) => format!("{full} <{h}>"),
+        None => full.to_owned(),
+    }
+}
+
+pub(super) fn filter_slash_commands(
+    input: &str,
+    remote: &[RemoteSlashCommand],
+) -> Vec<SlashEntry> {
     if !input.starts_with('/') || input.contains(char::is_whitespace) {
         return Vec::new();
     }
     let q = input.to_ascii_lowercase();
-    SLASH_COMMANDS
+    let mut out: Vec<SlashEntry> = SLASH_COMMANDS
         .iter()
         .filter(|item| item.insert.trim().to_ascii_lowercase().starts_with(&q))
-        .collect()
+        .map(|item| SlashEntry {
+            cmd: item.cmd.to_owned(),
+            insert: item.insert.to_owned(),
+            desc: item.desc.to_owned(),
+        })
+        .collect();
+
+    for rc in remote {
+        let full = format!("/{}", rc.name);
+        let full_lower = full.to_ascii_lowercase();
+        if !full_lower.starts_with(&q) {
+            continue;
+        }
+        // 内置 TUI 控制命令优先，避免与服务端同名命令冲突或重复显示。
+        if is_builtin_slash_cmd(&full)
+            || out
+                .iter()
+                .any(|e| e.insert.trim().eq_ignore_ascii_case(&full))
+        {
+            continue;
+        }
+        let cmd = format_remote_cmd_label(&full, rc.input_hint.as_deref());
+        let insert = if rc.input_hint.is_some() {
+            format!("{full} ")
+        } else {
+            full
+        };
+        let desc = if rc.desc.is_empty() {
+            "ACP 服务端命令".to_owned()
+        } else {
+            rc.desc.clone()
+        };
+        out.push(SlashEntry { cmd, insert, desc });
+    }
+    out
 }
 
-/// 内联键盘交互选择器（供 `/model` 与 `/thinking` 无参数调用时使用）。
+enum PickerKind {
+    ConfigOption {
+        config_id: &'static str,
+        kind_label: &'static str,
+    },
+    Skill,
+}
+
+/// 内联键盘交互选择器（供 `/model`、`/thinking` 与 `/skills` 共用）。
 pub(super) struct ActivePicker {
-    config_id: &'static str,
+    kind: PickerKind,
     title: &'static str,
-    kind_label: &'static str,
     pub(super) options: Vec<PickerOption>,
     pub(super) selected: usize,
 }
 
 impl ActivePicker {
-    pub(super) fn new(
+    pub(super) fn new_config(
         config_id: &'static str,
         title: &'static str,
         kind_label: &'static str,
@@ -80,11 +180,22 @@ impl ActivePicker {
     ) -> Self {
         let selected = options.iter().position(|o| o.is_current).unwrap_or(0);
         Self {
-            config_id,
+            kind: PickerKind::ConfigOption {
+                config_id,
+                kind_label,
+            },
             title,
-            kind_label,
             options,
             selected,
+        }
+    }
+
+    pub(super) fn new_skills(options: Vec<PickerOption>) -> Self {
+        Self {
+            kind: PickerKind::Skill,
+            title: "Skills",
+            options,
+            selected: 0,
         }
     }
 
@@ -101,16 +212,7 @@ impl ActivePicker {
     }
 
     pub(super) fn visible_window(&self) -> (usize, usize) {
-        let total = self.options.len();
-        if total <= MAX_PICKER_ROWS {
-            return (0, total);
-        }
-        let half = MAX_PICKER_ROWS / 2;
-        let start = self
-            .selected
-            .saturating_sub(half)
-            .min(total - MAX_PICKER_ROWS);
-        (start, start + MAX_PICKER_ROWS)
+        scrolling_window(self.selected, self.options.len(), MAX_PICKER_ROWS)
     }
 
     /// 渲染内联键盘选择列表（保留原生回滚、按列宽截断防折行、支持长列表滚动窗口）。
@@ -182,34 +284,48 @@ impl ActivePicker {
         ui.write_stdout(&out);
     }
 
+    /// 确认当前选择；若为 Skill 选择器，返回需回填到输入区的提示词前缀。
     pub(super) fn confirm(
         self,
         ui: &Arc<TerminalUI>,
         bridge: &Arc<AcpBridge>,
         session_id: &str,
         config_opts: &mut Vec<Json>,
-    ) {
+    ) -> Option<String> {
         ui.write_stdout("\r\x1b[J\x1b[?25h");
-        if let Some(chosen) = self.options.get(self.selected) {
-            if chosen.is_current {
-                ui.print_line(&format!(
-                    "\x1b[2m{} 保持为 {}\x1b[0m",
-                    self.kind_label, chosen.label
-                ));
-            } else {
-                apply_acp_config_option(
-                    ui,
-                    bridge,
-                    session_id,
-                    self.config_id,
-                    self.kind_label,
-                    &chosen.value,
-                    Some(&chosen.label),
-                    config_opts,
-                );
+        let chosen = self.options.get(self.selected);
+        match self.kind {
+            PickerKind::ConfigOption {
+                config_id,
+                kind_label,
+            } => {
+                if let Some(chosen) = chosen {
+                    if chosen.is_current {
+                        ui.print_line(&format!(
+                            "\x1b[2m{kind_label} 保持为 {}\x1b[0m",
+                            chosen.label
+                        ));
+                    } else {
+                        apply_acp_config_option(
+                            ui,
+                            bridge,
+                            session_id,
+                            config_id,
+                            kind_label,
+                            &chosen.value,
+                            Some(&chosen.label),
+                            config_opts,
+                        );
+                    }
+                }
+                ui.emit_prompt();
+                None
+            }
+            PickerKind::Skill => {
+                ui.emit_prompt();
+                chosen.map(|opt| format_skill_prefill(&opt.label, &opt.value))
             }
         }
-        ui.emit_prompt();
     }
 }
 
@@ -217,7 +333,125 @@ pub(super) enum SlashOutcome {
     NotHandled,
     Handled,
     OpenPicker(ActivePicker),
+    Prefill(String),
     Exit,
+}
+
+fn format_skill_prefill(name: &str, path: &str) -> String {
+    format!("使用 skill {name} ({path}): ")
+}
+
+/// 按当前 Agent ID 返回其用户级 `skills` 相对 `$HOME` 路径段。
+fn user_skill_dir_for_agent(agent_id: &str) -> Option<&'static [&'static str]> {
+    match agent_id.to_ascii_lowercase().as_str() {
+        "dsh" | "deepseek" => Some(&[".dsh", "skills"]),
+        "claude-acp" | "claude" => Some(&[".claude", "skills"]),
+        "codex-acp" | "codex" => Some(&[".codex", "skills"]),
+        "opencode" => Some(&[".config", "opencode", "skills"]),
+        "gemini" => Some(&[".gemini", "skills"]),
+        "goose" => Some(&[".config", "agents", "skills"]),
+        "kiro" => Some(&[".kiro", "skills"]),
+        "kimi" => Some(&[".kimi", "skills"]),
+        "qwen" => Some(&[".qwen", "skills"]),
+        "copilot" => Some(&[".copilot", "skills"]),
+        _ => None,
+    }
+}
+
+/// 轻量解析 `SKILL.md` 头部 YAML frontmatter 中的 `name` 与 `description`（仅读取前 4 KiB，零外部依赖）。
+fn parse_skill_frontmatter(path: &Path) -> Option<(String, String)> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = [0u8; 4096];
+    let n = file.read(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf[..n]);
+    let fallback_name = path
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|s| s.to_str())
+        .unwrap_or("skill")
+        .to_owned();
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    if lines.next().map(str::trim) != Some("---") {
+        return Some((fallback_name, String::new()));
+    }
+    let mut name = None;
+    let mut desc = None;
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed == "---" {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            let val = v.trim().trim_matches('"').trim_matches('\'').trim();
+            if val.is_empty() || val == "|" || val == ">" {
+                continue;
+            }
+            match k.trim() {
+                "name" if name.is_none() => name = Some(val.to_owned()),
+                "description" if desc.is_none() => desc = Some(val.to_owned()),
+                _ => {}
+            }
+        }
+    }
+    Some((name.unwrap_or(fallback_name), desc.unwrap_or_default()))
+}
+
+/// 扫描项目级与当前 Agent / 共享用户级目录下的 `*/SKILL.md`，返回按名称排序、去重后的选项列表。
+fn discover_local_skills(cwd: &Path, agent_id: &str) -> Vec<PickerOption> {
+    let mut dirs: Vec<(PathBuf, bool)> = vec![
+        (cwd.join(".agents").join("skills"), true),
+        (cwd.join(".dsh").join("skills"), true),
+        (cwd.join(".claude").join("skills"), true),
+        (cwd.join(".codex").join("skills"), true),
+        (cwd.join(".opencode").join("skills"), true),
+    ];
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        if let Some(parts) = user_skill_dir_for_agent(agent_id) {
+            let mut p = home.clone();
+            for seg in parts {
+                p.push(seg);
+            }
+            dirs.push((p, false));
+        }
+        dirs.push((home.join(".agents").join("skills"), false));
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (dir, is_project) in dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let skill_file = entry.path().join("SKILL.md");
+            if !skill_file.is_file() {
+                continue;
+            }
+            let Some((name, desc)) = parse_skill_frontmatter(&skill_file) else {
+                continue;
+            };
+            let key = name.to_ascii_lowercase();
+            if !seen.insert(key) {
+                continue;
+            }
+            let display_path = if is_project {
+                skill_file
+                    .strip_prefix(cwd)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|_| skill_file.to_string_lossy().into_owned())
+            } else {
+                crate::registry::shorten_home(&skill_file.to_string_lossy())
+            };
+            out.push(PickerOption {
+                value: display_path,
+                label: name,
+                detail: desc,
+                is_current: false,
+            });
+        }
+    }
+    out.sort_by_key(|a| a.label.to_ascii_lowercase());
+    out
 }
 
 /// 统一应用 ACP 配置项变更、刷新底部微状态栏并输出结果（供 `/model`、`/thinking` 与内联选择器共用）。
@@ -257,7 +491,9 @@ fn open_picker_or_empty(
         ui.emit_prompt();
         SlashOutcome::Handled
     } else {
-        SlashOutcome::OpenPicker(ActivePicker::new(config_id, title, kind_label, options))
+        SlashOutcome::OpenPicker(ActivePicker::new_config(
+            config_id, title, kind_label, options,
+        ))
     }
 }
 
@@ -265,12 +501,12 @@ fn echo_slash_cmd(ui: &Arc<TerminalUI>, trimmed: &str) {
     ui.write_stdout(&format!("\r\x1b[J\x1b[1;36m❯\x1b[0m \x1b[2m{trimmed}\x1b[0m\n"));
 }
 
-/// 处理本地交互斜杠命令（`/help`、`/?`、`/clear`、`/model`、`/thinking`、`/quit`、`/exit`）。
+/// 处理本地交互斜杠命令（`/new`、`/help`、`/?`、`/clear`、`/model`、`/thinking`、`/approve`、`/quit`、`/exit`）。
 pub(super) fn handle_slash_command(
     text: &str,
     ui: &Arc<TerminalUI>,
     bridge: &Arc<AcpBridge>,
-    session_id: &str,
+    ctx: &SessionContext,
     config_opts: &mut Vec<Json>,
 ) -> SlashOutcome {
     let trimmed = text.trim();
@@ -280,11 +516,83 @@ pub(super) fn handle_slash_command(
     let mut parts = trimmed.splitn(2, char::is_whitespace);
     let cmd = parts.next().unwrap_or("");
     let arg = parts.next().map(str::trim).unwrap_or("");
+    let session_id = ui.current_session_id();
 
     match cmd.to_ascii_lowercase().as_str() {
         "/quit" | "/exit" if arg.is_empty() => {
             ui.write_stdout("\r\x1b[J\n");
             SlashOutcome::Exit
+        }
+        "/new" if arg.is_empty() => {
+            echo_slash_cmd(ui, trimmed);
+            let cwd_str = ctx.cwd.to_string_lossy();
+            ui.clear_remote_commands();
+            match create_session(bridge, &cwd_str, ctx.tinc_mcp_bin.as_deref()) {
+                Ok((new_sid, new_opts)) => {
+                    ui.set_session_id(&new_sid);
+                    *config_opts = new_opts;
+                    let model_label = format_model_label(config_opts);
+                    ui.set_status_model(&model_label);
+                    ui.reset_usage();
+                    ui.emit_title(&ctx.default_title);
+                    ui.write_stdout("\x1b[2J\x1b[H");
+                    ui.emit_session_header(&ctx.cwd, false);
+                    ui.print_line("\x1b[32m✓ 已开启新会话\x1b[0m");
+                }
+                Err(err) => ui.print_line(&format!("\x1b[31m✗ {err}\x1b[0m")),
+            }
+            ui.emit_prompt();
+            SlashOutcome::Handled
+        }
+        "/skills" => {
+            echo_slash_cmd(ui, trimmed);
+            let skills = discover_local_skills(&ctx.cwd, &ctx.agent_id);
+            if skills.is_empty() {
+                ui.print_line("\x1b[2m未在当前项目或用户目录找到任何 SKILL.md。\x1b[0m");
+                ui.emit_prompt();
+                return SlashOutcome::Handled;
+            }
+            if arg.is_empty() {
+                return SlashOutcome::OpenPicker(ActivePicker::new_skills(skills));
+            }
+            let q = arg.to_ascii_lowercase();
+            let found = skills
+                .iter()
+                .find(|s| s.label.eq_ignore_ascii_case(arg))
+                .or_else(|| {
+                    skills
+                        .iter()
+                        .find(|s| s.label.to_ascii_lowercase().starts_with(&q))
+                });
+            if let Some(opt) = found {
+                ui.emit_prompt();
+                return SlashOutcome::Prefill(format_skill_prefill(&opt.label, &opt.value));
+            }
+            ui.print_line(&format!("\x1b[31m✗ 未找到 Skill: {arg}\x1b[0m"));
+            ui.emit_prompt();
+            SlashOutcome::Handled
+        }
+        "/approve" => {
+            echo_slash_cmd(ui, trimmed);
+            let next = match arg.to_ascii_lowercase().as_str() {
+                "" => Some(!ui.skip_permissions()),
+                "on" | "true" | "1" | "yes" => Some(true),
+                "off" | "false" | "0" | "no" => Some(false),
+                _ => None,
+            };
+            match next {
+                Some(enabled) => {
+                    ui.set_skip_permissions(enabled);
+                    if enabled {
+                        ui.print_line("\x1b[32m✓ 自动审批已开启（本会话免确认）\x1b[0m");
+                    } else {
+                        ui.print_line("\x1b[2m✓ 自动审批已关闭（工具调用恢复逐次确认）\x1b[0m");
+                    }
+                }
+                None => ui.print_line("\x1b[31m✗ 用法: /approve [on|off]\x1b[0m"),
+            }
+            ui.emit_prompt();
+            SlashOutcome::Handled
         }
         "/help" | "/?" => {
             echo_slash_cmd(ui, trimmed);
@@ -292,9 +600,23 @@ pub(super) fn handle_slash_command(
             for item in SLASH_COMMANDS {
                 let _ = writeln!(help, "  {:<18} {}", item.cmd, item.desc);
             }
+            let remote = ui.remote_commands();
+            let extra_remote: Vec<_> = remote
+                .iter()
+                .filter(|rc| !is_builtin_slash_cmd(&format!("/{}", rc.name)))
+                .collect();
+            if !extra_remote.is_empty() {
+                help.push_str("\x1b[1;36mACP Commands:\x1b[0m\n");
+                for rc in extra_remote {
+                    let full = format!("/{}", rc.name);
+                    let label = format_remote_cmd_label(&full, rc.input_hint.as_deref());
+                    let _ = writeln!(help, "  {label:<18} {}", rc.desc);
+                }
+            }
             help.push_str(
-                "\x1b[1;36mEditing:\x1b[0m\n  \
-                 ←/→  Ctrl-A/E  Alt-←/→  ↑/↓ 历史/菜单  Tab 补全  Ctrl-W/K/U  Ctrl-C 取消",
+                "\x1b[1;36mShortcuts:\x1b[0m\n  \
+                 !cmd 本地执行   @path Tab 路径补全   Shift/Opt+Enter 或行尾 \\ 换行\n  \
+                 ←/→  Ctrl-A/E  Alt-←/→  ↑/↓ 历史/菜单  Ctrl-W/K/U  Ctrl-C 取消  权限 [y/a/n]",
             );
             ui.print_line(&help);
             ui.emit_prompt();
@@ -321,7 +643,7 @@ pub(super) fn handle_slash_command(
                 Ok(val) => apply_acp_config_option(
                     ui,
                     bridge,
-                    session_id,
+                    &session_id,
                     "model",
                     "model",
                     &val,
@@ -349,7 +671,7 @@ pub(super) fn handle_slash_command(
                 Ok(val) => apply_acp_config_option(
                     ui,
                     bridge,
-                    session_id,
+                    &session_id,
                     "reasoning_effort",
                     "thinking",
                     &val,
@@ -371,15 +693,66 @@ mod tests {
 
     #[test]
     fn filter_slash_commands_matches_prefixes_and_ignores_args() {
-        assert_eq!(filter_slash_commands("/").len(), SLASH_COMMANDS.len());
-        let m = filter_slash_commands("/m");
+        assert_eq!(filter_slash_commands("/", &[]).len(), SLASH_COMMANDS.len());
+        let m = filter_slash_commands("/m", &[]);
         assert_eq!(m.len(), 1);
         assert_eq!(m[0].insert, "/model ");
-        let t = filter_slash_commands("/t");
+        let t = filter_slash_commands("/t", &[]);
         assert_eq!(t.len(), 1);
         assert_eq!(t[0].insert, "/thinking ");
-        assert!(filter_slash_commands("/model deepseek").is_empty());
-        assert!(filter_slash_commands("hello").is_empty());
+        assert!(filter_slash_commands("/model deepseek", &[]).is_empty());
+        assert!(filter_slash_commands("hello", &[]).is_empty());
+
+        let remote = vec![
+            RemoteSlashCommand {
+                name: "review".to_owned(),
+                desc: "Code review".to_owned(),
+                input_hint: Some("target".to_owned()),
+            },
+            RemoteSlashCommand {
+                name: "plugins".to_owned(),
+                desc: "Manage plugins".to_owned(),
+                input_hint: None,
+            },
+            RemoteSlashCommand {
+                name: "clear".to_owned(),
+                desc: "Duplicate built-in".to_owned(),
+                input_hint: None,
+            },
+        ];
+        let all = filter_slash_commands("/", &remote);
+        assert_eq!(all.len(), SLASH_COMMANDS.len() + 2);
+        let rv = filter_slash_commands("/re", &remote);
+        assert_eq!(rv.len(), 1);
+        assert_eq!(rv[0].cmd, "/review <target>");
+        assert_eq!(rv[0].insert, "/review ");
+        let pl = filter_slash_commands("/pl", &remote);
+        assert_eq!(pl.len(), 1);
+        assert_eq!(pl[0].cmd, "/plugins");
+        assert_eq!(pl[0].insert, "/plugins");
+    }
+
+    #[test]
+    fn discover_local_skills_parses_frontmatter_and_deduplicates_project_first() {
+        let dir = std::env::temp_dir().join(format!("acp-tty-skills-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let s1 = dir.join(".agents/skills/demo");
+        std::fs::create_dir_all(&s1).expect("mkdir s1");
+        std::fs::write(
+            s1.join("SKILL.md"),
+            "---\nname: demo-skill\ndescription: \"Project demo skill\"\n---\n# Body\n",
+        )
+        .expect("write s1");
+
+        let found = discover_local_skills(&dir, "dsh");
+        let demo = found
+            .iter()
+            .find(|s| s.label == "demo-skill")
+            .expect("should find project skill");
+        assert_eq!(demo.detail, "Project demo skill");
+        assert_eq!(demo.value, ".agents/skills/demo/SKILL.md");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -392,7 +765,7 @@ mod tests {
                 is_current: i == 5,
             })
             .collect();
-        let mut picker = ActivePicker::new("model", "Model", "model", options);
+        let mut picker = ActivePicker::new_config("model", "Model", "model", options);
         assert_eq!(picker.selected, 5);
         assert_eq!(picker.visible_window(), (1, 9));
 

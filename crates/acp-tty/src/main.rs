@@ -555,13 +555,20 @@ fn run_session(argv: &[String]) -> ExitCode {
         spec.app_name = app_ov.to_owned();
     }
 
-    let title = args.name.clone().unwrap_or_else(|| {
-        let base = real_cwd
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&cwd_str);
-        format!("{} ({base})", spec.app_name)
-    });
+    let session_name = args
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            real_cwd
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&cwd_str)
+                .to_owned()
+        });
+    let title = ui::format_session_title(&spec.app_name, &session_name);
 
     #[cfg(unix)]
     // SAFETY: `STDIN_FILENO` 为标准输入描述符，`isatty` 为只读查询调用。
@@ -599,7 +606,6 @@ fn run_session(argv: &[String]) -> ExitCode {
     #[cfg(unix)]
     tty::install_signal_handlers(ui.wake_w, args.once || !is_tty);
 
-    let mut session_id: Option<String> = None;
     let mut worker: Option<thread::JoinHandle<()>> = None;
 
     let tinc_mcp_bin = if args.no_tinc_mcp {
@@ -615,7 +621,7 @@ fn run_session(argv: &[String]) -> ExitCode {
             args.effort.as_deref(),
             tinc_mcp_bin.as_deref(),
         )?;
-        session_id = Some(sid.clone());
+        ui.set_session_id(&sid);
 
         let initial_prompt = args
             .prompt
@@ -652,8 +658,7 @@ fn run_session(argv: &[String]) -> ExitCode {
 
         let w_ui = Arc::clone(&ui);
         let w_bridge = Arc::clone(&bridge);
-        let w_sid = sid.clone();
-        worker = Some(thread::spawn(move || w_ui.worker_loop(w_bridge, w_sid)));
+        worker = Some(thread::spawn(move || w_ui.worker_loop(w_bridge)));
 
         if args.once {
             if let Some(h) = worker.take() {
@@ -663,9 +668,12 @@ fn run_session(argv: &[String]) -> ExitCode {
                     if tty::signal_stop_requested() {
                         ui.stop.store(true, Ordering::SeqCst);
                         ui.cancel_pending_permission();
-                        let _ = bridge.notify("session/cancel", |w| {
-                            w.field_str("sessionId", &sid);
-                        });
+                        let cur_sid = ui.current_session_id();
+                        if !cur_sid.is_empty() {
+                            let _ = bridge.notify("session/cancel", |w| {
+                                w.field_str("sessionId", &cur_sid);
+                            });
+                        }
                         cancelled = true;
                         break;
                     }
@@ -688,7 +696,13 @@ fn run_session(argv: &[String]) -> ExitCode {
         } else {
             #[cfg(unix)]
             if is_tty {
-                tty::run_tty_loop(&ui, &bridge, &sid, &mut config_opts);
+                let ctx = slash::SessionContext {
+                    agent_id: spec.id.clone(),
+                    cwd: real_cwd.clone(),
+                    default_title: title.clone(),
+                    tinc_mcp_bin: tinc_mcp_bin.clone(),
+                };
+                tty::run_tty_loop(&ui, &bridge, &ctx, &mut config_opts);
             } else {
                 tty::run_pipe_loop(&ui);
                 if let Some(h) = worker.take() {
@@ -709,11 +723,10 @@ fn run_session(argv: &[String]) -> ExitCode {
     ui.stop.store(true, Ordering::SeqCst);
     ui.queue.push(None);
     ui.cancel_pending_permission();
-    if ui.busy.load(Ordering::SeqCst)
-        && let Some(sid) = session_id.as_deref()
-    {
+    let final_sid = ui.current_session_id();
+    if ui.busy.load(Ordering::SeqCst) && !final_sid.is_empty() {
         let _ = bridge.notify("session/cancel", |w| {
-            w.field_str("sessionId", sid);
+            w.field_str("sessionId", &final_sid);
         });
     }
     bridge.close_stdin();

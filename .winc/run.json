@@ -3,7 +3,7 @@
   "configurations": [
     {
       "name": "run",
-      "command": "cargo build -p tinc -p tinc-pty && ./target/debug/tinc",
+      "command": "cargo build -p tinc -p tinc-pty -p acp-tty && ./target/debug/tinc",
       "args": [],
       "cwd": ".",
       "env": {}
