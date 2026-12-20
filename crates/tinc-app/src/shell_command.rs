@@ -19,6 +19,36 @@ pub struct Placement {
     pub target: PathBuf,
 }
 
+/// 从 `tinc --version` 输出（如 `"tinc 0.4.0\n"`）中提取版本号字符串。
+fn parse_cli_version_output(stdout: &str) -> Option<&str> {
+    let line = stdout.lines().next()?.trim();
+    let ver = line.strip_prefix("tinc ").unwrap_or(line).trim();
+    (!ver.is_empty()).then_some(ver)
+}
+
+/// 判断升级后是否确实需要更新 `/usr/local/bin/tinc`：
+/// 仅当链接已存在且指向旧路径（`Outdated`），且目标已失效（断链）或其报告的版本严格低于 `current_version` 时返回 `true`。
+#[cfg(target_os = "macos")]
+pub fn needs_upgrade_sync(placement: &Placement, current_version: &str) -> bool {
+    if status_for(placement) != InstallStatus::Outdated {
+        return false;
+    }
+    let Ok(resolved) = std::fs::canonicalize(&placement.link) else {
+        return true;
+    };
+    let Ok(output) = std::process::Command::new(&resolved).arg("--version").output() else {
+        return true;
+    };
+    if !output.status.success() {
+        return true;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let Some(link_ver) = parse_cli_version_output(&stdout) else {
+        return true;
+    };
+    crate::app::update::is_newer(current_version, link_ver).unwrap_or(link_ver != current_version)
+}
+
 /// `/usr/local/bin/tinc` 当前的安装状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstallStatus {
@@ -275,5 +305,12 @@ mod tests {
         ));
         assert!(!is_ours(&placement, Path::new("/bin/sh")));
         assert!(!is_ours(&placement, Path::new("../relative/tinc")));
+    }
+
+    #[test]
+    fn parse_cli_version_output_extracts_version() {
+        assert_eq!(parse_cli_version_output("tinc 0.4.0\n"), Some("0.4.0"));
+        assert_eq!(parse_cli_version_output("0.3.161"), Some("0.3.161"));
+        assert_eq!(parse_cli_version_output("   \n"), None);
     }
 }

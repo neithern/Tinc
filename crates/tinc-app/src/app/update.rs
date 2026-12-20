@@ -800,7 +800,7 @@ fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
 }
 
 /// 判断 `remote` 是否严格高于 `local`。
-fn is_newer(remote: &str, local: &str) -> Option<bool> {
+pub(crate) fn is_newer(remote: &str, local: &str) -> Option<bool> {
     Some(parse_semver(remote)? > parse_semver(local)?)
 }
 

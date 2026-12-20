@@ -133,6 +133,8 @@ pub struct TincShell {
     search_history: Vec<String>,
     initial_focused: usize,
     show_welcome_help: bool,
+    /// 已记录的最高运行版本号（保存 `state.json` 时沿用，防止旧版本退出时回退覆盖高版本）。
+    recorded_version: String,
     running_marker: Option<PathBuf>,
     /// 退出收尾是否已执行（防止 `RelaunchApp` → `exiting()` 重复执行）。
     exit_prepared: bool,
@@ -191,14 +193,16 @@ impl TincShell {
             crate::app::output::prune_in_background(dir, keep);
         }
         let show_welcome_help = state.last_version.is_none();
-        let upgraded = state
-            .last_version
-            .as_deref()
-            .is_some_and(|prev| prev != winc_version::VERSION);
-        if state.last_version.as_deref() != Some(winc_version::VERSION) {
+        let (upgraded, save_version) =
+            check_version_upgrade(state.last_version.as_deref(), winc_version::VERSION);
+        if save_version {
             state.last_version = Some(winc_version::VERSION.to_owned());
             state.save();
         }
+        let recorded_version = state
+            .last_version
+            .clone()
+            .unwrap_or_else(|| winc_version::VERSION.to_owned());
         if upgraded {
             spawn_post_upgrade_sync(proxy.clone());
         }
@@ -255,6 +259,7 @@ impl TincShell {
             search_history,
             initial_focused,
             show_welcome_help,
+            recorded_version,
             running_marker,
             exit_prepared: false,
             auto_update_not_before: std::time::Instant::now() + std::time::Duration::from_secs(3),
@@ -442,11 +447,9 @@ fn spawn_post_upgrade_sync(proxy: EventLoopProxy<TincEvent>) {
             }
             #[cfg(target_os = "macos")]
             {
-                use crate::shell_command::{
-                    InstallStatus, Outcome, current_status, install, placement,
-                };
-                if current_status() == InstallStatus::Outdated
-                    && let Some(place) = placement()
+                use crate::shell_command::{Outcome, install, needs_upgrade_sync, placement};
+                if let Some(place) = placement()
+                    && needs_upgrade_sync(&place, winc_version::VERSION)
                     && !matches!(install(&place), Outcome::Installed)
                 {
                     let msg = crate::i18n::tr(
@@ -531,6 +534,21 @@ pub fn run() {
                 "tinc: event loop exited abnormally: {err}"
             )
         );
+    }
+}
+
+/// 比较已记录的最高版本与当前版本，返回 `(是否严格升级, 是否需要更新 state.last_version)`。
+///
+/// 仅当当前版本严格高于上次记录时触发升级后同步；切回旧版本时不触发升级也不回退 `last_version`，
+/// 避免在高低版本间切换时反复触发升级提示。
+pub(super) fn check_version_upgrade(last_version: Option<&str>, current: &str) -> (bool, bool) {
+    let Some(prev) = last_version else {
+        return (false, true);
+    };
+    match crate::app::update::is_newer(current, prev) {
+        Some(true) => (true, true),
+        Some(false) => (false, false),
+        None => (false, prev != current),
     }
 }
 

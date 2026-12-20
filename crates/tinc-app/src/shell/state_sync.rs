@@ -59,6 +59,7 @@ impl TincShell {
             focused,
             quick,
             self.search_history.clone(),
+            &self.recorded_version,
             TincState::load,
         )
     }
@@ -207,18 +208,21 @@ pub(super) fn build_state_for_save(
     focused: usize,
     quick: Option<SavedWindow>,
     search_history: Vec<String>,
+    recorded_version: &str,
     load_existing: impl FnOnce() -> TincState,
 ) -> Option<TincState> {
     if saved.is_empty() {
         let quick = quick?;
         let mut existing = load_existing();
-        existing.last_version = Some(winc_version::VERSION.to_owned());
+        if super::check_version_upgrade(existing.last_version.as_deref(), recorded_version).1 {
+            existing.last_version = Some(recorded_version.to_owned());
+        }
         existing.quick_terminal = Some(quick);
         existing.search_history = search_history;
         return Some(existing);
     }
     Some(TincState {
-        last_version: Some(winc_version::VERSION.to_owned()),
+        last_version: Some(recorded_version.to_owned()),
         focused: focused.min(saved.len().saturating_sub(1)),
         windows: saved,
         search_history,

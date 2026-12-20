@@ -35,7 +35,7 @@ fn sample_window(cwd: &str) -> SavedWindow {
 
 #[test]
 fn build_state_for_save_skips_when_both_normal_and_quick_are_empty() {
-    let out = build_state_for_save(Vec::new(), 0, None, vec!["foo".to_owned()], || {
+    let out = build_state_for_save(Vec::new(), 0, None, vec!["foo".to_owned()], "0.4.0", || {
         panic!("should not load existing state when nothing to save")
     });
     assert!(out.is_none());
@@ -57,9 +57,11 @@ fn build_state_for_save_preserves_existing_windows_when_only_quick_terminal_is_o
         0,
         Some(new_quick),
         vec!["new".to_owned()],
+        "0.4.0",
         move || existing_state,
     )
     .expect("should produce state when quick terminal snapshot exists");
+    assert_eq!(out.last_version.as_deref(), Some("0.4.0"));
     assert_eq!(out.windows.len(), 1);
     assert_eq!(out.windows[0].tabs[0].panes[0].cwd, "/tmp/normal");
     assert_eq!(out.focused, 0);
@@ -150,7 +152,7 @@ fn take_focused_pending_window_prioritizes_focused_and_preserves_rest_for_save()
     // 模拟中途保存：已打开的焦点窗口 + 尚未错峰恢复的 pending_windows 合并保存，不丢失任何窗口。
     let mut merged = vec![focused_win];
     merged.extend(pending.iter().cloned());
-    let saved = build_state_for_save(merged, 0, None, Vec::new(), TincState::default)
+    let saved = build_state_for_save(merged, 0, None, Vec::new(), "0.4.0", TincState::default)
         .expect("saved state");
     assert_eq!(saved.windows.len(), 3);
     assert_eq!(saved.focused, 0);
@@ -192,4 +194,14 @@ fn pop_deferred_tab_for_pane_pops_matching_tab_on_demand_and_preserves_fifo_orde
     assert_eq!(queue.len(), 2);
     assert_eq!(queue.pop_front().unwrap().pane_ids, vec![10, 11]);
     assert_eq!(queue.pop_front().unwrap().pane_ids, vec![30]);
+}
+
+#[test]
+fn check_version_upgrade_triggers_only_on_strict_upgrade_and_never_downgrades_state() {
+    use super::check_version_upgrade;
+
+    assert_eq!(check_version_upgrade(None, "0.4.0"), (false, true));
+    assert_eq!(check_version_upgrade(Some("0.3.161"), "0.4.0"), (true, true));
+    assert_eq!(check_version_upgrade(Some("0.4.0"), "0.4.0"), (false, false));
+    assert_eq!(check_version_upgrade(Some("0.4.0"), "0.3.161"), (false, false));
 }
