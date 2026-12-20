@@ -68,6 +68,8 @@ pub(crate) enum TincEvent {
     ShellsDetected(Vec<crate::app::terminal::ShellChoice>),
     /// 后台异步探测完成后的本机已安装 AI Agent 及其集成状态列表。
     InstalledAgentsDetected(Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>),
+    /// 窗口首次使用 Agent 相关入口或设置页点击刷新时，按需请求后台异步探测本机已安装 AI Agent（`force = true` 强制重扫）。
+    ProbeInstalledAgents(bool),
     /// 后台异步探测完成后的 `herdr-core` (`hc`) 可用性结果。
     HcAvailabilityProbed(bool),
     /// 后台异步加载完成后的完整主题列表（含自定义主题目录）。
@@ -327,23 +329,21 @@ impl TincShell {
     }
 
     /// 后台异步探测完整本地 Shell 列表、（如尚未探测）`hc` 可用性、自定义主题目录与 `~/.ssh/config` 主机列表，完成后回填到全部窗口。
+    ///
+    /// 本机已安装 AI Agent 探测延迟至首次使用相关入口时由 [`Self::trigger_agents_probe`] 按需异步触发。
     fn trigger_deferred_probes(&mut self) {
         if !self.ssh_hosts_refreshed {
             self.ssh_hosts_refreshed = true;
             crate::app::ssh_config::spawn_refresh_ssh_hosts();
         }
         let need_shells = self.shells.is_none() && !self.shells_probing;
-        let need_agents = self.installed_agents.is_none() && !self.agents_probing;
         let need_hc = !self.hc_probed;
         let need_themes = !self.custom_themes_loaded && !self.custom_themes_loading;
-        if !need_shells && !need_agents && !need_hc && !need_themes {
+        if !need_shells && !need_hc && !need_themes {
             return;
         }
         if need_shells {
             self.shells_probing = true;
-        }
-        if need_agents {
-            self.agents_probing = true;
         }
         if need_hc {
             self.hc_probed = true;
@@ -351,36 +351,67 @@ impl TincShell {
         if need_themes {
             self.custom_themes_loading = true;
         }
-        if need_shells || need_hc || need_themes {
-            let proxy = self.proxy.clone();
-            let hc_config = need_hc.then(|| self.hc_config.clone());
-            let _ = std::thread::Builder::new()
-                .name("tinc-startup-probe".to_owned())
-                .spawn(move || {
-                    if need_shells {
-                        let shells = crate::app::terminal::detect_local_shells();
-                        let _ = proxy.send_event(TincEvent::ShellsDetected(shells));
-                    }
-                    if let Some(cfg) = hc_config {
-                        let available = crate::app::hc::is_available(&cfg);
-                        let _ = proxy.send_event(TincEvent::HcAvailabilityProbed(available));
-                    }
-                    if need_themes {
-                        let themes_dir = crate::paths::themes_dir();
-                        let (loaded, _) = Themes::load(themes_dir.as_deref());
-                        let _ = proxy.send_event(TincEvent::ThemesLoaded(Arc::new(loaded)));
-                    }
-                });
+        let proxy = self.proxy.clone();
+        let hc_config = need_hc.then(|| self.hc_config.clone());
+        let _ = std::thread::Builder::new()
+            .name("tinc-startup-probe".to_owned())
+            .spawn(move || {
+                if need_shells {
+                    let shells = crate::app::terminal::detect_local_shells();
+                    let _ = proxy.send_event(TincEvent::ShellsDetected(shells));
+                }
+                if let Some(cfg) = hc_config {
+                    let available = crate::app::hc::is_available(&cfg);
+                    let _ = proxy.send_event(TincEvent::HcAvailabilityProbed(available));
+                }
+                if need_themes {
+                    let themes_dir = crate::paths::themes_dir();
+                    let (loaded, _) = Themes::load(themes_dir.as_deref());
+                    let _ = proxy.send_event(TincEvent::ThemesLoaded(Arc::new(loaded)));
+                }
+            });
+    }
+
+    /// 首次使用 Agent 相关入口（新建 Agent 终端、行内 `?` 指令、设置页）或点击「重新检测」时，
+    /// 统一通过唯一的后台线程异步探测本机已安装 AI Agent 并广播给全部窗口。
+    pub(super) fn trigger_agents_probe(&mut self, force: bool) {
+        if self.agents_probing {
+            return;
         }
-        if need_agents {
-            // Agent 探测包含 `acp-tty probe dsh`（单次握手约 0.8s），单独拆线程避免阻塞 Shell / hc / 主题回填。
-            let proxy = self.proxy.clone();
-            let _ = std::thread::Builder::new()
-                .name("tinc-agent-probe".to_owned())
-                .spawn(move || {
-                    let agents = crate::agent::detect_installed_agents();
-                    let _ = proxy.send_event(TincEvent::InstalledAgentsDetected(agents));
-                });
+        if !force
+            && let Some(agents) = self.installed_agents.clone()
+        {
+            for slot in &mut self.windows {
+                if !slot.app.agents_probed || slot.app.agents_probe_started_at.is_some() {
+                    slot.app.adopt_installed_agents(agents.clone());
+                }
+            }
+            return;
+        }
+        self.agents_probing = true;
+        let now = std::time::Instant::now();
+        for slot in &mut self.windows {
+            if slot.app.agents_probe_started_at.is_none() {
+                slot.app.agents_probe_started_at = Some(now);
+            }
+            if slot.app.is_settings_window || slot.app.settings.open {
+                slot.app.request_redraw();
+            }
+        }
+        // Agent 探测包含 `acp-tty probe dsh`（单次握手约 0.8s），在独立后台线程异步执行并广播结果。
+        let proxy = self.proxy.clone();
+        if std::thread::Builder::new()
+            .name("tinc-agent-probe".to_owned())
+            .spawn(move || {
+                let agents = crate::agent::detect_installed_agents();
+                let _ = proxy.send_event(TincEvent::InstalledAgentsDetected(agents));
+            })
+            .is_err()
+        {
+            self.agents_probing = false;
+            for slot in &mut self.windows {
+                slot.app.agents_probe_started_at = None;
+            }
         }
     }
 

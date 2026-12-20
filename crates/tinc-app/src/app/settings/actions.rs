@@ -129,11 +129,14 @@ pub(crate) fn apply_hit(
                 ui.page = page;
                 ui.scroll = 0.0;
                 ui.about_logo_at = (page == Page::About).then(Instant::now);
-                if matches!(page, Page::Agent | Page::Integration) {
+                if page == Page::Agent {
                     ui.agent_notice = None;
+                    ui.command_preview_copied = false;
+                    return HitEffect::RefreshAgents { force: false };
+                }
+                if page == Page::Integration {
                     ui.mcp_copied = false;
                     ui.remote_hooks_copied = false;
-                    ui.command_preview_copied = false;
                     return HitEffect::RefreshIntegration { force: false };
                 }
             }
@@ -548,7 +551,7 @@ pub(crate) fn apply_hit(
         Hit::InstallAgent(kind) => HitEffect::InstallAgent(kind),
         Hit::RefreshAgents => {
             ui.agent_notice = None;
-            HitEffect::RefreshIntegration { force: true }
+            HitEffect::RefreshAgents { force: true }
         }
         Hit::CopyMcpConfig => {
             ui.mcp_copied = true;

@@ -219,6 +219,10 @@ impl TincShell {
         let relaunch_cb = Arc::new(move |app_path| {
             let _ = relaunch_proxy.send_event(TincEvent::RelaunchApp(app_path));
         });
+        let agents_probe_proxy = self.proxy.clone();
+        let request_agents_probe = Arc::new(move |force| {
+            let _ = agents_probe_proxy.send_event(TincEvent::ProbeInstalledAgents(force));
+        });
         #[cfg(target_os = "macos")]
         let notify_shell_command = {
             let sc_proxy = self.proxy.clone();
@@ -245,6 +249,7 @@ impl TincShell {
             install_update_cb,
             notify_update_state,
             relaunch_cb,
+            request_agents_probe,
             #[cfg(target_os = "macos")]
             notify_shell_command,
             restored,
@@ -260,6 +265,8 @@ impl TincShell {
         app.adopt_update_state(self.update_state.clone());
         if let Some(agents) = &self.installed_agents {
             app.adopt_installed_agents(agents.clone());
+        } else if self.agents_probing {
+            app.agents_probe_started_at = Some(std::time::Instant::now());
         }
         (key, app)
     }
@@ -297,7 +304,6 @@ impl TincShell {
             && (!self.fonts_warmed
                 || !self.ssh_hosts_refreshed
                 || (!self.shells_probing && self.shells.is_none())
-                || (!self.agents_probing && self.installed_agents.is_none())
                 || !self.hc_probed
                 || (!self.custom_themes_loaded && !self.custom_themes_loading))
         {

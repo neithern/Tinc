@@ -490,6 +490,7 @@ impl TincApp {
 
     #[cfg(target_os = "macos")]
     pub(super) fn show_default_agent_menu(&mut self) {
+        self.ensure_installed_agents_probed();
         let Some(rect) = self.settings.rect_of(settings::Hit::DefaultAgentMenu) else {
             return;
         };
@@ -515,6 +516,14 @@ impl TincApp {
     /// 点击行内快捷指令的 Agent 图标时，在图标下方弹出与设置页同款的原生 Agent 选择菜单。
     #[cfg(target_os = "macos")]
     pub(super) fn show_inline_agent_menu(&mut self, rect: Rect) {
+        let is_remote = self
+            .inline_agent
+            .active
+            .as_ref()
+            .is_some_and(|p| p.is_remote);
+        if !is_remote {
+            self.ensure_installed_agents_probed();
+        }
         let current = self.inline_agent.active.as_ref().and_then(|p| p.target_agent);
         let entries = settings::agent_menu_entries(
             self.inline_agent_target_mask(),
@@ -542,6 +551,11 @@ impl TincApp {
     /// 点击顶栏「新建 Agent 终端」按钮时，复用同款原生 Agent 菜单选择已安装且支持交互式 TUI 的 Agent 并新建终端运行。
     #[cfg(target_os = "macos")]
     pub(super) fn show_new_agent_tab_menu(&mut self, rect: Rect) {
+        if !self.agents_probed {
+            self.pending_new_agent_tab_menu = Some(rect);
+            self.ensure_installed_agents_probed();
+            return;
+        }
         let tui_mask =
             crate::agent::AgentKind::filter_tui_mask(self.effective_installed_agents_mask());
         let entries = settings::agent_menu_entries(tui_mask, None, MenuCommand::NewAgentTab);
@@ -553,7 +567,12 @@ impl TincApp {
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_new_agent_tab_menu(&mut self, _rect: Rect) {
+    pub(super) fn show_new_agent_tab_menu(&mut self, rect: Rect) {
+        if !self.agents_probed {
+            self.pending_new_agent_tab_menu = Some(rect);
+            self.ensure_installed_agents_probed();
+            return;
+        }
         let tui_mask =
             crate::agent::AgentKind::filter_tui_mask(self.effective_installed_agents_mask());
         if let Some(kind) = crate::agent::first_agent_in_mask(tui_mask) {

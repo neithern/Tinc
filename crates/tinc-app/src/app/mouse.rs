@@ -1042,6 +1042,10 @@ impl TincApp {
                 self.spawn_settings_probe(true, force);
                 self.request_redraw();
             }
+            settings::HitEffect::RefreshAgents { force } => {
+                self.request_installed_agents_probe(force);
+                self.request_redraw();
+            }
             settings::HitEffect::PrefsChanged => {
                 self.apply_prefs_change(true);
             }

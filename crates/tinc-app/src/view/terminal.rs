@@ -948,6 +948,25 @@ fn draw_inline_agent_capsule(
             }
             push_inline_hit(&mut app.header_hits, field_rect, HeaderHit::InlineAgentField);
         }
+    } else if app.agents_probe_started_at.is_some() {
+        // 首次按需异步检测本机已安装 Agent 进行中：在左侧绘制转菊花，探测完成后自动切换为输入框。
+        let turn = if app.animations_enabled() {
+            icons::spin_turn()
+        } else {
+            0.0
+        };
+        icons::spinner(
+            frame,
+            (card.x + 11.0, card.y + card.h * 0.5),
+            4.5,
+            turn,
+            p.accent,
+            card,
+        );
+        let label = tr("正在检测已安装的 AI Agent…", "Detecting installed AI Agents…");
+        let text_rect = Rect::new(card.x + 21.0, card.y, (card.w - 25.0).max(40.0), card.h);
+        let shown = truncate_end(frame, label, app.fonts.ui_small, text_rect.w.max(20.0));
+        ui_text_small(frame, app, text_rect.x, text_rect, &shown, p.text_muted, card);
     } else {
         // 本机未检测到任何已安装 Agent：纯提示行（Agent 需由用户自行安装）。
         let dot = Rect::new(card.x + 8.0, card.y + (card.h - 5.0) * 0.5, 5.0, 5.0);

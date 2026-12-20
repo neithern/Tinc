@@ -309,23 +309,73 @@ impl TincApp {
             .set_text(self.hc_config.hc_path.as_deref().unwrap_or(""));
     }
 
-    /// 采用外壳后台预热探测到的本机已安装 AI Agent 列表。
+    /// 若本机已安装 AI Agent 尚未探测，向外壳发起按需后台异步探测（幂等去重）并开启触发按钮转菊花状态。
+    pub(crate) fn ensure_installed_agents_probed(&mut self) {
+        self.request_installed_agents_probe(false);
+    }
+
+    /// 向外壳请求后台异步探测本机已安装 AI Agent（`force = true` 时忽略缓存强制重扫，供设置页刷新按钮复用）。
+    pub(crate) fn request_installed_agents_probe(&mut self, force: bool) {
+        if force || !self.agents_probed {
+            if self.agents_probe_started_at.is_none() {
+                self.agents_probe_started_at = Some(Instant::now());
+            }
+            (self.request_agents_probe)(force);
+            self.request_redraw();
+        }
+    }
+
+    /// 采用外壳后台按需探测到的本机已安装 AI Agent 列表。
     pub(crate) fn adopt_installed_agents(
         &mut self,
         agents: Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>,
     ) {
+        let was_probing = self.agents_probe_started_at.take().is_some();
+        self.agents_probed = true;
         self.installed_agents_mask = crate::agent::installed_agents_mask(&agents);
         self.settings.installed_agents = agents;
-        if let Some(prompt) = self.inline_agent.active.as_mut()
-            && prompt.target_agent.is_none()
+        if let Some((pane_id, target)) = self.inline_agent.active.as_ref().and_then(|prompt| {
+            prompt.target_agent.is_none().then(|| {
+                let preferred = self
+                    .inline_agent
+                    .pane_agent(prompt.pane_id)
+                    .or(self.prefs.default_agent);
+                let resolved = inline_agent::resolve_initial_target_agent(
+                    preferred,
+                    self.installed_agents_mask,
+                );
+                (prompt.pane_id, resolved)
+            })
+        }) && target.is_some()
         {
-            prompt.target_agent = inline_agent::resolve_initial_target_agent(
-                self.prefs.default_agent,
-                self.installed_agents_mask,
-            );
+            let cwd = self
+                .pane_by_id(pane_id)
+                .map(|t| t.cwd.clone())
+                .unwrap_or_default();
+            let avail = self.can_toggle_continue(target);
+            let default_on = self.default_continue_session(pane_id, target, &cwd);
+            if let Some(prompt) = self.inline_agent.active.as_mut() {
+                prompt.target_agent = target;
+                prompt.continue_available = avail;
+                prompt.continue_session = default_on;
+            }
             self.request_redraw();
         }
-        if self.is_settings_window || self.settings.open {
+        if let Some(saved_rect) = self.pending_new_agent_tab_menu.take()
+            && self.focused
+            && !self.should_close
+            && !self.settings.open
+            && self.confirm.is_none()
+        {
+            let rect = self
+                .header_hits
+                .iter()
+                .rev()
+                .find_map(|&(r, hit)| (hit == super::HeaderHit::NewAgentTab).then_some(r))
+                .unwrap_or(saved_rect);
+            self.show_new_agent_tab_menu(rect);
+        }
+        if was_probing || self.is_settings_window || self.settings.open {
             self.request_redraw();
         }
     }

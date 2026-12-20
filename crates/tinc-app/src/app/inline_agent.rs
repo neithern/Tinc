@@ -730,13 +730,13 @@ impl TincApp {
     }
 
     /// 判断指定目标 Agent 当前是否允许展示并切换「续接 / 新对话」按钮（支持无交互续接且 `extra_args` 无冲突参数）。
-    fn can_toggle_continue(&self, target: Option<AgentKind>) -> bool {
+    pub(super) fn can_toggle_continue(&self, target: Option<AgentKind>) -> bool {
         !extra_args_has_session_flag(&self.prefs.inline_agent_extra_args)
             && target.is_some_and(AgentKind::supports_headless_continue)
     }
 
     /// 判断指定窗格在当前偏好、附加参数与 `(agent_kind, cwd)` 下是否应默认开启续接对话。
-    fn default_continue_session(
+    pub(super) fn default_continue_session(
         &self,
         pane_id: u16,
         target: Option<AgentKind>,
@@ -778,6 +778,9 @@ impl TincApp {
                 .rev()
                 .find(|b| b.exit.is_some())
                 .is_some_and(|b| b.exit.is_some_and(|code| code != 0));
+        if !is_remote {
+            self.ensure_installed_agents_probed();
+        }
         let prompt = if let Some(mut active) = self
             .inline_agent
             .active
@@ -1091,6 +1094,10 @@ impl TincApp {
         let continue_session = prompt.continue_session;
         let is_remote = prompt.is_remote;
         let Some(kind) = target else {
+            if !is_remote && !self.agents_probed {
+                self.ensure_installed_agents_probed();
+                return;
+            }
             self.cancel_inline_agent();
             self.notify_no_installed_agent();
             return;

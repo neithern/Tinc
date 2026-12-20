@@ -75,8 +75,8 @@ impl TincShell {
         let Some((config, mut prefs, hc_config, from_agents, sync_agents, source_has_renderer)) =
             self.slot(from_key).map(|s| {
                 let agents = s.app.settings.installed_agents.clone();
-                let sync_agents = !s.app.settings.probe_in_flight
-                    && (s.app.is_settings_window || !agents.is_empty())
+                let sync_agents = s.app.agents_probed
+                    && s.app.agents_probe_started_at.is_none()
                     && self.installed_agents.as_ref() != Some(&agents);
                 (
                     s.app.config.clone(),

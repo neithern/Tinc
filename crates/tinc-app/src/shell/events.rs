@@ -234,6 +234,9 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     slot.app.adopt_installed_agents(agents.clone());
                 }
             }
+            TincEvent::ProbeInstalledAgents(force) => {
+                self.trigger_agents_probe(force);
+            }
             TincEvent::HcAvailabilityProbed(available) => {
                 self.hc_available = available;
                 for slot in &mut self.windows {

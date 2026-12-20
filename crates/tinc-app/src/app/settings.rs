@@ -868,7 +868,7 @@ impl SettingKey {
                 Page::Agent,
                 tr("自动续接同窗格对话", "Auto-Continue Session"),
                 Some(tr(
-                    "同一窗格在同一目录连续追问时自动续接上次对话，切换目录或新开窗格自动重置",
+                    "同一窗格在同一目录连续追问时自动续接上次对话，切换目录或新开窗格后重置",
                     "Continue the last session on follow-up prompts in the same pane & folder",
                 )),
                 "agent continue resume session follow up 自动 续接 对话 上下文 --continue",
@@ -1082,7 +1082,7 @@ pub(crate) enum HitEffect {
     InstallHerdrCore,
     /// 点击了「清理后台会话」清理内置保活守护进程中未附加的会话。
     PrunePtyDaemon,
-    /// 点击了「一键配置 / 更新配置」安装指定 AI Agent 集成。
+    /// 点击了「一键配置 / 重新配置」安装指定 AI Agent 集成。
     InstallAgent(crate::agent::AgentKind),
     /// 点击了「复制配置」复制 MCP Server JSON 配置。
     CopyMcpConfig,
@@ -1096,8 +1096,10 @@ pub(crate) enum HitEffect {
     CheckUpdates,
     /// 点击了「关于 → 软件更新」行右侧按钮。
     UpdateAction,
-    /// 需要异步刷新「集成」页的 `herdr-core`、系统集成与 AI Agent 状态。
+    /// 需要异步刷新「集成」页的 `herdr-core` 与系统集成状态。
     RefreshIntegration { force: bool },
+    /// 需要通过统一外壳通道异步检测本机已安装 AI Agent（`force = true` 强制重扫）。
+    RefreshAgents { force: bool },
     /// 点击某条快捷键的按键帽进入录制态。
     StartShortcutRecord(crate::app::shortcuts::ShortcutAction),
     /// 单项恢复某条快捷键为默认值。
@@ -1116,7 +1118,6 @@ pub(crate) enum HitEffect {
 pub(crate) struct SettingsProbeResult {
     pub hc_bin_path: Option<String>,
     pub pty_daemon_status: Option<tinc_pty::client::DaemonProbeInfo>,
-    pub installed_agents: Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>,
     #[cfg(target_os = "macos")]
     pub default_terminal: bool,
     #[cfg(target_os = "macos")]
@@ -1375,7 +1376,6 @@ impl SettingsUi {
                 let result = SettingsProbeResult {
                     hc_bin_path: crate::app::hc::resolve_hc_bin(&hc),
                     pty_daemon_status: tinc_pty::client::DaemonClient::probe_active_info(),
-                    installed_agents: crate::agent::detect_installed_agents(),
                     #[cfg(target_os = "macos")]
                     default_terminal: crate::macos::is_default_terminal(),
                     #[cfg(target_os = "macos")]
@@ -1407,7 +1407,6 @@ impl SettingsUi {
         if let Some(res) = latest {
             self.hc_bin_path = res.hc_bin_path;
             self.pty_daemon_status = res.pty_daemon_status;
-            self.installed_agents = res.installed_agents;
             if res.clear_notices && !self.hc_installing {
                 self.hc_install_notice = None;
             }

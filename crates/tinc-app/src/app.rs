@@ -670,8 +670,14 @@ pub struct TincApp {
     option_side: (bool, bool),
     /// 本机探测到的可用 Shell 列表。
     pub(crate) shells: Vec<ShellChoice>,
-    /// 本机已安装 AI Agent 的紧凑位掩码缓存（由后台预热或设置页探测同步，仅占 4 字节）。
+    /// 本机已安装 AI Agent 的紧凑位掩码缓存（首次按需探测或设置页探测后同步，仅占 4 字节）。
     pub(crate) installed_agents_mask: u32,
+    /// 本机已安装 AI Agent 是否至少完成过一次探测（未探测前按需异步触发，避免冷启动开销）。
+    pub(crate) agents_probed: bool,
+    /// 首次点击顶栏「新建 Agent 终端」按钮时尚未完成探测时暂存的按钮区域，探测完成后自动弹出菜单。
+    pub(crate) pending_new_agent_tab_menu: Option<Rect>,
+    /// 本机已安装 AI Agent 异步探测的开始时刻（驱动触发按钮转菊花动效，探测完成后清零停帧）。
+    pub(crate) agents_probe_started_at: Option<Instant>,
     /// 当前键盘焦点。
     pub(crate) focus: Focus,
     /// 光标闪烁可见状态。
@@ -898,6 +904,8 @@ pub struct TincApp {
     notify_update_state: Arc<dyn Fn(update::UpdateUiState) + Send + Sync>,
     /// 通知外壳重启已就地更新的应用包并退出当前进程。
     relaunch_cb: Arc<dyn Fn(PathBuf) + Send + Sync>,
+    /// 向外壳请求按需在后台异步探测本机已安装 AI Agent（参数 `force` 控制是否忽略缓存强制重扫）。
+    request_agents_probe: Arc<dyn Fn(bool) + Send + Sync>,
     /// 通知外壳命令行入口授权安装/卸载已完成。
     #[cfg(target_os = "macos")]
     notify_shell_command: Arc<dyn Fn(crate::shell_command::Done) + Send + Sync>,
@@ -980,6 +988,7 @@ impl TincApp {
         install_update_cb: Arc<dyn Fn(String, String) + Send + Sync>,
         notify_update_state: Arc<dyn Fn(update::UpdateUiState) + Send + Sync>,
         relaunch_cb: Arc<dyn Fn(PathBuf) + Send + Sync>,
+        request_agents_probe: Arc<dyn Fn(bool) + Send + Sync>,
         #[cfg(target_os = "macos")] notify_shell_command: Arc<
             dyn Fn(crate::shell_command::Done) + Send + Sync,
         >,
@@ -1138,6 +1147,9 @@ impl TincApp {
             is_settings_window,
             hc_available,
             installed_agents_mask: 0,
+            agents_probed: false,
+            pending_new_agent_tab_menu: None,
+            agents_probe_started_at: None,
             hc_panes: HashMap::new(),
             next_hc_gen: 1,
             hc_live_in_flight: false,
@@ -1174,6 +1186,7 @@ impl TincApp {
             install_update_cb,
             notify_update_state,
             relaunch_cb,
+            request_agents_probe,
             #[cfg(target_os = "macos")]
             notify_shell_command,
             cached_frame_interval: Duration::from_micros(16_667),

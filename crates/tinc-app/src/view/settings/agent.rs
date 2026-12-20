@@ -96,7 +96,7 @@ pub(super) fn draw_agent_page(
         btn_size,
         btn_size,
     );
-    let refreshing = app.settings.probe_in_flight;
+    let refreshing = app.agents_probe_started_at.is_some();
     let refresh_hovered = !refreshing && app.settings.hover == Some(Hit::RefreshAgents);
     draw_button(frame, p, refresh_btn, clip, refresh_hovered, false);
     let refresh_color = if refresh_hovered { p.text } else { p.text_dim };
@@ -124,7 +124,7 @@ pub(super) fn draw_agent_page(
     let mut ry = y;
     if installed.is_empty() {
         let empty_row = Rect::new(x, ry, w, SETTINGS_ROW);
-        let empty_text = if app.settings.probe_in_flight {
+        let empty_text = if app.agents_probe_started_at.is_some() {
             tr("正在检测已安装的 AI Agent…", "Detecting installed AI Agents…")
         } else {
             tr("未检测到已安装的 AI Agent", "No installed AI Agents detected")
@@ -165,7 +165,7 @@ pub(super) fn draw_default_agent_row(
     let (selected_kind, main, more): (Option<AgentKind>, &str, &str) = match app.prefs.default_agent {
         None => (None, tr("自动选择（首个已安装）", "Auto (First Installed)"), ""),
         Some(kind) => {
-            let probing_initial = app.settings.probe_in_flight
+            let probing_initial = (!app.agents_probed || app.agents_probe_started_at.is_some())
                 && app.settings.installed_agents.is_empty()
                 && app.installed_agents_mask == 0;
             let installed = probing_initial || app.is_agent_locally_installed(kind);
@@ -338,7 +338,7 @@ fn draw_command_preview_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, cli
     }
 }
 
-/// 绘制单个 AI Agent 集成行（含「一键配置 / 更新配置」按钮）。
+/// 绘制单个 AI Agent 集成行（含「一键配置 / 重新配置」按钮）。
 fn draw_agent_integration_row(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -379,7 +379,7 @@ fn draw_agent_integration_row(
     let install_label = if installing {
         tr("配置中…", "Configuring…")
     } else if complete {
-        tr("更新配置", "Update")
+        tr("重新配置", "Reconfigure")
     } else if status.supports_hooks {
         tr("一键配置", "Configure")
     } else {

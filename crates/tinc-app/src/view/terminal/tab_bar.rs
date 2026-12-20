@@ -64,13 +64,24 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     hits.push((new, HeaderHit::New));
 
     let new_agent_hovered = app.hover == Some(HeaderHit::NewAgentTab);
+    let new_agent_loading =
+        app.pending_new_agent_tab_menu.is_some() && app.agents_probe_started_at.is_some();
     draw_button(frame, p, new_agent, header, new_agent_hovered, false);
-    let new_agent_color = if new_agent_hovered {
-        p.text
+    if new_agent_loading {
+        let turn = if app.animations_enabled() {
+            icons::spin_turn()
+        } else {
+            0.0
+        };
+        icons::spinner(frame, center(new_agent), 5.5, turn, p.accent, header);
     } else {
-        p.text_muted
-    };
-    icons::sparkle(frame, center(new_agent), new_agent_color, header);
+        let new_agent_color = if new_agent_hovered {
+            p.text
+        } else {
+            p.text_muted
+        };
+        icons::sparkle(frame, center(new_agent), new_agent_color, header);
+    }
     hits.push((new_agent, HeaderHit::NewAgentTab));
 
     let connect_hovered = app.hover == Some(HeaderHit::ConnectMenu);

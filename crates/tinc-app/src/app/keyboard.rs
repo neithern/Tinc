@@ -837,11 +837,10 @@ impl TincApp {
         self.settings
             .agent_extra_args
             .set_text(&self.prefs.inline_agent_extra_args);
-        if matches!(
-            self.settings.page,
-            settings::Page::Agent | settings::Page::Integration
-        ) {
-            self.spawn_settings_probe(true, false);
+        match self.settings.page {
+            settings::Page::Agent => self.ensure_installed_agents_probed(),
+            settings::Page::Integration => self.spawn_settings_probe(true, false),
+            _ => {}
         }
     }
 
