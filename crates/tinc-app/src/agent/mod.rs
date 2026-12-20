@@ -1,13 +1,11 @@
 //! 多 AI Coding Agent 统一抽象、探测、命令构造与集成安装模块。
 //!
 //! 子模块划分：
-//! - [`command`]：交互式 TUI 与行内无交互（headless）命令构造及权限/续接策略；
+//! - [`command`]：交互式 TUI、内置 `tinc dsh-tty` 与行内无交互（headless）命令构造及权限/续接策略；
 //! - [`setup`]：Skill、OSC 7501 Hooks 与 MCP 配置探测及一键安装；
-//! - [`dsh`]：`DeepSeek` Harness（`dsh`）专属 [`AgentAdapter`] 适配；
 //! - [`dsh_tty`]：内置 `tinc dsh-tty`（ACP → TTY）桥接器。
 
 pub(crate) mod command;
-pub(crate) mod dsh;
 pub(crate) mod dsh_tty;
 pub(crate) mod setup;
 
@@ -66,9 +64,11 @@ pub enum AgentKind {
     Pi = 17,
     /// Pig (`~/.pig/`).
     Pig = 18,
+    /// `DeepSeek` Harness 内置 ACP → TTY 桥接（`tinc dsh-tty`，`~/.dsh/`）。
+    DshTty = 19,
 }
 
-/// 单个 Agent 的静态声明式元数据（集中维护，避免 19 路 `match` 分散在各处）。
+/// 单个 Agent 的静态声明式元数据（集中维护，避免 20 路 `match` 分散在各处）。
 pub(crate) struct AgentSpec {
     pub display_name: &'static str,
     pub cli_flag: &'static str,
@@ -81,7 +81,7 @@ pub(crate) struct AgentSpec {
     pub skill_dir_parts: &'static [&'static str],
 }
 
-const SPECS: [AgentSpec; 19] = [
+const SPECS: [AgentSpec; 20] = [
     // Claude
     AgentSpec {
         display_name: "Claude Code",
@@ -291,11 +291,22 @@ const SPECS: [AgentSpec; 19] = [
         shared_write_permission_flag: None,
         skill_dir_parts: &[".pig", "agent", "skills"],
     },
+    // DshTty
+    AgentSpec {
+        display_name: "DeepSeek (TTY)",
+        cli_flag: "dsh-tty",
+        binary_names: &["dsh"],
+        supports_hooks: false,
+        tui_launch_args: &["dsh-tty"],
+        headless_continue_flag: None,
+        shared_write_permission_flag: None,
+        skill_dir_parts: &[".dsh", "skills"],
+    },
 ];
 
 impl AgentKind {
     /// 全部支持的 Agent（按设置页展示顺序）。
-    pub const ALL: [AgentKind; 19] = [
+    pub const ALL: [AgentKind; 20] = [
         AgentKind::Claude,
         AgentKind::Codex,
         AgentKind::Agy,
@@ -315,6 +326,7 @@ impl AgentKind {
         AgentKind::Dsh,
         AgentKind::Pi,
         AgentKind::Pig,
+        AgentKind::DshTty,
     ];
 
     pub(crate) const fn spec(self) -> &'static AgentSpec {
@@ -384,20 +396,16 @@ impl AgentKind {
 
     /// 首选默认可执行文件名（零 I/O，供命令预览与兜底使用）。
     pub fn default_binary_name(self) -> &'static str {
-        self.binary_names().first().copied().unwrap_or(self.cli_flag())
+        if self == Self::DshTty {
+            "tinc"
+        } else {
+            self.binary_names().first().copied().unwrap_or(self.cli_flag())
+        }
     }
 
     /// 在 [`AgentKind::ALL`] 中的稳定位掩码（用于 `TincApp` 零堆分配紧凑缓存）。
     pub(crate) const fn bit(self) -> u32 {
         1u32 << (self as u32)
-    }
-
-    /// 返回需要非标准探测或启动桥接的 Agent 适配器；其余标准 CLI Agent 统一返回 `None`。
-    pub(crate) fn adapter(self) -> Option<&'static dyn AgentAdapter> {
-        match self {
-            Self::Dsh => Some(&dsh::DSH_ADAPTER),
-            _ => None,
-        }
     }
 }
 
@@ -434,38 +442,6 @@ impl AgentStatus {
     }
 }
 
-/// 针对非标准 CLI 启动形态的 Agent 扩展适配器（如附带桌面 App 兜底或内置桥接器的 Agent）。
-///
-/// 标准 CLI Agent 无需实现此 trait（[`AgentKind::adapter`] 返回 `None`，统一走默认探测与命令构造）。
-pub(crate) trait AgentAdapter: Sync {
-    /// 当标准 `PATH` 搜索未找到可执行文件时的额外安装探测（如 macOS `.app` 包）。
-    fn is_installed_fallback(&self, _home: Option<&Path>) -> bool {
-        false
-    }
-
-    /// 交互式 TUI 终端启动参数覆盖；返回 `None` 时走标准 `build_agent_tui_shell`。
-    fn tui_shell_override(
-        &self,
-        _resolved_bin: Option<&str>,
-        _user_shell: Option<&str>,
-    ) -> Option<(String, Vec<String>)> {
-        None
-    }
-
-    /// 行内无交互（headless）命令覆盖；返回 `None` 时走标准 `build_headless_command`。
-    fn headless_command_override(
-        &self,
-        _is_remote: bool,
-        _resolved_local: Option<&str>,
-        _prompt: &str,
-        _permission: AgentPermissionMode,
-        _extra_args: &str,
-        _continue_session: bool,
-    ) -> Option<String> {
-        None
-    }
-}
-
 pub(crate) fn home_dir() -> Result<PathBuf, String> {
     crate::paths::cached_home()
         .map(PathBuf::from)
@@ -497,21 +473,32 @@ pub(crate) fn search_path_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
+/// 按候选顺序在指定目录列表中查找指定 Agent 真实存在的可执行文件，返回 `(候选命令名, 完整路径)`。
+fn find_agent_binary_in_dirs(kind: AgentKind, dirs: &[PathBuf]) -> Option<(&'static str, PathBuf)> {
+    for &bin in kind.binary_names() {
+        if let Some(path) = crate::paths::find_in_dirs(bin, dirs.iter().map(PathBuf::as_path)) {
+            return Some((bin, path));
+        }
+    }
+    None
+}
+
 /// 使用预先构建好的 `dirs` 与 `home` 检测指定 Agent 是否已安装（供批量探测复用，避免重复切分 `$PATH`）。
+///
+/// 所有 CLI Agent（含 `dsh`）统一走 `find_agent_binary_in_dirs`；
+/// 仅内置桥接 `AgentKind::DshTty` 额外支持 macOS `DeepSeek Harness.app` 桌面版。
 pub(crate) fn is_agent_installed_in(
     kind: AgentKind,
     dirs: &[PathBuf],
     home: Option<&Path>,
 ) -> bool {
-    if resolve_agent_binary_in_dirs(kind, dirs).is_some() {
+    if find_agent_binary_in_dirs(kind, dirs).is_some() {
         return true;
     }
-    kind.adapter()
-        .is_some_and(|adapter| adapter.is_installed_fallback(home))
+    kind == AgentKind::DshTty && dsh_tty::has_desktop_app_in(home)
 }
 
-/// 检测指定 Agent 是否已安装在本机：先在搜索目录中查找候选可执行文件，
-/// 未命中时再按 [`AgentKind::adapter`] 尝试专属安装形态兜底。
+/// 检测指定 Agent 是否已安装在本机（在 `$PATH` 与常见安装目录中查找候选可执行文件）。
 ///
 /// 不以配置目录（如 `~/.claude`）作为安装依据，避免软件卸载残留导致误判。
 #[allow(dead_code)]
@@ -523,12 +510,14 @@ pub fn is_agent_installed(kind: AgentKind) -> bool {
 
 /// 按候选顺序在指定目录列表中查找指定 Agent 真实存在的可执行文件名。
 pub(crate) fn resolve_agent_binary_in_dirs(kind: AgentKind, dirs: &[PathBuf]) -> Option<String> {
-    for &bin in kind.binary_names() {
-        if crate::paths::find_in_dirs(bin, dirs.iter().map(PathBuf::as_path)).is_some() {
-            return Some(bin.to_owned());
-        }
-    }
-    None
+    find_agent_binary_in_dirs(kind, dirs).map(|(bin, _)| bin.to_owned())
+}
+
+/// 按候选顺序在 `$PATH` 与常见安装目录查找指定 Agent 真实存在的可执行文件完整路径。
+pub(crate) fn resolve_agent_binary_path(kind: AgentKind) -> Option<PathBuf> {
+    let home = home_dir().ok();
+    let dirs = search_path_dirs(home.as_deref());
+    find_agent_binary_in_dirs(kind, &dirs).map(|(_, path)| path)
 }
 
 /// 优先按顺序在 `$PATH` 与常见安装目录查找指定 Agent 真实存在的可执行文件名

@@ -709,7 +709,8 @@ pub(crate) fn default_shell_menu_entries(
     menu
 }
 
-/// 按位掩码向弹出菜单追加带官方图标的 Agent 选项（供设置页「默认 Agent」与行内快捷指令菜单共用）。
+/// 按展示名称字母序向弹出菜单追加带官方图标的 Agent 选项
+/// （供设置页「默认 Agent」、行内快捷指令与顶栏「新建 Agent 终端」菜单共用）。
 #[cfg(target_os = "macos")]
 fn append_agent_menu_entries(
     menu: &mut Vec<PopupEntry>,
@@ -717,18 +718,27 @@ fn append_agent_menu_entries(
     current: Option<crate::agent::AgentKind>,
     make_cmd: impl Fn(usize) -> MenuCommand,
 ) {
-    for (idx, &kind) in crate::agent::AgentKind::ALL.iter().enumerate() {
-        if (mask & kind.bit()) != 0 {
-            menu.push(
-                PopupEntry::checked(
-                    kind.display_name(),
-                    make_cmd(idx),
-                    true,
-                    current == Some(kind),
-                )
-                .with_agent_icon(kind),
-            );
-        }
+    let mut items: Vec<(usize, crate::agent::AgentKind)> = crate::agent::AgentKind::ALL
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &kind)| ((mask & kind.bit()) != 0).then_some((idx, kind)))
+        .collect();
+    items.sort_by(|(_, a), (_, b)| {
+        a.display_name()
+            .to_ascii_lowercase()
+            .cmp(&b.display_name().to_ascii_lowercase())
+            .then_with(|| a.display_name().cmp(b.display_name()))
+    });
+    for (idx, kind) in items {
+        menu.push(
+            PopupEntry::checked(
+                kind.display_name(),
+                make_cmd(idx),
+                true,
+                current == Some(kind),
+            )
+            .with_agent_icon(kind),
+        );
     }
 }
 
@@ -769,7 +779,8 @@ pub(crate) fn default_agent_menu_entries(
     menu
 }
 
-/// 按位掩码构造带官方图标的原生 Agent 选择菜单（供行内快捷指令与顶栏「新建 Agent 终端」菜单共用）。
+/// 按位掩码构造带官方图标、按名称排序的原生 Agent 选择菜单
+/// （供行内快捷指令与顶栏「新建 Agent 终端」菜单共用）。
 #[cfg(target_os = "macos")]
 pub(crate) fn agent_menu_entries(
     mask: u32,
@@ -954,5 +965,86 @@ pub(crate) fn toggle_fallback_font(current: Option<&str>, name: &str) -> Option<
         None => list.push(name),
     }
     Some(list.join(", "))
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::agent::AgentKind;
+
+    #[test]
+    fn agent_menu_entries_sorts_by_display_name_including_dsh_tty() {
+        fn extract(entries: &[PopupEntry]) -> Vec<(&str, MenuCommand, Option<AgentKind>)> {
+            entries
+                .iter()
+                .filter_map(|e| match e {
+                    PopupEntry::Item {
+                        title,
+                        command,
+                        icon,
+                        ..
+                    } => Some((title.as_ref(), *command, *icon)),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        let mask = AgentKind::Pi.bit()
+            | AgentKind::DshTty.bit()
+            | AgentKind::Claude.bit()
+            | AgentKind::Dsh.bit()
+            | AgentKind::Aider.bit();
+        let entries = agent_menu_entries(mask, None, MenuCommand::NewAgentTab);
+        assert_eq!(
+            extract(&entries),
+            vec![
+                (
+                    "Aider",
+                    MenuCommand::NewAgentTab(AgentKind::Aider as usize),
+                    Some(AgentKind::Aider),
+                ),
+                (
+                    "Claude Code",
+                    MenuCommand::NewAgentTab(AgentKind::Claude as usize),
+                    Some(AgentKind::Claude),
+                ),
+                (
+                    "DeepSeek",
+                    MenuCommand::NewAgentTab(AgentKind::Dsh as usize),
+                    Some(AgentKind::Dsh),
+                ),
+                (
+                    "DeepSeek (TTY)",
+                    MenuCommand::NewAgentTab(AgentKind::DshTty as usize),
+                    Some(AgentKind::DshTty),
+                ),
+                (
+                    "Pi",
+                    MenuCommand::NewAgentTab(AgentKind::Pi as usize),
+                    Some(AgentKind::Pi),
+                ),
+            ]
+        );
+
+        let installed = vec![
+            (AgentKind::Pi, crate::agent::AgentStatus::default()),
+            (AgentKind::DshTty, crate::agent::AgentStatus::default()),
+            (AgentKind::Claude, crate::agent::AgentStatus::default()),
+        ];
+        let default_entries =
+            default_agent_menu_entries(&installed, Some(AgentKind::DshTty));
+        let titles: Vec<&str> = default_entries
+            .iter()
+            .filter_map(|e| match e {
+                PopupEntry::Item { title, .. } => Some(title.as_ref()),
+                PopupEntry::Separator => Some("---"),
+                PopupEntry::Submenu { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            &titles[1..],
+            &["---", "Claude Code", "DeepSeek (TTY)", "Pi"]
+        );
+    }
 }
 

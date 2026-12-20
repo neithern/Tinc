@@ -254,8 +254,8 @@ pub(crate) fn classify_vi_esc_key(
     ViEscAction::Keep
 }
 
-/// 全部 19 种 Agent 对应的全量位掩码（远端窗格允许在全部 19 种 Agent 间自由切换）。
-const ALL_AGENTS_MASK: u32 = (1u32 << AgentKind::ALL.len()) - 1;
+/// 远端 SSH/容器窗格允许切换的 CLI Agent 全量位掩码（排除仅本机可用的内置 `tinc dsh-tty`）。
+const REMOTE_AGENTS_MASK: u32 = ((1u32 << AgentKind::ALL.len()) - 1) & !AgentKind::DshTty.bit();
 
 /// 根据用户配置的默认 Agent 与本机已安装位掩码解析本地窗格初始目标 Agent。
 pub(crate) fn resolve_initial_target_agent(
@@ -270,13 +270,16 @@ pub(crate) fn resolve_initial_target_agent(
     first_agent_in_mask(installed_mask)
 }
 
-/// 解析远端 SSH/容器窗格的初始目标 Agent：优先尊重用户配置的默认 Agent，其次回退本机首个已安装，最后兜底 `Claude`。
+/// 解析远端 SSH/容器窗格的初始目标 Agent：
+/// 优先尊重用户配置的默认 Agent（若设为仅本机的 `DshTty` 则自动映射为远端标准 `Dsh`），
+/// 其次回退本机首个已安装 CLI Agent，最后兜底 `Claude`。
 pub(crate) fn resolve_remote_target_agent(
     preferred: Option<AgentKind>,
     installed_mask: u32,
 ) -> AgentKind {
     preferred
-        .or_else(|| first_agent_in_mask(installed_mask))
+        .map(|k| if k == AgentKind::DshTty { AgentKind::Dsh } else { k })
+        .or_else(|| first_agent_in_mask(installed_mask & REMOTE_AGENTS_MASK))
         .unwrap_or(AgentKind::Claude)
 }
 
@@ -1008,7 +1011,7 @@ impl TincApp {
         self.send_input(b"?".to_vec());
     }
 
-    /// 返回当前活动行内快捷指令可选的目标 Agent 位掩码（远端窗格为全部 19 种，本地为已安装集合）。
+    /// 返回当前活动行内快捷指令可选的目标 Agent 位掩码（远端窗格为全部标准 CLI Agent，本地为已安装集合）。
     pub(crate) fn inline_agent_target_mask(&self) -> u32 {
         if self
             .inline_agent
@@ -1016,7 +1019,7 @@ impl TincApp {
             .as_ref()
             .is_some_and(|p| p.is_remote)
         {
-            ALL_AGENTS_MASK
+            REMOTE_AGENTS_MASK
         } else {
             self.effective_installed_agents_mask()
         }
@@ -1047,7 +1050,7 @@ impl TincApp {
     }
 
     /// 在目标 Agent 列表中循环切换本次行内指令的 Agent（`Tab`）。
-    /// 远端窗格允许在全部 19 种 Agent 间自由切换；本地窗格仅在已安装 Agent 间切换。
+    /// 远端窗格允许在全部标准 CLI Agent 间自由切换；本地窗格仅在已安装 Agent 间切换。
     pub(crate) fn cycle_inline_agent_target(&mut self) {
         let mask = self.inline_agent_target_mask();
         let current_target = match self.inline_agent.active.as_ref() {
@@ -1556,9 +1559,19 @@ mod tests {
             AgentKind::OpenCode
         );
         assert_eq!(resolve_remote_target_agent(None, 0), AgentKind::Claude);
-        // 远端 Tab 循环使用全量 19 种 Agent 掩码
+        // 仅本机可用的 DshTty 在远端窗格自动映射为标准 Dsh，且不包含在远端循环掩码中
         assert_eq!(
-            next_installed_agent(ALL_AGENTS_MASK, Some(AgentKind::Claude)),
+            resolve_remote_target_agent(Some(AgentKind::DshTty), AgentKind::DshTty.bit()),
+            AgentKind::Dsh
+        );
+        assert_eq!(
+            resolve_remote_target_agent(None, AgentKind::DshTty.bit()),
+            AgentKind::Claude
+        );
+        assert_eq!(REMOTE_AGENTS_MASK & AgentKind::DshTty.bit(), 0);
+        // 远端 Tab 循环使用全量标准 CLI Agent 掩码
+        assert_eq!(
+            next_installed_agent(REMOTE_AGENTS_MASK, Some(AgentKind::Claude)),
             Some(AgentKind::Codex)
         );
     }

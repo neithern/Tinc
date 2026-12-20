@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 
 use winc_config::Json;
 
-use crate::agent::dsh::DshLaunchSpec;
 use crate::ipc::JsonWriter;
 
 use super::ui::TerminalUI;
@@ -275,7 +274,7 @@ pub(super) struct AcpBridge {
 
 impl AcpBridge {
     pub(super) fn spawn(
-        spec: &DshLaunchSpec,
+        spec: &super::DshLaunchSpec,
         profile: &str,
         cwd: &Path,
         skip_permissions: bool,

@@ -1,8 +1,8 @@
 //! 内置 `DeepSeek` Harness ACP → 交互式 TTY 桥接器（`tinc dsh-tty`）。
 //!
 //! 零外部依赖（不依赖系统 Python），通过 JSON-RPC 2.0 NDJSON stdio 桥接
-//! `dsh --profile acp`（同时兼容 Web 版 CLI `dsh` 与桌面版 `DeepSeek Harness.app`），
-//! 并原生输出 `OSC 7501` 状态通知（`app=dsh`）与 `OSC 2` 标题，与 Tinc 的
+//! `dsh --profile acp`（优先复用统一的 `dsh` 可执行文件探测，未命中时在 macOS 回退到
+//! `DeepSeek Harness.app`），并原生输出 `OSC 7501` 状态通知（`app=dsh`）与 `OSC 2` 标题，与 Tinc 的
 //! Agent 边栏、标签页图标、进度条与权限审批提示无缝集成。
 
 #![allow(unsafe_code)]
@@ -15,19 +15,82 @@ mod slash;
 mod tty;
 mod ui;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ExitCode};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::agent::dsh::resolve_launch_spec as resolve_dsh_launch_spec;
+use crate::agent::{AgentKind, home_dir, resolve_agent_binary_path};
 
 use acp::{AcpBridge, format_model_label, initialize_session};
 use ui::TerminalUI;
 
 pub(crate) const TOOL_BLOCK_PREFIX: char = '▸';
+
+/// `tinc dsh-tty` 启动后端 `dsh --profile acp` 的进程规格（兼容 CLI `dsh` 与 macOS `DeepSeek Harness.app`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct DshLaunchSpec {
+    pub program: String,
+    pub args: Vec<String>,
+    pub env: Vec<(&'static str, &'static str)>,
+}
+
+fn resolve_desktop_app_in(app_bundle: &Path) -> Option<DshLaunchSpec> {
+    let exe = app_bundle
+        .join("Contents")
+        .join("MacOS")
+        .join("DeepSeek Harness");
+    let asar = app_bundle
+        .join("Contents")
+        .join("Resources")
+        .join("app.asar");
+    if !exe.is_file() || !asar.is_file() {
+        return None;
+    }
+    let bin_js = asar
+        .join("dsh")
+        .join("node_modules")
+        .join("@deepseek-ai")
+        .join("dsh")
+        .join("lib")
+        .join("bin.js");
+    Some(DshLaunchSpec {
+        program: exe.to_string_lossy().into_owned(),
+        args: vec![bin_js.to_string_lossy().into_owned()],
+        env: vec![("ELECTRON_RUN_AS_NODE", "1")],
+    })
+}
+
+fn resolve_desktop_app(home: Option<&Path>) -> Option<DshLaunchSpec> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    if let Some(spec) = resolve_desktop_app_in(Path::new("/Applications/DeepSeek Harness.app")) {
+        return Some(spec);
+    }
+    home.and_then(|h| {
+        resolve_desktop_app_in(&h.join("Applications").join("DeepSeek Harness.app"))
+    })
+}
+
+/// 判断本机是否安装了 macOS 桌面版 `DeepSeek Harness.app`（供 `AgentKind::DshTty` 探测复用）。
+pub(crate) fn has_desktop_app_in(home: Option<&Path>) -> bool {
+    resolve_desktop_app(home).is_some()
+}
+
+fn resolve_launch_spec() -> Option<DshLaunchSpec> {
+    if let Some(path) = resolve_agent_binary_path(AgentKind::Dsh) {
+        return Some(DshLaunchSpec {
+            program: path.to_string_lossy().into_owned(),
+            args: Vec::new(),
+            env: Vec::new(),
+        });
+    }
+    let home = home_dir().ok();
+    resolve_desktop_app(home.as_deref())
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DshTtyArgs {
@@ -246,7 +309,7 @@ pub(crate) fn run(argv: &[String]) -> ExitCode {
         format!("dsh ({base})")
     });
 
-    let Some(spec) = resolve_dsh_launch_spec() else {
+    let Some(spec) = resolve_launch_spec() else {
         eprintln!("error: DeepSeek Harness (`dsh` or DeepSeek Harness.app) not found");
         return ExitCode::FAILURE;
     };

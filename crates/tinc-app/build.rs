@@ -29,7 +29,7 @@ const AGENTS: &[(&str, &str)] = &[
     ("Cline", "cline"),
     ("Kiro", "kiro"),
     ("OpenHands", "openhands"),
-    ("Dsh", "dsh"),
+    ("Dsh | AgentKind::DshTty", "dsh"),
     ("Pi", "pi"),
     ("Pig", "pig"),
 ];

@@ -53,6 +53,7 @@ impl AgentKind {
                 Self::Codex => Some("--dangerously-bypass-approvals-and-sandbox"),
                 Self::Copilot => Some("--allow-all"),
                 Self::Droid => Some("--skip-permissions-unsafe"),
+                Self::DshTty => Some("--approve"),
                 _ => self.spec().shared_write_permission_flag,
             },
         }
@@ -101,7 +102,7 @@ pub fn extra_args_has_session_flag(extra_args: &str) -> bool {
     })
 }
 
-pub(crate) fn resolve_login_shell(user_shell: Option<&str>) -> String {
+fn resolve_login_shell(user_shell: Option<&str>) -> String {
     let is_supported_shell = |s: &str| {
         let name = Path::new(s)
             .file_name()
@@ -151,25 +152,28 @@ pub fn build_agent_tui_shell(
     )
 }
 
-/// 按本机环境解析指定 Agent 的交互式 TUI 终端启动参数：
-/// 优先命中 [`AgentKind::adapter`] 专属覆盖，其余统一走标准 [`build_agent_tui_shell`]。
+fn resolve_local_command_bin(kind: AgentKind) -> String {
+    if kind == AgentKind::DshTty {
+        std::env::current_exe()
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| kind.default_binary_name().to_owned())
+    } else {
+        resolve_agent_binary(kind).unwrap_or_else(|| kind.default_binary_name().to_owned())
+    }
+}
+
+/// 按本机环境解析指定 Agent 的交互式 TUI 终端启动参数。
 pub fn resolve_agent_tui_shell(
     kind: AgentKind,
     user_shell: Option<&str>,
 ) -> (String, Vec<String>) {
-    let resolved_bin = resolve_agent_binary(kind);
-    if let Some(shell) = kind
-        .adapter()
-        .and_then(|adapter| adapter.tui_shell_override(resolved_bin.as_deref(), user_shell))
-    {
-        return shell;
-    }
-    let bin = resolved_bin.unwrap_or_else(|| kind.default_binary_name().to_owned());
+    let bin = resolve_local_command_bin(kind);
     build_agent_tui_shell(kind, &bin, user_shell)
 }
 
 /// 将用户附加 CLI 参数安全拼接到命令末尾（去除首尾空白并将换行压平为单个空格，保留引号内原有空格）。
-pub(crate) fn append_extra_args(cmd: &mut String, extra_args: &str) {
+fn append_extra_args(cmd: &mut String, extra_args: &str) {
     let extra = extra_args.trim();
     if extra.is_empty() {
         return;
@@ -252,6 +256,7 @@ pub fn build_headless_command(
         AgentKind::Kiro => (Some("chat --no-interactive"), None),
         AgentKind::OpenHands => (Some("--headless"), Some("-t")),
         AgentKind::Dsh => (Some("--profile headless"), None),
+        AgentKind::DshTty => (Some("dsh-tty --once --quiet"), None),
     };
 
     let mut cmd = if kind == AgentKind::Goose && allow_write {
@@ -300,8 +305,7 @@ pub fn build_headless_command(
 }
 
 /// 按窗格位置（本地 / 远端 SSH·容器）与本机环境解析单次无交互（headless）Agent 命令：
-/// 远端窗格不做本机 `PATH` 探测，本地窗格优先命中 [`AgentKind::adapter`] 专属覆盖，
-/// 其余统一走标准 [`build_headless_command`]。
+/// 远端窗格不做本机 `PATH` 探测，统一使用默认命令名。
 pub fn resolve_headless_command(
     kind: AgentKind,
     is_remote: bool,
@@ -310,24 +314,11 @@ pub fn resolve_headless_command(
     extra_args: &str,
     continue_session: bool,
 ) -> String {
-    let resolved_local = if is_remote {
-        None
+    let bin = if is_remote {
+        kind.default_binary_name().to_owned()
     } else {
-        resolve_agent_binary(kind)
+        resolve_local_command_bin(kind)
     };
-    if let Some(cmd) = kind.adapter().and_then(|adapter| {
-        adapter.headless_command_override(
-            is_remote,
-            resolved_local.as_deref(),
-            prompt,
-            permission,
-            extra_args,
-            continue_session,
-        )
-    }) {
-        return cmd;
-    }
-    let bin = resolved_local.unwrap_or_else(|| kind.default_binary_name().to_owned());
     build_headless_command(kind, &bin, prompt, permission, extra_args, continue_session)
 }
 
@@ -429,6 +420,11 @@ mod tests {
             ),
             (AgentKind::Pi, "pi -p 'fix bug'", "pi -p 'fix bug'"),
             (AgentKind::Pig, "pig -p 'fix bug'", "pig -p 'fix bug'"),
+            (
+                AgentKind::DshTty,
+                "tinc dsh-tty --once --quiet 'fix bug'",
+                "tinc dsh-tty --once --quiet 'fix bug'",
+            ),
         ];
         assert_eq!(cases.len(), AgentKind::ALL.len());
         for &(kind, expected_safe, expected_write) in cases {
@@ -528,6 +524,17 @@ mod tests {
                 false,
             ),
             "droid exec --skip-permissions-unsafe 'fix bug'"
+        );
+        assert_eq!(
+            build_headless_command(
+                AgentKind::DshTty,
+                "tinc",
+                "fix bug",
+                AgentPermissionMode::AllowAll,
+                "",
+                false,
+            ),
+            "tinc dsh-tty --once --quiet --approve 'fix bug'"
         );
     }
 
@@ -656,6 +663,17 @@ mod tests {
 
         let (_, args) = build_agent_tui_shell(AgentKind::OpenCode, "", Some("/bin/zsh"));
         assert_eq!(args, vec!["-lic", "exec opencode"]);
+
+        let (sh, args) = build_agent_tui_shell(
+            AgentKind::DshTty,
+            "/Applications/Tinc.app/Contents/MacOS/tinc",
+            Some("/bin/zsh"),
+        );
+        assert_eq!(sh, "/bin/zsh");
+        assert_eq!(
+            args,
+            vec!["-lic", "exec /Applications/Tinc.app/Contents/MacOS/tinc dsh-tty"]
+        );
     }
 
     #[test]

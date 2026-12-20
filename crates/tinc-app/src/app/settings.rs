@@ -1623,10 +1623,9 @@ pub(crate) mod prefs;
 
 pub(crate) use actions::{
     agent_menu_entries, apply_hit, apply_setting_choice, choose_primary_font,
-    default_agent_menu_entries,
-    default_shell_menu_entries, format_shell_command, is_changed, setting_choice_label,
-    setting_menu_entries, start_folder_menu_entries, term_font_menu_entries, toggle_fallback_font,
-    ui_font_menu_entries,
+    default_agent_menu_entries, default_shell_menu_entries, format_shell_command, is_changed,
+    setting_choice_label, setting_menu_entries, start_folder_menu_entries, term_font_menu_entries,
+    toggle_fallback_font, ui_font_menu_entries,
 };
 pub(crate) use prefs::{
     AgentNotifyMode, BellMode, Osc52Policy, QuickTerminalHotkey, QuickTerminalPosition, TincPrefs,
