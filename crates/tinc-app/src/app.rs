@@ -632,6 +632,8 @@ pub struct TincApp {
     pub config: Box<Config>,
     /// 上次从文件读写时的配置快照（用于增量写回 `config.json`）。
     saved_config: Box<Config>,
+    /// 上一次已应用到字体/缩放/输出录制的配置快照（避免 `save_config()` 先改 `self.config` 后漏检变更）。
+    applied_config: Box<Config>,
     /// 共享主题列表（内置 + 用户主题）。
     pub(crate) themes: Arc<Themes>,
     /// 当前系统外观是否为深色。
@@ -1021,6 +1023,7 @@ impl TincApp {
             }]
         };
         let saved_config = config.clone();
+        let applied_config = config.clone();
         let mut agent_panel = agent_panel::AgentPanelUi::default();
         if has_restore
             && let Some(saved) = restore_state.as_ref()
@@ -1038,6 +1041,7 @@ impl TincApp {
             font_system,
             config: Box::new(config),
             saved_config: Box::new(saved_config),
+            applied_config: Box::new(applied_config),
             themes,
             system_dark,
             palette,

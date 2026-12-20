@@ -129,7 +129,16 @@ impl TincShell {
         if let Some(fs) = &self.font_system {
             return Some(fs.clone());
         }
-        match FontSystem::new(&build_font_set(&self.config)) {
+        let result = if let Some(handle) = self.font_preload.take() {
+            match handle.join() {
+                Ok(Ok(preload)) => Ok(FontSystem::from_preload(preload)),
+                Ok(Err(err)) => Err(err),
+                Err(_) => FontSystem::new(&build_font_set(&self.config)),
+            }
+        } else {
+            FontSystem::new(&build_font_set(&self.config))
+        };
+        match result {
             Ok(fs) => {
                 self.font_system = Some(fs.clone());
                 Some(fs)

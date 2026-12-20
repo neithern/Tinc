@@ -88,19 +88,31 @@ impl TincApp {
         f32::from(self.config.ui_zoom.unwrap_or(100)) / 100.0
     }
 
-    /// 采用新配置（本窗口修改或从其他窗口同步）。
+    /// 采用新配置（本窗口修改或外部调用时按需重载共享字体系统）。
     pub fn adopt_config(&mut self, config: Config) {
-        let fonts_changed = self.config.ui_font != config.ui_font
-            || self.config.ui_font_weight != config.ui_font_weight
-            || self.config.terminal_font != config.terminal_font
-            || self.config.terminal_font_weight != config.terminal_font_weight
-            || self.config.editor_font != config.editor_font
-            || self.config.editor_font_weight != config.editor_font_weight
-            || self.config.language != config.language;
-        let zoom_changed = self.config.ui_zoom != config.ui_zoom;
-        let turned_off_restore_output = self.config.terminal_restore_output != Some(false)
+        self.adopt_config_inner(config, true);
+    }
+
+    /// 采用其他窗口广播过来的配置；若源窗口已通过共享 `FontSystem` 就地重载字体，仅标记本窗口渲染器失效而不重复加载字体。
+    pub(crate) fn adopt_synced_config(&mut self, config: Config, fonts_already_applied: bool) {
+        self.adopt_config_inner(config, !fonts_already_applied);
+    }
+
+    fn adopt_config_inner(&mut self, config: Config, reload_fonts: bool) {
+        let fonts_changed = self.applied_config.ui_font != config.ui_font
+            || self.applied_config.ui_font_weight != config.ui_font_weight
+            || self.applied_config.terminal_font != config.terminal_font
+            || self.applied_config.terminal_font_weight != config.terminal_font_weight
+            || self.applied_config.editor_font != config.editor_font
+            || self.applied_config.editor_font_weight != config.editor_font_weight
+            || self.applied_config.editor_font_features != config.editor_font_features
+            || self.applied_config.terminal_font_features != config.terminal_font_features
+            || self.applied_config.language != config.language;
+        let zoom_changed = self.applied_config.ui_zoom != config.ui_zoom;
+        let turned_off_restore_output = self.applied_config.terminal_restore_output != Some(false)
             && config.terminal_restore_output == Some(false);
         crate::i18n::apply_choice(config.language);
+        *self.applied_config = config.clone();
         *self.config = config;
         if zoom_changed {
             self.last_ime_cursor = None;
@@ -109,7 +121,11 @@ impl TincApp {
             self.stop_terminal_outputs();
         }
         if fonts_changed {
-            let _ = self.apply_fonts();
+            if reload_fonts {
+                let _ = self.apply_fonts();
+            } else if let Some(renderer) = &mut self.renderer {
+                renderer.invalidate();
+            }
         }
         self.rebuild_view_fonts();
         let zoom = self.ui_zoom_factor();
@@ -436,13 +452,30 @@ pub fn build_font_set(config: &Config) -> FontSet {
         .then(crate::i18n::cjk_language)
         .flatten()
         .map(str::to_owned);
+    let mono_features = configured_font_features(&config.editor_font_features);
+    fonts.features.mono = mono_features.clone();
     let weight = config
         .terminal_font_weight
         .or(config.editor_font_weight)
         .unwrap_or(settings::DEFAULT_FONT_WEIGHT);
-    let stack = FontStack::monospaced(terminal).weight(FontWeight(weight));
+    let mut stack = FontStack::monospaced(terminal).weight(FontWeight(weight));
+    let terminal_features = match &config.terminal_font_features {
+        Some(_) => configured_font_features(&config.terminal_font_features),
+        None => mono_features,
+    };
+    if !terminal_features.is_empty() {
+        stack = stack.features(terminal_features);
+    }
     let _ = fonts.add(stack);
     fonts
+}
+
+/// 把配置中的 OpenType 字体特性字符串转为渲染层的 [`cpui_render::FontFeature`] 列表。
+fn configured_font_features(configured: &Option<String>) -> Vec<cpui_render::FontFeature> {
+    winc_config::parse_font_features(configured.as_deref())
+        .into_iter()
+        .map(|(tag, value)| cpui_render::FontFeature::new(tag, value))
+        .collect()
 }
 
 /// 返回排在配置等宽字体之后、系统等宽字体之前的首选等宽字体（对齐 Winc `preferred_mono`）。
@@ -493,4 +526,39 @@ pub(crate) fn terminal_palette_for(
         ThemeChoice::Auto => app_dark,
     };
     palette_for(config, themes, dark)
+}
+
+#[cfg(test)]
+mod tests {
+    use cpui_render::FontFeature;
+    use winc_config::Config;
+
+    use super::build_font_set;
+
+    #[test]
+    fn build_font_set_inherits_or_overrides_terminal_font_features() {
+        let mut cfg = Config::default();
+        cfg.editor_font_features = Some("ss01, zero, -calt".to_owned());
+        let inherited = build_font_set(&cfg);
+        let expected = vec![
+            FontFeature::new(*b"ss01", 1),
+            FontFeature::new(*b"zero", 1),
+            FontFeature::new(*b"calt", 0),
+        ];
+        assert_eq!(inherited.features.mono, expected);
+        assert_eq!(inherited.stacks[0].features, expected);
+
+        cfg.terminal_font_features = Some(String::new());
+        let cleared = build_font_set(&cfg);
+        assert_eq!(cleared.features.mono, expected);
+        assert!(cleared.stacks[0].features.is_empty());
+
+        cfg.terminal_font_features = Some("cv01=2".to_owned());
+        let overridden = build_font_set(&cfg);
+        assert_eq!(overridden.features.mono, expected);
+        assert_eq!(
+            overridden.stacks[0].features,
+            vec![FontFeature::new(*b"cv01", 2)]
+        );
+    }
 }

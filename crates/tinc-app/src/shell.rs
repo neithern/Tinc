@@ -124,6 +124,8 @@ pub struct TincShell {
     /// 首帧完成后的后台延迟预热（字体列表、本地 Shell、`hc` 可用性、自定义主题）触发时刻。
     deferred_warmup_at: Option<std::time::Instant>,
     themes: Arc<Themes>,
+    /// 启动期后台线程预加载的字体句柄（首窗初始化 `FontSystem::from_preload` 时认领，与事件循环/PTY 预热并行）。
+    font_preload: Option<std::thread::JoinHandle<Result<cpui_render::FontPreload, cpui_render::Error>>>,
     font_system: Option<FontSystem>,
     pending_windows: Vec<SavedWindow>,
     /// 上次保存的下拉终端独立会话（首次创建下拉终端窗口时一次性恢复）。
@@ -148,6 +150,9 @@ impl TincShell {
         config: Config,
         themes: Arc<Themes>,
         custom_themes_loaded: bool,
+        font_preload: Option<
+            std::thread::JoinHandle<Result<cpui_render::FontPreload, cpui_render::Error>>,
+        >,
     ) -> Self {
         let mut state = TincState::load();
         let running_marker = crate::app::output::running_marker_path();
@@ -243,6 +248,7 @@ impl TincShell {
             prewarmed_transport_rx,
             deferred_warmup_at: None,
             themes,
+            font_preload,
             font_system: None,
             pending_windows,
             quick_saved,
@@ -465,6 +471,15 @@ pub fn run() {
     crate::i18n::apply_choice(config.language);
     #[cfg(target_os = "macos")]
     crate::macos::sync_apple_languages(config.language.unwrap_or_default());
+    // 读完配置立即在后台线程预加载字体（`cpui_render::FontPreload` 为 `Send`），
+    // 与主题加载、`EventLoop::build()`、IPC 监听及 `tinc-pty` 预热并行。
+    let font_preload = {
+        let set = crate::app::build_font_set(&config);
+        std::thread::Builder::new()
+            .name("tinc-fonts-load".to_owned())
+            .spawn(move || cpui_render::FontPreload::new(&set))
+            .ok()
+    };
     let built_in = Themes::built_in();
     let (themes, custom_themes_loaded) = if config_uses_only_builtin_themes(&config, &built_in) {
         (Arc::new(built_in), false)
@@ -505,6 +520,7 @@ pub fn run() {
         config,
         themes,
         custom_themes_loaded,
+        font_preload,
     );
     if let Err(err) = event_loop.run_app(&mut shell) {
         eprintln!(

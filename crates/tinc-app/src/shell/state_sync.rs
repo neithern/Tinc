@@ -71,9 +71,8 @@ impl TincShell {
     }
 
     pub(super) fn sync_config_from(&mut self, from_key: u32) {
-        let Some((config, mut prefs, hc_config, from_agents, sync_agents)) = self
-            .slot(from_key)
-            .map(|s| {
+        let Some((config, mut prefs, hc_config, from_agents, sync_agents, source_has_renderer)) =
+            self.slot(from_key).map(|s| {
                 let agents = s.app.settings.installed_agents.clone();
                 let sync_agents = !s.app.settings.probe_in_flight
                     && (s.app.is_settings_window || !agents.is_empty())
@@ -84,6 +83,7 @@ impl TincShell {
                     s.app.hc_config.clone(),
                     agents,
                     sync_agents,
+                    s.app.renderer.is_some(),
                 )
             })
         else {
@@ -144,7 +144,8 @@ impl TincShell {
                 window.set_title(crate::i18n::tr("设置", "Settings"));
             }
             if slot.key != from_key {
-                slot.app.adopt_config((*config).clone());
+                slot.app
+                    .adopt_synced_config((*config).clone(), source_has_renderer);
                 slot.app.adopt_prefs(prefs.clone());
                 slot.app.adopt_hc_config(hc_config.clone());
                 if sync_agents {
