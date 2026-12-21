@@ -199,7 +199,6 @@ impl TincShell {
                     NoticeLevel::Warning,
                     crate::i18n::tr_fmt!(
                         "全局快捷键注册失败（错误码 {status}），可能已被系统或其他应用占用",
-                        "全域快捷鍵註冊失敗（錯誤碼 {status}），可能已被系統或其他應用程式佔用",
                         "Failed to register global shortcut (code {status}); it may already be in use by the system or another app"
                     ),
                 );

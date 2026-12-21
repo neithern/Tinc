@@ -4,11 +4,11 @@ use crate::i18n::tr;
 use super::*;
 
 fn pane_not_found_err(id: u16) -> String {
-    crate::i18n::tr_fmt!("未找到窗格 {id}", "找不到窗格 {id}", "Pane {id} not found")
+    crate::i18n::tr_fmt!("未找到窗格 {id}", "Pane {id} not found")
 }
 
 fn pane_locked_err(id: u16) -> String {
-    crate::i18n::tr_fmt!("pane_locked: 窗格 {id} 已锁定，拒绝外部写入", "pane_locked: 窗格 {id} 已鎖定，拒絕外部寫入", "pane_locked: pane {id} is locked; external write rejected")
+    crate::i18n::tr_fmt!("pane_locked: 窗格 {id} 已锁定，拒绝外部写入", "pane_locked: pane {id} is locked; external write rejected")
 }
 
 impl TincApp {
@@ -248,7 +248,7 @@ impl TincApp {
         if self.locked_panes.contains(&target_id) {
             self.show_notice_level(
                 NoticeLevel::Warning,
-                crate::i18n::tr_fmt!("已拦截外部写入：窗格 {target_id} 已锁定（按 ⇧⌘L 解锁）", "已攔截外部寫入：窗格 {target_id} 已鎖定（按 ⇧⌘L 解鎖）", "Blocked external write: Pane {target_id} is locked (⇧⌘L to unlock)"),
+                crate::i18n::tr_fmt!("已拦截外部写入：窗格 {target_id} 已锁定（按 ⇧⌘L 解锁）", "Blocked external write: Pane {target_id} is locked (⇧⌘L to unlock)"),
             );
             return Err(pane_locked_err(target_id));
         }
@@ -259,7 +259,7 @@ impl TincApp {
             (tab.modes, tab.ended.is_some())
         };
         if ended {
-            return Err(crate::i18n::tr_fmt!("窗格 {target_id} 进程已退出", "窗格 {target_id} 處理程序已結束", "Pane {target_id} process has exited"));
+            return Err(crate::i18n::tr_fmt!("窗格 {target_id} 进程已退出", "Pane {target_id} process has exited"));
         }
         let mut bytes = if paste {
             let mut buf = Vec::with_capacity(text.len() + 16);
@@ -482,7 +482,7 @@ impl TincApp {
         if self.locked_panes.contains(&target_id) {
             self.show_notice_level(
                 NoticeLevel::Warning,
-                crate::i18n::tr_fmt!("已拦截外部写入：窗格 {target_id} 已锁定（按 ⇧⌘L 解锁）", "已攔截外部寫入：窗格 {target_id} 已鎖定（按 ⇧⌘L 解鎖）", "Blocked external write: Pane {target_id} is locked (⇧⌘L to unlock)"),
+                crate::i18n::tr_fmt!("已拦截外部写入：窗格 {target_id} 已锁定（按 ⇧⌘L 解锁）", "Blocked external write: Pane {target_id} is locked (⇧⌘L to unlock)"),
             );
             let _ = reply.send(crate::ipc::json_error(&pane_locked_err(target_id)));
             return;

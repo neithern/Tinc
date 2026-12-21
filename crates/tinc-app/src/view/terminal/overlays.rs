@@ -332,10 +332,6 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
                 let _ = write!(count_buf, "{total_hits} matches");
                 &count_buf
             }
-            winc_i18n::Locale::ZhHant => {
-                let _ = write!(count_buf, "{total_hits} 處命中");
-                &count_buf
-            }
             winc_i18n::Locale::ZhCn => {
                 let _ = write!(count_buf, "{total_hits} 处命中");
                 &count_buf
@@ -515,9 +511,9 @@ pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<
     let (size, small) = (app.fonts.ui, app.fonts.ui_small);
 
     let raw_title = if up.file_count > 1 {
-        crate::i18n::tr_fmt!("正在上传到 {} ({}/{})", "正在上傳至 {} ({}/{})", "Uploading to {} ({}/{})"; up.host, up.file_index + 1, up.file_count)
+        crate::i18n::tr_fmt!("正在上传到 {} ({}/{})", "Uploading to {} ({}/{})"; up.host, up.file_index + 1, up.file_count)
     } else {
-        crate::i18n::tr_fmt!("正在上传到 {}", "正在上傳至 {}", "Uploading to {}"; up.host)
+        crate::i18n::tr_fmt!("正在上传到 {}", "Uploading to {}"; up.host)
     };
     let pct = if up.total > 0 {
         ((up.sent as f64 / up.total as f64) * 100.0).clamp(0.0, 100.0) as u32

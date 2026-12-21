@@ -143,7 +143,7 @@ impl TincApp {
                             if let Some(ssh_args) = fallback_ssh {
                                 self.show_notice_level(
                                     NoticeLevel::Warning,
-                                    crate::i18n::tr_fmt!("herdr-core 远端启动失败，已回退本地 ssh：{msg}", "herdr-core 遠端啟動失敗，已回退至本機 ssh：{msg}", "herdr-core remote launch failed; fell back to local ssh: {msg}"),
+                                    crate::i18n::tr_fmt!("herdr-core 远端启动失败，已回退本地 ssh：{msg}", "herdr-core remote launch failed; fell back to local ssh: {msg}"),
                                 );
                                 let (launch_args, control_path) =
                                     paste::ssh_args_with_control(&ssh_args);
@@ -193,7 +193,7 @@ impl TincApp {
                             } else {
                                 self.show_notice_level(
                                     NoticeLevel::Warning,
-                                    crate::i18n::tr_fmt!("herdr-core 启动失败，已回退本地终端：{msg}", "herdr-core 啟動失敗，已回退至本機終端機：{msg}", "herdr-core launch failed; fell back to local terminal: {msg}"),
+                                    crate::i18n::tr_fmt!("herdr-core 启动失败，已回退本地终端：{msg}", "herdr-core launch failed; fell back to local terminal: {msg}"),
                                 );
                                 let cwd = self
                                     .pane_by_id(pane_id)
@@ -302,7 +302,7 @@ impl TincApp {
                         hc::HcExitCheck::Live if quick => {
                             self.show_notice_level(
                                 NoticeLevel::Error,
-                                crate::i18n::tr_fmt!("重新附加 herdr-core 终端 {addr} 失败", "重新附加 herdr-core 終端機 {addr} 失敗", "Failed to reattach herdr-core terminal {addr}"),
+                                crate::i18n::tr_fmt!("重新附加 herdr-core 终端 {addr} 失败", "Failed to reattach herdr-core terminal {addr}"),
                             );
                             self.hc_panes.remove(&pane_id);
                             self.close_pane_by_id(pane_id);
@@ -334,7 +334,7 @@ impl TincApp {
                             };
                             self.show_notice_level(
                                 NoticeLevel::Warning,
-                                crate::i18n::tr_fmt!("等待 herdr-core 重连（{addr}）：{msg}", "等待 herdr-core 重新連線（{addr}）：{msg}", "Waiting for herdr-core reconnect ({addr}): {msg}"),
+                                crate::i18n::tr_fmt!("等待 herdr-core 重连（{addr}）：{msg}", "Waiting for herdr-core reconnect ({addr}): {msg}"),
                             );
                             hc::spawn_check_exit(
                                 self.hc_config.clone(),
@@ -362,7 +362,7 @@ impl TincApp {
                         Err(msg) => {
                             self.show_notice_level(
                                 NoticeLevel::Error,
-                                crate::i18n::tr_fmt!("获取 herdr-core 终端列表失败：{msg}", "取得 herdr-core 終端機清單失敗：{msg}", "Failed to list herdr-core terminals: {msg}"),
+                                crate::i18n::tr_fmt!("获取 herdr-core 终端列表失败：{msg}", "Failed to list herdr-core terminals: {msg}"),
                             );
                         }
                     }
@@ -377,7 +377,7 @@ impl TincApp {
                         Err(msg) => {
                             self.show_notice_level(
                                 NoticeLevel::Error,
-                                crate::i18n::tr_fmt!("获取 herdr-core 远程机器列表失败：{msg}", "取得 herdr-core 遠端主機清單失敗：{msg}", "Failed to list herdr-core remote machines: {msg}"),
+                                crate::i18n::tr_fmt!("获取 herdr-core 远程机器列表失败：{msg}", "Failed to list herdr-core remote machines: {msg}"),
                             );
                         }
                     }
@@ -389,7 +389,7 @@ impl TincApp {
                     self.hc_available = self.settings.hc_bin_path.is_some();
                     self.settings.hc_install_notice = Some(match result {
                         Ok(msg) => (msg, false),
-                        Err(err) => (crate::i18n::tr_fmt!("安装失败：{err}", "安裝失敗：{err}", "Installation failed: {err}"), true),
+                        Err(err) => (crate::i18n::tr_fmt!("安装失败：{err}", "Installation failed: {err}"), true),
                     });
                 }
             }
@@ -651,7 +651,7 @@ impl TincApp {
             }
             self.show_notice_level(
                 NoticeLevel::Error,
-                crate::i18n::tr_fmt!("附加 herdr-core 终端 {addr} 失败", "附加 herdr-core 終端機 {addr} 失敗", "Failed to attach herdr-core terminal {addr}"),
+                crate::i18n::tr_fmt!("附加 herdr-core 终端 {addr} 失败", "Failed to attach herdr-core terminal {addr}"),
             );
         }
         self.invalidate_agent_panel_cache();

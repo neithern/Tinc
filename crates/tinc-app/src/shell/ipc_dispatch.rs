@@ -27,7 +27,6 @@ impl TincShell {
             }
             return Err(crate::i18n::tr_fmt!(
                 "未找到标签为 '{tag}' 的窗格",
-                "找不到標籤為 '{tag}' 的窗格",
                 "No pane found with tag '{tag}'"
             ));
         }
@@ -265,7 +264,6 @@ impl TincShell {
                     let Some(app) = self.pane_window_mut(id) else {
                         let _ = reply.send(crate::ipc::json_error(&crate::i18n::tr_fmt!(
                             "未找到窗格 {id}",
-                            "找不到窗格 {id}",
                             "Pane {id} not found"
                         )));
                         return;
@@ -277,7 +275,6 @@ impl TincShell {
                     if self.pane_window(id).is_none() {
                         let _ = reply.send(crate::ipc::json_error(&crate::i18n::tr_fmt!(
                             "未找到窗格 {id}",
-                            "找不到窗格 {id}",
                             "Pane {id} not found"
                         )));
                         return;

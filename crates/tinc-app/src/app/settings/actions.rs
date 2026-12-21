@@ -774,7 +774,6 @@ pub(crate) fn default_agent_menu_entries(
     if let Some(kind) = missing_current {
         let title = crate::i18n::tr_fmt!(
             "{}（未检测到）",
-            "{}（未偵測到）",
             "{} (Not Detected)";
             kind.display_name()
         );
@@ -833,7 +832,6 @@ fn setting_choices(key: SettingKey, config: &Config, prefs: &TincPrefs) -> Vec<(
             vec![
                 (tr("跟随系统", "Auto"), cur.is_none_or(|v| *v == LocaleChoice::Auto)),
                 (Locale::ZhCn.native_name(), cur == Some(&LocaleChoice::Fixed(Locale::ZhCn))),
-                (Locale::ZhHant.native_name(), cur == Some(&LocaleChoice::Fixed(Locale::ZhHant))),
                 (Locale::EnUs.native_name(), cur == Some(&LocaleChoice::Fixed(Locale::EnUs))),
             ]
         }
@@ -917,8 +915,7 @@ pub(crate) fn apply_setting_choice(
             let choice = match index {
                 0 => LocaleChoice::Auto,
                 1 => LocaleChoice::Fixed(Locale::ZhCn),
-                2 => LocaleChoice::Fixed(Locale::ZhHant),
-                3 => LocaleChoice::Fixed(Locale::EnUs),
+                2 => LocaleChoice::Fixed(Locale::EnUs),
                 _ => return HitEffect::None,
             };
             config.language = (choice != LocaleChoice::Auto).then_some(choice);

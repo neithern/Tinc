@@ -5,18 +5,16 @@
 pub enum Locale {
     /// 简体中文。
     ZhCn,
-    /// 繁体中文。
-    ZhHant,
     /// 英文（美国）。
     EnUs,
 }
 
 impl Locale {
     /// 支持的语言数量（种），等于 [`Locale::ALL`] 的长度。
-    pub const COUNT: usize = 3;
+    pub const COUNT: usize = 2;
 
     /// 全部语言，顺序与设置中列出的顺序一致。
-    pub const ALL: [Locale; Locale::COUNT] = [Locale::ZhCn, Locale::ZhHant, Locale::EnUs];
+    pub const ALL: [Locale; Locale::COUNT] = [Locale::ZhCn, Locale::EnUs];
 
     /// 源语言：其他语言缺少某条消息时回退使用这种语言的文本。
     pub const SOURCE: Locale = Locale::ZhCn;
@@ -33,7 +31,6 @@ impl Locale {
     pub const fn tag(self) -> &'static str {
         match self {
             Locale::ZhCn => "zh-CN",
-            Locale::ZhHant => "zh-Hant",
             Locale::EnUs => "en-US",
         }
     }
@@ -42,30 +39,15 @@ impl Locale {
     pub const fn native_name(self) -> &'static str {
         match self {
             Locale::ZhCn => "简体中文",
-            Locale::ZhHant => "繁體中文",
             Locale::EnUs => "English",
         }
     }
 
     /// 返回与 BCP 47 语言标签 `tag` 最接近的受支持语言。
     pub fn matching(tag: &str) -> Option<Locale> {
-        let (lang, script, region) = parse_bcp47(tag)?;
+        let (lang, _, _) = parse_bcp47(tag)?;
         if lang.eq_ignore_ascii_case("zh") || lang.eq_ignore_ascii_case("yue") {
-            if script.is_some_and(|s| s.eq_ignore_ascii_case("hans")) {
-                return Some(Locale::ZhCn);
-            }
-            let traditional = script.is_some_and(|s| s.eq_ignore_ascii_case("hant"))
-                || lang.eq_ignore_ascii_case("yue")
-                || region.is_some_and(|r| {
-                    r.eq_ignore_ascii_case("tw")
-                        || r.eq_ignore_ascii_case("hk")
-                        || r.eq_ignore_ascii_case("mo")
-                });
-            Some(if traditional {
-                Locale::ZhHant
-            } else {
-                Locale::ZhCn
-            })
+            Some(Locale::ZhCn)
         } else if lang.eq_ignore_ascii_case("en") {
             Some(Locale::EnUs)
         } else {
@@ -87,40 +69,7 @@ impl Locale {
 
     /// 规范化 BCP 47 语言标签 `tag`（如 `pt_br` → `pt-BR`）；标签不合法时返回 `None`。
     pub fn normalize_tag(tag: &str) -> Option<String> {
-        let tag = tag.trim();
-        if tag.is_empty() {
-            return None;
-        }
-        let base = tag.split('@').next().unwrap_or(tag);
-        if base.is_empty() {
-            return None;
-        }
-        let mut parts = base.split(['-', '_']);
-        let lang = parts.next()?;
-        if !(2..=3).contains(&lang.len()) || !lang.bytes().all(|b| b.is_ascii_alphabetic()) {
-            return None;
-        }
-        let mut script: Option<&str> = None;
-        let mut region: Option<&str> = None;
-        for sub in parts {
-            if sub.is_empty() {
-                return None;
-            }
-            if script.is_none()
-                && region.is_none()
-                && sub.len() == 4
-                && sub.bytes().all(|b| b.is_ascii_alphabetic())
-            {
-                script = Some(sub);
-            } else if region.is_none()
-                && ((sub.len() == 2 && sub.bytes().all(|b| b.is_ascii_alphabetic()))
-                    || (sub.len() == 3 && sub.bytes().all(|b| b.is_ascii_digit())))
-            {
-                region = Some(sub);
-            } else {
-                return None;
-            }
-        }
+        let (lang, script, region) = parse_bcp47_parts(tag.trim(), true)?;
         let mut out = lang.to_ascii_lowercase();
         if let Some(script) = script {
             out.push('-');
@@ -168,15 +117,40 @@ impl Locale {
 
 /// 轻量解析 BCP 47 / POSIX 语言标签，返回 `(language, script, region)`。
 fn parse_bcp47(tag: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
-    let base = tag.split(['@', '.']).next().unwrap_or(tag);
-    let mut parts = base.split(['-', '_']).filter(|s| !s.is_empty());
-    let lang = parts.next()?;
+    parse_bcp47_parts(tag, false)
+}
+
+/// 解析 BCP 47 / POSIX 语言标签：`strict` 为 `true` 时拒绝空分段与未识别后缀。
+fn parse_bcp47_parts(tag: &str, strict: bool) -> Option<(&str, Option<&str>, Option<&str>)> {
+    if tag.is_empty() {
+        return None;
+    }
+    let base = if strict {
+        tag.split('@').next().unwrap_or(tag)
+    } else {
+        tag.split(['@', '.']).next().unwrap_or(tag)
+    };
+    if base.is_empty() {
+        return None;
+    }
+    let mut parts = base.split(['-', '_']);
+    let lang = if strict {
+        parts.next()?
+    } else {
+        parts.find(|s| !s.is_empty())?
+    };
     if !(2..=3).contains(&lang.len()) || !lang.bytes().all(|b| b.is_ascii_alphabetic()) {
         return None;
     }
     let mut script = None;
     let mut region = None;
     for sub in parts {
+        if sub.is_empty() {
+            if strict {
+                return None;
+            }
+            continue;
+        }
         if script.is_none()
             && region.is_none()
             && sub.len() == 4
@@ -188,7 +162,11 @@ fn parse_bcp47(tag: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
                 || (sub.len() == 3 && sub.bytes().all(|b| b.is_ascii_digit())))
         {
             region = Some(sub);
-            break;
+            if !strict {
+                break;
+            }
+        } else if strict {
+            return None;
         }
     }
     Some((lang, script, region))
@@ -211,7 +189,6 @@ impl LocaleChoice {
     pub const ALL: [LocaleChoice; Locale::COUNT + 1] = [
         LocaleChoice::Auto,
         LocaleChoice::Fixed(Locale::ZhCn),
-        LocaleChoice::Fixed(Locale::ZhHant),
         LocaleChoice::Fixed(Locale::EnUs),
     ];
 

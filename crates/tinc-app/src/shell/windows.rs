@@ -148,7 +148,6 @@ impl TincShell {
                     "{}",
                     crate::i18n::tr_fmt!(
                         "tinc: 无法初始化字体系统：{err}",
-                        "tinc: 無法初始化字型系統：{err}",
                         "tinc: failed to initialize font system: {err}"
                     )
                 );
@@ -364,7 +363,6 @@ impl TincShell {
                     "{}",
                     crate::i18n::tr_fmt!(
                         "tinc: 无法创建窗口：{err}",
-                        "tinc: 無法建立視窗：{err}",
                         "tinc: failed to create window: {err}"
                     )
                 );
@@ -443,7 +441,6 @@ impl TincShell {
                     "{}",
                     crate::i18n::tr_fmt!(
                         "tinc: 无法创建设置窗口：{err}",
-                        "tinc: 無法建立設定視窗：{err}",
                         "tinc: failed to create settings window: {err}"
                     )
                 );

@@ -982,7 +982,6 @@ impl TincApp {
                 detail.push(' ');
                 detail.push_str(&crate::i18n::tr_fmt!(
                     "另有 {kept_busy} 个保活终端将在后台继续运行。",
-                    "另有 {kept_busy} 個保活終端機將在背景繼續執行。",
                     "{kept_busy} persistent terminal(s) will keep running in the background."
                 ));
             } else if self.hc_config.backend == hc::TerminalBackend::Local

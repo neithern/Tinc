@@ -32,7 +32,7 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let connect = Rect::new(find.x - bar_gap - BUTTON, button_y, BUTTON, BUTTON);
     let new_agent = Rect::new(connect.x - bar_gap - BUTTON, button_y, BUTTON, BUTTON);
     let broadcast_pill = app.active_tab_broadcast().map(|total| {
-        let text = crate::i18n::tr_fmt!("广播 {total}", "廣播 {total}", "Broadcast {total}");
+        let text = crate::i18n::tr_fmt!("广播 {total}", "Broadcast {total}");
         let tw = frame.measure(Font::ui(app.fonts.ui_small), &text);
         let pw = (tw + 14.0).ceil();
         let rect = Rect::new(new_agent.x - bar_gap - pw, button_y, pw, BUTTON);

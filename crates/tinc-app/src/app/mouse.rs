@@ -24,7 +24,6 @@ impl TincApp {
             TabEnd::Exited(0) => Some(tr("已退出", "Exited").to_owned()),
             TabEnd::Exited(code) => Some(crate::i18n::tr_fmt!(
                 "已退出（{code}）",
-                "已結束（{code}）",
                 "Exited ({code})"
             )),
             // Herdr 断线已由右侧副行显示为 "Herdr · 已断开"，仅本地断线在主行保留 "已断开"。

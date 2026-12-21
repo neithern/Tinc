@@ -497,12 +497,12 @@ pub fn send_request_with_timeout(payload: &str, read_timeout: Duration) -> Resul
         .and_then(|_| stream.write_all(b"\n"))
         .and_then(|_| stream.flush())
         .map_err(|e| {
-            crate::i18n::tr_fmt!("发送请求失败：{e}", "傳送請求失敗：{e}", "Failed to send request: {e}")
+            crate::i18n::tr_fmt!("发送请求失败：{e}", "Failed to send request: {e}")
         })?;
     let mut line = String::new();
     let mut reader = BufReader::new((&stream).take((MAX_IPC_LINE_BYTES + 1) as u64));
     reader.read_line(&mut line).map_err(|e| {
-        crate::i18n::tr_fmt!("读取响应失败：{e}", "讀取回應失敗：{e}", "Failed to read response: {e}")
+        crate::i18n::tr_fmt!("读取响应失败：{e}", "Failed to read response: {e}")
     })?;
     if line.len() > MAX_IPC_LINE_BYTES {
         return Err(crate::i18n::tr(
@@ -555,7 +555,7 @@ fn connect_client_socket() -> Result<UnixStream, String> {
         }
     }
     if let Some((sock, err)) = last_err {
-        return Err(crate::i18n::tr_fmt!("无法连接到 Tinc 实例（{}）：{err}", "無法連線至 Tinc 執行個體（{}）：{err}", "Failed to connect to Tinc instance ({}): {err}"; sock.display()));
+        return Err(crate::i18n::tr_fmt!("无法连接到 Tinc 实例（{}）：{err}", "Failed to connect to Tinc instance ({}): {err}"; sock.display()));
     }
     Err(crate::i18n::tr(
         "未找到正在运行的 Tinc 实例（请先启动 Tinc，或在 Tinc 终端内运行）",

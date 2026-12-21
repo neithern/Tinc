@@ -190,7 +190,7 @@ impl TincApp {
             Err(err) => {
                 self.show_notice_level(
                     NoticeLevel::Error,
-                    crate::i18n::tr_fmt!("启动 tinc-pty 失败：{err}", "啟動 tinc-pty 失敗：{err}", "Failed to launch tinc-pty: {err}"),
+                    crate::i18n::tr_fmt!("启动 tinc-pty 失败：{err}", "Failed to launch tinc-pty: {err}"),
                 );
             }
         }
@@ -991,7 +991,7 @@ impl TincApp {
                             }
                             settings::Osc52Policy::Ask if !text.is_empty() => {
                                 let chars = text.chars().count();
-                                let msg = crate::i18n::tr_fmt!("程序请求写入系统剪贴板（{chars} 字符）", "程式請求寫入系統剪貼簿（{chars} 字元）", "Program requested to write {chars} chars to clipboard");
+                                let msg = crate::i18n::tr_fmt!("程序请求写入系统剪贴板（{chars} 字符）", "Program requested to write {chars} chars to clipboard");
                                 self.show_notice_with_action(
                                     NoticeLevel::Info,
                                     msg,
@@ -1247,7 +1247,7 @@ impl TincApp {
                 self.close_pane_by_id(id);
                 self.show_notice_level(
                     NoticeLevel::Error,
-                    crate::i18n::tr_fmt!("启动 {program} 失败：{error}", "啟動 {program} 失敗：{error}", "Failed to start {program}: {error}"),
+                    crate::i18n::tr_fmt!("启动 {program} 失败：{error}", "Failed to start {program}: {error}"),
                 );
                 true
             }

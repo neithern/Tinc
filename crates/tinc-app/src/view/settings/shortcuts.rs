@@ -449,7 +449,6 @@ fn draw_pending_banner(
             let other_title = other.spec().title;
             std::borrow::Cow::Owned(crate::i18n::tr_fmt!(
                 "与「{other_title}」冲突，点击替换或再按一次确认",
-                "與「{other_title}」衝突，點擊替換或再按一次確認",
                 "Conflicts with \"{other_title}\" — click Replace or press again"
             ))
         }

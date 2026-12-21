@@ -153,7 +153,7 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
             }
             let dir_str = if let Some(raw_dir) = get_str("direction") {
                 let Some(dir) = SplitDirection::parse(raw_dir) else {
-                    let msg = crate::i18n::tr_fmt!("不支持的拆分方向：{raw_dir}（可选 h|v）", "不支援的分割方向：{raw_dir}（可選 h|v）", "Unsupported split direction: {raw_dir} (expected h|v)");
+                    let msg = crate::i18n::tr_fmt!("不支持的拆分方向：{raw_dir}（可选 h|v）", "Unsupported split direction: {raw_dir} (expected h|v)");
                     return tool_result(&msg, true);
                 };
                 Some(dir.as_str())
@@ -189,7 +189,7 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
             let timeout_ms = get_u64("timeout_ms");
             let wait = if let Some(raw_w) = get_str("wait") {
                 let Some(cond) = WaitCondition::parse(raw_w) else {
-                    let msg = crate::i18n::tr_fmt!("不支持的 wait 条件：{raw_w}（可选 done|blocked|error|idle|any）", "不支援的 wait 條件：{raw_w}（可選 done|blocked|error|idle|any）", "Unsupported wait condition: {raw_w} (expected done|blocked|error|idle|any)");
+                    let msg = crate::i18n::tr_fmt!("不支持的 wait 条件：{raw_w}（可选 done|blocked|error|idle|any）", "Unsupported wait condition: {raw_w} (expected done|blocked|error|idle|any)");
                     return tool_result(&msg, true);
                 };
                 Some(cond)
@@ -238,7 +238,7 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
             }
             let until = if let Some(raw_u) = get_str("until") {
                 let Some(cond) = WaitCondition::parse(raw_u) else {
-                    let msg = crate::i18n::tr_fmt!("不支持的 until 条件：{raw_u}（可选 done|blocked|error|idle|any）", "不支援的 until 條件：{raw_u}（可選 done|blocked|error|idle|any）", "Unsupported until condition: {raw_u} (expected done|blocked|error|idle|any)");
+                    let msg = crate::i18n::tr_fmt!("不支持的 until 条件：{raw_u}（可选 done|blocked|error|idle|any）", "Unsupported until condition: {raw_u} (expected done|blocked|error|idle|any)");
                     return tool_result(&msg, true);
                 };
                 cond
@@ -247,7 +247,7 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
             };
             let mode = if let Some(raw_m) = get_str("mode") {
                 let Some(m) = WaitMode::parse(raw_m) else {
-                    let msg = crate::i18n::tr_fmt!("不支持的 mode：{raw_m}（可选 any|all）", "不支援的 mode：{raw_m}（可選 any|all）", "Unsupported mode: {raw_m} (expected any|all)");
+                    let msg = crate::i18n::tr_fmt!("不支持的 mode：{raw_m}（可选 any|all）", "Unsupported mode: {raw_m} (expected any|all)");
                     return tool_result(&msg, true);
                 };
                 Some(m)
@@ -368,7 +368,7 @@ fn call_tool(name: &str, args: &BTreeMap<String, Json>) -> String {
             tool_result(&body, is_err)
         }
         Err(err) => {
-            let msg = crate::i18n::tr_fmt!("连接 Tinc IPC 失败：{err}", "連線至 Tinc IPC 失敗：{err}", "Failed to connect to Tinc IPC: {err}");
+            let msg = crate::i18n::tr_fmt!("连接 Tinc IPC 失败：{err}", "Failed to connect to Tinc IPC: {err}");
             tool_result(&msg, true)
         }
     }

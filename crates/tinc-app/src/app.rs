@@ -1269,7 +1269,7 @@ impl TincApp {
                 self.measure_fonts();
             }
             Err(err) => {
-                self.error = Some(crate::i18n::tr_fmt!("渲染器初始化失败：{err}", "轉譯器初始化失敗：{err}", "Failed to initialize renderer: {err}"));
+                self.error = Some(crate::i18n::tr_fmt!("渲染器初始化失败：{err}", "Failed to initialize renderer: {err}"));
                 self.error_level = NoticeLevel::Error;
             }
         }

@@ -165,7 +165,7 @@ pub(crate) fn prune_in_background(dir: PathBuf, keep: HashSet<String>) {
         .name("tinc-terminal-outputs".to_owned())
         .spawn(move || prune_dir(&dir, &keep));
     if let Err(error) = spawned {
-        eprintln!("{}", crate::i18n::tr_fmt!("tinc: 无法清理终端输出：{error}", "tinc: 無法清理終端機輸出：{error}", "tinc: failed to prune terminal outputs: {error}"));
+        eprintln!("{}", crate::i18n::tr_fmt!("tinc: 无法清理终端输出：{error}", "tinc: failed to prune terminal outputs: {error}"));
     }
 }
 

@@ -875,7 +875,7 @@ impl TincApp {
         else {
             self.show_notice_level(
                 NoticeLevel::Warning,
-                crate::i18n::tr_fmt!("目标窗格 {target_pane} 不可用或已退出", "目標窗格 {target_pane} 無法使用或已結束", "Target pane {target_pane} is unavailable or exited"),
+                crate::i18n::tr_fmt!("目标窗格 {target_pane} 不可用或已退出", "Target pane {target_pane} is unavailable or exited"),
             );
             return;
         };
@@ -988,9 +988,9 @@ impl TincApp {
             return;
         };
         let payload = if cwd.is_empty() {
-            crate::i18n::tr_fmt!("以下来自终端窗格：\n```\n{text}\n```\n", "以下來自終端機窗格：\n```\n{text}\n```\n", "From terminal pane:\n```\n{text}\n```\n")
+            crate::i18n::tr_fmt!("以下来自终端窗格：\n```\n{text}\n```\n", "From terminal pane:\n```\n{text}\n```\n")
         } else {
-            crate::i18n::tr_fmt!("以下来自终端窗格（目录：{cwd}）：\n```\n{text}\n```\n", "以下來自終端機窗格（目錄：{cwd}）：\n```\n{text}\n```\n", "From terminal pane (cwd: {cwd}):\n```\n{text}\n```\n")
+            crate::i18n::tr_fmt!("以下来自终端窗格（目录：{cwd}）：\n```\n{text}\n```\n", "From terminal pane (cwd: {cwd}):\n```\n{text}\n```\n")
         };
         self.route_payload_to_agent(source_id, payload);
     }
@@ -1031,9 +1031,9 @@ impl TincApp {
             let output = lines.join("\n");
             let header = match block.exit {
                 Some(code) if code != 0 => {
-                    crate::i18n::tr_fmt!("命令执行失败（退出码 {code}，目录：{cwd}）：", "命令執行失敗（結束代碼 {code}，目錄：{cwd}）：", "Command failed (exit code {code}, cwd: {cwd}):")
+                    crate::i18n::tr_fmt!("命令执行失败（退出码 {code}，目录：{cwd}）：", "Command failed (exit code {code}, cwd: {cwd}):")
                 }
-                _ => crate::i18n::tr_fmt!("命令输出（目录：{cwd}）：", "命令輸出（目錄：{cwd}）：", "Command output (cwd: {cwd}):"),
+                _ => crate::i18n::tr_fmt!("命令输出（目录：{cwd}）：", "Command output (cwd: {cwd}):"),
             };
             let mut text = format!("{header}\n$ {cmd}\n");
             if !output.is_empty() {

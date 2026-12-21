@@ -658,9 +658,6 @@ fn popover_cell_subtitle(
                     winc_i18n::Locale::EnUs => {
                         let _ = write!(out, "Exited ({code})");
                     }
-                    winc_i18n::Locale::ZhHant => {
-                        let _ = write!(out, "已結束（{code}）");
-                    }
                     winc_i18n::Locale::ZhCn => {
                         let _ = write!(out, "已退出（{code}）");
                     }

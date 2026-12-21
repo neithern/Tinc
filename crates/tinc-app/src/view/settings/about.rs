@@ -224,7 +224,7 @@ pub(super) fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: 
             true,
         ),
         UpdateUiState::Available { latest, .. } => (
-            crate::i18n::tr_fmt!("发现新版本 v{latest}", "發現新版本 v{latest}", "New version v{latest}"),
+            crate::i18n::tr_fmt!("发现新版本 v{latest}", "New version v{latest}"),
             p.accent,
             if cfg!(target_os = "macos") {
                 tr("下载更新", "Download Update")
@@ -235,21 +235,21 @@ pub(super) fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: 
             true,
         ),
         UpdateUiState::Downloading { version } => (
-            crate::i18n::tr_fmt!("正在下载 Tinc v{version}…", "正在下載 Tinc v{version}…", "Downloading Tinc v{version}…"),
+            crate::i18n::tr_fmt!("正在下载 Tinc v{version}…", "Downloading Tinc v{version}…"),
             p.accent,
             tr("下载中…", "Downloading…"),
             false,
             false,
         ),
         UpdateUiState::ReadyToRelaunch { version, .. } => (
-            crate::i18n::tr_fmt!("已更新至 v{version}，重启即可生效", "已更新至 v{version}，重新啟動即可生效", "Updated to v{version} — relaunch to finish"),
+            crate::i18n::tr_fmt!("已更新至 v{version}，重启即可生效", "Updated to v{version} — relaunch to finish"),
             p.accent,
             tr("立即重启", "Relaunch"),
             true,
             true,
         ),
         UpdateUiState::OpenedDmg { version, .. } => (
-            crate::i18n::tr_fmt!("已下载 v{version}，请在镜像窗口拖入应用程序", "已下載 v{version}，請在映像檔視窗拖入應用程式", "Downloaded v{version}: drag Tinc.app to Applications"),
+            crate::i18n::tr_fmt!("已下载 v{version}，请在镜像窗口拖入应用程序", "Downloaded v{version}: drag Tinc.app to Applications"),
             p.accent,
             tr("重新检查", "Recheck"),
             false,

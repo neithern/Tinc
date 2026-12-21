@@ -1,6 +1,4 @@
-//! Tinc 专属多语言界面文案辅助（复用 `winc_i18n` 全局语言状态，支持简体中文、繁體中文与英文）。
-
-mod zh_hant;
+//! Tinc 专属多语言界面文案辅助（复用 `winc_i18n` 全局语言状态，支持简体中文与英文）。
 
 use std::sync::OnceLock;
 use winc_i18n::{Locale, LocaleChoice};
@@ -32,44 +30,34 @@ pub(crate) fn is_en() -> bool {
     winc_i18n::locale() == Locale::EnUs
 }
 
-/// 当前界面语言是否为繁体中文。
-#[inline]
-pub(crate) fn is_zh_hant() -> bool {
-    ensure_cli_locale();
-    winc_i18n::locale() == Locale::ZhHant
-}
-
 /// 按当前界面语言惰性展开对应的 `format!(...)` 分支（单次读取语言，零无效参数格式化）。
 ///
 /// 支持两种用法：
-/// - 仅使用捕获变量：`tr_fmt!("简体 {x}", "繁體 {x}", "EN {x}")`
-/// - 带共享格式参数：`tr_fmt!("简体 {}", "繁體 {}", "EN {}"; val)`
+/// - 仅使用捕获变量：`tr_fmt!("简体 {x}", "EN {x}")`
+/// - 带共享格式参数：`tr_fmt!("简体 {}", "EN {}"; val)`
 macro_rules! tr_fmt {
-    ($zh_cn:literal, $zh_hant:literal, $en:literal $(,)?) => {{
+    ($zh_cn:literal, $en:literal $(,)?) => {{
         match $crate::i18n::locale() {
             winc_i18n::Locale::EnUs => format!($en),
-            winc_i18n::Locale::ZhHant => format!($zh_hant),
             winc_i18n::Locale::ZhCn => format!($zh_cn),
         }
     }};
-    ($zh_cn:literal, $zh_hant:literal, $en:literal; $($arg:tt)+) => {{
+    ($zh_cn:literal, $en:literal; $($arg:tt)+) => {{
         match $crate::i18n::locale() {
             winc_i18n::Locale::EnUs => format!($en, $($arg)+),
-            winc_i18n::Locale::ZhHant => format!($zh_hant, $($arg)+),
             winc_i18n::Locale::ZhCn => format!($zh_cn, $($arg)+),
         }
     }};
 }
 pub(crate) use tr_fmt;
 
-/// 按当前界面语言返回简体中文、繁体中文或英文静态文案。
+/// 按当前界面语言返回简体中文或英文静态文案。
 #[inline]
 pub(crate) fn tr(zh: &'static str, en: &'static str) -> &'static str {
     ensure_cli_locale();
     match winc_i18n::locale() {
         Locale::EnUs => en,
         Locale::ZhCn => zh,
-        Locale::ZhHant => zh_hant::translate(zh),
     }
 }
 
@@ -78,7 +66,6 @@ pub(crate) fn cjk_language() -> Option<&'static str> {
     ensure_cli_locale();
     match winc_i18n::locale() {
         Locale::ZhCn => Some("zh-cn"),
-        Locale::ZhHant => Some("zh-hant"),
         Locale::EnUs => None,
     }
 }
@@ -108,7 +95,7 @@ pub(crate) fn init_cli_locale() -> Locale {
             .and_then(|path| winc_config::Config::reload_from(&path).map(|(c, _)| c))
             .and_then(|c| c.language);
         match configured {
-            Some(LocaleChoice::Fixed(loc)) => loc,
+            Some(choice) if choice != LocaleChoice::Auto => choice.resolve(),
             _ => {
                 let in_tinc = std::env::var("TERM_PROGRAM").ok().as_deref() == Some("tinc");
                 let lang = std::env::var("LANG").ok();
@@ -131,31 +118,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn zh_hant_cjk_language_and_translations() {
+    fn locale_cjk_language_and_translations() {
         let prev = winc_i18n::locale();
-
-        winc_i18n::set_locale(Locale::ZhHant);
-        assert_eq!(cjk_language(), Some("zh-hant"));
-        assert!(!is_en());
-        assert!(is_zh_hant());
-        assert_eq!(tr("跟随系统", "Auto"), "跟隨系統");
-        assert_eq!(tr("新建标签", "New Tab"), "新增分頁");
-        assert_eq!(tr("GitHub 仓库", "GitHub Repository"), "GitHub 儲存庫");
-        assert_eq!(tr("检查更新…", "Check for Updates…"), "檢查更新…");
         let n = 3;
-        assert_eq!(tr_fmt!("共 {n} 项", "共 {n} 項", "{n} items"), "共 3 項");
-        assert_eq!(tr_fmt!("值 {}", "數值 {}", "val {}"; n), "數值 3");
 
         winc_i18n::set_locale(Locale::ZhCn);
         assert_eq!(cjk_language(), Some("zh-cn"));
+        assert!(!is_en());
         assert_eq!(tr("新建标签", "New Tab"), "新建标签");
-        assert_eq!(tr_fmt!("共 {n} 项", "共 {n} 項", "{n} items"), "共 3 项");
+        assert_eq!(tr_fmt!("共 {n} 项", "{n} items"), "共 3 项");
 
         winc_i18n::set_locale(Locale::EnUs);
         assert_eq!(cjk_language(), None);
         assert!(is_en());
         assert_eq!(tr("新建标签", "New Tab"), "New Tab");
-        assert_eq!(tr_fmt!("值 {}", "數值 {}", "val {}"; n), "val 3");
+        assert_eq!(tr_fmt!("值 {}", "val {}"; n), "val 3");
 
         winc_i18n::set_locale(prev);
     }

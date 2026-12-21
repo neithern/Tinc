@@ -319,16 +319,6 @@ pub(super) fn draw_pty_daemon_status_row(
             } else {
                 let _ = write!(hint_buf, "Running · {} {noun}", info.total_sessions);
             }
-        } else if crate::i18n::is_zh_hant() {
-            if info.detached_sessions > 0 {
-                let _ = write!(
-                    hint_buf,
-                    "執行中 · {} 個工作階段（{} 個背景）",
-                    info.total_sessions, info.detached_sessions
-                );
-            } else {
-                let _ = write!(hint_buf, "執行中 · {} 個工作階段", info.total_sessions);
-            }
         } else if info.detached_sessions > 0 {
             let _ = write!(
                 hint_buf,

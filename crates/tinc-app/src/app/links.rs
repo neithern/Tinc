@@ -340,8 +340,8 @@ impl TincApp {
                                 .unwrap_or(crate::i18n::tr("可执行文件", "executable"))
                         });
                     self.open_confirm(
-                        crate::i18n::tr_fmt!("运行可执行文件“{name}”？", "執行可執行檔「{name}」？", "Run executable \"{name}\"?"),
-                        crate::i18n::tr_fmt!("{} 将由系统默认终端执行。", "{} 將由系統預設終端機執行。", "{} will be executed by the system default terminal."; path.display()),
+                        crate::i18n::tr_fmt!("运行可执行文件“{name}”？", "Run executable \"{name}\"?"),
+                        crate::i18n::tr_fmt!("{} 将由系统默认终端执行。", "{} will be executed by the system default terminal."; path.display()),
                         crate::i18n::tr("运行", "Run").to_owned(),
                         true,
                         ConfirmAction::OpenExecutable(path),

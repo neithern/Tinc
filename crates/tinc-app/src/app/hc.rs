@@ -6,7 +6,7 @@
 //! - Tinc 通过 `tinc-pty` 在窗格中运行 `hc attach [--history 1000] <addr>`，
 //!   并在关闭窗格、关闭窗口、异常断线及 `Ctrl+\` 时做好生命周期桥接。
 
-use crate::i18n::{is_en, is_zh_hant, tr};
+use crate::i18n::tr;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -541,14 +541,14 @@ fn run_install(cfg: &HcConfig) -> Result<String, String> {
         .map_err(|e| e.to_string())?;
     if output.status.success() {
         let dir = crate::paths::shorten_home(&install_dir.to_string_lossy());
-        return Ok(crate::i18n::tr_fmt!("已安装至 {dir}，新建终端将自动生效", "已安裝至 {dir}，新建終端機將自動生效", "Installed to {dir}; applies to new terminals"));
+        return Ok(crate::i18n::tr_fmt!("已安装至 {dir}，新建终端将自动生效", "Installed to {dir}; applies to new terminals"));
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
     if let Some(msg) = extract_hc_error(&stderr, &stdout) {
         Err(msg)
     } else {
-        Err(crate::i18n::tr_fmt!("安装脚本退出异常（{}）", "安裝指令碼結束異常（{}）", "Install script exited with error ({})"; output.status))
+        Err(crate::i18n::tr_fmt!("安装脚本退出异常（{}）", "Install script exited with error ({})"; output.status))
     }
 }
 
@@ -578,32 +578,24 @@ fn run_hc_update(bin: &str) -> Result<String, String> {
             .unwrap_or("");
         return Ok(if !updated {
             if ver.is_empty() {
-                if is_en() {
-                    "Already up to date".to_owned()
-                } else {
-                    "已是最新版本".to_owned()
-                }
-            } else if is_en() {
-                format!("Already up to date (v{ver})")
+                tr("已是最新版本", "Already up to date").to_owned()
             } else {
-                format!("已是最新版本（v{ver}）")
+                crate::i18n::tr_fmt!("已是最新版本（v{ver}）", "Already up to date (v{ver})")
             }
         } else if ver.is_empty() {
-            if is_en() {
-                "Updated herdr-core; running terminals were kept".to_owned()
-            } else if is_zh_hant() {
-                "已更新 herdr-core，執行中的終端機已保留".to_owned()
-            } else {
-                "已更新 herdr-core，运行中的终端已保留".to_owned()
-            }
+            tr(
+                "已更新 herdr-core，运行中的终端已保留",
+                "Updated herdr-core; running terminals were kept",
+            )
+            .to_owned()
         } else {
-            crate::i18n::tr_fmt!("已更新至 v{ver}，运行中的终端已保留", "已更新至 v{ver}，執行中的終端機已保留", "Updated to v{ver}; running terminals were kept")
+            crate::i18n::tr_fmt!("已更新至 v{ver}，运行中的终端已保留", "Updated to v{ver}; running terminals were kept")
         });
     }
     if let Some(msg) = extract_hc_error(&stderr, &stdout) {
         Err(msg)
     } else {
-        Err(crate::i18n::tr_fmt!("hc update 退出异常（{}）", "hc update 結束異常（{}）", "hc update exited with error ({})"; output.status))
+        Err(crate::i18n::tr_fmt!("hc update 退出异常（{}）", "hc update exited with error ({})"; output.status))
     }
 }
 
@@ -650,7 +642,7 @@ fn extract_hc_error(stderr: &str, stdout: &str) -> Option<String> {
 fn append_macos_app_mgmt_hint(msg: &str) -> String {
     #[cfg(target_os = "macos")]
     if msg.contains("belongs to system package manager") {
-        return crate::i18n::tr_fmt!("{msg}（macOS 请在「系统设置 → 隐私与安全性 → App 管理」中允许 Tinc）", "{msg}（macOS 請在「系統設定 → 隱私權與安全性 → App 管理」中允許 Tinc）", "{msg} (on macOS, allow Tinc in System Settings → Privacy & Security → App Management)");
+        return crate::i18n::tr_fmt!("{msg}（macOS 请在「系统设置 → 隐私与安全性 → App 管理」中允许 Tinc）", "{msg} (on macOS, allow Tinc in System Settings → Privacy & Security → App Management)");
     }
     msg.to_owned()
 }
@@ -1176,7 +1168,7 @@ fn hc_run(cfg: &HcConfig, args: &[&str]) -> Result<String, HcError> {
     }
     let mut child = cmd.spawn().map_err(|err| HcError {
         kind: "spawn_failed".to_owned(),
-        message: crate::i18n::tr_fmt!("启动 {bin} 失败：{err}", "啟動 {bin} 失敗：{err}", "Failed to launch {bin}: {err}"),
+        message: crate::i18n::tr_fmt!("启动 {bin} 失败：{err}", "Failed to launch {bin}: {err}"),
     })?;
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -1223,7 +1215,7 @@ fn hc_run(cfg: &HcConfig, args: &[&str]) -> Result<String, HcError> {
                 let _ = stderr_thread.join();
                 return Err(HcError {
                     kind: "wait_failed".to_owned(),
-                    message: crate::i18n::tr_fmt!("等待 {bin} 结束失败：{err}", "等待 {bin} 結束失敗：{err}", "Failed to wait for {bin}: {err}"),
+                    message: crate::i18n::tr_fmt!("等待 {bin} 结束失败：{err}", "Failed to wait for {bin}: {err}"),
                 });
             }
         }
@@ -1268,7 +1260,7 @@ fn parse_hc_error(stderr: &[u8], code: Option<i32>) -> HcError {
     } else {
         HcError {
             kind: String::new(),
-            message: crate::i18n::tr_fmt!("hc 退出码 {}", "hc 結束代碼 {}", "hc exited with code {}"; code.unwrap_or(-1)),
+            message: crate::i18n::tr_fmt!("hc 退出码 {}", "hc exited with code {}"; code.unwrap_or(-1)),
         }
     }
 }

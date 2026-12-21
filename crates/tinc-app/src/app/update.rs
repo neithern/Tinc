@@ -194,7 +194,7 @@ impl TincApp {
                     release_url: url.clone(),
                 });
                 if !suppress_toast {
-                    let msg = crate::i18n::tr_fmt!("发现新版本 v{latest}", "發現新版本 v{latest}", "New version v{latest}");
+                    let msg = crate::i18n::tr_fmt!("发现新版本 v{latest}", "New version v{latest}");
                     let action = if cfg!(target_os = "macos") {
                         ToastAction {
                             label: tr("下载更新", "Download Update").to_owned(),
@@ -277,7 +277,7 @@ impl TincApp {
         if !suppress_toast {
             self.show_notice_level(
                 NoticeLevel::Info,
-                crate::i18n::tr_fmt!("正在下载 Tinc v{version}…", "正在下載 Tinc v{version}…", "Downloading Tinc v{version}…"),
+                crate::i18n::tr_fmt!("正在下载 Tinc v{version}…", "Downloading Tinc v{version}…"),
             );
             self.error_until = Some(std::time::Instant::now() + Duration::from_secs(180));
         }
@@ -347,7 +347,7 @@ impl TincApp {
                     app_path: app_path.clone(),
                 });
                 if !suppress_toast {
-                    let text = crate::i18n::tr_fmt!("已更新至 v{version}，重启即可生效", "已更新至 v{version}，重新啟動即可生效", "Updated to v{version} — relaunch to finish");
+                    let text = crate::i18n::tr_fmt!("已更新至 v{version}，重启即可生效", "Updated to v{version} — relaunch to finish");
                     self.show_notice_with_action(
                         NoticeLevel::Success,
                         text,
@@ -370,7 +370,7 @@ impl TincApp {
                     dmg_path,
                 });
                 if !suppress_toast {
-                    let text = crate::i18n::tr_fmt!("已下载 v{version}（{file}），请在镜像窗口拖入应用程序", "已下載 v{version}（{file}），請在映像檔視窗拖入應用程式", "Downloaded v{version} ({file}): drag Tinc.app to Applications");
+                    let text = crate::i18n::tr_fmt!("已下载 v{version}（{file}），请在镜像窗口拖入应用程序", "Downloaded v{version} ({file}): drag Tinc.app to Applications");
                     self.show_notice_level(NoticeLevel::Success, text);
                 }
             }
@@ -584,14 +584,14 @@ fn download_and_install_update(version: &str, release_url: &str) -> UpdateDownlo
             let _ = std::fs::remove_file(&dmg_path);
             let detail = String::from_utf8_lossy(&out.stderr).trim().to_owned();
             return UpdateDownloadResult::Failed {
-                reason: crate::i18n::tr_fmt!("下载更新失败：{detail}", "下載更新失敗：{detail}", "Failed to download update: {detail}"),
+                reason: crate::i18n::tr_fmt!("下载更新失败：{detail}", "Failed to download update: {detail}"),
                 release_url: release_url.to_owned(),
             };
         }
         Err(err) => {
             let _ = std::fs::remove_file(&dmg_path);
             return UpdateDownloadResult::Failed {
-                reason: crate::i18n::tr_fmt!("下载更新失败：{err}", "下載更新失敗：{err}", "Failed to download update: {err}"),
+                reason: crate::i18n::tr_fmt!("下载更新失败：{err}", "Failed to download update: {err}"),
                 release_url: release_url.to_owned(),
             };
         }

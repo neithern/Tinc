@@ -550,7 +550,6 @@ pub fn run() {
                 "{}",
                 crate::i18n::tr_fmt!(
                     "tinc: 无法创建事件循环：{err}",
-                    "tinc: 無法建立事件迴圈：{err}",
                     "tinc: failed to create event loop: {err}"
                 )
             );
@@ -582,7 +581,6 @@ pub fn run() {
             "{}",
             crate::i18n::tr_fmt!(
                 "tinc: 事件循环异常退出：{err}",
-                "tinc: 事件迴圈異常結束：{err}",
                 "tinc: event loop exited abnormally: {err}"
             )
         );

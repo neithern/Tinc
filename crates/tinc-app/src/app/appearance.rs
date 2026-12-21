@@ -70,7 +70,6 @@ impl TincApp {
         let err_msg = |err| {
             crate::i18n::tr_fmt!(
                 "加载字体失败：{err}",
-                "載入字體失敗：{err}",
                 "Failed to load fonts: {err}"
             )
         };

@@ -915,7 +915,6 @@ impl TincApp {
                     NoticeLevel::Warning,
                     crate::i18n::tr_fmt!(
                         "全局快捷键注册失败（错误码 {status}），可能已被系统或其他应用占用",
-                        "全域快捷鍵註冊失敗（錯誤碼 {status}），可能已被系統或其他應用程式佔用",
                         "Failed to register global shortcut (code {status}); it may already be in use by the system or another app"
                     ),
                 );
@@ -1142,7 +1141,7 @@ impl TincApp {
                 true,
             ),
             Outcome::Failed(err) => (
-                crate::i18n::tr_fmt!("操作失败：{err}", "操作失敗：{err}", "Operation failed: {err}"),
+                crate::i18n::tr_fmt!("操作失败：{err}", "Operation failed: {err}"),
                 true,
             ),
         });
@@ -1419,7 +1418,7 @@ impl TincApp {
             let lines = text.lines().count().max(2);
             self.open_confirm(
                 crate::i18n::tr("确认粘贴多行内容？", "Paste multi-line content?").to_owned(),
-                crate::i18n::tr_fmt!("剪贴板内容包含 {lines} 行，直接粘贴到终端可能会立即执行其中的命令。", "剪貼簿內容包含 {lines} 行，直接貼上到終端機可能會立即執行其中的命令。", "Clipboard contains {lines} lines. Pasting directly into the terminal may immediately execute commands."),
+                crate::i18n::tr_fmt!("剪贴板内容包含 {lines} 行，直接粘贴到终端可能会立即执行其中的命令。", "Clipboard contains {lines} lines. Pasting directly into the terminal may immediately execute commands."),
                 crate::i18n::tr("粘贴", "Paste").to_owned(),
                 false,
                 ConfirmAction::Paste { pane, text },

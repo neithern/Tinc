@@ -1219,7 +1219,7 @@ fn draw_end_notice(
         (tr("终端辅助进程已退出", "Terminal helper exited").to_owned(), p.error)
     } else {
         match tab.ended? {
-            TabEnd::Exited(code) => (crate::i18n::tr_fmt!("进程已退出（退出码 {code}）", "處理程序已結束（結束代碼 {code}）", "Process exited (code {code})"), p.text_dim),
+            TabEnd::Exited(code) => (crate::i18n::tr_fmt!("进程已退出（退出码 {code}）", "Process exited (code {code})"), p.text_dim),
             TabEnd::Disconnected => (tr("终端连接已断开", "Terminal disconnected").to_owned(), p.error),
         }
     };

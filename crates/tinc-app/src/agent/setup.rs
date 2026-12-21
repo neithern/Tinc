@@ -92,7 +92,6 @@ pub fn install_skill(kind: AgentKind) -> Result<String, String> {
         std::fs::create_dir_all(parent).map_err(|e| {
             crate::i18n::tr_fmt!(
                 "创建目录失败：{e}",
-                "建立目錄失敗：{e}",
                 "Failed to create directory: {e}"
             )
         })?;
@@ -100,13 +99,11 @@ pub fn install_skill(kind: AgentKind) -> Result<String, String> {
     crate::paths::write_atomic(&target, SKILL_MD, false).map_err(|e| {
         crate::i18n::tr_fmt!(
             "写入 Skill 失败：{e}",
-            "寫入 Skill 失敗：{e}",
             "Failed to write Skill: {e}"
         )
     })?;
     Ok(crate::i18n::tr_fmt!(
         "已安装 {} Skill：{}",
-        "已安裝 {} Skill：{}",
         "Installed {} Skill: {}";
         kind.display_name(),
         target.display()
@@ -123,7 +120,6 @@ pub fn hooks_snippet(kind: AgentKind) -> Result<(PathBuf, String), String> {
     let Some((script_path, _, _)) = hook_paths(&home, kind) else {
         return Err(crate::i18n::tr_fmt!(
             "{} 暂无需 Hooks 桥接脚本，请直接安装 Skill",
-            "{} 暫不需要 Hooks 橋接指令碼，請直接安裝 Skill",
             "{} does not need a Hooks bridge script; install Skill directly";
             kind.display_name()
         ));
@@ -148,7 +144,6 @@ pub fn install_hooks(kind: AgentKind) -> Result<String, String> {
     let Some((script_path, config_path, marker)) = hook_paths(&home, kind) else {
         return Err(crate::i18n::tr_fmt!(
             "{} 暂无需 Hooks 桥接脚本",
-            "{} 暫不需要 Hooks 橋接指令碼",
             "{} does not need a Hooks bridge script";
             kind.display_name()
         ));
@@ -157,7 +152,6 @@ pub fn install_hooks(kind: AgentKind) -> Result<String, String> {
         std::fs::create_dir_all(parent).map_err(|e| {
             crate::i18n::tr_fmt!(
                 "创建目录失败：{e}",
-                "建立目錄失敗：{e}",
                 "Failed to create directory: {e}"
             )
         })?;
@@ -168,7 +162,6 @@ pub fn install_hooks(kind: AgentKind) -> Result<String, String> {
     crate::paths::write_atomic(&script_path, &script_body, false).map_err(|e| {
         crate::i18n::tr_fmt!(
             "写入桥接脚本失败：{e}",
-            "寫入橋接指令碼失敗：{e}",
             "Failed to write bridge script: {e}"
         )
     })?;
@@ -182,7 +175,6 @@ pub fn install_hooks(kind: AgentKind) -> Result<String, String> {
         std::fs::create_dir_all(parent).map_err(|e| {
             crate::i18n::tr_fmt!(
                 "创建配置目录失败：{e}",
-                "建立設定目錄失敗：{e}",
                 "Failed to create config directory: {e}"
             )
         })?;
@@ -232,7 +224,6 @@ fn merge_json_hooks(
             if existing.contains(marker) {
                 return Ok(crate::i18n::tr_fmt!(
                     "已更新桥接脚本：{}（{} 中已存在 Tinc Hooks 配置）",
-                    "已更新橋接指令碼：{}（{} 中已存在 Tinc Hooks 設定）",
                     "Updated bridge script: {} (Tinc Hooks already present in {})";
                     script_path.display(),
                     settings_path.display()
@@ -242,7 +233,6 @@ fn merge_json_hooks(
                 if obj.iter().any(|(k, _)| k == "hooks") {
                     return Ok(crate::i18n::tr_fmt!(
                         "已写入桥接脚本：{}。检测到 {} 已有自定义 hooks 字段，为避免覆盖请手动合并：\n\n{snippet}",
-                        "已寫入橋接指令碼：{}。偵測到 {} 已有自訂 hooks 欄位，為避免覆寫請手動合併：\n\n{snippet}",
                         "Wrote bridge script: {}. Custom hooks detected in {}; please merge manually to avoid overwriting:\n\n{snippet}";
                         script_path.display(),
                         settings_path.display()
@@ -261,14 +251,12 @@ fn merge_json_hooks(
                     crate::paths::write_atomic(settings_path, &merged, false).map_err(|e| {
                         crate::i18n::tr_fmt!(
                             "写入 {} 失败：{e}",
-                            "寫入 {} 失敗：{e}",
                             "Failed to write {}: {e}";
                             settings_path.display()
                         )
                     })?;
                     return Ok(crate::i18n::tr_fmt!(
                         "已安装桥接脚本 {} 并更新 {}",
-                        "已安裝橋接指令碼 {} 並更新 {}",
                         "Installed bridge script {} and updated {}";
                         script_path.display(),
                         settings_path.display()
@@ -277,7 +265,6 @@ fn merge_json_hooks(
             }
             Ok(crate::i18n::tr_fmt!(
                 "已写入桥接脚本：{}。请将以下配置手动加入 {}：\n\n{snippet}",
-                "已寫入橋接指令碼：{}。請將以下設定手動加入 {}：\n\n{snippet}",
                 "Wrote bridge script: {}. Please add the following config to {} manually:\n\n{snippet}";
                 script_path.display(),
                 settings_path.display()
@@ -288,7 +275,6 @@ fn merge_json_hooks(
                 |e| {
                     crate::i18n::tr_fmt!(
                         "创建 {} 失败：{e}",
-                        "建立 {} 失敗：{e}",
                         "Failed to create {}: {e}";
                         settings_path.display()
                     )
@@ -296,7 +282,6 @@ fn merge_json_hooks(
             )?;
             Ok(crate::i18n::tr_fmt!(
                 "已安装桥接脚本 {} 并创建 {}",
-                "已安裝橋接指令碼 {} 並建立 {}",
                 "Installed bridge script {} and created {}";
                 script_path.display(),
                 settings_path.display()
@@ -316,7 +301,6 @@ fn merge_codex_toml(
             if existing.contains(marker) {
                 return Ok(crate::i18n::tr_fmt!(
                     "已更新桥接脚本：{}（{} 中已存在 Tinc notify 配置）",
-                    "已更新橋接指令碼：{}（{} 中已存在 Tinc notify 設定）",
                     "Updated bridge script: {} (Tinc notify already present in {})";
                     script_path.display(),
                     config_path.display()
@@ -329,7 +313,6 @@ fn merge_codex_toml(
             if has_notify {
                 return Ok(crate::i18n::tr_fmt!(
                     "已写入桥接脚本：{}。检测到 {} 已有 notify 配置，为避免覆盖请手动合并：\n\n{snippet}",
-                    "已寫入橋接指令碼：{}。偵測到 {} 已有 notify 設定，為避免覆寫請手動合併：\n\n{snippet}",
                     "Wrote bridge script: {}. Existing notify config detected in {}; please merge manually:\n\n{snippet}";
                     script_path.display(),
                     config_path.display()
@@ -352,14 +335,12 @@ fn merge_codex_toml(
             crate::paths::write_atomic(config_path, &merged, false).map_err(|e| {
                 crate::i18n::tr_fmt!(
                     "写入 {} 失败：{e}",
-                    "寫入 {} 失敗：{e}",
                     "Failed to write {}: {e}";
                     config_path.display()
                 )
             })?;
             Ok(crate::i18n::tr_fmt!(
                 "已安装桥接脚本 {} 并更新 {}",
-                "已安裝橋接指令碼 {} 並更新 {}",
                 "Installed bridge script {} and updated {}";
                 script_path.display(),
                 config_path.display()
@@ -370,7 +351,6 @@ fn merge_codex_toml(
                 |e| {
                     crate::i18n::tr_fmt!(
                         "创建 {} 失败：{e}",
-                        "建立 {} 失敗：{e}",
                         "Failed to create {}: {e}";
                         config_path.display()
                     )
@@ -378,7 +358,6 @@ fn merge_codex_toml(
             )?;
             Ok(crate::i18n::tr_fmt!(
                 "已安装桥接脚本 {} 并创建 {}",
-                "已安裝橋接指令碼 {} 並建立 {}",
                 "Installed bridge script {} and created {}";
                 script_path.display(),
                 config_path.display()
