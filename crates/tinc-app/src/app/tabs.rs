@@ -677,56 +677,106 @@ impl TincApp {
         self.split_pane_axis(id, axis);
     }
 
-    /// 计算包含 `pane_id` 的标签当前窗格数（含尚未落地的待拆分请求）。
-    pub(crate) fn tab_pane_count_with_pending(&self, pane_id: u16) -> Option<usize> {
-        let tab = self
-            .tabs
+    /// 查找包含指定窗格 ID 的标签下标。
+    fn tab_index_for_pane(&self, pane_id: u16) -> Option<usize> {
+        self.tabs
             .iter()
-            .find(|t| t.panes().any(|pane| pane.id == pane_id))?;
-        let pending = self
+            .position(|t| t.panes().any(|pane| pane.id == pane_id))
+    }
+
+    /// 返回指定窗格当前能否向右 / 向下拆分 `(can_split_right, can_split_down)`（供浮动工具栏与右键菜单共用）。
+    pub(crate) fn split_pane_availability(&self, pane_id: u16) -> (bool, bool) {
+        (
+            self.check_split_pane_axis(pane_id, SplitAxis::Horizontal).is_ok(),
+            self.check_split_pane_axis(pane_id, SplitAxis::Vertical).is_ok(),
+        )
+    }
+
+    /// 校验包含 `pane_id` 的标签能否沿 `axis` 继续拆分（总数上限 25 且拆后满足最小可用宽高）。
+    pub(crate) fn check_split_pane_axis(
+        &self,
+        pane_id: u16,
+        axis: SplitAxis,
+    ) -> Result<(), SplitLimit> {
+        let Some(tab_idx) = self.tab_index_for_pane(pane_id) else {
+            return Err(SplitLimit::Panes);
+        };
+        let tab = &self.tabs[tab_idx];
+        let body = self.body_rect();
+        if self.pending_spawns.is_empty() {
+            if tab.pane_count() >= MAX_PANES_PER_TAB {
+                return Err(SplitLimit::Panes);
+            }
+            return self
+                .split_layouts
+                .get(tab_idx)
+                .map_or(Ok(()), |layout| layout.check_split_axis_in(body, pane_id, axis));
+        }
+        let pending_splits: Vec<(u16, SplitAxis, Option<u16>)> = self
             .pending_spawns
             .iter()
-            .filter(|req| {
-                req.split_into
-                    .is_some_and(|(parent_id, _)| tab.panes().any(|pane| pane.id == parent_id))
-            })
-            .count();
-        Some(tab.pane_count() + pending)
-    }
-
-    /// 返回包含 `pane_id` 的标签是否还能继续拆分窗格（上限 [`MAX_PANES_PER_TAB`]）。
-    pub(crate) fn can_split_pane(&self, pane_id: u16) -> bool {
-        self.tab_pane_count_with_pending(pane_id)
-            .is_some_and(|count| count < MAX_PANES_PER_TAB)
-    }
-
-    /// 沿指定方向拆分指定窗格（供窗格右上角浮动工具栏与快捷键共用）。
-    pub(super) fn split_pane_axis(&mut self, pane_id: u16, axis: SplitAxis) {
-        self.finish_rename(true);
-        if self.agent_panel.pending_payload.is_some() {
-            self.cancel_agent_pick();
-        } else if self.focus == Focus::AgentPanel {
-            self.set_focus(Focus::Terminal);
+            .filter_map(|req| req.split_into.map(|(p, a)| (p, a, req.id)))
+            .filter(|&(parent_id, _, _)| tab.panes().any(|pane| pane.id == parent_id))
+            .collect();
+        if tab.pane_count() + pending_splits.len() >= MAX_PANES_PER_TAB {
+            return Err(SplitLimit::Panes);
         }
-        if !self.can_split_pane(pane_id) {
-            self.show_notice_level(NoticeLevel::Info, max_panes_notice().to_owned());
-            return;
-        }
-        let Some(cwd) = self.pane_by_id(pane_id).map(|p| p.cwd.clone()) else {
-            return;
+        let Some(layout) = self.split_layouts.get(tab_idx) else {
+            return Ok(());
         };
+        if pending_splits.is_empty() {
+            layout.check_split_axis_in(body, pane_id, axis)
+        } else {
+            let mut root = layout.root.clone();
+            for (idx, &(parent_id, pending_axis, req_id)) in pending_splits.iter().enumerate() {
+                let new_id = req_id.unwrap_or_else(|| u16::MAX.saturating_sub(idx as u16));
+                let _ = root.split_pane_balanced(parent_id, new_id, pending_axis);
+            }
+            root.check_split_axis_in(body, pane_id, axis)
+        }
+    }
+
+    /// 统一校验并入队一次窗格拆分请求（供快捷键、浮动工具栏与 IPC/MCP 共用），返回分配或预留的窗格 ID。
+    pub(super) fn enqueue_pane_split(
+        &mut self,
+        pane_id: u16,
+        axis: SplitAxis,
+        prealloc_id: bool,
+        cwd: Vec<u8>,
+        shell: Option<(String, Vec<String>)>,
+        tag: Option<String>,
+    ) -> Result<Option<u16>, SplitLimit> {
+        self.check_split_pane_axis(pane_id, axis)?;
+        let id = prealloc_id.then(|| self.alloc_pane_id());
+        self.finish_rename(true);
         self.pending_spawns.push(PendingSpawn {
-            id: None,
+            id,
             cwd,
             split_into: Some((pane_id, axis)),
-            shell: None,
-            tag: None,
+            shell,
+            tag,
             env: Vec::new(),
             ssh_session: None,
         });
         self.start_helper();
         self.flush_spawns();
         self.request_redraw();
+        Ok(id)
+    }
+
+    /// 沿指定方向拆分指定窗格（供窗格右上角浮动工具栏与快捷键共用）。
+    pub(super) fn split_pane_axis(&mut self, pane_id: u16, axis: SplitAxis) {
+        if self.agent_panel.pending_payload.is_some() {
+            self.cancel_agent_pick();
+        } else if self.focus == Focus::AgentPanel {
+            self.set_focus(Focus::Terminal);
+        }
+        let Some(cwd) = self.pane_by_id(pane_id).map(|p| p.cwd.clone()) else {
+            return;
+        };
+        if let Err(limit) = self.enqueue_pane_split(pane_id, axis, false, cwd, None, None) {
+            self.show_notice_level(NoticeLevel::Info, limit.notice().to_owned());
+        }
     }
 
     /// 临时最大化当前活动窗格，或从最大化状态还原分屏布局（`⇧⌘↩`）。
@@ -1904,9 +1954,20 @@ impl TincApp {
         let scrollback = self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
         let integration = integration_dir(&self.config);
         let pending = std::mem::take(&mut self.pending_spawns);
+        let body = self.body_rect();
         for req in pending {
             let id = req.id.unwrap_or_else(|| self.alloc_pane_id());
-            let size = self.default_grid_size();
+            let size = req
+                .split_into
+                .and_then(|(parent_id, axis)| {
+                    let index = self.tab_index_for_pane(parent_id)?;
+                    let rect = self
+                        .split_layouts
+                        .get(index)?
+                        .estimated_split_rect(body, parent_id, axis);
+                    Some(self.grid_size_for(rect))
+                })
+                .unwrap_or_else(|| self.default_grid_size());
             let fallback_cwd = self.terminal_start_dir();
             let cwd = if req.ssh_session.is_some() {
                 if req.cwd.is_empty() {
@@ -1992,11 +2053,12 @@ impl TincApp {
             tab.output = output_name;
             tab.remote_target = remote_target;
             if let Some((parent_id, axis)) = req.split_into
-                && let Some(index) = self
-                    .tabs
-                    .iter()
-                    .position(|t| t.panes().any(|pane| pane.id == parent_id))
+                && let Some(index) = self.tab_index_for_pane(parent_id)
                 && self.tabs[index].pane_count() < MAX_PANES_PER_TAB
+                && self
+                    .split_layouts
+                    .get(index)
+                    .is_none_or(|l| l.check_split_axis_in(body, parent_id, axis).is_ok())
             {
                 insert_pane(&mut self.tabs, index, tab);
                 if let Some(layout) = self.split_layouts.get_mut(index) {

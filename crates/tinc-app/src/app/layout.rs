@@ -5,10 +5,14 @@ use winc_config::Json;
 
 /// 分屏分隔间距（逻辑像素，对齐 Winc 岛屿卡片间距 `ISLAND_GAP`）。
 pub(crate) const DIVIDER: f32 = crate::theme::ISLAND_GAP;
-/// 拆分窗格最小宽度（逻辑像素）。
+/// 拆分窗格最小宽度（逻辑像素，用于分隔线拖拽与窗口缩小时的下限保护）。
 pub(crate) const PANE_MIN_W: f32 = 80.0;
-/// 拆分窗格最小高度（逻辑像素）。
+/// 拆分窗格最小高度（逻辑像素，用于分隔线拖拽与窗口缩小时的下限保护）。
 pub(crate) const PANE_MIN_H: f32 = 60.0;
+/// 继续触发新拆分时要求每个同轴槽位至少保留的宽度（逻辑像素，保证可读列宽与浮动工具栏完整显示）。
+pub(crate) const SPLIT_MIN_PANE_W: f32 = 160.0;
+/// 继续触发新拆分时要求每个同轴槽位至少保留的高度（逻辑像素）。
+pub(crate) const SPLIT_MIN_PANE_H: f32 = 80.0;
 
 /// 分屏轴向。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +21,17 @@ pub(crate) enum SplitAxis {
     Horizontal,
     /// 上下拆分（中间为水平分隔线）。
     Vertical,
+}
+
+impl SplitAxis {
+    /// 返回矩形沿该拆分轴向的跨度（横向取宽，纵向取高）。
+    #[inline]
+    fn span(self, rect: Rect) -> f32 {
+        match self {
+            Self::Horizontal => rect.w,
+            Self::Vertical => rect.h,
+        }
+    }
 }
 
 /// 窗格方向导航的方向。
@@ -97,6 +112,147 @@ impl SplitNode {
             Self::Split { first, second, .. } => {
                 first.split_pane(target_id, new_id, axis)
                     || second.split_pane(target_id, new_id, axis)
+            }
+        }
+    }
+
+    /// 在树中查找 `target_id` 并按 `axis` 拆分为 `(target_id, new_id)`，
+    /// 随后仅对包含 `target_id` 的最内层连续同轴子树链按槽位权重局部均分，避免连拆越拆越窄且不扰动外层或正交分支。
+    pub(crate) fn split_pane_balanced(
+        &mut self,
+        target_id: u16,
+        new_id: u16,
+        axis: SplitAxis,
+    ) -> bool {
+        if !self.split_pane(target_id, new_id, axis) {
+            return false;
+        }
+        if self.rebalance_innermost_axis_chain(target_id, axis) {
+            self.equalize_axis_chain(axis);
+        }
+        true
+    }
+
+    /// 自底向上定位包含 `target_id` 的最内层连续 `target_axis` 拆分链并在遇到首个异轴父节点处触发局部均分。
+    /// 返回 `true` 表示当前子树本身仍处于该连续同轴链内（交由上层继续向上归并，直至异轴父节点或根节点）。
+    fn rebalance_innermost_axis_chain(&mut self, target_id: u16, target_axis: SplitAxis) -> bool {
+        match self {
+            Self::Pane(id) => *id == target_id,
+            Self::Split {
+                axis,
+                first,
+                second,
+                ..
+            } => {
+                if first.rebalance_innermost_axis_chain(target_id, target_axis) {
+                    if *axis == target_axis {
+                        return true;
+                    }
+                    first.equalize_axis_chain(target_axis);
+                } else if second.rebalance_innermost_axis_chain(target_id, target_axis) {
+                    if *axis == target_axis {
+                        return true;
+                    }
+                    second.equalize_axis_chain(target_axis);
+                }
+                false
+            }
+        }
+    }
+
+    /// 仅对连续同轴 `target_axis` 节点按 `axis_weight` 均分，遇到异轴节点或叶子即停止。
+    fn equalize_axis_chain(&mut self, target_axis: SplitAxis) {
+        if let Self::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } = self
+            && *axis == target_axis
+        {
+            let w1 = first.axis_weight(target_axis);
+            let w2 = second.axis_weight(target_axis);
+            *ratio = (w1 as f32 / (w1 + w2) as f32).clamp(0.05, 0.95);
+            first.equalize_axis_chain(target_axis);
+            second.equalize_axis_chain(target_axis);
+        }
+    }
+
+    /// 零分配查找包含 `target_id` 的最外层连续 `split_axis` 拆分链在 `rect` 中的可用尺寸与当前槽位数 `(span_px, slots)`。
+    fn enclosing_axis_span(
+        &self,
+        rect: Rect,
+        target_id: u16,
+        split_axis: SplitAxis,
+        chain_top: Option<(f32, usize)>,
+    ) -> Option<(f32, usize)> {
+        match self {
+            Self::Pane(id) if *id == target_id => {
+                Some(chain_top.unwrap_or_else(|| (split_axis.span(rect), 1)))
+            }
+            Self::Pane(_) => None,
+            Self::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => {
+                let next_chain = if *axis == split_axis {
+                    Some(chain_top.unwrap_or_else(|| {
+                        (split_axis.span(rect), self.axis_weight(split_axis))
+                    }))
+                } else {
+                    None
+                };
+                let (r1, _, r2) = split_rect(rect, *axis, *ratio);
+                first
+                    .enclosing_axis_span(r1, target_id, split_axis, next_chain)
+                    .or_else(|| second.enclosing_axis_span(r2, target_id, split_axis, next_chain))
+            }
+        }
+    }
+
+    /// 按当前布局区域 `body` 校验将 `target_id` 沿 `axis` 拆分后，同轴各槽位是否仍满足最小可用宽高。
+    pub(crate) fn check_split_axis_in(
+        &self,
+        body: Rect,
+        target_id: u16,
+        axis: SplitAxis,
+    ) -> Result<(), crate::app::SplitLimit> {
+        if body.w <= 1.0 || body.h <= 1.0 {
+            return Ok(());
+        }
+        let Some((span, slots)) = self.enclosing_axis_span(body, target_id, axis, None) else {
+            return Ok(());
+        };
+        let next_slots = slots + 1;
+        let slot_size = (span - DIVIDER * slots as f32) / next_slots as f32;
+        match axis {
+            SplitAxis::Horizontal if slot_size < SPLIT_MIN_PANE_W => {
+                Err(crate::app::SplitLimit::TooNarrow)
+            }
+            SplitAxis::Vertical if slot_size < SPLIT_MIN_PANE_H => {
+                Err(crate::app::SplitLimit::TooShort)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// 查找指定窗格在 `body` 区域中的当前几何矩形（零分配，用于估算新拆分窗格初始尺寸）。
+    pub(crate) fn pane_rect_in(&self, body: Rect, target_id: u16) -> Option<Rect> {
+        match self {
+            Self::Pane(id) if *id == target_id => Some(body),
+            Self::Pane(_) => None,
+            Self::Split {
+                axis,
+                ratio,
+                first,
+                second,
+            } => {
+                let (r1, _, r2) = split_rect(body, *axis, *ratio);
+                first
+                    .pane_rect_in(r1, target_id)
+                    .or_else(|| second.pane_rect_in(r2, target_id))
             }
         }
     }
@@ -425,10 +581,10 @@ impl TabLayout {
         }
     }
 
-    /// 按 `axis` 拆分 `target_id` 为 `(target_id, new_id)`，并自动退出放大模式以便立即可见。
+    /// 按 `axis` 拆分 `target_id` 为 `(target_id, new_id)`，同轴局部均分并自动退出放大模式以便立即可见。
     pub(crate) fn split_pane(&mut self, target_id: u16, new_id: u16, axis: SplitAxis) {
         self.zoomed = None;
-        if !self.root.split_pane(target_id, new_id, axis) {
+        if !self.root.split_pane_balanced(target_id, new_id, axis) {
             let old = std::mem::replace(&mut self.root, SplitNode::Pane(0));
             self.root = SplitNode::Split {
                 axis,
@@ -456,6 +612,27 @@ impl TabLayout {
         if self.zoomed == Some(old_id) {
             self.zoomed = Some(new_id);
         }
+    }
+
+    /// 按当前窗口内容区 `body` 校验将 `target_id` 沿 `axis` 拆分是否满足最小可用宽高。
+    pub(crate) fn check_split_axis_in(
+        &self,
+        body: Rect,
+        target_id: u16,
+        axis: SplitAxis,
+    ) -> Result<(), crate::app::SplitLimit> {
+        self.root.check_split_axis_in(body, target_id, axis)
+    }
+
+    /// 估算将 `target_id` 沿 `axis` 拆分后新窗格的近似矩形（用于 PTY 派生初始尺寸）。
+    pub(crate) fn estimated_split_rect(
+        &self,
+        body: Rect,
+        target_id: u16,
+        axis: SplitAxis,
+    ) -> Rect {
+        let base = self.root.pane_rect_in(body, target_id).unwrap_or(body);
+        split_rect(base, axis, 0.5).2
     }
 
     /// 当前是否处于单窗格放大状态（仅在多于 1 个窗格时有效）。
@@ -649,6 +826,97 @@ fn split_rect(rect: Rect, axis: SplitAxis, ratio: f32) -> (Rect, Rect, Rect) {
             let second = Rect::new(rect.x, rect.y + h1 + DIVIDER, rect.w, h2);
             (first, div, second)
         }
+    }
+}
+
+#[cfg(test)]
+mod grid_limit_tests {
+    use cpui_render::Rect;
+
+    use super::{DIVIDER, SPLIT_MIN_PANE_H, SPLIT_MIN_PANE_W, SplitAxis, SplitNode};
+    use crate::app::SplitLimit;
+
+    #[test]
+    fn same_axis_splits_rebalance_evenly_without_disturbing_orthogonal_branches() {
+        let mut root = SplitNode::Pane(1);
+        assert!(root.split_pane_balanced(1, 2, SplitAxis::Horizontal));
+        assert!(root.split_pane_balanced(2, 3, SplitAxis::Horizontal));
+        assert!(root.split_pane_balanced(3, 4, SplitAxis::Horizontal));
+        let body = Rect::new(0.0, 0.0, 1000.0 + DIVIDER * 3.0, 600.0);
+        for id in 1..=4u16 {
+            let r = root.pane_rect_in(body, id).unwrap();
+            assert!((r.w - 250.0).abs() <= DIVIDER, "pane {id} width {} != 250", r.w);
+        }
+
+        // 在第 2 列内纵向拆分两次，第 2 列均分为 3 行，且不改变外层 4 列等宽。
+        assert!(root.split_pane_balanced(2, 5, SplitAxis::Vertical));
+        assert!(root.split_pane_balanced(5, 6, SplitAxis::Vertical));
+        let r1 = root.pane_rect_in(body, 1).unwrap();
+        let r2 = root.pane_rect_in(body, 2).unwrap();
+        let r5 = root.pane_rect_in(body, 5).unwrap();
+        let r6 = root.pane_rect_in(body, 6).unwrap();
+        assert!((r1.w - 250.0).abs() <= DIVIDER);
+        assert!((r2.h - r5.h).abs() <= DIVIDER && (r5.h - r6.h).abs() <= DIVIDER);
+
+        // 嵌套异轴回归测试：H(1, V(2, H(3, 4))) 中把窗格 1 调宽至 0.7 后再横拆窗格 3，
+        // 仅内层 H(3, 5, 4) 等分，外层窗格 1 的自定义比例 0.7 不得被破坏。
+        let mut nested = SplitNode::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.7,
+            first: Box::new(SplitNode::Pane(1)),
+            second: Box::new(SplitNode::Split {
+                axis: SplitAxis::Vertical,
+                ratio: 0.5,
+                first: Box::new(SplitNode::Pane(2)),
+                second: Box::new(SplitNode::Split {
+                    axis: SplitAxis::Horizontal,
+                    ratio: 0.5,
+                    first: Box::new(SplitNode::Pane(3)),
+                    second: Box::new(SplitNode::Pane(4)),
+                }),
+            }),
+        };
+        assert!(nested.split_pane_balanced(3, 5, SplitAxis::Horizontal));
+        let outer = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        let p1 = nested.pane_rect_in(outer, 1).unwrap();
+        let p3 = nested.pane_rect_in(outer, 3).unwrap();
+        let p5 = nested.pane_rect_in(outer, 5).unwrap();
+        let p4 = nested.pane_rect_in(outer, 4).unwrap();
+        assert!((p1.w - (1000.0 - DIVIDER) * 0.7).abs() <= 2.0);
+        assert!((p3.w - p5.w).abs() <= DIVIDER && (p5.w - p4.w).abs() <= DIVIDER);
+    }
+
+    #[test]
+    fn adaptive_min_size_scales_with_window_dimensions() {
+        // 窄窗 700px：最多容纳 4 列（4×160 + 3×DIVIDER <= 700），第 5 列被拦。
+        let narrow = Rect::new(0.0, 0.0, 700.0, 400.0);
+        let mut root = SplitNode::Pane(1);
+        for next_id in 2..=4u16 {
+            assert_eq!(
+                root.check_split_axis_in(narrow, next_id - 1, SplitAxis::Horizontal),
+                Ok(())
+            );
+            assert!(root.split_pane_balanced(next_id - 1, next_id, SplitAxis::Horizontal));
+        }
+        assert_eq!(
+            root.check_split_axis_in(narrow, 4, SplitAxis::Horizontal),
+            Err(SplitLimit::TooNarrow)
+        );
+        // 同一布局放到 1600px 宽屏上可以继续拆出第 5、6、7、8 列。
+        let wide = Rect::new(0.0, 0.0, 1600.0, 400.0);
+        assert_eq!(root.check_split_axis_in(wide, 4, SplitAxis::Horizontal), Ok(()));
+
+        // 纵向最小高度同理。
+        let short = Rect::new(0.0, 0.0, 800.0, SPLIT_MIN_PANE_H * 2.0 + DIVIDER - 4.0);
+        assert_eq!(
+            SplitNode::Pane(1).check_split_axis_in(short, 1, SplitAxis::Vertical),
+            Err(SplitLimit::TooShort)
+        );
+        let tall = Rect::new(0.0, 0.0, SPLIT_MIN_PANE_W * 2.0 + DIVIDER + 4.0, 400.0);
+        assert_eq!(
+            SplitNode::Pane(1).check_split_axis_in(tall, 1, SplitAxis::Horizontal),
+            Ok(())
+        );
     }
 }
 
@@ -851,8 +1119,9 @@ mod tests {
 
         assert!(layout.resize_pane(3, SplitAxis::Horizontal, -0.1));
         let (rects, _) = layout.compute(body, &[1, 2, 3]);
-        // 最外层 (1 | 2,3) 仍保持均分，内层 (2 | 3) 比例收窄。
-        assert!((rects[0].unwrap().w - 499.0).abs() <= 2.0);
+        // 最外层 (1 | 2,3) 保持同轴自动均分的 1/3 宽度，内层 (2 | 3) 比例收窄。
+        let expected_w0 = (1000.0 - DIVIDER) / 3.0;
+        assert!((rects[0].unwrap().w - expected_w0).abs() <= 2.0);
         assert!(rects[1].unwrap().w < rects[2].unwrap().w);
         assert!(!layout.resize_pane(3, SplitAxis::Vertical, 0.05));
 

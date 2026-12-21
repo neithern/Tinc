@@ -802,11 +802,23 @@ impl TincApp {
                     true,
                 ));
             }
+            let (can_split_right, can_split_down) = self
+                .tabs
+                .get(i)
+                .map_or((false, false), |t| self.split_pane_availability(t.id));
             entries.extend([
                 // 分屏操作
                 PopupEntry::Separator,
-                PopupEntry::item(tr("向右拆分", "Split Right"), MenuCommand::SplitRight, true),
-                PopupEntry::item(tr("向下拆分", "Split Down"), MenuCommand::SplitDown, true),
+                PopupEntry::item(
+                    tr("向右拆分", "Split Right"),
+                    MenuCommand::SplitRight,
+                    can_split_right,
+                ),
+                PopupEntry::item(
+                    tr("向下拆分", "Split Down"),
+                    MenuCommand::SplitDown,
+                    can_split_down,
+                ),
                 PopupEntry::item(
                     tr("均分窗格", "Equalize Panes"),
                     MenuCommand::EqualizeSplits,

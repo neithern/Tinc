@@ -206,9 +206,6 @@ impl TincApp {
         } else {
             return Ok(self.ipc_new_tab(cwd, cmd, tag, Vec::new()));
         };
-        if !self.can_split_pane(target_id) {
-            return Err(max_panes_notice().to_owned());
-        }
         let axis = match direction {
             crate::ipc::SplitDirection::Horizontal => SplitAxis::Horizontal,
             crate::ipc::SplitDirection::Vertical => SplitAxis::Vertical,
@@ -219,20 +216,10 @@ impl TincApp {
             .unwrap_or(fallback_cwd);
         let shell = cmd.filter(|s| !s.is_empty()).map(ipc_cmd_shell);
         let cleaned_tag = tag.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-        let id = self.alloc_pane_id();
-        self.finish_rename(true);
-        self.pending_spawns.push(PendingSpawn {
-            id: Some(id),
-            cwd: cwd_bytes,
-            split_into: Some((target_id, axis)),
-            shell,
-            tag: cleaned_tag,
-            env: Vec::new(),
-            ssh_session: None,
-        });
-        self.start_helper();
-        self.flush_spawns();
-        self.request_redraw();
+        let id = self
+            .enqueue_pane_split(target_id, axis, true, cwd_bytes, shell, cleaned_tag)
+            .map_err(|limit| limit.notice().to_owned())?
+            .expect("prealloc_id=true always allocates pane id");
         Ok(id)
     }
 

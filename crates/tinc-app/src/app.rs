@@ -50,15 +50,38 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-/// 单个终端标签内允许拆分的最大窗格数（同时保证侧栏窗格数正圆角标始终为个位数 2–9）。
-pub(crate) const MAX_PANES_PER_TAB: usize = 9;
+/// 单个终端标签内允许拆分的最大窗格总数（配合窗口尺寸自适应最小宽高，不再写死固定行列数）。
+pub(crate) const MAX_PANES_PER_TAB: usize = 25;
 
-/// 达到单标签窗格上限时的统一提示文案（快捷键/工具栏 Toast 与 IPC/MCP 错误共用）。
-pub(crate) fn max_panes_notice() -> &'static str {
-    crate::i18n::tr(
-        "单个终端最多支持 9 个窗格",
-        "A terminal tab can have at most 9 panes",
-    )
+/// 触发窗格拆分上限的具体原因（用于区分总数上限与窄/矮窗口尺寸不足提示）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SplitLimit {
+    /// 已达单标签最大窗格总数（25 个）。
+    Panes,
+    /// 当前所在行/窗格宽度不足，拆后将低于最小可用宽度。
+    TooNarrow,
+    /// 当前所在列/窗格高度不足，拆后将低于最小可用高度。
+    TooShort,
+}
+
+impl SplitLimit {
+    /// 返回达到拆分上限时的统一提示文案（快捷键/工具栏 Toast 与 IPC/MCP 错误共用）。
+    pub(crate) fn notice(self) -> &'static str {
+        match self {
+            Self::Panes => crate::i18n::tr(
+                "单个终端最多支持 25 个窗格",
+                "A terminal tab can have at most 25 panes",
+            ),
+            Self::TooNarrow => crate::i18n::tr(
+                "当前窗格宽度不足，无法继续向右拆分",
+                "Pane is too narrow to split horizontally",
+            ),
+            Self::TooShort => crate::i18n::tr(
+                "当前窗格高度不足，无法继续向下拆分",
+                "Pane is too short to split vertically",
+            ),
+        }
+    }
 }
 
 /// 轻量系统剪贴板文本句柄（macOS 直连 `NSPasteboard`，避免引入 `arboard` 与重复 `objc2-app-kit`）。

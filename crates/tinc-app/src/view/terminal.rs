@@ -277,7 +277,8 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
             };
             let overlay_cy = overlay_top + (BUTTON_SMALL + 4.0) / 2.0;
             let mut badge_right = rect.right() - 10.0;
-            let avoid_rect = inline_card.or(pane_draw.cursor_rect);
+            let avoid_rect =
+                inline_card.or_else(|| pane_focused.then_some(pane_draw.cursor_rect).flatten());
             let leaving_at = (!show_toolbar && !locked)
                 .then(|| {
                     app.toolbar_leaving
@@ -307,6 +308,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
                 None
             };
             if let Some((expanded, interactive, opacity, dy)) = toolbar_anim {
+                let (can_split_right, can_split_down) = app.split_pane_availability(pane_id);
                 if let Some(toolbar) = draw_pane_toolbar(
                     app,
                     frame,
@@ -316,7 +318,8 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
                     expanded,
                     interactive,
                     locked,
-                    pane_count < crate::app::MAX_PANES_PER_TAB,
+                    can_split_right,
+                    can_split_down,
                     pane_count > 1,
                     zoomed && is_active_pane,
                     overlay_top,
@@ -398,7 +401,8 @@ fn draw_pane_toolbar(
     expanded: bool,
     interactive: bool,
     locked: bool,
-    can_split: bool,
+    can_split_right: bool,
+    can_split_down: bool,
     can_zoom: bool,
     is_zoomed: bool,
     bar_y: f32,
@@ -438,10 +442,11 @@ fn draw_pane_toolbar(
             let btn_rect = Rect::new(bx, bar.y + FLOATING_TOOLBAR_PAD, btn, btn);
             let hovered = interactive && app.hover == Some(hit_kind);
             let active = matches!(hit_kind, HeaderHit::PaneZoom(_)) && is_zoomed;
-            let disabled = matches!(
-                hit_kind,
-                HeaderHit::PaneSplitRight(_) | HeaderHit::PaneSplitDown(_)
-            ) && !can_split;
+            let disabled = match hit_kind {
+                HeaderHit::PaneSplitRight(_) => !can_split_right,
+                HeaderHit::PaneSplitDown(_) => !can_split_down,
+                _ => false,
+            };
             if matches!(hit_kind, HeaderHit::LockPane(_)) {
                 draw_lock_button(frame, p, btn_rect, locked, hovered, pane_rect);
             } else {
