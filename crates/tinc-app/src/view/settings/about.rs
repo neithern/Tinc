@@ -95,8 +95,8 @@ pub(super) fn draw_about_page(
         r0,
         tr("架构", "Architecture"),
         tr(
-            "本地 PTY（内置保活）/ herdr-core，基于 Winc 引擎",
-            "Local PTY (Keep-Alive) / herdr-core on Winc engine",
+            "本地 PTY（内置保活）/ Herdr，基于 Winc 引擎",
+            "Local PTY (Keep-Alive) / Herdr on Winc engine",
         ),
     );
     let r1 = Rect::new(x, card_y + SETTINGS_ROW, w, SETTINGS_ROW);
@@ -124,12 +124,12 @@ pub(super) fn draw_about_page(
         .chord(crate::app::shortcuts::ShortcutAction::OpenInlineAgent)
     {
         let key_str = chord.format_display(cfg!(target_os = "macos"));
-        let suffix = tr(" 呼出无交互 Agent（支持 19 种）", " for 19 headless Agents");
+        let suffix = tr(" 呼出终端快捷指令（支持 19 种 Agent）", " for Inline Commands (19 Agents)");
         std::borrow::Cow::Owned(format!("{}{key_str}{suffix}", tr("按 ", "Press ")))
     } else {
         std::borrow::Cow::Borrowed(tr(
-            "空行输入问号呼出无交互 Agent（支持 19 种）",
-            "Type ? on empty prompt for 19 headless Agents",
+            "空行输入问号呼出终端快捷指令（支持 19 种 Agent）",
+            "Type ? on empty prompt for Inline Commands (19 Agents)",
         ))
     };
     let ai_rows: [(&str, &str); 10] = [
@@ -233,7 +233,7 @@ pub(super) fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: 
             if cfg!(target_os = "macos") {
                 tr("下载更新", "Download Update")
             } else {
-                tr("前往更新", "Update")
+                tr("前往发布页", "Open Release")
             },
             true,
             true,

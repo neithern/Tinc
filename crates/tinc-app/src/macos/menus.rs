@@ -747,8 +747,8 @@ unsafe fn build_main_menu(shortcuts: &ShortcutMap) {
 
             // 分屏
             add_separator(&menu);
-            add_mapped_cmd_item(&menu, tr("向右拆分终端", "Split Right"), MenuCommand::SplitRight, shortcuts, delegate);
-            add_mapped_cmd_item(&menu, tr("向下拆分终端", "Split Down"), MenuCommand::SplitDown, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("向右拆分", "Split Right"), MenuCommand::SplitRight, shortcuts, delegate);
+            add_mapped_cmd_item(&menu, tr("向下拆分", "Split Down"), MenuCommand::SplitDown, shortcuts, delegate);
 
             // 输入与 Agent
             add_separator(&menu);
@@ -777,12 +777,12 @@ unsafe fn build_main_menu(shortcuts: &ShortcutMap) {
                 delegate,
             );
 
-            // herdr-core
+            // Herdr
             add_separator(&menu);
-            if let Some(hc_menu) = new_menu("herdr-core") {
+            if let Some(hc_menu) = new_menu("Herdr") {
                 add_mapped_cmd_item(
                     &hc_menu,
-                    tr("新建 herdr-core 终端", "New herdr-core Terminal"),
+                    tr("新建 Herdr 终端", "New Herdr Terminal"),
                     MenuCommand::NewHcTab,
                     shortcuts,
                     delegate,
@@ -801,7 +801,7 @@ unsafe fn build_main_menu(shortcuts: &ShortcutMap) {
                     shortcuts,
                     delegate,
                 );
-                append_submenu(&menu, "herdr-core", &hc_menu);
+                append_submenu(&menu, "Herdr", &hc_menu);
             }
 
             // 关闭

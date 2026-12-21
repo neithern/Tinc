@@ -770,7 +770,7 @@ impl SettingKey {
             ),
             SettingKey::TerminalBackend => (
                 Page::Integration,
-                tr("默认使用 herdr-core", "Use herdr-core by Default"),
+                tr("默认使用 Herdr", "Use Herdr by Default"),
                 Some(tr(
                     "支持远程机器、外部附加与跨端协同",
                     "For remote machines, external attach & cross-device sync",

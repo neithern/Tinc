@@ -632,7 +632,7 @@ fn build_upload_items(payload: UploadPayload) -> Result<(Vec<UploadItem>, u64), 
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or(crate::i18n::tr("文件夹", "folder"));
-                    return Err(crate::i18n::tr_fmt!("暂不支持自动上传文件夹「{name}」到远端", "Automatic upload of folder \"{name}\" to remote is not supported yet"));
+                    return Err(crate::i18n::tr_fmt!("暂不支持自动上传文件夹「{name}」到远程", "Automatic upload of folder \"{name}\" to remote is not supported yet"));
                 }
                 let size = meta.len();
                 total = total.saturating_add(size);
@@ -960,7 +960,7 @@ fn upload_to_remote(
                     .trim()
                     .to_owned()
             } else if let Some(e) = write_err {
-                crate::i18n::tr_fmt!("向远端写入数据失败：{e}", "Failed to write data to remote: {e}")
+                crate::i18n::tr_fmt!("向远程写入数据失败：{e}", "Failed to write data to remote: {e}")
             } else {
                 let code = status.code().unwrap_or(-1);
                 crate::i18n::tr_fmt!("ssh 退出码 {code}", "ssh exited with code {code}")
@@ -968,7 +968,7 @@ fn upload_to_remote(
             return (host, Some(UploadOutcome::Failed(reason)));
         }
         if let Some(e) = write_err {
-            let msg = crate::i18n::tr_fmt!("向远端写入数据失败：{e}", "Failed to write data to remote: {e}");
+            let msg = crate::i18n::tr_fmt!("向远程写入数据失败：{e}", "Failed to write data to remote: {e}");
             return (host, Some(UploadOutcome::Failed(msg)));
         }
         let remote_path = String::from_utf8_lossy(&stdout_bytes).trim().to_owned();
@@ -976,7 +976,7 @@ fn upload_to_remote(
             return (
                 host,
                 Some(UploadOutcome::Failed(
-                    crate::i18n::tr("远端未返回保存路径", "Remote did not return a saved path")
+                    crate::i18n::tr("远程未返回保存路径", "Remote did not return a saved path")
                         .to_owned(),
                 )),
             );
@@ -1079,8 +1079,8 @@ impl TincApp {
         self.show_notice_with_action(
             NoticeLevel::Info,
             crate::i18n::tr(
-                "检测到本机已安装 herdr-core，切换后支持远程机器与跨端接管",
-                "herdr-core detected; switch backend for remote machines & cross-device sync",
+                "检测到本机已安装 Herdr，切换后支持远程机器与跨端接管",
+                "Herdr detected; switch backend for remote machines & cross-device sync",
             )
             .to_owned(),
             ToastAction {
@@ -1301,7 +1301,7 @@ impl TincApp {
                     ClipboardImagePayload::Png(png) => {
                         let size = png.len() as u64;
                         if size > MAX_UPLOAD {
-                            self.show_notice(crate::i18n::tr_fmt!("图片大小（{}）超过远端上传上限（{}）", "Image size ({}) exceeds remote upload limit ({})"; format_size(size),
+                            self.show_notice(crate::i18n::tr_fmt!("图片大小（{}）超过远程上传上限（{}）", "Image size ({}) exceeds remote upload limit ({})"; format_size(size),
                                     format_size(MAX_UPLOAD)));
                             return;
                         }

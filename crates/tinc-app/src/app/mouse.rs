@@ -88,14 +88,7 @@ impl TincApp {
         Some(match hit {
             HeaderHit::New => (tr("新建终端", "New Terminal"), self.shortcut_tip(A::NewTab)),
             HeaderHit::NewAgentTab => (tr("新建 Agent 终端", "New Agent Terminal"), None),
-            HeaderHit::ConnectMenu => (
-                if self.hc_available {
-                    tr("连接到 SSH / herdr-core", "Connect to SSH / herdr-core")
-                } else {
-                    tr("连接到 SSH 主机", "Connect to SSH Host")
-                },
-                None,
-            ),
+            HeaderHit::ConnectMenu => (tr("新建远程终端", "New Remote Terminal"), None),
             HeaderHit::AgentPanel => (
                 if self.agent_panel.open {
                     tr("隐藏 Agent 面板", "Hide Agent Panel")
@@ -105,7 +98,7 @@ impl TincApp {
                 self.shortcut_tip(A::ToggleAgentPanel),
             ),
             HeaderHit::BroadcastInput => (
-                tr("关闭广播输入", "Stop Broadcasting Input"),
+                tr("停止广播输入", "Stop Broadcasting Input"),
                 self.shortcut_tip(A::ToggleBroadcastInput),
             ),
             HeaderHit::LockPane(id) => (
@@ -153,8 +146,8 @@ impl TincApp {
                         tr("将文本写入系统剪贴板", "Copy text to system clipboard")
                     }
                     Some(ToastActionKind::EnableHcBackend) => tr(
-                        "切换为 herdr-core 后端以支持远程机器与跨端接管",
-                        "Switch to herdr-core for remote machines & cross-device sync",
+                        "切换为 Herdr 后端以支持远程机器与跨端接管",
+                        "Switch to Herdr for remote machines & cross-device sync",
                     ),
                     Some(ToastActionKind::OpenUrl(_)) | None => {
                         tr("在浏览器中打开", "Open in Browser")
@@ -988,8 +981,8 @@ impl TincApp {
                             self.show_notice_level(
                                 NoticeLevel::Success,
                                 tr(
-                                    "已切换为 herdr-core 后端，新开终端将支持远程与跨端接管",
-                                    "Switched to herdr-core for remote & cross-device terminals",
+                                    "已切换为 Herdr 后端，新开终端将支持远程与跨端接管",
+                                    "Switched to Herdr for remote & cross-device terminals",
                                 )
                                 .to_owned(),
                             );

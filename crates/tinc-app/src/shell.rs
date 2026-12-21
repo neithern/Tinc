@@ -278,7 +278,7 @@ impl TincShell {
                 NoticeLevel::Warning,
                 msg,
                 ToastAction {
-                    label: crate::i18n::tr("前往更新", "Settings").to_owned(),
+                    label: crate::i18n::tr("打开集成设置", "Open Integration Settings").to_owned(),
                     kind: ToastActionKind::OpenIntegrationSettings,
                 },
                 std::time::Duration::from_secs(15),

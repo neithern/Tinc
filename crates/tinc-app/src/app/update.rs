@@ -515,7 +515,7 @@ impl TincApp {
         let action_label = if cfg!(target_os = "macos") {
             tr("下载更新", "Download Update")
         } else {
-            tr("前往更新", "Open Release")
+            tr("前往发布页", "Open Release")
         }
         .to_owned();
         self.open_confirm_with_cancel(

@@ -944,7 +944,7 @@ fn draw_inline_agent_capsule(
         // 远端 SSH/容器窗格时在浮动工具栏旁以 TUI 文字样式标注「远端」。
         let mut field_x = bar.right() + 6.0;
         if prompt.is_remote {
-            let remote_label = tr("远端", "Remote");
+            let remote_label = tr("远程", "Remote");
             let end = ui_text_small(frame, app, field_x, card, remote_label, p.accent, card);
             field_x = end + 6.0;
         }

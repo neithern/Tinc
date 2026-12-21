@@ -620,17 +620,17 @@ impl TincApp {
                 entries.push(PopupEntry::Separator);
             }
             entries.push(PopupEntry::item(
-                tr("新建 herdr-core 终端", "New herdr-core Terminal"),
+                tr("新建 Herdr 终端", "New Herdr Terminal"),
                 MenuCommand::NewHcTab,
                 true,
             ));
             entries.push(PopupEntry::item(
-                tr("附加 herdr-core 终端…", "Attach herdr-core Terminal…"),
+                tr("附加到运行中终端…", "Attach to Running Terminal…"),
                 MenuCommand::AttachHcMenu,
                 true,
             ));
             entries.push(PopupEntry::item(
-                tr("远程 herdr-core 机器…", "Remote herdr-core Machines…"),
+                tr("在远程机器新建终端…", "New Terminal on Remote Machine…"),
                 MenuCommand::RemoteHcMachinesMenu,
                 true,
             ));
@@ -735,7 +735,7 @@ impl TincApp {
         if !connect_items.is_empty() {
             entries.push(PopupEntry::Separator);
             entries.push(PopupEntry::Submenu {
-                title: tr("连接到…", "Connect to…").into(),
+                title: tr("新建远程终端…", "New Remote Terminal…").into(),
                 items: connect_items,
             });
         }
@@ -828,7 +828,7 @@ impl TincApp {
             if has_hc_addr {
                 entries.push(PopupEntry::Separator);
                 entries.push(PopupEntry::item(
-                    tr("复制 herdr-core 地址", "Copy herdr-core Address"),
+                    tr("复制 Herdr 地址", "Copy Herdr Address"),
                     MenuCommand::CopyHcAddress(i),
                     true,
                 ));

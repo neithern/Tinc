@@ -584,8 +584,8 @@ fn run_hc_update(bin: &str) -> Result<String, String> {
             }
         } else if ver.is_empty() {
             tr(
-                "已更新 herdr-core，运行中的终端已保留",
-                "Updated herdr-core; running terminals were kept",
+                "已更新 Herdr，运行中的终端已保留",
+                "Updated Herdr; running terminals were kept",
             )
             .to_owned()
         } else {
@@ -1154,7 +1154,7 @@ fn hc_run(cfg: &HcConfig, args: &[&str]) -> Result<String, HcError> {
 
     let bin = resolve_hc_bin(cfg).ok_or_else(|| HcError {
         kind: "not_installed".to_owned(),
-        message: tr("未找到 hc（herdr-core）可执行文件", "hc (herdr-core) binary not found").to_owned(),
+        message: tr("未找到 Herdr（hc）可执行文件", "Herdr (hc) binary not found").to_owned(),
     })?;
     let mut cmd = Command::new(&bin);
     cmd.args(args)

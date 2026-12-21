@@ -76,7 +76,7 @@ pub(super) fn draw_integration_page(
 
     // 3. MCP 与远程分组（内置 MCP Server、远程 SSH/tmux Hooks 与远程 Markdown 流式渲染）。
     let y = y + SETTINGS_GROUP_GAP;
-    let y = draw_heading(app, frame, x, y, w, tr("MCP 与远程", "MCP & Remote"), clip);
+    let y = draw_heading(app, frame, x, y, w, tr("MCP 与 Hooks", "MCP & Hooks"), clip);
     let remote_md_h = setting_row_height(SettingKey::RemoteMdRender);
     let mcp_group = Rect::new(x, y, w, SETTINGS_ROW * 2.0 + remote_md_h);
     frame.rect_clipped(mcp_group, RADIUS_CARD, p.group_bg, clip);
@@ -369,9 +369,9 @@ pub(super) fn draw_hc_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect
     let installed = installed_path.is_some();
     let can_install = hc::can_install();
 
-    let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, "herdr-core", p.text, clip);
+    let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, "Herdr", p.text, clip);
     let (hint, hint_color): (String, Color) = if busy {
-        (tr("正在下载并安装 herdr-core…", "Downloading and installing herdr-core…").to_owned(), p.accent)
+        (tr("正在下载并安装 Herdr…", "Downloading and installing Herdr…").to_owned(), p.accent)
     } else if let Some((msg, is_err)) = &app.settings.hc_install_notice {
         (msg.clone(), if *is_err { p.error } else { p.accent })
     } else if installed {
@@ -385,9 +385,9 @@ pub(super) fn draw_hc_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect
     let btn_label = if busy {
         tr("安装中…", "Installing…")
     } else if installed {
-        tr("更新 herdr-core", "Update herdr-core")
+        tr("更新 Herdr", "Update Herdr")
     } else {
-        tr("安装 herdr-core", "Install herdr-core")
+        tr("安装 Herdr", "Install Herdr")
     };
     let clickable = !busy && can_install;
     draw_action_row_tail(
@@ -665,14 +665,14 @@ fn draw_remote_hooks_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: 
     let (hint, hint_color) = if app.settings.remote_hooks_copied {
         (
             tr(
-                "已复制远端 Hooks 安装脚本到剪贴板",
+                "已复制远程 Hooks 安装脚本到剪贴板",
                 "Copied remote Hooks setup script to clipboard",
             ),
             p.accent,
         )
     } else {
         (
-            tr("用于 SSH / tmux 远端主机", "For remote SSH / tmux hosts"),
+            tr("用于 SSH / tmux 远程主机", "For remote SSH / tmux hosts"),
             p.text_dim,
         )
     };
