@@ -514,6 +514,9 @@ impl TincApp {
                 field.select_all();
                 self.record_search_history(q);
             }
+            let animations = self.animations_enabled();
+            self.scrollbars
+                .reset_target(geometry::ScrollbarTarget::GlobalFind, false, animations);
             self.global_find = Some(Box::new(GlobalFindState {
                 field,
                 case_sensitive: false,
@@ -524,6 +527,7 @@ impl TincApp {
                 selected: 0,
                 scroll: 0,
                 scroll_acc: 0.0,
+                entered: Instant::now(),
             }));
         } else {
             if let Some(gf) = &mut self.global_find {

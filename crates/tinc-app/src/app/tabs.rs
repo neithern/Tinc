@@ -1381,157 +1381,21 @@ impl TincApp {
         };
         let active_tab_idx = saved.active.min(saved.tabs.len().saturating_sub(1));
         for (tab_idx, saved_tab) in saved.tabs.into_iter().enumerate() {
-            if saved_tab.panes.is_empty() {
-                continue;
-            }
             let is_active_tab = tab_idx == active_tab_idx;
-            // 先预分配窗格 ID 并构建分屏布局树，算出各窗格真实目标尺寸，
-            // 避免多窗格恢复时先以整窗尺寸 `Attach`/`Spawn` 再触发二次 `SIGWINCH`。
-            let pane_ids: Vec<u16> = (0..saved_tab.panes.len())
-                .map(|_| self.alloc_pane_id())
-                .collect();
-            let shares: Vec<(u16, f32)> = pane_ids
-                .iter()
-                .copied()
-                .zip(saved_tab.panes.iter().map(|p| p.share))
-                .collect();
-            let mut layout = saved_tab
-                .layout
-                .as_ref()
-                .and_then(|saved| layout::SplitNode::from_saved(saved, &pane_ids))
-                .map(|root| TabLayout {
-                    root,
-                    zoomed: None,
-                    broadcast: false,
-                    pinned: false,
-                })
-                .unwrap_or_else(|| TabLayout::from_horizontal_panes(&shares));
-            layout.pinned = saved_tab.pinned;
-            layout.broadcast = saved_tab.broadcast && pane_ids.len() > 1;
-            layout.zoomed = saved_tab
-                .zoomed
-                .and_then(|idx| pane_ids.get(idx).copied())
-                .filter(|_| pane_ids.len() > 1);
-            let (pane_rects, _) = layout.compute(body, &pane_ids);
-            let mut panes = Vec::with_capacity(saved_tab.panes.len());
-            let mut tab_deferred = Vec::new();
-            let active_pane_idx = saved_tab.pane_at.min(saved_tab.panes.len().saturating_sub(1));
-            for (pane_idx, (id, saved_pane)) in pane_ids
-                .iter()
-                .copied()
-                .zip(saved_tab.panes)
-                .enumerate()
-            {
-                let size = pane_rects
-                    .get(pane_idx)
-                    .and_then(|r| *r)
-                    .map_or(default_size, |r| self.grid_size_for(r));
-                if saved_pane.locked {
-                    self.locked_panes.insert(id);
-                }
-                if let Some(tag) = saved_pane
-                    .tag
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    self.pane_tags.insert(id, tag.to_owned());
-                }
-                let is_active_pane = is_active_tab && pane_idx == active_pane_idx;
-                let cwd = resolve_local_cwd(saved_pane.cwd.as_bytes(), &fallback_cwd);
-                let cwd_str = String::from_utf8_lossy(&cwd).into_owned();
-                if let Some(addr) = saved_pane.hc
-                    && hc_ready
-                {
-                    if is_active_pane
-                        && let Some((target, _)) = &mut self.welcome_replay
-                    {
-                        *target = Some(id);
-                    }
-                    let mode = if saved_pane.hc_attached {
-                        hc::HcMode::Attached
-                    } else {
-                        hc::HcMode::Owned
-                    };
-                    let generation = self.next_hc_generation();
-                    self.hc_panes
-                        .insert(id, hc::HcPane::restoring(addr.clone(), mode, generation));
-                    if is_active_tab {
-                        hc::spawn_restore_check(
-                            self.hc_config.clone(),
-                            id,
-                            generation,
-                            addr,
-                            cwd_str,
-                            self.hc_tx.clone(),
-                            Arc::clone(&self.wake),
-                        );
-                    } else {
-                        tab_deferred.push(DeferredPaneSpawn::Hc {
-                            pane_id: id,
-                            generation,
-                            addr,
-                            cwd_str,
-                        });
-                    }
-                } else {
-                    if is_active_tab {
-                        let output_name = self.restore_or_spawn_local_pane(
-                            id,
-                            size,
-                            saved_pane.daemon_session.as_deref(),
-                            saved_pane.daemon_socket.as_deref(),
-                            saved_pane.output.as_deref(),
-                            program.clone(),
-                            args.clone(),
-                            cwd.clone(),
-                            scrollback,
-                            integration.clone(),
-                            is_active_pane,
-                        );
-                        let mut pane = TermTab::new(id, size);
-                        pane.cwd = cwd;
-                        pane.share = saved_pane.share;
-                        pane.name = saved_tab.name.clone();
-                        pane.output = output_name;
-                        panes.push(pane);
-                    } else {
-                        tab_deferred.push(DeferredPaneSpawn::Local {
-                            pane_id: id,
-                            program: program.clone(),
-                            args: args.clone(),
-                            cwd: cwd.clone(),
-                            scrollback,
-                            integration: integration.clone(),
-                            output_saved: saved_pane.output.clone(),
-                            daemon_session: saved_pane.daemon_session.clone(),
-                            daemon_socket: saved_pane.daemon_socket.clone(),
-                            is_active_pane,
-                        });
-                        let mut pane = TermTab::new(id, size);
-                        pane.cwd = cwd;
-                        pane.share = saved_pane.share;
-                        pane.name = saved_tab.name.clone();
-                        pane.output = saved_pane.output;
-                        panes.push(pane);
-                    }
-                    continue;
-                }
-                let mut pane = TermTab::new(id, size);
-                pane.cwd = cwd;
-                pane.share = saved_pane.share;
-                pane.name = saved_tab.name.clone();
-                panes.push(pane);
-            }
-            let index = self.tabs.len();
-            put_group(&mut self.tabs, index, panes, saved_tab.pane_at);
-            self.split_layouts.push(layout);
-            if !tab_deferred.is_empty() {
-                self.deferred_tab_spawns.push_back(DeferredTabSpawn {
-                    pane_ids,
-                    panes: tab_deferred,
-                });
-            }
+            self.restore_tab_from_saved(
+                saved_tab,
+                is_active_tab,
+                true,
+                false,
+                hc_ready,
+                scrollback,
+                &integration,
+                &fallback_cwd,
+                &program,
+                &args,
+                body,
+                default_size,
+            );
         }
         if !self.deferred_tab_spawns.is_empty() {
             self.deferred_tab_spawn_at = Some(Instant::now() + DEFERRED_TAB_SPAWN_INTERVAL);
@@ -1544,6 +1408,316 @@ impl TincApp {
                 self.release_idle_daemon_transports();
             }
             self.mark_state_dirty();
+        }
+    }
+
+    /// 将一个 `SavedTab` 恢复并插入当前窗口（供会话启动恢复与跨窗口移入标签页共用）。
+    /// 返回插入后的标签下标；`respect_pin_order` 为 true 时，固定标签会插到已有固定标签末尾以保持分区有序。
+    #[allow(clippy::too_many_arguments)]
+    fn restore_tab_from_saved(
+        &mut self,
+        saved_tab: state::SavedTab,
+        is_active_tab: bool,
+        allow_defer: bool,
+        respect_pin_order: bool,
+        hc_ready: bool,
+        scrollback: u32,
+        integration: &Option<Vec<u8>>,
+        fallback_cwd: &[u8],
+        program: &Option<Vec<u8>>,
+        args: &[Vec<u8>],
+        body: Rect,
+        default_size: Size,
+    ) -> Option<usize> {
+        if saved_tab.panes.is_empty() {
+            return None;
+        }
+        let immediate = is_active_tab || !allow_defer;
+        // 先预分配窗格 ID 并构建分屏布局树，算出各窗格真实目标尺寸，
+        // 避免多窗格恢复时先以整窗尺寸 `Attach`/`Spawn` 再触发二次 `SIGWINCH`。
+        let pane_ids: Vec<u16> = (0..saved_tab.panes.len())
+            .map(|_| self.alloc_pane_id())
+            .collect();
+        let shares: Vec<(u16, f32)> = pane_ids
+            .iter()
+            .copied()
+            .zip(saved_tab.panes.iter().map(|p| p.share))
+            .collect();
+        let mut layout = saved_tab
+            .layout
+            .as_ref()
+            .and_then(|saved| layout::SplitNode::from_saved(saved, &pane_ids))
+            .map(|root| TabLayout {
+                root,
+                zoomed: None,
+                broadcast: false,
+                pinned: false,
+            })
+            .unwrap_or_else(|| TabLayout::from_horizontal_panes(&shares));
+        layout.pinned = saved_tab.pinned;
+        layout.broadcast = saved_tab.broadcast && pane_ids.len() > 1;
+        layout.zoomed = saved_tab
+            .zoomed
+            .and_then(|idx| pane_ids.get(idx).copied())
+            .filter(|_| pane_ids.len() > 1);
+        let (pane_rects, _) = layout.compute(body, &pane_ids);
+        let mut panes = Vec::with_capacity(saved_tab.panes.len());
+        let mut tab_deferred = Vec::new();
+        let active_pane_idx = saved_tab.pane_at.min(saved_tab.panes.len().saturating_sub(1));
+        for (pane_idx, (id, saved_pane)) in pane_ids
+            .iter()
+            .copied()
+            .zip(saved_tab.panes)
+            .enumerate()
+        {
+            let size = pane_rects
+                .get(pane_idx)
+                .and_then(|r| *r)
+                .map_or(default_size, |r| self.grid_size_for(r));
+            if saved_pane.locked {
+                self.locked_panes.insert(id);
+            }
+            if let Some(tag) = saved_pane
+                .tag
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                self.pane_tags.insert(id, tag.to_owned());
+            }
+            let is_active_pane = is_active_tab && pane_idx == active_pane_idx;
+            let cwd = resolve_local_cwd(saved_pane.cwd.as_bytes(), fallback_cwd);
+            let cwd_str = String::from_utf8_lossy(&cwd).into_owned();
+            if let Some(addr) = saved_pane.hc
+                && hc_ready
+            {
+                if allow_defer
+                    && is_active_pane
+                    && let Some((target, _)) = &mut self.welcome_replay
+                {
+                    *target = Some(id);
+                }
+                let mode = if saved_pane.hc_attached {
+                    hc::HcMode::Attached
+                } else {
+                    hc::HcMode::Owned
+                };
+                let generation = self.next_hc_generation();
+                self.hc_panes
+                    .insert(id, hc::HcPane::restoring(addr.clone(), mode, generation));
+                if immediate {
+                    hc::spawn_restore_check(
+                        self.hc_config.clone(),
+                        id,
+                        generation,
+                        addr,
+                        cwd_str,
+                        self.hc_tx.clone(),
+                        Arc::clone(&self.wake),
+                    );
+                } else {
+                    tab_deferred.push(DeferredPaneSpawn::Hc {
+                        pane_id: id,
+                        generation,
+                        addr,
+                        cwd_str,
+                    });
+                }
+                let mut pane = TermTab::new(id, size);
+                pane.cwd = cwd;
+                pane.share = saved_pane.share;
+                pane.name = saved_tab.name.clone();
+                panes.push(pane);
+            } else if immediate {
+                let output_name = self.restore_or_spawn_local_pane(
+                    id,
+                    size,
+                    saved_pane.daemon_session.as_deref(),
+                    saved_pane.daemon_socket.as_deref(),
+                    saved_pane.output.as_deref(),
+                    program.clone(),
+                    args.to_vec(),
+                    cwd.clone(),
+                    scrollback,
+                    integration.clone(),
+                    is_active_pane,
+                );
+                let mut pane = TermTab::new(id, size);
+                pane.cwd = cwd;
+                pane.share = saved_pane.share;
+                pane.name = saved_tab.name.clone();
+                pane.output = output_name;
+                panes.push(pane);
+            } else {
+                tab_deferred.push(DeferredPaneSpawn::Local {
+                    pane_id: id,
+                    program: program.clone(),
+                    args: args.to_vec(),
+                    cwd: cwd.clone(),
+                    scrollback,
+                    integration: integration.clone(),
+                    output_saved: saved_pane.output.clone(),
+                    daemon_session: saved_pane.daemon_session.clone(),
+                    daemon_socket: saved_pane.daemon_socket.clone(),
+                    is_active_pane,
+                });
+                let mut pane = TermTab::new(id, size);
+                pane.cwd = cwd;
+                pane.share = saved_pane.share;
+                pane.name = saved_tab.name.clone();
+                pane.output = saved_pane.output;
+                panes.push(pane);
+            }
+        }
+        let index = if respect_pin_order && layout.pinned {
+            self.split_layouts.iter().take_while(|l| l.pinned).count()
+        } else {
+            self.tabs.len()
+        };
+        put_group(&mut self.tabs, index, panes, saved_tab.pane_at);
+        self.split_layouts.insert(index, layout);
+        if !tab_deferred.is_empty() {
+            self.deferred_tab_spawns.push_back(DeferredTabSpawn {
+                pane_ids,
+                panes: tab_deferred,
+            });
+        }
+        Some(index)
+    }
+
+    /// 判断当前窗口是否已就绪，可安全接收跨窗口移入的标签页。
+    pub(crate) fn can_accept_moved_tab(&self) -> bool {
+        self.ready && self.client.is_some()
+    }
+
+    /// 将单个标签页（含分屏树与保活会话指针）从当前窗口剥离以便移动到另一窗口：
+    /// - 对 `pty-daemon` 与 `herdr-core` 窗格仅剥离句柄而不终止后台进程，使目标窗口可无缝重新附加；
+    /// - 若剥离后当前窗口无剩余标签，则自动关闭当前普通窗口（或隐藏下拉终端并补建新标签）。
+    pub(crate) fn detach_tab_for_move(&mut self, tab_idx: usize) -> Option<state::SavedTab> {
+        let saved = {
+            let tab = self.tabs.get(tab_idx)?;
+            self.snapshot_tab(tab_idx, tab, SnapshotMode::Runtime)
+        };
+        let pane_ids: Vec<u16> = self.tabs[tab_idx].panes().map(|p| p.id).collect();
+        if self
+            .rename
+            .as_deref()
+            .is_some_and(|(id, _)| pane_ids.contains(id))
+        {
+            self.rename = None;
+            if self.focus == Focus::Rename {
+                self.set_focus(Focus::Terminal);
+            }
+        }
+        if self
+            .find
+            .as_ref()
+            .is_some_and(|f| pane_ids.contains(&f.tab))
+        {
+            self.close_find();
+        }
+        for &id in &pane_ids {
+            self.pane_ssh.remove(&id);
+            self.dsh_seen_tool_blocks.retain(|&(pane, _)| pane != id);
+            self.discard_inline_agent_for_pane(id);
+            let had_daemon = if let Some((session_id, sock_str)) =
+                self.daemon_pool.pane_sessions.remove(&id)
+            {
+                let sock = PathBuf::from(&sock_str);
+                if let Some(dc) = self.daemon_client_for_socket(&sock) {
+                    let _ = dc.send_ctrl(&tinc_pty::protocol::CtrlRequest::Detach { session_id });
+                }
+                true
+            } else {
+                false
+            };
+            let had_hc = self.hc_panes.remove(&id).is_some();
+            if !had_daemon && !had_hc {
+                self.send_to_pane_transport(id, &ToHelper::Close { tab: id });
+            }
+            self.daemon_pool.pane_routes.remove(&id);
+            self.cleanup_pane_metadata(id);
+        }
+        let _ = take_group(&mut self.tabs, tab_idx);
+        if tab_idx < self.split_layouts.len() {
+            self.split_layouts.remove(tab_idx);
+        }
+        if self.active >= self.tabs.len() {
+            self.active = self.tabs.len().saturating_sub(1);
+        }
+        self.deferred_tab_spawns
+            .retain(|batch| !batch.pane_ids.iter().any(|id| pane_ids.contains(id)));
+        self.release_idle_daemon_transports();
+        if let Some(active_pane_id) = self.tabs.get(self.active).map(|t| t.id) {
+            self.spawn_deferred_tab_for_pane(active_pane_id);
+        }
+        self.invalidate_agent_panel_cache();
+        if self.tabs.is_empty() && self.pending_spawns.is_empty() {
+            if self.is_quick_terminal {
+                #[cfg(target_os = "macos")]
+                if let Some(window) = &self.window {
+                    crate::macos::hide_quick_window(
+                        window,
+                        false,
+                        self.prefs.quick_terminal_position,
+                        self.prefs.quick_terminal_animate,
+                    );
+                }
+                self.new_tab(Vec::new());
+            } else {
+                self.client = None;
+                self.ready = false;
+                self.should_close = true;
+            }
+        } else {
+            self.sync_terminal_sizes();
+        }
+        self.mark_state_dirty();
+        self.request_redraw();
+        Some(saved)
+    }
+
+    /// 向当前窗口追加一个从另一窗口移入的标签页快照（自动恢复分屏布局、固定分区与保活会话）并按需激活。
+    pub(crate) fn append_saved_tab(&mut self, saved_tab: state::SavedTab, activate: bool) {
+        if saved_tab.panes.is_empty() || !self.can_accept_moved_tab() {
+            return;
+        }
+        let scrollback = self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
+        let integration = integration_dir(&self.config);
+        let fallback_cwd = self.terminal_start_dir();
+        let (program, args) = self.spawn_shell(None);
+        let body = self.body_rect();
+        let default_size = self.default_grid_size();
+        let hc_ready = if saved_tab.panes.iter().any(|p| p.hc.is_some()) {
+            let ready = hc::is_available(&self.hc_config);
+            self.hc_available = ready;
+            ready
+        } else {
+            self.hc_available
+        };
+        if let Some(index) = self.restore_tab_from_saved(
+            saved_tab,
+            activate,
+            false,
+            true,
+            hc_ready,
+            scrollback,
+            &integration,
+            &fallback_cwd,
+            &program,
+            &args,
+            body,
+            default_size,
+        ) {
+            if activate {
+                self.active = index;
+            } else if index <= self.active {
+                self.active += 1;
+            }
+            self.invalidate_agent_panel_cache();
+            self.sync_terminal_sizes();
+            self.mark_state_dirty();
+            self.request_redraw();
         }
     }
 

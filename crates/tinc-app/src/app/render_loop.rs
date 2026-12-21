@@ -191,6 +191,8 @@ impl TincApp {
             self.agent_panel.popover_entered.map(|(_, at)| at),
             self.error.is_some().then_some(self.error_entered).flatten(),
             self.toolbar_entered.map(|(_, at)| at),
+            self.confirm.as_ref().map(|c| c.entered),
+            self.global_find.as_ref().map(|g| g.entered),
         ];
         let leaving = [
             self.agent_panel.popover_leaving.map(|(_, _, at)| at),
@@ -255,6 +257,7 @@ impl TincApp {
             .is_some_and(|(_, at)| at.elapsed() < agent_panel::SIDEBAR_ANIM)
             || self.has_active_popup_animation()
             || self.has_visible_probe_spinner()
+            || self.scrollbars.has_active_animation()
         {
             return true;
         }
@@ -497,18 +500,36 @@ impl TincApp {
         }
 
         if self.error.is_some() && !self.tabs.is_empty() {
-            let until = *self
+            let hovered_toast = matches!(
+                self.hover,
+                Some(HeaderHit::Toast | HeaderHit::DismissError | HeaderHit::ErrorAction)
+            );
+            let until = self
                 .error_until
                 .get_or_insert_with(|| now + Duration::from_secs(6));
-            if now >= until {
+            if hovered_toast {
+                let min_until = now + Duration::from_secs(2);
+                if *until < min_until {
+                    *until = min_until;
+                }
+                let next = *until;
+                due = Some(due.map_or(next, |d| d.min(next)));
+            } else if now >= *until {
                 self.dismiss_notice();
                 redraw = true;
             } else {
-                due = Some(due.map_or(until, |d| d.min(until)));
+                let next = *until;
+                due = Some(due.map_or(next, |d| d.min(next)));
             }
         } else if self.error.is_none() {
             self.error_until = None;
             self.error_action = None;
+        }
+        if self.scrollbars.expire_holds(now) {
+            redraw = true;
+        }
+        if let Some(sb_wake) = self.scrollbars.next_hold_wake() {
+            due = Some(due.map_or(sb_wake, |d| d.min(sb_wake)));
         }
         if let Some(up) = &self.upload_progress
             && !up.visible()

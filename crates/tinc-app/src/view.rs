@@ -195,6 +195,7 @@ pub(in crate::view) mod editor {
 pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let full = Rect::new(0.0, 0.0, app.window_size.0, app.window_size.1);
     app.ime_cursor = None;
+    app.scrollbars.begin_frame();
     if app.is_settings_window {
         app.settings.backdrop = None;
         settings::draw(app, frame, false);
@@ -521,16 +522,66 @@ pub(in crate::view) fn draw_text_button(
     (hit.w > 0.0 && hit.h > 0.0).then_some(hit)
 }
 
-/// 绘制细垂直滚动条滑块（供设置正文、Agent 侧边栏与全局查找列表共用）。
+/// 绘制可交互垂直滚动条滑块并登记本帧热区（对齐 Winc `editor/scrollbar.rs` 与 `cfe7a901f`：
+/// 平时自动隐藏，滚动/悬停/拖动时淡入并在 800ms 后淡出；悬停或按住拖动时随 `heat` 向内侧平滑加宽并加深颜色）。
+#[allow(clippy::too_many_arguments)]
+pub(in crate::view) fn draw_scrollbar_thumb(
+    app: &App,
+    frame: &mut Frame<'_>,
+    target: crate::app::geometry::ScrollbarTarget,
+    track: Rect,
+    thumb: Rect,
+    hit_right: f32,
+    scroll: f32,
+    max_scroll: f32,
+    base_color: Color,
+    active_color: Color,
+    clip: Rect,
+) {
+    let hit = Rect::new(
+        hit_right - winc_theme::SCROLLBAR_HIT,
+        track.y,
+        winc_theme::SCROLLBAR_HIT,
+        track.h,
+    );
+    app.scrollbars.record(crate::app::geometry::ScrollbarTrack {
+        target,
+        track,
+        hit,
+        thumb,
+        max_scroll,
+    });
+    let (opacity, heat) = app.scrollbar_look(target, scroll);
+    if opacity <= 0.005 {
+        return;
+    }
+    let grow = (winc_theme::SCROLLBAR_THUMB_ACTIVE - winc_theme::SCROLLBAR_THUMB) * heat;
+    let shown = Rect::new(thumb.x - grow, thumb.y, thumb.w + grow, thumb.h);
+    let radius = (thumb.w + grow) * 0.5;
+    let mix = |a: f32, b: f32| a + (b - a) * heat;
+    let color = Color {
+        r: mix(base_color.r, active_color.r),
+        g: mix(base_color.g, active_color.g),
+        b: mix(base_color.b, active_color.b),
+        a: mix(base_color.a, active_color.a) * opacity,
+    };
+    frame.rect_clipped(shown, radius, color, clip);
+}
+
+/// 绘制垂直滚动条滑块（供设置正文、Agent 侧边栏、确认/日志弹窗与全局查找列表共用，支持自动隐藏、悬停加粗与拖动）。
 #[allow(clippy::too_many_arguments)]
 pub(in crate::view) fn draw_thin_scrollbar(
+    app: &App,
     frame: &mut Frame<'_>,
+    target: crate::app::geometry::ScrollbarTarget,
     track: Rect,
+    hit_right: f32,
     scroll: f32,
     max_scroll: f32,
     content_h: f32,
     min_thumb: f32,
-    color: Color,
+    base_color: Color,
+    active_color: Color,
     clip: Rect,
 ) {
     if max_scroll <= 0.5 || content_h <= 0.0 || track.h <= 0.0 {
@@ -542,7 +593,19 @@ pub(in crate::view) fn draw_thin_scrollbar(
         track.h / content_h,
         min_thumb,
     );
-    frame.rect_clipped(thumb, track.w * 0.5, color, clip);
+    draw_scrollbar_thumb(
+        app,
+        frame,
+        target,
+        track,
+        thumb,
+        hit_right,
+        scroll,
+        max_scroll,
+        base_color,
+        active_color,
+        clip,
+    );
 }
 
 /// 绘制细水平进度条（供 SSH 上传 Toast、更新下载 Toast 与「设置 → 关于」软件更新行共用）。
@@ -665,6 +728,48 @@ pub(in crate::view) fn draw_popup_surface(
     radius: f32,
 ) {
     draw_card_surface(frame, p, rect, radius, p.popup_bg);
+}
+
+/// 浮层卡片贴靠锚点的缩放展开基准边/角（对齐 Winc `040669871`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::view) enum PopupAnchor {
+    /// 贴着上方触发栏/标题栏向下展开（全局查找、Agent 浮窗）。
+    TopCenter,
+    /// 贴着右上角向内展开（右上角 Toast 与上传进度条）。
+    TopRight,
+    /// 从中心微幅放大展开（居中确认/更新日志浮层）。
+    Center,
+}
+
+/// 计算浮层出现时的 `(opacity, scale)`（`0.95 → 1.0` 三次缓出缩放 + 二次缓出淡入）。
+pub(in crate::view) fn popup_enter_scale(
+    elapsed: std::time::Duration,
+    animations: bool,
+) -> (f32, f32) {
+    let dur = crate::app::agent_panel::POPUP_IN;
+    if !animations || elapsed >= dur {
+        return (1.0, 1.0);
+    }
+    let t = (elapsed.as_secs_f32() / dur.as_secs_f32()).clamp(0.0, 1.0);
+    let away = (1.0 - t).powi(3);
+    let opacity = 1.0 - (1.0 - t).powi(2);
+    let scale = 1.0 - 0.05 * away;
+    (opacity, scale)
+}
+
+/// 按 `anchor` 锚点将浮层外框矩形 `rect` 缩放 `scale`（保证贴靠触发边/角不漂移）。
+pub(in crate::view) fn popup_scale_rect(rect: Rect, anchor: PopupAnchor, scale: f32) -> Rect {
+    if (scale - 1.0).abs() <= 0.001 {
+        return rect;
+    }
+    let w = (rect.w * scale).round();
+    let h = (rect.h * scale).round();
+    let (x, y) = match anchor {
+        PopupAnchor::TopCenter => (rect.x + (rect.w - w) * 0.5, rect.y),
+        PopupAnchor::TopRight => (rect.right() - w, rect.y),
+        PopupAnchor::Center => (rect.x + (rect.w - w) * 0.5, rect.y + (rect.h - h) * 0.5),
+    };
+    Rect::new(x.round(), y.round(), w, h)
 }
 
 /// 计算与 Winc Toast 一致的出现动效 `(opacity, dy)`：三次缓出滑入 `6px` + 二次缓出淡入。

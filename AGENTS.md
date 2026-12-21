@@ -18,7 +18,7 @@
   - `crates/acp-tty/`（`acp-tty`）：通用 ACP 桥接 TUI（内置预设 + `servers.json` + `--cmd` + `list --probe` / `probe` 握手探活 + 自动注入 `tinc mcp`）与 `md-render` 流式 Markdown 渲染器；`tinc-app` 主程序零 `pulldown-cmark` / Markdown 依赖。
 - **双终端后端与原生 macOS 体验**：
   - 本地保活（`tinc-pty --daemon`）与 `herdr-core`（`hc`，严格直连 `Pipe` 不嵌套保活）正交配置、同窗混排；统一标签标题优先级（`tab.name` > 活跃 Agent > OSC 0/2 > `tab.label()`），克制语义微染色并收口后端归属至 Tooltip。
-  - 原生菜单栏/右键菜单、毛玻璃与不透明度、`TrafficLights` 全屏适配、Quick Terminal 下拉终端、Quick Look 预览、剪贴板截图/文件粘贴与 SSH `ControlMaster` 分块上传、三语实时切换（`zh-CN` / `zh-Hant` / `en-US`）。
+  - 原生菜单栏/右键菜单、毛玻璃与不透明度、`TrafficLights` 全屏适配、自动隐藏/悬停加粗可拖动滚动条、锚点缩放浮层与悬停保活 Toast、跨窗口移动标签页、应用内带进度条升级与合并更新日志、Quick Terminal 下拉终端、Quick Look 预览、剪贴板截图/文件粘贴与 SSH `ControlMaster` 分块上传、中/英双语实时切换（`zh-CN` / `en-US`）。
 
 ---
 
@@ -65,14 +65,14 @@
 - **应用状态与业务（`app.rs` & `app/`）**：
   - `app.rs` / `app/appearance.rs` / `app/state.rs`：`TincApp` 核心状态、主题调色板/字体/窗口外观与配置 `adopt_*` 同步、会话持久化。
   - `app/render_loop.rs`：VSync `DisplayLink` 帧合并、光标闪烁 `damage_next_frame` 局部增量重绘、防抖刷盘与定时唤醒。
-  - `app/tabs.rs` / `app/layout.rs` / `app/geometry.rs`：多标签、嵌套分屏树与命中区域计算。
+  - `app/tabs.rs` / `app/layout.rs` / `app/geometry.rs`：多标签与跨窗口移动标签、嵌套分屏树、命中区域计算与统一滚动条自动隐藏/悬停加粗状态机（`ScrollbarUiState`）。
   - `app/terminal.rs` & `app/terminal/` / `app/find.rs`：终端状态、OSC 133/7501、链接定位、单窗格与全局查找。
   - `app/helper.rs` / `app/output.rs` / `app/hc.rs` / `app/hc_ops.rs`：`PtyTransport`（`Pipe` / `Daemon`）、`DaemonPool`、崩溃输出录制回放、`herdr-core` 集成与重连。
   - `app/agent_panel.rs` / `app/inline_agent.rs` / `app/paste.rs` / `app/ssh_config.rs`：Agent 边栏、行内快捷指令、剪贴板与 SSH 上传。
   - `app/settings.rs` & `app/settings/{actions,prefs}.rs` / `app/shortcuts.rs` / `app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs` / `app/update.rs`。
 - **视图与平台桥接**：
   - `view.rs` & `view/{terminal,agent_panel,agent_icons,settings,confirm,tooltip}`。
-  - `ipc.rs`（含零中间分配 `JsonWriter`）、`mcp.rs`、`cli.rs`、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance}.rs`、`paths.rs`、`i18n.rs` & `i18n/zh_hant.rs`。
+  - `ipc.rs`（含零中间分配 `JsonWriter`）、`mcp.rs`、`cli.rs`、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance}.rs`、`paths.rs`、`i18n.rs`。
 
 ### `crates/tinc-pty/src/`
 - `server.rs`：`ServerConfig`、`DaemonServer` 调度与 `run_server` / `run_stdio_pipe` 主循环。
@@ -94,7 +94,7 @@
 
 ### 内存紧凑度与启动优化
 - 冷状态装箱保持 `std::mem::size_of::<TincApp>() <= 4096 B`（由单测 `tinc_app_size_stays_compact` 守卫）；IPC/MCP 序列化统一使用 `ipc::JsonWriter`。
-- 首窗创建前 `spawn_pty_prewarm` 在 `tinc-pty-prewarm` 后台线程并行拉起 `Daemon` 或 `Pipe` 传输；首窗 500ms 后分线程延迟预热字体列表（`tinc-fonts-warmup`）、Shell/`hc`/自定义主题（`tinc-startup-probe`）、Agent 探活（`tinc-agent-probe`）与 SSH 主机；多窗口与多标签错峰恢复。
+- 首窗创建前 `spawn_pty_prewarm` 在 `tinc-pty-prewarm` 后台线程并行拉起 `Daemon` 或 `Pipe` 传输；自定义主题异步加载，字体列表、本地 Shell、`hc`、Agent 探活与 `~/.ssh/config` 均按需在首次触达对应入口时后台异步探测，不在启动阶段抢占主线程或拉起多余子进程；多窗口与多标签错峰恢复。
 - 字体枚举、集成页探测（30s TTL）、`⌘+悬停` 路径探测（`tinc-link-probe`，5s TTL）、`~/.ssh/config`（30s TTL）、剪贴板 `TIFF → PNG` 编码与 SSH 上传全部下沉后台线程，主线程零阻塞。
 
 ### 磁盘 I/O 与并发安全
@@ -107,8 +107,8 @@
 ## 6. 开发、验证与提交规范
 
 - **国际化（i18n）**：
-  - 维护 `zh-CN` / `zh-Hant` / `en-US` 三语；共用词条复用 `winc-i18n`（同步上游新增 `t!()` 时保持 `shims/winc-i18n/src/messages.rs` 字典序）。
-  - Tinc 专属静态文案用 `i18n::tr(zh, en)` 并在 `crates/tinc-app/src/i18n/zh_hant.rs` 保持 UTF-8 字节序严格升序；动态三语格式化统一用 `crate::i18n::tr_fmt!`。
+  - 维护 `zh-CN` / `en-US` 双语（已随上游移除内置繁体中文）；共用词条复用 `winc-i18n`（同步上游新增 `t!()` 时保持 `shims/winc-i18n/src/messages.rs` 字典序）。
+  - Tinc 专属静态文案用 `i18n::tr(zh, en)`，动态双语格式化统一用两参数 `crate::i18n::tr_fmt!(zh, en)`。
 - **模块治理**：
   - 单体文件超过 ~1,500–2,000 行时按职责拆分为高内聚子模块，严禁改动指向 `vendor/winc/` 的符号链接；及时清理无调用辅助函数与冗余依赖。
 - **必跑验证命令**：

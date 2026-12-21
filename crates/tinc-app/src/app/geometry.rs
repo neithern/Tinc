@@ -2,6 +2,291 @@
 
 use super::*;
 
+/// 滚动停止或鼠标离开滚动条后，滚动条保持完全显示的时长（对齐 Winc `SCROLLBAR_HOLD`）。
+pub(crate) const SCROLLBAR_HOLD: Duration = Duration::from_millis(800);
+/// 滚动条淡入时长（对齐 Winc `SCROLLBAR_SHOW`）。
+pub(crate) const SCROLLBAR_SHOW: Duration = Duration::from_millis(150);
+/// 滚动条淡出时长（对齐 Winc `SCROLLBAR_HIDE`）。
+pub(crate) const SCROLLBAR_HIDE: Duration = Duration::from_millis(300);
+/// 鼠标悬停或按住滚动条时，滑块平滑加宽与颜色加深的过渡时长（对齐 Winc `SCROLLBAR_HEAT`）。
+pub(crate) const SCROLLBAR_HEAT: Duration = Duration::from_millis(150);
+
+/// 窗口内可交互（自动隐藏、悬停变粗、按住拖动）的滚动条目标。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScrollbarTarget {
+    /// 终端窗格回滚条（按窗格 ID 区分多窗格分屏）。
+    Terminal(u16),
+    /// 设置页正文滚动条。
+    Settings,
+    /// 左侧 Agent 边栏列表滚动条。
+    AgentPanel,
+    /// 确认/更新日志弹窗正文滚动条。
+    Confirm,
+    /// 全局查找结果列表滚动条。
+    GlobalFind,
+}
+
+/// 单帧内登记的一条可见滚动条几何信息（供命中测试、悬停加宽与拖动换算共用）。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ScrollbarTrack {
+    pub target: ScrollbarTarget,
+    /// 轨道矩形（竖直，宽为平时滑块宽度）。
+    pub track: Rect,
+    /// 命中热区（靠右边缘 `winc_theme::SCROLLBAR_HIT` 宽，确保悬停/按住变粗后仍在热区内）。
+    pub hit: Rect,
+    /// 当前滑块矩形（未加宽前的平时矩形）。
+    pub thumb: Rect,
+    /// 最大可滚动偏移（逻辑像素或行号，供拖动换算）。
+    pub max_scroll: f32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ScalarTween {
+    from: f32,
+    to: f32,
+    at: Instant,
+    dur: Duration,
+}
+
+impl ScalarTween {
+    fn settled(val: f32) -> Self {
+        Self {
+            from: val,
+            to: val,
+            at: Instant::now(),
+            dur: Duration::ZERO,
+        }
+    }
+
+    fn value(self, animations: bool) -> f32 {
+        if !animations || self.dur.is_zero() {
+            return self.to;
+        }
+        let t = (self.at.elapsed().as_secs_f32() / self.dur.as_secs_f32()).clamp(0.0, 1.0);
+        let smooth = t * t * (3.0 - 2.0 * t);
+        self.from + (self.to - self.from) * smooth
+    }
+
+    fn running(self) -> bool {
+        if self.dur.is_zero() || (self.to - self.from).abs() <= 0.001 {
+            return false;
+        }
+        self.at.elapsed() < self.dur + Duration::from_millis(20)
+    }
+
+    fn retarget(&mut self, to: f32, dur: Duration, animations: bool, now: Instant) {
+        if (self.to - to).abs() < 0.001 {
+            return;
+        }
+        let cur = self.value(animations);
+        *self = Self {
+            from: if animations { cur } else { to },
+            to,
+            at: now,
+            dur: if animations { dur } else { Duration::ZERO },
+        };
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RevealState {
+    seen_scroll: Option<f32>,
+    held: bool,
+    since: Option<Instant>,
+    opacity: ScalarTween,
+    heat: ScalarTween,
+}
+
+impl Default for RevealState {
+    fn default() -> Self {
+        Self {
+            seen_scroll: None,
+            held: false,
+            since: None,
+            opacity: ScalarTween::settled(0.0),
+            heat: ScalarTween::settled(0.0),
+        }
+    }
+}
+
+/// 窗口内所有滚动条的每帧轨道登记、自动隐藏与悬停/拖动平滑过渡状态（对齐 Winc `editor/scrollbar.rs` 与 `cfe7a901f`）。
+#[derive(Debug, Default)]
+pub(crate) struct ScrollbarUiState {
+    tracks: std::cell::RefCell<Vec<ScrollbarTrack>>,
+    pub hovered: Option<ScrollbarTarget>,
+    reveals: std::cell::RefCell<Vec<(ScrollbarTarget, RevealState)>>,
+}
+
+impl ScrollbarUiState {
+    /// 开始绘制新帧前清空上一帧轨道登记，并清理已完全隐藏且静止的旧条目。
+    pub(crate) fn begin_frame(&mut self) {
+        self.tracks.borrow_mut().clear();
+        self.reveals.borrow_mut().retain(|(t, r)| {
+            self.hovered == Some(*t)
+                || r.held
+                || r.since.is_some()
+                || r.opacity.to > 0.0
+                || r.opacity.running()
+                || r.heat.to > 0.0
+                || r.heat.running()
+        });
+    }
+
+    /// 重置指定滚动条的自动隐藏记录（如弹窗/浮层重新打开时清除残留状态），`reveal` 为 true 时触发一次 800ms 初次浮现提示。
+    pub(crate) fn reset_target(&mut self, target: ScrollbarTarget, reveal: bool, animations: bool) {
+        if self.hovered == Some(target) {
+            self.hovered = None;
+        }
+        let mut reveals = self.reveals.borrow_mut();
+        reveals.retain(|(t, _)| *t != target);
+        if reveal {
+            let now = Instant::now();
+            let mut st = RevealState {
+                since: Some(now),
+                ..RevealState::default()
+            };
+            st.opacity.retarget(1.0, SCROLLBAR_SHOW, animations, now);
+            reveals.push((target, st));
+        }
+    }
+
+    /// 登记本帧绘制的可见滚动条（使用 `RefCell` 以兼容只读 `&App` 渲染路径）。
+    pub(crate) fn record(&self, slot: ScrollbarTrack) {
+        self.tracks.borrow_mut().push(slot);
+    }
+
+    /// 命中测试满足 `filter` 的滚动条热区（逆序匹配，顶层浮层优先）。
+    pub(crate) fn hit_at(
+        &self,
+        x: f32,
+        y: f32,
+        filter: impl Fn(ScrollbarTarget) -> bool,
+    ) -> Option<ScrollbarTrack> {
+        self.tracks
+            .borrow()
+            .iter()
+            .rev()
+            .copied()
+            .find(|slot| filter(slot.target) && slot.hit.contains(x, y))
+    }
+
+    /// 按目标查找本帧登记的滚动条轨道信息。
+    pub(crate) fn find(&self, target: ScrollbarTarget) -> Option<ScrollbarTrack> {
+        self.tracks
+            .borrow()
+            .iter()
+            .rev()
+            .copied()
+            .find(|slot| slot.target == target)
+    }
+
+    /// 计算并返回指定滚动条当前帧的 `(opacity, heat)`：
+    /// 平时自动隐藏；滚动、悬停或拖动时 150ms 淡入并保持 800ms，之后 300ms 淡出；
+    /// 悬停或拖动时 `heat` 在 150ms 内平滑过渡到 `1.0`。
+    pub(crate) fn look(
+        &self,
+        target: ScrollbarTarget,
+        scroll: f32,
+        dragged: Option<ScrollbarTarget>,
+        animations: bool,
+    ) -> (f32, f32) {
+        let now = Instant::now();
+        let held = dragged == Some(target) || self.hovered == Some(target);
+        let mut reveals = self.reveals.borrow_mut();
+        let state = if let Some((_, st)) = reveals.iter_mut().find(|(t, _)| *t == target) {
+            st
+        } else {
+            reveals.push((target, RevealState::default()));
+            &mut reveals.last_mut().expect("just pushed").1
+        };
+
+        let scrolled = state
+            .seen_scroll
+            .is_some_and(|prev| (prev - scroll).abs() > 0.01);
+        if scrolled || (state.held && !held) {
+            state.since = Some(now);
+        }
+        state.seen_scroll = Some(scroll);
+        state.held = held;
+
+        let hold_active = state
+            .since
+            .is_some_and(|s| now < s + SCROLLBAR_HOLD);
+        if !hold_active && !held {
+            state.since = None;
+        }
+        let visible = held || hold_active;
+        state.opacity.retarget(
+            if visible { 1.0 } else { 0.0 },
+            if visible { SCROLLBAR_SHOW } else { SCROLLBAR_HIDE },
+            animations,
+            now,
+        );
+        state.heat.retarget(
+            if held { 1.0 } else { 0.0 },
+            SCROLLBAR_HEAT,
+            animations,
+            now,
+        );
+        (state.opacity.value(animations), state.heat.value(animations))
+    }
+
+    /// 主动更新指定滚动条的热度与显示状态（在鼠标移入/移出/松开时即时触发过渡）。
+    pub(crate) fn set_hot(&mut self, target: ScrollbarTarget, hot: bool, animations: bool) {
+        let now = Instant::now();
+        let mut reveals = self.reveals.borrow_mut();
+        let state = if let Some((_, st)) = reveals.iter_mut().find(|(t, _)| *t == target) {
+            st
+        } else {
+            reveals.push((target, RevealState::default()));
+            &mut reveals.last_mut().expect("just pushed").1
+        };
+        if state.held && !hot {
+            state.since = Some(now);
+        }
+        state.held = hot;
+        if hot {
+            state.opacity.retarget(1.0, SCROLLBAR_SHOW, animations, now);
+        }
+        state
+            .heat
+            .retarget(if hot { 1.0 } else { 0.0 }, SCROLLBAR_HEAT, animations, now);
+    }
+
+    /// 清理所有已到期的非悬停保持计时（避免切走标签或关闭浮层后 `next_hold_wake` 持续小于 `now` 造成空转），
+    /// 有任意滚动条到期需要启动淡出时返回 `true`。
+    pub(crate) fn expire_holds(&self, now: Instant) -> bool {
+        let mut expired = false;
+        for (_, r) in self.reveals.borrow_mut().iter_mut() {
+            if !r.held
+                && let Some(s) = r.since
+                && now >= s + SCROLLBAR_HOLD
+            {
+                r.since = None;
+                expired = true;
+            }
+        }
+        expired
+    }
+
+    /// 返回最早需要唤醒启动淡出的滚动条保持截止时刻（供 `next_wake` 零轮询调度）。
+    pub(crate) fn next_hold_wake(&self) -> Option<Instant> {
+        self.reveals
+            .borrow()
+            .iter()
+            .filter_map(|(_, r)| (!r.held).then_some(r.since).flatten().map(|s| s + SCROLLBAR_HOLD))
+            .min()
+    }
+
+    /// 是否存在尚未落稳的滚动条淡入淡出或加粗/缩回过渡动画。
+    pub(crate) fn has_active_animation(&self) -> bool {
+        self.reveals
+            .borrow()
+            .iter()
+            .any(|(_, r)| r.opacity.running() || r.heat.running())
+    }
+}
+
 /// 根据轨道矩形、当前滚动比例 `frac`（`0.0..=1.0`）与可视占比 `visible_ratio` 计算滚动条滑块矩形。
 pub(crate) fn scrollbar_thumb_rect(
     track: Rect,
@@ -12,6 +297,24 @@ pub(crate) fn scrollbar_thumb_rect(
     let thumb_h = (visible_ratio * track.h).clamp(min_thumb.min(track.h), track.h);
     let thumb_y = track.y + frac.clamp(0.0, 1.0) * (track.h - thumb_h);
     Rect::new(track.x, thumb_y, track.w, thumb_h)
+}
+
+/// 计算按下滚动条时抓取点到滑块顶部的偏移（点在滑块外时抓滑块中点，对齐 Winc `scrollbar_grab`）。
+pub(crate) fn scrollbar_grab(y: f32, thumb: Rect) -> f32 {
+    if y >= thumb.y && y <= thumb.bottom() {
+        y - thumb.y
+    } else {
+        thumb.h * 0.5
+    }
+}
+
+/// 将拖动时的鼠标纵坐标 `y` 与抓取偏移 `grab` 换算为轨道上的滚动比例（`0.0..=1.0`）。
+pub(crate) fn scrollbar_frac_from_y(track: Rect, thumb_h: f32, y: f32, grab: f32) -> f32 {
+    let travel = (track.h - thumb_h).max(0.0);
+    if travel <= 0.5 {
+        return 0.0;
+    }
+    ((y - grab - track.y) / travel).clamp(0.0, 1.0)
 }
 
 impl TincApp {
@@ -340,22 +643,24 @@ impl TincApp {
         ))
     }
 
-    /// 窗格右侧滚动条滑块矩形（无回滚历史时返回 `None`）。
-    pub(crate) fn scrollbar_thumb_for(&self, tab: &TermTab, card: Rect) -> Option<Rect> {
+    /// 窗格右侧滚动条的 `(轨道矩形, 滑块矩形)`（无回滚历史时返回 `None`，宽度对齐 Winc `SCROLLBAR_THUMB`）。
+    pub(crate) fn scrollbar_thumb_for(&self, tab: &TermTab, card: Rect) -> Option<(Rect, Rect)> {
         let max_scroll = tab.max_scroll();
         if max_scroll == 0 {
             return None;
         }
         let view = self.grid_rect_for(card);
         let total = (max_scroll + tab.grid_rows()) as f32;
-        let track = Rect::new(card.right() - 6.0, view.y, 4.0, view.h);
+        let w = winc_theme::SCROLLBAR_THUMB;
+        let track = Rect::new(
+            card.right() - w - winc_theme::SCROLLBAR_INSET,
+            view.y,
+            w,
+            view.h,
+        );
         let frac = 1.0 - (tab.scroll as f32 / max_scroll as f32).clamp(0.0, 1.0);
-        Some(scrollbar_thumb_rect(
-            track,
-            frac,
-            tab.grid_rows() as f32 / total,
-            24.0,
-        ))
+        let thumb = scrollbar_thumb_rect(track, frac, tab.grid_rows() as f32 / total, 24.0);
+        Some((track, thumb))
     }
 
     pub(super) fn split_dividers(&self) -> Vec<SplitDivider> {
@@ -586,4 +891,60 @@ impl TincApp {
         self.sticky_band_for(pane_rect).contains(x, y)
     }
 
+}
+
+#[cfg(test)]
+mod scrollbar_tests {
+    use super::*;
+
+    #[test]
+    fn scrollbar_grab_preserves_inside_offset_and_centers_outside() {
+        let thumb = Rect::new(93.0, 40.0, 6.0, 30.0);
+        assert!((scrollbar_grab(52.0, thumb) - 12.0).abs() < 0.01);
+        assert!((scrollbar_grab(10.0, thumb) - 15.0).abs() < 0.01);
+        assert!((scrollbar_grab(95.0, thumb) - 15.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn scrollbar_frac_maps_endpoints_and_clamps() {
+        let track = Rect::new(93.0, 20.0, 6.0, 100.0);
+        assert_eq!(scrollbar_frac_from_y(track, 20.0, 25.0, 5.0), 0.0);
+        assert_eq!(scrollbar_frac_from_y(track, 20.0, 65.0, 5.0), 0.5);
+        assert_eq!(scrollbar_frac_from_y(track, 20.0, 105.0, 5.0), 1.0);
+        assert_eq!(scrollbar_frac_from_y(track, 20.0, -50.0, 5.0), 0.0);
+        assert_eq!(scrollbar_frac_from_y(track, 20.0, 500.0, 5.0), 1.0);
+    }
+
+    #[test]
+    fn scrollbar_ui_state_records_hits_and_tracks_auto_hide_and_heat() {
+        let mut state = ScrollbarUiState::default();
+        let slot = ScrollbarTrack {
+            target: ScrollbarTarget::Settings,
+            track: Rect::new(93.0, 10.0, 6.0, 100.0),
+            hit: Rect::new(88.0, 10.0, 12.0, 100.0),
+            thumb: Rect::new(93.0, 10.0, 6.0, 24.0),
+            max_scroll: 200.0,
+        };
+        state.record(slot);
+        assert!(state.hit_at(90.0, 50.0, |t| t == ScrollbarTarget::Settings).is_some());
+        assert!(state.hit_at(80.0, 50.0, |t| t == ScrollbarTarget::Settings).is_none());
+
+        // 静止初次绘制自动隐藏；滚动后立即显现。
+        assert_eq!(state.look(ScrollbarTarget::Settings, 0.0, None, false), (0.0, 0.0));
+        assert_eq!(state.look(ScrollbarTarget::Settings, 24.0, None, false), (1.0, 0.0));
+
+        // 悬停与拖动时同时保持可见并拉满热度。
+        state.hovered = Some(ScrollbarTarget::Settings);
+        assert_eq!(state.look(ScrollbarTarget::Settings, 24.0, None, false), (1.0, 1.0));
+        state.hovered = None;
+        assert_eq!(
+            state.look(ScrollbarTarget::Settings, 24.0, Some(ScrollbarTarget::Settings), false),
+            (1.0, 1.0)
+        );
+        // 结束后到期清理，防止未绘制目标的过期计时导致事件循环空转。
+        assert_eq!(state.look(ScrollbarTarget::Settings, 24.0, None, false), (1.0, 0.0));
+        let wake = state.next_hold_wake().expect("hold wake should be scheduled");
+        assert!(state.expire_holds(wake));
+        assert!(state.next_hold_wake().is_none());
+    }
 }

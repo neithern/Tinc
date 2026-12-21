@@ -356,6 +356,7 @@ impl TincShell {
                 } else if !background {
                     self.focused_key = Some(key);
                 }
+                self.sync_other_window_lists();
                 Some(key)
             }
             Err(err) => {
@@ -644,6 +645,102 @@ impl TincShell {
         if all_closing {
             event_loop.exit();
         }
+        self.sync_other_window_lists();
+    }
+
+    /// 同步每个普通终端窗口可见的「其他已打开窗口」列表（供标签右键「移至窗口」菜单使用）。
+    pub(super) fn sync_other_window_lists(&mut self) {
+        let summaries: Vec<(u32, String)> = self
+            .windows
+            .iter()
+            .filter(|s| s.is_open_normal())
+            .enumerate()
+            .map(|(ord, s)| {
+                let n = ord + 1;
+                let title = s
+                    .app
+                    .tabs
+                    .get(s.app.active)
+                    .map(|t| t.label().to_owned())
+                    .filter(|l| !l.is_empty())
+                    .unwrap_or_else(|| "Tinc".to_owned());
+                let count = s.app.tabs.len();
+                let label = if count > 1 {
+                    crate::i18n::tr_fmt!(
+                        "窗口 {n} — {title}（{count} 个标签）",
+                        "Window {n} — {title} ({count} tabs)"
+                    )
+                } else {
+                    crate::i18n::tr_fmt!("窗口 {n} — {title}", "Window {n} — {title}")
+                };
+                (s.key, label)
+            })
+            .collect();
+        for slot in &mut self.windows {
+            if slot.is_open_normal() {
+                slot.app.other_windows = summaries
+                    .iter()
+                    .filter(|(k, _)| *k != slot.key)
+                    .cloned()
+                    .collect();
+            } else {
+                slot.app.other_windows.clear();
+            }
+        }
+    }
+
+    /// 将当前聚焦窗口中指定下标的标签页移动到新窗口。
+    pub(super) fn move_tab_to_new_window(&mut self, event_loop: &ActiveEventLoop, tab_idx: usize) {
+        let Some(src_key) = self.focused_key else {
+            return;
+        };
+        let Some(saved_tab) = self
+            .slot_mut(src_key)
+            .filter(|s| s.is_open_normal() && s.app.tabs.len() > 1)
+            .and_then(|s| s.app.detach_tab_for_move(tab_idx))
+        else {
+            return;
+        };
+        let saved_win = SavedWindow {
+            window: None,
+            active: 0,
+            agent_sidebar_open: false,
+            agent_sidebar_width: None,
+            tabs: vec![saved_tab],
+        };
+        if let Some(new_key) = self.spawn_window_inner(event_loop, false, Some(saved_win), false) {
+            self.raise_window(new_key);
+        }
+        self.drop_closed(event_loop);
+    }
+
+    /// 将当前聚焦窗口的活动标签页移动到指定已打开窗口。
+    pub(super) fn move_tab_to_window(&mut self, event_loop: &ActiveEventLoop, target_key: u32) {
+        let Some(src_key) = self.focused_key else {
+            return;
+        };
+        if src_key == target_key
+            || !self
+                .slot(target_key)
+                .is_some_and(|s| s.is_open_normal() && s.app.can_accept_moved_tab())
+        {
+            return;
+        }
+        let Some(saved_tab) = self
+            .slot_mut(src_key)
+            .filter(|s| s.is_open_normal())
+            .and_then(|s| {
+                let idx = s.app.active;
+                s.app.detach_tab_for_move(idx)
+            })
+        else {
+            return;
+        };
+        if let Some(dst) = self.slot_mut(target_key) {
+            dst.app.append_saved_tab(saved_tab, true);
+        }
+        self.raise_window(target_key);
+        self.drop_closed(event_loop);
     }
 
     /// 取消最小化并将指定窗口带到前台聚焦（对齐 Winc `d832180b`）。

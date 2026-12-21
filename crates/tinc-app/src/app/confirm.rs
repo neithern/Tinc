@@ -60,6 +60,12 @@ pub(crate) struct ConfirmDialog {
     pub detail_scroll: f32,
     /// 说明正文区最大可滚动偏移（逻辑像素）。
     pub detail_max_scroll: f32,
+    /// 弹窗打开时刻（用于平滑缩放淡入动效）。
+    pub entered: Instant,
+    /// 正文单行最大宽度缓存 `(detail_size_bits, max_w)`（避免滚动时逐帧重复测量全篇）。
+    pub cached_detail_max_w: Option<(u32, f32)>,
+    /// 正文折行缓存 `(wrap_w_bits, detail_size_bits, lines)`（`Arc` 共享，滚动时零堆分配）。
+    pub cached_detail_lines: Option<(u32, u32, std::sync::Arc<[String]>)>,
 }
 
 impl ConfirmDialog {
@@ -123,6 +129,9 @@ impl TincApp {
                 window.set_ime_allowed(false);
             }
         }
+        let animations = self.animations_enabled();
+        self.scrollbars
+            .reset_target(geometry::ScrollbarTarget::Confirm, true, animations);
         self.confirm = Some(Box::new(ConfirmDialog {
             title,
             detail,
@@ -140,6 +149,9 @@ impl TincApp {
             cancel_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
             detail_scroll: 0.0,
             detail_max_scroll: 0.0,
+            entered: Instant::now(),
+            cached_detail_max_w: None,
+            cached_detail_lines: None,
         }));
         self.update_cursor_icon();
         self.request_redraw();

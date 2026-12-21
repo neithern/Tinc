@@ -161,6 +161,10 @@ pub enum MenuCommand {
     InlineAgentTarget(usize),
     /// 新建一个直接运行指定 Agent 交互式 TUI 的终端标签。
     NewAgentTab(usize),
+    /// 将指定下标的标签页移动到新建的独立终端窗口。
+    MoveTabToNewWindow(usize),
+    /// 将当前窗口的活动标签页移动到指定窗口键对应的已打开窗口。
+    MoveTabToWindow(u32),
 }
 
 const RENAME_BASE: isize = 10_000;
@@ -187,6 +191,8 @@ const DUPLICATE_TAB_BASE: isize = 1_700_000;
 const DEFAULT_AGENT_BASE: isize = 1_800_000;
 const INLINE_AGENT_BASE: isize = 1_900_000;
 const NEW_AGENT_TAB_BASE: isize = 2_000_000;
+const MOVE_TAB_NEW_WIN_BASE: isize = 2_100_000;
+const MOVE_TAB_WIN_BASE: isize = 2_200_000;
 
 impl MenuCommand {
     /// 编码为 `NSMenuItem.tag` 使用的整数编号。
@@ -271,6 +277,8 @@ impl MenuCommand {
             Self::DefaultAgent(i) => DEFAULT_AGENT_BASE + i as isize,
             Self::InlineAgentTarget(i) => INLINE_AGENT_BASE + i as isize,
             Self::NewAgentTab(i) => NEW_AGENT_TAB_BASE + i as isize,
+            Self::MoveTabToNewWindow(i) => MOVE_TAB_NEW_WIN_BASE + i as isize,
+            Self::MoveTabToWindow(key) => MOVE_TAB_WIN_BASE + key as isize,
         }
     }
 
@@ -305,6 +313,14 @@ impl MenuCommand {
 
     /// 从 `NSMenuItem.tag` 解码命令。
     pub fn from_tag(tag: isize) -> Option<Self> {
+        if tag >= MOVE_TAB_WIN_BASE {
+            return Some(Self::MoveTabToWindow((tag - MOVE_TAB_WIN_BASE) as u32));
+        }
+        if tag >= MOVE_TAB_NEW_WIN_BASE {
+            return Some(Self::MoveTabToNewWindow(
+                (tag - MOVE_TAB_NEW_WIN_BASE) as usize,
+            ));
+        }
         if tag >= NEW_AGENT_TAB_BASE {
             return Some(Self::NewAgentTab((tag - NEW_AGENT_TAB_BASE) as usize));
         }
@@ -519,5 +535,22 @@ impl PopupEntry {
             *icon = Some(kind);
         }
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MenuCommand;
+
+    #[test]
+    fn move_tab_menu_commands_roundtrip_tags() {
+        for cmd in [
+            MenuCommand::MoveTabToNewWindow(0),
+            MenuCommand::MoveTabToNewWindow(7),
+            MenuCommand::MoveTabToWindow(1),
+            MenuCommand::MoveTabToWindow(42),
+        ] {
+            assert_eq!(MenuCommand::from_tag(cmd.to_tag()), Some(cmd));
+        }
     }
 }

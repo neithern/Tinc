@@ -258,15 +258,25 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         app.settings.scroll = app.settings.max_scroll;
     }
 
-    // 右侧细滚动条。
+    // 右侧滚动条（对齐 Winc：平时宽 SCROLLBAR_THUMB，悬停/按住拖动时平滑加粗至 SCROLLBAR_THUMB_ACTIVE）。
+    let sb_w = winc_theme::SCROLLBAR_THUMB;
     draw_thin_scrollbar(
+        app,
         frame,
-        Rect::new(body.right() - 6.0, body.y, 4.0, body.h),
+        crate::app::geometry::ScrollbarTarget::Settings,
+        Rect::new(
+            body.right() - sb_w - winc_theme::SCROLLBAR_INSET,
+            body.y,
+            sb_w,
+            body.h,
+        ),
+        body.right(),
         app.settings.scroll,
         app.settings.max_scroll,
         content_h,
         24.0,
         p.scrollbar,
+        p.scrollbar_active,
         card,
     );
 

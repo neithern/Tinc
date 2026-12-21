@@ -55,6 +55,7 @@ impl TincApp {
                 }
             }
             MenuCommand::DuplicateTab(idx) => self.duplicate_tab(idx),
+            MenuCommand::MoveTabToNewWindow(_) | MenuCommand::MoveTabToWindow(_) => {}
             MenuCommand::ToggleBroadcastInput => self.toggle_broadcast_input(),
             MenuCommand::ToggleQuickTerminal => {}
             MenuCommand::ToggleAgentPanel => self.toggle_agent_panel(),
@@ -773,6 +774,35 @@ impl TincApp {
                     MenuCommand::TogglePinTab(i),
                     true,
                 ),
+            ];
+            if !self.other_windows.is_empty() {
+                let mut move_items: Vec<PopupEntry> = self
+                    .other_windows
+                    .iter()
+                    .map(|(key, label)| {
+                        PopupEntry::item(label.clone(), MenuCommand::MoveTabToWindow(*key), true)
+                    })
+                    .collect();
+                if self.tabs.len() > 1 {
+                    move_items.push(PopupEntry::Separator);
+                    move_items.push(PopupEntry::item(
+                        tr("新建窗口", "New Window"),
+                        MenuCommand::MoveTabToNewWindow(i),
+                        true,
+                    ));
+                }
+                entries.push(PopupEntry::Submenu {
+                    title: tr("移至窗口", "Move Tab to Window").into(),
+                    items: move_items,
+                });
+            } else if self.tabs.len() > 1 {
+                entries.push(PopupEntry::item(
+                    tr("移至新窗口", "Move Tab to New Window"),
+                    MenuCommand::MoveTabToNewWindow(i),
+                    true,
+                ));
+            }
+            entries.extend([
                 // 分屏操作
                 PopupEntry::Separator,
                 PopupEntry::item(tr("向右拆分", "Split Right"), MenuCommand::SplitRight, true),
@@ -782,7 +812,7 @@ impl TincApp {
                     MenuCommand::EqualizeSplits,
                     has_splits,
                 ),
-            ];
+            ]);
             if has_hc_addr {
                 entries.push(PopupEntry::Separator);
                 entries.push(PopupEntry::item(

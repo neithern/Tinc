@@ -361,8 +361,11 @@ pub(crate) enum Drag {
     Select,
     /// 拖动第 `usize` 条拆分分隔线。
     Split(usize),
-    /// 拖动右侧滚动条滑块。
-    Scrollbar,
+    /// 拖动右侧滚动条滑块（支持终端、设置页、Agent 边栏、确认/日志弹窗与全局查找列表）。
+    Scrollbar {
+        target: geometry::ScrollbarTarget,
+        grab: f32,
+    },
     /// 拖动顶栏标签交换顺序。
     Tab {
         /// 当前正在拖动的标签下标。
@@ -508,6 +511,7 @@ pub(crate) struct GlobalFindState {
     pub selected: usize,
     pub scroll: usize,
     pub scroll_acc: f32,
+    pub entered: Instant,
 }
 
 /// 轻量字体度量快照（避免依赖 `cpui_render::Metrics` 的 `#[non_exhaustive]` 构造限制，支持窗口挂载前零开销占位）。
@@ -945,6 +949,10 @@ pub struct TincApp {
     pub(crate) scratch_tab_names: Vec<f32>,
     /// 绘制 `draw_pane` 时复用的行内选区/查找标记临时缓冲。
     pub(crate) scratch_marks: Vec<(usize, usize, cpui_render::Color)>,
+    /// 窗口内所有滚动条的每帧轨道登记与悬停/拖动加粗过渡状态。
+    pub(crate) scrollbars: geometry::ScrollbarUiState,
+    /// 其他已打开的普通终端窗口 `(window_key, 显示标题)`（供标签右键「移至窗口」菜单使用）。
+    pub(crate) other_windows: Vec<(u32, String)>,
     /// 上一次执行 `redraw` 的时刻（用于按显示器刷新率合并连续 PTY 输出帧）。
     last_draw: Option<Instant>,
     /// 延迟到下一个刷新周期触发的 PTY 重绘时刻（无 `DisplayLink` 时的退回路径）。
@@ -1225,6 +1233,8 @@ impl TincApp {
             scratch_pane_ids: Vec::new(),
             scratch_tab_names: Vec::new(),
             scratch_marks: Vec::new(),
+            scrollbars: geometry::ScrollbarUiState::default(),
+            other_windows: Vec::new(),
             last_draw: None,
             pty_redraw_at: None,
             perf: perf::PerfStats::from_env(window_key).map(Box::new),

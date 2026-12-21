@@ -181,23 +181,6 @@ impl TincApp {
         self.send_input(bytes);
     }
 
-    pub(super) fn scroll_from_thumb(&mut self, y: f32) {
-        let pane_rect = self.active_pane_rect();
-        let view = self.grid_rect_for(pane_rect);
-        if let Some(tab) = self.tabs.get_mut(self.active) {
-            let max_scroll = tab.max_scroll();
-            if max_scroll == 0 || view.h <= 1.0 {
-                return;
-            }
-            let frac = ((y - view.y) / view.h).clamp(0.0, 1.0);
-            tab.scroll = ((1.0 - frac) * max_scroll as f32).round() as usize;
-            tab.scroll_frac = 0.0;
-            tab.clamp_scroll();
-        }
-        self.fetch_missing_history();
-        self.request_redraw();
-    }
-
     pub(super) fn report_mouse(&mut self, button: TermButton, action: MouseAction, cell: (u16, u16)) -> bool {
         let Some(pane_id) = self.tabs.get(self.active).map(|t| t.id) else {
             return false;

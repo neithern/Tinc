@@ -162,15 +162,19 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             }
         });
 
-        // 列表右侧细滚动条。
+        // 列表右侧滚动条（支持悬停/按住加粗与拖动）。
         draw_thin_scrollbar(
+            app,
             frame,
-            Rect::new(panel.right() - 5.0, list_rect.y, 3.0, list_rect.h),
+            crate::app::geometry::ScrollbarTarget::AgentPanel,
+            Rect::new(panel.right() - 5.0, list_rect.y, 4.0, list_rect.h),
+            panel.right(),
             app.agent_panel.scroll,
             app.agent_panel.max_scroll,
             total_h,
             24.0,
             p.scrollbar,
+            p.scrollbar_active,
             clip,
         );
 
@@ -517,6 +521,14 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
         return;
     };
     let pop = Rect::new(x, (base_y + dy).round(), width, pop_h);
+    let (_, enter_scale) = app
+        .agent_panel
+        .popover_entered
+        .filter(|_| leaving_at.is_none())
+        .map_or((1.0, 1.0), |(_, at)| {
+            popup_enter_scale(at.elapsed(), app.animations_enabled())
+        });
+    let pop_surface = popup_scale_rect(pop, PopupAnchor::TopCenter, enter_scale);
     let bridge = Rect::new(
         pop.x,
         badge.bottom(),
@@ -526,7 +538,7 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
 
     let mut hits = Vec::new();
     frame.with_opacity(opacity, |frame| {
-        draw_popup_surface(frame, p, pop, RADIUS_BAR);
+        draw_popup_surface(frame, p, pop_surface, RADIUS_BAR);
 
         let grid_area = pop.inset(PANE_GRID_PAD, PANE_GRID_PAD);
         let mini_rects = layout.mini_layout(grid_area, PANE_GRID_GAP);

@@ -43,6 +43,12 @@ impl TincShell {
                     ));
                 }
             }
+            MenuCommand::MoveTabToNewWindow(idx) => {
+                self.move_tab_to_new_window(event_loop, idx);
+            }
+            MenuCommand::MoveTabToWindow(target_key) => {
+                self.move_tab_to_window(event_loop, target_key);
+            }
             MenuCommand::NextAttention => self.jump_next_attention(),
             MenuCommand::ToggleQuickTerminal => {
                 #[cfg(target_os = "macos")]
@@ -306,6 +312,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
         let key = self.windows[pos].key;
         if matches!(event, WindowEvent::Focused(true)) {
             self.focused_key = Some(key);
+            self.sync_other_window_lists();
         }
         let mut check_all_hidden = false;
         let app = &mut self.windows[pos].app;

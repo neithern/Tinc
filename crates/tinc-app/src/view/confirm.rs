@@ -43,16 +43,25 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let destructive = confirm.destructive;
     let hover = confirm.hover;
     let focused_btn = confirm.focused;
+    let entered = confirm.entered;
+    let (opacity, scale) = popup_enter_scale(entered.elapsed(), app.animations_enabled());
 
     let detail_scroll_raw = confirm.detail_scroll;
+    let detail_size_bits = detail_size.to_bits();
+    let cached_max_w = confirm
+        .cached_detail_max_w
+        .filter(|&(sz, _)| sz == detail_size_bits)
+        .map(|(_, w)| w);
     let action_w = pill_button_width(frame, app, &action_label, 28.0, 72.0);
     let cancel_w = pill_button_width(frame, app, cancel_label, 28.0, 72.0);
     let buttons_w = action_w + BUTTON_GAP + cancel_w;
 
-    let detail_max_w = detail_text
-        .lines()
-        .map(|line| frame.measure(Font::ui(detail_size), line))
-        .fold(0.0_f32, f32::max);
+    let detail_max_w = cached_max_w.unwrap_or_else(|| {
+        detail_text
+            .lines()
+            .map(|line| frame.measure(Font::ui(detail_size), line))
+            .fold(0.0_f32, f32::max)
+    });
     let natural_text_w = frame
         .measure(Font::ui(title_size), &title_text)
         .max(detail_max_w)
@@ -62,13 +71,33 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         .clamp(MIN_W.min(max_w), max_w)
         .round();
     let text_w = (card_w - PAD * 2.0).max(120.0);
+    let wrap_w = (text_w - 8.0).max(120.0);
+    let wrap_w_bits = wrap_w.to_bits();
 
     let mut title_lines = wrap_lines(frame, title_size, &title_text, text_w);
-    let detail_lines = if detail_text.is_empty() {
-        Vec::new()
+    let detail_lines: std::sync::Arc<[String]> = if detail_text.is_empty() {
+        std::sync::Arc::from([])
+    } else if let Some(lines) = app
+        .confirm
+        .as_ref()
+        .and_then(|c| c.cached_detail_lines.as_ref())
+        .filter(|(w, sz, _)| *w == wrap_w_bits && *sz == detail_size_bits)
+        .map(|(_, _, lines)| std::sync::Arc::clone(lines))
+    {
+        lines
     } else {
-        wrap_lines(frame, detail_size, &detail_text, (text_w - 8.0).max(120.0))
+        let lines: std::sync::Arc<[String]> =
+            wrap_lines(frame, detail_size, &detail_text, wrap_w).into();
+        if let Some(c) = app.confirm.as_mut() {
+            c.cached_detail_lines = Some((wrap_w_bits, detail_size_bits, std::sync::Arc::clone(&lines)));
+        }
+        lines
     };
+    if cached_max_w.is_none()
+        && let Some(c) = app.confirm.as_mut()
+    {
+        c.cached_detail_max_w = Some((detail_size_bits, detail_max_w));
+    }
 
     let max_card_h = (full.h - 24.0).max(PAD * 3.0 + BUTTON_H + TITLE_LINE);
     let max_text_h = (max_card_h - (PAD * 3.0 + BUTTON_H)).max(TITLE_LINE);
@@ -103,42 +132,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         card_h,
     );
 
-    draw_card_surface(frame, p, card, RADIUS_CARD, p.editor_bg);
-
-    let mut y = card.y + PAD;
-    for line in &title_lines {
-        let row = Rect::new(card.x + PAD, y, text_w, TITLE_LINE);
-        ui_text(frame, app, row.x, row, line, p.text, card);
-        y += TITLE_LINE;
-    }
-    if !detail_lines.is_empty() && detail_view_h > 0.0 {
-        y += 6.0;
-        let detail_clip = Rect::new(card.x + PAD, y, text_w, detail_view_h);
-        let first_line = ((detail_scroll / DETAIL_LINE).floor() as usize).min(detail_lines.len());
-        let mut ly = detail_clip.y + first_line as f32 * DETAIL_LINE - detail_scroll;
-        for line in &detail_lines[first_line..] {
-            if ly >= detail_clip.bottom() {
-                break;
-            }
-            let row = Rect::new(detail_clip.x, ly, (text_w - 8.0).max(120.0), DETAIL_LINE);
-            ui_text_small(frame, app, row.x, row, line, p.text_muted, detail_clip);
-            ly += DETAIL_LINE;
-        }
-        if detail_max_scroll > 0.5 {
-            let track = Rect::new(detail_clip.right() - 4.0, detail_clip.y, 4.0, detail_clip.h);
-            draw_thin_scrollbar(
-                frame,
-                track,
-                detail_scroll,
-                detail_max_scroll,
-                detail_content_h,
-                24.0,
-                p.scrollbar,
-                detail_clip,
-            );
-        }
-    }
-
+    let surface = popup_scale_rect(card, PopupAnchor::Center, scale);
     let row_y = card.bottom() - PAD - BUTTON_H;
     let confirm_rect = Rect::new(card.right() - PAD - action_w, row_y, action_w, BUTTON_H);
     let cancel_rect = Rect::new(
@@ -148,55 +142,98 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         BUTTON_H,
     );
 
-    // 确认按钮（危险操作使用错误色，普通确认使用强调填充色，与 Winc 3a42b8c74 一致）。
-    if focused_btn == ConfirmHit::Confirm {
-        let ring_color = if destructive { p.error } else { p.accent };
-        draw_focus_ring(
+    frame.with_opacity(opacity, |frame| {
+        draw_card_surface(frame, p, surface, RADIUS_CARD, p.editor_bg);
+
+        let mut y = card.y + PAD;
+        for line in &title_lines {
+            let row = Rect::new(card.x + PAD, y, text_w, TITLE_LINE);
+            ui_text(frame, app, row.x, row, line, p.text, card);
+            y += TITLE_LINE;
+        }
+        if !detail_lines.is_empty() && detail_view_h > 0.0 {
+            y += 6.0;
+            let detail_clip = Rect::new(card.x + PAD, y, text_w, detail_view_h);
+            let first_line =
+                ((detail_scroll / DETAIL_LINE).floor() as usize).min(detail_lines.len());
+            let mut ly = detail_clip.y + first_line as f32 * DETAIL_LINE - detail_scroll;
+            for line in &detail_lines[first_line..] {
+                if ly >= detail_clip.bottom() {
+                    break;
+                }
+                let row = Rect::new(detail_clip.x, ly, (text_w - 8.0).max(120.0), DETAIL_LINE);
+                ui_text_small(frame, app, row.x, row, line, p.text_muted, detail_clip);
+                ly += DETAIL_LINE;
+            }
+            if detail_max_scroll > 0.5 {
+                let track = Rect::new(detail_clip.right() - 4.0, detail_clip.y, 4.0, detail_clip.h);
+                draw_thin_scrollbar(
+                    app,
+                    frame,
+                    crate::app::geometry::ScrollbarTarget::Confirm,
+                    track,
+                    detail_clip.right(),
+                    detail_scroll,
+                    detail_max_scroll,
+                    detail_content_h,
+                    24.0,
+                    p.scrollbar,
+                    p.scrollbar_active,
+                    detail_clip,
+                );
+            }
+        }
+
+        // 确认按钮（危险操作使用错误色，普通确认使用强调填充色，与 Winc 3a42b8c74 一致）。
+        if focused_btn == ConfirmHit::Confirm {
+            let ring_color = if destructive { p.error } else { p.accent };
+            draw_focus_ring(
+                frame,
+                confirm_rect,
+                confirm_rect.h / 2.0,
+                ring_color,
+                p.editor_bg,
+                card,
+            );
+        }
+        let confirm_role = if destructive {
+            PillButtonRole::Destructive
+        } else {
+            PillButtonRole::Primary
+        };
+        draw_pill_button(
+            app,
             frame,
             confirm_rect,
-            confirm_rect.h / 2.0,
-            ring_color,
-            p.editor_bg,
+            &action_label,
+            confirm_role,
+            hover == Some(ConfirmHit::Confirm),
+            true,
             card,
         );
-    }
-    let confirm_role = if destructive {
-        PillButtonRole::Destructive
-    } else {
-        PillButtonRole::Primary
-    };
-    draw_pill_button(
-        app,
-        frame,
-        confirm_rect,
-        &action_label,
-        confirm_role,
-        hover == Some(ConfirmHit::Confirm),
-        true,
-        card,
-    );
 
-    // 取消按钮（默认 hover 底色，悬停加深为 selected_inactive，与 Winc ButtonRole::Normal 一致）。
-    if focused_btn == ConfirmHit::Cancel {
-        draw_focus_ring(
+        // 取消按钮（默认 hover 底色，悬停加深为 selected_inactive，与 Winc ButtonRole::Normal 一致）。
+        if focused_btn == ConfirmHit::Cancel {
+            draw_focus_ring(
+                frame,
+                cancel_rect,
+                cancel_rect.h / 2.0,
+                p.accent,
+                p.editor_bg,
+                card,
+            );
+        }
+        draw_pill_button(
+            app,
             frame,
             cancel_rect,
-            cancel_rect.h / 2.0,
-            p.accent,
-            p.editor_bg,
+            cancel_label,
+            PillButtonRole::Secondary,
+            hover == Some(ConfirmHit::Cancel),
+            true,
             card,
         );
-    }
-    draw_pill_button(
-        app,
-        frame,
-        cancel_rect,
-        cancel_label,
-        PillButtonRole::Secondary,
-        hover == Some(ConfirmHit::Cancel),
-        true,
-        card,
-    );
+    });
 
     if let Some(confirm) = app.confirm.as_mut() {
         confirm.confirm_rect = confirm_rect;
@@ -226,6 +263,10 @@ fn wrap_lines(frame: &mut Frame<'_>, size: f32, text: &str, max_w: f32) -> Vec<S
     for para in text.split('\n') {
         if para.is_empty() {
             out.push(String::new());
+            continue;
+        }
+        if frame.measure(font, para) <= max_w {
+            out.push(para.to_owned());
             continue;
         }
         let mut cur = String::new();

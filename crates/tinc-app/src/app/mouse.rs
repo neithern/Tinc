@@ -339,14 +339,134 @@ impl TincApp {
         had
     }
 
+    /// 返回当前正在拖动的滚动条目标。
+    pub(crate) fn dragged_scrollbar(&self) -> Option<geometry::ScrollbarTarget> {
+        match self.drag {
+            Drag::Scrollbar { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
+    /// 返回指定滚动条当前帧的 `(opacity, heat)`（自动隐藏 + 悬停/拖动平滑加宽与加深）。
+    pub(crate) fn scrollbar_look(&self, target: geometry::ScrollbarTarget, scroll: f32) -> (f32, f32) {
+        self.scrollbars
+            .look(target, scroll, self.dragged_scrollbar(), self.animations_enabled())
+    }
+
+    /// 更新当前悬停的滚动条，并在进出热区时启动 150ms 平滑加宽/缩回过渡。
+    fn update_scrollbar_hover(&mut self, next: Option<geometry::ScrollbarTarget>) -> bool {
+        if self.scrollbars.hovered == next {
+            return false;
+        }
+        let prev = self.scrollbars.hovered;
+        self.scrollbars.hovered = next;
+        let dragged = self.dragged_scrollbar();
+        let animations = self.animations_enabled();
+        if let Some(old) = prev
+            && dragged != Some(old)
+        {
+            self.scrollbars.set_hot(old, false, animations);
+        }
+        if let Some(new) = next {
+            self.scrollbars.set_hot(new, true, animations);
+        }
+        true
+    }
+
+    /// 尝试在 `(x, y)` 命中指定范围的滚动条热区并启动拖动（按住变粗，点滑块保留抓取偏移，点轨道跳至中点）。
+    fn try_begin_scrollbar_drag(
+        &mut self,
+        x: f32,
+        y: f32,
+        filter: impl Fn(geometry::ScrollbarTarget) -> bool,
+    ) -> bool {
+        let Some(slot) = self.scrollbars.hit_at(x, y, filter) else {
+            return false;
+        };
+        let grab = geometry::scrollbar_grab(y, slot.thumb);
+        let outside_thumb = y < slot.thumb.y || y > slot.thumb.bottom();
+        self.drag = Drag::Scrollbar {
+            target: slot.target,
+            grab,
+        };
+        let animations = self.animations_enabled();
+        self.scrollbars.set_hot(slot.target, true, animations);
+        self.update_scrollbar_hover(Some(slot.target));
+        if outside_thumb {
+            self.drag_scrollbar(slot.target, y, grab);
+        }
+        self.update_cursor_icon();
+        self.request_redraw();
+        true
+    }
+
+    /// 按当前拖动目标与鼠标纵坐标 `y` 更新对应滚动区域位置（仅在偏移实际变化时触发重绘与历史拉取）。
+    fn drag_scrollbar(&mut self, target: geometry::ScrollbarTarget, y: f32, grab: f32) {
+        let Some(slot) = self.scrollbars.find(target) else {
+            return;
+        };
+        let frac = geometry::scrollbar_frac_from_y(slot.track, slot.thumb.h, y, grab);
+        let changed = match target {
+            geometry::ScrollbarTarget::Terminal(pane_id) => {
+                let moved = if let Some(pane) = self.pane_by_id_mut(pane_id) {
+                    let max_scroll = pane.max_scroll();
+                    if max_scroll == 0 {
+                        return;
+                    }
+                    let prev = pane.scroll;
+                    let prev_frac = pane.scroll_frac;
+                    pane.scroll = ((1.0 - frac) * max_scroll as f32).round() as usize;
+                    pane.scroll_frac = 0.0;
+                    pane.clamp_scroll();
+                    pane.scroll != prev || prev_frac.abs() > 1e-4
+                } else {
+                    false
+                };
+                if moved {
+                    self.fetch_missing_history_for(pane_id);
+                }
+                moved
+            }
+            geometry::ScrollbarTarget::Settings => {
+                let next = (frac * self.settings.max_scroll).clamp(0.0, self.settings.max_scroll);
+                let moved = (next - self.settings.scroll).abs() > 0.1;
+                self.settings.scroll = next;
+                moved
+            }
+            geometry::ScrollbarTarget::AgentPanel => {
+                let next =
+                    (frac * self.agent_panel.max_scroll).clamp(0.0, self.agent_panel.max_scroll);
+                let moved = (next - self.agent_panel.scroll).abs() > 0.1;
+                self.agent_panel.scroll = next;
+                moved
+            }
+            geometry::ScrollbarTarget::Confirm => self.confirm.as_mut().is_some_and(|confirm| {
+                let next = (frac * confirm.detail_max_scroll).clamp(0.0, confirm.detail_max_scroll);
+                let moved = (next - confirm.detail_scroll).abs() > 0.1;
+                confirm.detail_scroll = next;
+                moved
+            }),
+            geometry::ScrollbarTarget::GlobalFind => self.global_find.as_mut().is_some_and(|gf| {
+                let next = (frac * slot.max_scroll).round() as usize;
+                let moved = next != gf.scroll;
+                gf.scroll = next;
+                moved
+            }),
+        };
+        if changed {
+            self.request_redraw();
+        }
+    }
+
     /// 处理鼠标离开窗口。
     pub fn on_cursor_left(&mut self) {
         let had_main = self.clear_main_hover();
+        let had_sb = self.update_scrollbar_hover(None);
         let had_overlay = self.confirm.as_mut().and_then(|c| c.hover.take()).is_some()
             || self.settings.hover.take().is_some()
             || self.agent_panel.hover.take().is_some()
             || self.tooltip.since.is_some();
-        if had_main || had_overlay {
+        if had_main || had_sb || had_overlay {
             self.refresh_tooltip_target();
             self.update_cursor_icon();
             self.request_redraw();
@@ -357,7 +477,11 @@ impl TincApp {
         let Some(window) = &self.window else {
             return;
         };
-        let icon = if let Some(confirm) = &self.confirm {
+        let icon = if matches!(self.drag, Drag::Scrollbar { .. })
+            || self.scrollbars.hovered.is_some()
+        {
+            CursorIcon::Default
+        } else if let Some(confirm) = &self.confirm {
             if confirm.hover.is_some() {
                 CursorIcon::Pointer
             } else {
@@ -417,10 +541,30 @@ impl TincApp {
     /// 处理鼠标移动。
     pub fn on_cursor_moved(&mut self, x: f32, y: f32) {
         self.mouse = (x, y);
-        if let Some(confirm) = &mut self.confirm {
-            let hit = confirm.hit_at(x, y);
-            if hit != confirm.hover {
-                confirm.hover = hit;
+        if let Drag::Scrollbar { target, grab } = self.drag {
+            self.drag_scrollbar(target, y, grab);
+            return;
+        }
+        if self.confirm.is_some() {
+            let sb = self
+                .scrollbars
+                .hit_at(x, y, |t| t == geometry::ScrollbarTarget::Confirm)
+                .map(|s| s.target);
+            let sb_changed = self.update_scrollbar_hover(sb);
+            let hit = if sb.is_some() {
+                None
+            } else {
+                self.confirm.as_ref().and_then(|c| c.hit_at(x, y))
+            };
+            let btn_changed = self.confirm.as_mut().is_some_and(|confirm| {
+                if hit != confirm.hover {
+                    confirm.hover = hit;
+                    true
+                } else {
+                    false
+                }
+            });
+            if sb_changed || btn_changed {
                 self.update_cursor_icon();
                 self.request_redraw();
             }
@@ -435,8 +579,17 @@ impl TincApp {
                 self.request_redraw();
                 return;
             }
-            let hit = self.settings.hit_at(x, y);
-            if hit != self.settings.hover {
+            let sb = self
+                .scrollbars
+                .hit_at(x, y, |t| t == geometry::ScrollbarTarget::Settings)
+                .map(|s| s.target);
+            let sb_changed = self.update_scrollbar_hover(sb);
+            let hit = if sb.is_some() {
+                None
+            } else {
+                self.settings.hit_at(x, y)
+            };
+            if sb_changed || hit != self.settings.hover {
                 self.settings.hover = hit;
                 self.refresh_tooltip_target();
                 self.update_cursor_icon();
@@ -481,8 +634,8 @@ impl TincApp {
                 self.drag_split(index, x, y);
                 return;
             }
-            Drag::Scrollbar => {
-                self.scroll_from_thumb(y);
+            Drag::Scrollbar { target, grab } => {
+                self.drag_scrollbar(target, y, grab);
                 return;
             }
             Drag::Tab {
@@ -579,9 +732,18 @@ impl TincApp {
             && !self.sidebar_button_rect().contains(x, y)
             && self.in_agent_sidebar(x, y)
         {
-            let hit = self.agent_panel.hit_at(x, y);
+            let sb = self
+                .scrollbars
+                .hit_at(x, y, |t| t == geometry::ScrollbarTarget::AgentPanel)
+                .map(|s| s.target);
+            let sb_changed = self.update_scrollbar_hover(sb);
+            let hit = if sb.is_some() {
+                None
+            } else {
+                self.agent_panel.hit_at(x, y)
+            };
             let had_other = self.clear_main_hover();
-            if hit != self.agent_panel.hover || had_other {
+            if sb_changed || hit != self.agent_panel.hover || had_other {
                 self.agent_panel.hover = hit;
                 self.refresh_tooltip_target();
                 self.update_cursor_icon();
@@ -590,6 +752,16 @@ impl TincApp {
             return;
         }
         let sidebar_hover_cleared = self.agent_panel.hover.take().is_some();
+        let sb = if self.global_find.is_some() {
+            self.scrollbars
+                .hit_at(x, y, |t| t == geometry::ScrollbarTarget::GlobalFind)
+                .map(|s| s.target)
+        } else {
+            self.scrollbars
+                .hit_at(x, y, |t| matches!(t, geometry::ScrollbarTarget::Terminal(_)))
+                .map(|s| s.target)
+        };
+        let sb_changed = self.update_scrollbar_hover(sb);
 
         let hit = self
             .header_hits
@@ -640,6 +812,7 @@ impl TincApp {
             None
         };
         if sidebar_hover_cleared
+            || sb_changed
             || hit != self.hover
             || split != self.hover_split
             || pane != self.hover_pane
@@ -874,6 +1047,24 @@ impl TincApp {
     /// 处理鼠标按键，按叠层优先级依次分发给确认框、设置页、松开结算、Agent 边栏或主终端区。
     pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) {
         let (x, y) = self.mouse;
+        if state == ElementState::Released
+            && button == MouseButton::Left
+            && let Drag::Scrollbar { target, .. } = self.drag
+        {
+            self.drag = Drag::None;
+            let still_hovered = self
+                .scrollbars
+                .hit_at(x, y, |t| t == target)
+                .map(|s| s.target);
+            self.scrollbars.hovered = still_hovered;
+            if still_hovered != Some(target) {
+                self.scrollbars
+                    .set_hot(target, false, self.animations_enabled());
+            }
+            self.update_cursor_icon();
+            self.request_redraw();
+            return;
+        }
         if self.confirm.is_some() {
             self.on_mouse_confirm(state, button, x, y);
             return;
@@ -925,6 +1116,10 @@ impl TincApp {
         }
         match state {
             ElementState::Pressed => {
+                if self.try_begin_scrollbar_drag(x, y, |t| t == geometry::ScrollbarTarget::Confirm)
+                {
+                    return;
+                }
                 self.deferred_confirm_hit = self.confirm.as_ref().and_then(|c| c.hit_at(x, y));
             }
             ElementState::Released => {
@@ -951,6 +1146,9 @@ impl TincApp {
             return;
         }
         self.dismiss_tooltip();
+        if self.try_begin_scrollbar_drag(x, y, |t| t == geometry::ScrollbarTarget::Settings) {
+            return;
+        }
         let hit = self.settings.hit_at(x, y);
         let header_h = crate::theme::SETTINGS_HEADER;
         if self.is_settings_window
@@ -1220,13 +1418,20 @@ impl TincApp {
             Drag::Tab { active: true, .. } | Drag::AgentSidebar { .. } => {
                 self.request_redraw();
             }
-            Drag::Tab { .. } | Drag::Split(_) | Drag::Scrollbar | Drag::Field | Drag::None => {}
+            Drag::Tab { .. }
+            | Drag::Split(_)
+            | Drag::Scrollbar { .. }
+            | Drag::Field
+            | Drag::None => {}
         }
         self.update_cursor_icon();
     }
 
     fn on_mouse_agent_panel(&mut self, x: f32, y: f32, count: u8, now: Instant) {
         self.finish_rename(true);
+        if self.try_begin_scrollbar_drag(x, y, |t| t == geometry::ScrollbarTarget::AgentPanel) {
+            return;
+        }
         match self.agent_panel.hit_at(x, y) {
             Some(agent_panel::AgentPanelHit::Resize) => {
                 if count == 2 {
@@ -1332,6 +1537,13 @@ impl TincApp {
 
         if button == MouseButton::Left {
             self.deferred_header_hit = None;
+            if self.global_find.is_some()
+                && self.try_begin_scrollbar_drag(x, y, |t| {
+                    t == geometry::ScrollbarTarget::GlobalFind
+                })
+            {
+                return;
+            }
             if let Some(&(rect, hit)) = self.header_hits.iter().find(|(r, _)| r.contains(x, y)) {
                 if self.inline_agent.active.is_some()
                     && !matches!(
@@ -1485,19 +1697,10 @@ impl TincApp {
                 self.open_hovered_link(link);
                 return;
             }
-            // 点击右侧滚动条轨道或滑块：开始拖动。
-            let pane_rect = self.active_pane_rect();
-            if self
-                .tabs
-                .get(self.active)
-                .and_then(|t| self.scrollbar_thumb_for(t, pane_rect))
-                .is_some()
-                && x >= pane_rect.right() - 10.0
-                && y >= pane_rect.y
-                && y <= pane_rect.bottom()
-            {
-                self.drag = Drag::Scrollbar;
-                self.scroll_from_thumb(y);
+            // 点击右侧滚动条热区或滑块：按住变粗并开始拖动（支持多窗格）。
+            if self.try_begin_scrollbar_drag(x, y, |t| {
+                matches!(t, geometry::ScrollbarTarget::Terminal(_))
+            }) {
                 return;
             }
             if let Some(block_idx) = self.band_at(x, y) {
@@ -1710,24 +1913,23 @@ impl TincApp {
     /// 处理滚轮事件（设置页滚动、标签栏横向滚动、`⌘/Ctrl+滚轮` 缩放、备用屏鼠标/方向键上报或终端平滑回滚）。
     pub fn on_wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
         let scale = self.renderer.as_ref().map_or(1.0, |r| r.scale());
+        let wheel_dy = || match delta {
+            MouseScrollDelta::LineDelta(_, y) => y * 36.0,
+            MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / scale,
+        };
         if let Some(confirm) = &mut self.confirm {
-            let dy = match delta {
-                MouseScrollDelta::LineDelta(_, y) => y * 36.0,
-                MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / scale,
-            };
-            if confirm.scroll_detail(-dy) {
+            if confirm.scroll_detail(-wheel_dy()) {
                 self.request_redraw();
             }
             return;
         }
         if self.settings.open {
             self.dismiss_tooltip();
-            let dy = match delta {
-                MouseScrollDelta::LineDelta(_, y) => y * 36.0,
-                MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / scale,
-            };
-            self.settings.scroll_by(dy);
-            self.request_redraw();
+            let prev = self.settings.scroll;
+            self.settings.scroll_by(wheel_dy());
+            if (self.settings.scroll - prev).abs() > 0.1 {
+                self.request_redraw();
+            }
             return;
         }
         if self.global_find.is_some() {
@@ -1762,13 +1964,12 @@ impl TincApp {
             return;
         }
         if self.in_agent_sidebar(self.mouse.0, self.mouse.1) {
-            let dy = match delta {
-                MouseScrollDelta::LineDelta(_, y) => y * 36.0,
-                MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / scale,
-            };
             self.dismiss_popover(false);
-            self.agent_panel.scroll_by(dy);
-            self.request_redraw();
+            let prev = self.agent_panel.scroll;
+            self.agent_panel.scroll_by(wheel_dy());
+            if (self.agent_panel.scroll - prev).abs() > 0.1 {
+                self.request_redraw();
+            }
             return;
         }
         // 鼠标在顶栏标签区上滚轮时横向滚动标签栏。
@@ -1867,12 +2068,18 @@ impl TincApp {
             }
             return;
         }
-        if let Some(tab) = self.pane_by_id_mut(target_id) {
+        let scrolled = if let Some(tab) = self.pane_by_id_mut(target_id) {
             let (pos, _) = tab.scroll_position();
             tab.set_scroll_position(pos + f64::from(delta_lines));
+            let (next, _) = tab.scroll_position();
+            (next - pos).abs() > 1e-4
+        } else {
+            false
+        };
+        if scrolled {
+            self.fetch_missing_history_for(target_id);
+            self.request_redraw_with(perf::RedrawCause::Wheel);
         }
-        self.fetch_missing_history_for(target_id);
-        self.request_redraw_with(perf::RedrawCause::Wheel);
     }
 
 }

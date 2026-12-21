@@ -681,14 +681,21 @@ fn draw_pane(
         draw_find_marks(frame, app, tab, find, card, view);
     }
 
-    // 右侧滚动条滑块。
-    if let Some(thumb) = app.scrollbar_thumb_for(tab, card) {
-        let color = if matches!(app.drag, crate::app::Drag::Scrollbar) && is_active_pane {
-            p.scrollbar_active
-        } else {
-            p.scrollbar
-        };
-        frame.rect_clipped(thumb, 2.0, color, card);
+    // 右侧滚动条滑块（对齐 Winc：自动隐藏 + 悬停/按住拖动向内侧平滑加宽并加深颜色）。
+    if let Some((track, thumb)) = app.scrollbar_thumb_for(tab, card) {
+        draw_scrollbar_thumb(
+            app,
+            frame,
+            crate::app::geometry::ScrollbarTarget::Terminal(pane_id),
+            track,
+            thumb,
+            card.right(),
+            tab.scroll as f32 + tab.scroll_frac,
+            tab.max_scroll() as f32,
+            p.scrollbar,
+            p.scrollbar_active,
+            card,
+        );
     }
 
     // `herdr-core` 启动中 / 断线重连中轻量顶部提示胶囊（避免空白窗格无反馈）。

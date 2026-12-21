@@ -276,11 +276,12 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
         .min((full.bottom() - card_h - 16.0).max(body.y + 8.0))
         .round();
     let card = Rect::new(card_x, card_y, card_w, card_h);
-
-    draw_popup_surface(frame, p, card, RADIUS_CARD);
+    let (gf_opacity, gf_scale) = popup_enter_scale(gf.entered.elapsed(), app.animations_enabled());
+    let card_surface = popup_scale_rect(card, PopupAnchor::TopCenter, gf_scale);
 
     let focused = app.focused && app.focus == Focus::GlobalFind;
-    let hovered = |hit: HeaderHit| app.hover == Some(hit);
+    let cur_hover = app.hover;
+    let hovered = move |hit: HeaderHit| cur_hover == Some(hit);
 
     let btn_y = card.y + (top_h - BUTTON_SMALL) * 0.5;
     let close = Rect::new(
@@ -289,16 +290,6 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
         BUTTON_SMALL,
         BUTTON_SMALL,
     );
-    draw_button(
-        frame,
-        p,
-        close,
-        card,
-        hovered(HeaderHit::GlobalFindClose),
-        false,
-    );
-    icons::close(frame, center(close), 7.0, p.text_muted, card);
-
     let opt = |i: f32| {
         let x = close.x - 6.0 - (3.0 - i) * (TOGGLE_W + BUTTON_GAP) + BUTTON_GAP;
         Rect::new(x, btn_y, TOGGLE_W, BUTTON_SMALL)
@@ -308,12 +299,27 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
         (opt(1.0), gf.whole_word, HeaderHit::GlobalFindWord),
         (opt(2.0), gf.regex, HeaderHit::GlobalFindRegex),
     ];
-    draw_search_options(
-        app,
-        frame,
-        options.map(|(rect, on, hit)| (rect, on, hovered(hit))),
-        card,
-    );
+
+    let mut field_box_rect = Rect::new(0.0, 0.0, 0.0, 0.0);
+    let mut row_hits = Vec::new();
+    frame.with_opacity(gf_opacity, |frame| {
+        draw_popup_surface(frame, p, card_surface, RADIUS_CARD);
+        draw_button(
+            frame,
+            p,
+            close,
+            card,
+            hovered(HeaderHit::GlobalFindClose),
+            false,
+        );
+        icons::close(frame, center(close), 7.0, p.text_muted, card);
+
+        draw_search_options(
+            app,
+            frame,
+            options.map(|(rect, on, hit)| (rect, on, hovered(hit))),
+            card,
+        );
 
     let query_empty = gf.field.text().is_empty();
     let mut count_buf = app.scratch_text.borrow_mut();
@@ -360,7 +366,7 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
         count_x - 8.0
     };
     drop(count_buf);
-    let field_box_rect = Rect::new(
+    field_box_rect = Rect::new(
         card.x + pad,
         card.y + 8.0,
         (field_right - (card.x + pad)).max(80.0),
@@ -380,7 +386,6 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
         app.ime_cursor = caret;
     }
 
-    let mut row_hits = Vec::new();
     if show_rows > 0 {
         frame.rect_clipped(
             Rect::new(card.x + 1.0, card.y + top_h, (card.w - 2.0).max(0.0), 1.0),
@@ -450,20 +455,25 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
             }
             if total_hits > visible_max {
                 let track_h = (visible_max as f32 * row_h - 4.0).max(4.0);
-                let track = Rect::new(card.right() - 7.0, list_top + 2.0, 3.0, track_h);
+                let track = Rect::new(card.right() - 6.0, list_top + 2.0, 4.0, track_h);
                 draw_thin_scrollbar(
+                    app,
                     frame,
+                    crate::app::geometry::ScrollbarTarget::GlobalFind,
                     track,
+                    card.right(),
                     gf.scroll as f32,
                     max_scroll as f32,
                     total_hits as f32 / visible_max as f32 * track.h,
                     16.0,
-                    p.text_dim,
+                    p.scrollbar,
+                    p.scrollbar_active,
                     card,
                 );
             }
         }
     }
+    });
 
     app.global_find = Some(gf);
 
@@ -549,10 +559,12 @@ pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<
     let top = toast_base_top(app, body);
     let vis_elapsed = up.visible_elapsed().unwrap_or_default();
     let (opacity, dy) = popup_enter_motion(vis_elapsed, app.animations_enabled(), true);
+    let (_, scale) = popup_enter_scale(vis_elapsed, app.animations_enabled());
     let x = (body.right() - NOTICE_MARGIN - width)
         .max(body.x + NOTICE_MARGIN)
         .round();
     let rect = Rect::new(x, (top + dy).round(), width, height);
+    let surface = popup_scale_rect(rect, PopupAnchor::TopRight, scale);
     let line_h = (size * NOTICE_LINE_HEIGHT_RATIO).round();
     let title_row = Rect::new(rect.x, rect.y + (NOTICE_H - line_h) / 2.0, rect.w, line_h);
     let detail_row = Rect::new(rect.x, title_row.bottom(), rect.w, detail_h);
@@ -564,7 +576,7 @@ pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<
         BUTTON_SMALL,
     );
     frame.with_opacity(opacity, |frame| {
-        draw_popup_surface(frame, p, rect, RADIUS_BAR);
+        draw_popup_surface(frame, p, surface, RADIUS_BAR);
 
         let icon_center = (rect.x + NOTICE_ICON_X, title_row.y + title_row.h / 2.0);
         icons::remote(frame, icon_center, p.accent, rect);
@@ -669,6 +681,13 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
         .max(body.x + NOTICE_MARGIN)
         .round();
     let rect = Rect::new(x, (top + dy).round(), width, height);
+    let (_, scale) = app
+        .error_entered
+        .filter(|_| leaving_at.is_none())
+        .map_or((1.0, 1.0), |at| {
+            popup_enter_scale(at.elapsed(), app.animations_enabled())
+        });
+    let surface = popup_scale_rect(rect, PopupAnchor::TopRight, scale);
     let line_h = (size * NOTICE_LINE_HEIGHT_RATIO).round();
     let message_row = Rect::new(rect.x, rect.y + (NOTICE_H - line_h) / 2.0, rect.w, line_h);
 
@@ -680,7 +699,7 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
     );
     let mut action_btn_rect = None;
     frame.with_opacity(opacity, |frame| {
-        draw_popup_surface(frame, p, rect, RADIUS_BAR);
+        draw_popup_surface(frame, p, surface, RADIUS_BAR);
 
         let icon_center = (rect.x + NOTICE_ICON_X, message_row.y + message_row.h / 2.0);
         if action_label.is_some() {

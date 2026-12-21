@@ -126,7 +126,7 @@ impl TincApp {
     }
 
     /// 按 socket 路径查找对应的 `DaemonClient`（统一主传输与副守护进程连接池）。
-    fn daemon_client_for_socket(&self, sock: &Path) -> Option<&DaemonClient> {
+    pub(super) fn daemon_client_for_socket(&self, sock: &Path) -> Option<&DaemonClient> {
         if let Some(PtyTransport::Daemon(dc)) = &self.client
             && dc.socket_path() == sock
         {
