@@ -574,16 +574,12 @@ pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<
         ui_text_small(frame, app, text_x, detail_row, &detail, p.text_muted, rect);
 
         let track = Rect::new(rect.x + 6.0, rect.bottom() - 4.0, (rect.w - 12.0).max(0.0), 2.5);
-        frame.rounded(track, 1.25, p.border);
         let ratio = if up.total > 0 {
             (up.sent as f32 / up.total as f32).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        if ratio > 0.0 && track.w > 0.0 {
-            let fill_w = (track.w * ratio).max(2.5).min(track.w);
-            frame.rounded(Rect::new(track.x, track.y, fill_w, track.h), 1.25, p.accent);
-        }
+        draw_progress_bar(frame, p, track, ratio, rect);
 
         let hovered = app.hover == Some(HeaderHit::CancelUpload);
         draw_button(frame, p, close, rect, hovered, false);
@@ -711,6 +707,14 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
         if let Some(detail) = &detail {
             let row = Rect::new(rect.x, message_row.bottom(), rect.w, detail_h);
             ui_text_small(frame, app, text_x, row, detail, p.text_muted, rect);
+        }
+        if app.error_tag == crate::app::NoticeTag::UpdateDownload
+            && action_label.is_none()
+            && level == crate::app::NoticeLevel::Info
+            && let Some(ratio) = app.settings.update_state.download_progress_ratio()
+        {
+            let track = Rect::new(rect.x + 10.0, rect.bottom() - 3.0, (rect.w - 20.0).max(0.0), 2.0);
+            draw_progress_bar(frame, p, track, ratio, rect);
         }
 
         if let Some(label) = &action_label {

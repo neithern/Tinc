@@ -140,8 +140,8 @@ impl TincApp {
             HeaderHit::DismissError => (tr("关闭提示", "Dismiss"), None),
             HeaderHit::ErrorAction => (
                 match self.error_action.as_ref().map(|a| &a.kind) {
-                    Some(ToastActionKind::InstallUpdate { .. }) => {
-                        tr("下载并安装更新", "Download & install update")
+                    Some(ToastActionKind::ShowUpdateNotes { .. }) => {
+                        tr("查看新版本更新内容", "View what's new in this update")
                     }
                     Some(ToastActionKind::RelaunchApp(_)) => {
                         tr("重启以应用新版本", "Relaunch to apply update")
@@ -342,7 +342,8 @@ impl TincApp {
     /// 处理鼠标离开窗口。
     pub fn on_cursor_left(&mut self) {
         let had_main = self.clear_main_hover();
-        let had_overlay = self.settings.hover.take().is_some()
+        let had_overlay = self.confirm.as_mut().and_then(|c| c.hover.take()).is_some()
+            || self.settings.hover.take().is_some()
             || self.agent_panel.hover.take().is_some()
             || self.tooltip.since.is_some();
         if had_main || had_overlay {
@@ -789,10 +790,11 @@ impl TincApp {
                 if let Some(kind) = kind {
                     match kind {
                         ToastActionKind::OpenUrl(url) => links::open_url(&url),
-                        ToastActionKind::InstallUpdate {
+                        ToastActionKind::ShowUpdateNotes {
                             version,
                             release_url,
-                        } => self.start_update_download(version, release_url),
+                            notes,
+                        } => self.show_update_notes_dialog(version, release_url, notes),
                         ToastActionKind::RelaunchApp(app_path) => {
                             self.relaunch_updated_app(&app_path);
                         }
@@ -1133,12 +1135,9 @@ impl TincApp {
                     super::update::UpdateUiState::Available {
                         latest,
                         release_url,
+                        ..
                     } => {
-                        if cfg!(target_os = "macos") {
-                            (self.install_update_cb)(latest, release_url);
-                        } else {
-                            links::open_url(&release_url);
-                        }
+                        self.trigger_install_update(latest, release_url);
                     }
                     super::update::UpdateUiState::ReadyToRelaunch { app_path, .. } => {
                         self.relaunch_updated_app(&app_path);
@@ -1151,6 +1150,9 @@ impl TincApp {
                     }
                 }
                 self.request_redraw();
+            }
+            settings::HitEffect::OpenReleaseNotes => {
+                self.open_release_notes();
             }
             settings::HitEffect::StartShortcutRecord(action) => {
                 self.start_shortcut_recording(action);
@@ -1707,10 +1709,17 @@ impl TincApp {
 
     /// 处理滚轮事件（设置页滚动、标签栏横向滚动、`⌘/Ctrl+滚轮` 缩放、备用屏鼠标/方向键上报或终端平滑回滚）。
     pub fn on_wheel(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
-        if self.confirm.is_some() {
+        let scale = self.renderer.as_ref().map_or(1.0, |r| r.scale());
+        if let Some(confirm) = &mut self.confirm {
+            let dy = match delta {
+                MouseScrollDelta::LineDelta(_, y) => y * 36.0,
+                MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / scale,
+            };
+            if confirm.scroll_detail(-dy) {
+                self.request_redraw();
+            }
             return;
         }
-        let scale = self.renderer.as_ref().map_or(1.0, |r| r.scale());
         if self.settings.open {
             self.dismiss_tooltip();
             let dy = match delta {

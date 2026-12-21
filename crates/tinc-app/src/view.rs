@@ -545,6 +545,26 @@ pub(in crate::view) fn draw_thin_scrollbar(
     frame.rect_clipped(thumb, track.w * 0.5, color, clip);
 }
 
+/// 绘制细水平进度条（供 SSH 上传 Toast、更新下载 Toast 与「设置 → 关于」软件更新行共用）。
+pub(in crate::view) fn draw_progress_bar(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    track: Rect,
+    ratio: f32,
+    clip: Rect,
+) {
+    if track.w <= 0.0 || track.h <= 0.0 {
+        return;
+    }
+    let radius = track.h * 0.5;
+    frame.rect_clipped(track, radius, p.border.alpha(0.35), clip);
+    let ratio = ratio.clamp(0.0, 1.0);
+    if ratio > 0.0 {
+        let fill_w = (track.w * ratio).max(track.h).min(track.w);
+        frame.rect_clipped(Rect::new(track.x, track.y, fill_w, track.h), radius, p.accent, clip);
+    }
+}
+
 /// 绘制紧凑锁形图标（10×11 逻辑像素，线宽 1.25px，供窗格浮动工具栏与 Agent 面板/浮窗共用）。
 pub(in crate::view) fn draw_lock_icon(
     frame: &mut Frame<'_>,

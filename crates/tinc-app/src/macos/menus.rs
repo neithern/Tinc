@@ -912,7 +912,8 @@ unsafe fn build_main_menu(shortcuts: &ShortcutMap) {
         let help_title = tr("帮助", "Help");
         if let Some(menu) = new_menu(help_title) {
             add_cmd_item(&menu, tr("快捷键…", "Keyboard Shortcuts…"), MenuCommand::Shortcuts, "", 0, delegate);
-            add_cmd_item(&menu, tr("GitHub 仓库", "GitHub Repository"), MenuCommand::OpenGitHub, "", 0, delegate);
+            add_cmd_item(&menu, tr("更新日志", "Release Notes"), MenuCommand::ReleaseNotes, "", 0, delegate);
+            add_cmd_item(&menu, tr("项目主页", "Project Homepage"), MenuCommand::OpenGitHub, "", 0, delegate);
             add_cmd_item(&menu, tr("关于 Tinc", "About Tinc"), MenuCommand::About, "", 0, delegate);
             append_submenu(main_menu, help_title, &menu);
             let () = msg_send![app, setHelpMenu: &*menu];

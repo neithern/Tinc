@@ -9,7 +9,9 @@ pub enum MenuCommand {
     Shortcuts,
     /// 打开设置的「关于」页。
     About,
-    /// 在默认浏览器中打开项目 GitHub 仓库主页。
+    /// 查看当前版本或新版本的更新日志。
+    ReleaseNotes,
+    /// 在默认浏览器中打开项目主页。
     OpenGitHub,
     /// 检查是否有新版本。
     CheckForUpdates,
@@ -210,6 +212,7 @@ impl MenuCommand {
             Self::ClearSearchHistory => 44,
             Self::CheckForUpdates => 45,
             Self::OpenGitHub => 46,
+            Self::ReleaseNotes => 55,
             Self::ClosePane => 7,
             Self::CloseWindow => 8,
             Self::Copy => 9,
@@ -433,6 +436,7 @@ impl MenuCommand {
             52 => Self::GlobalFind,
             53 => Self::DefaultAgentAuto,
             54 => Self::NewHcTab,
+            55 => Self::ReleaseNotes,
             _ => return None,
         })
     }

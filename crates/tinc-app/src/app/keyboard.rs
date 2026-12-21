@@ -324,6 +324,38 @@ impl TincApp {
                     };
                     self.request_redraw();
                 }
+                Key::Named(NamedKey::ArrowUp) => {
+                    if confirm.scroll_detail(-38.0) {
+                        self.request_redraw();
+                    }
+                }
+                Key::Named(NamedKey::ArrowDown) => {
+                    if confirm.scroll_detail(38.0) {
+                        self.request_redraw();
+                    }
+                }
+                Key::Named(NamedKey::PageUp) => {
+                    if confirm.scroll_detail(-190.0) {
+                        self.request_redraw();
+                    }
+                }
+                Key::Named(NamedKey::PageDown) => {
+                    if confirm.scroll_detail(190.0) {
+                        self.request_redraw();
+                    }
+                }
+                Key::Named(NamedKey::Home) => {
+                    let delta = -confirm.detail_max_scroll;
+                    if confirm.scroll_detail(delta) {
+                        self.request_redraw();
+                    }
+                }
+                Key::Named(NamedKey::End) => {
+                    let delta = confirm.detail_max_scroll;
+                    if confirm.scroll_detail(delta) {
+                        self.request_redraw();
+                    }
+                }
                 Key::Named(NamedKey::Enter | NamedKey::Space) => match confirm.focused {
                     ConfirmHit::Confirm => self.accept_confirm(),
                     ConfirmHit::Cancel => self.dismiss_confirm(),

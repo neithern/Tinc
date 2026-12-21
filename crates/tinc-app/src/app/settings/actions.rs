@@ -572,6 +572,7 @@ pub(crate) fn apply_hit(
         Hit::OpenConfig => HitEffect::OpenConfig,
         Hit::CheckUpdates => HitEffect::CheckUpdates,
         Hit::UpdateAction => HitEffect::UpdateAction,
+        Hit::ReleaseNotes => HitEffect::OpenReleaseNotes,
         Hit::AutoCheckUpdates => {
             prefs.auto_check_updates = !prefs.auto_check_updates;
             HitEffect::PrefsChanged

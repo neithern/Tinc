@@ -22,7 +22,7 @@ const TITLE_LINE: f32 = 22.0;
 const DETAIL_LINE: f32 = 19.0;
 /// 卡片最小 / 最大宽度（逻辑像素）。
 const MIN_W: f32 = 340.0;
-const MAX_W: f32 = 460.0;
+const MAX_W: f32 = 500.0;
 
 /// 绘制居中确认浮层，并将按钮命中区域写回 `app.confirm`。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
@@ -39,18 +39,23 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let title_text = confirm.title.clone();
     let detail_text = confirm.detail.clone();
     let action_label = confirm.action_label.clone();
-    let cancel_label = t!("common-cancel");
+    let cancel_label = confirm.cancel_label.unwrap_or_else(|| t!("common-cancel"));
     let destructive = confirm.destructive;
     let hover = confirm.hover;
     let focused_btn = confirm.focused;
 
+    let detail_scroll_raw = confirm.detail_scroll;
     let action_w = pill_button_width(frame, app, &action_label, 28.0, 72.0);
     let cancel_w = pill_button_width(frame, app, cancel_label, 28.0, 72.0);
     let buttons_w = action_w + BUTTON_GAP + cancel_w;
 
+    let detail_max_w = detail_text
+        .lines()
+        .map(|line| frame.measure(Font::ui(detail_size), line))
+        .fold(0.0_f32, f32::max);
     let natural_text_w = frame
         .measure(Font::ui(title_size), &title_text)
-        .max(frame.measure(Font::ui(detail_size), &detail_text))
+        .max(detail_max_w)
         .max(buttons_w);
     let max_w = (full.w - 32.0).clamp(200.0, MAX_W);
     let card_w = (natural_text_w + PAD * 2.0)
@@ -59,10 +64,10 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let text_w = (card_w - PAD * 2.0).max(120.0);
 
     let mut title_lines = wrap_lines(frame, title_size, &title_text, text_w);
-    let mut detail_lines = if detail_text.is_empty() {
+    let detail_lines = if detail_text.is_empty() {
         Vec::new()
     } else {
-        wrap_lines(frame, detail_size, &detail_text, text_w)
+        wrap_lines(frame, detail_size, &detail_text, (text_w - 8.0).max(120.0))
     };
 
     let max_card_h = (full.h - 24.0).max(PAD * 3.0 + BUTTON_H + TITLE_LINE);
@@ -76,25 +81,17 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         }
     }
     let used_title_h = title_lines.len() as f32 * TITLE_LINE;
-    let rem_h = (max_text_h - used_title_h - 6.0).max(0.0);
-    let max_detail_lines = (rem_h / DETAIL_LINE).floor() as usize;
-    if detail_lines.len() > max_detail_lines {
-        if max_detail_lines == 0 {
-            detail_lines.clear();
-        } else {
-            detail_lines.truncate(max_detail_lines);
-            if let Some(last) = detail_lines.last_mut() {
-                last.push('…');
-                *last = truncate_end(frame, last, detail_size, text_w).into_owned();
-            }
-        }
-    }
+    let max_detail_h = (max_text_h - used_title_h - 6.0).clamp(0.0, 320.0);
+    let detail_content_h = detail_lines.len() as f32 * DETAIL_LINE;
+    let detail_view_h = detail_content_h.min(max_detail_h);
+    let detail_max_scroll = (detail_content_h - detail_view_h).max(0.0);
+    let detail_scroll = detail_scroll_raw.clamp(0.0, detail_max_scroll);
 
-    let text_h = title_lines.len() as f32 * TITLE_LINE
+    let text_h = used_title_h
         + if detail_lines.is_empty() {
             0.0
         } else {
-            6.0 + detail_lines.len() as f32 * DETAIL_LINE
+            6.0 + detail_view_h
         };
     let card_h = (PAD + text_h + PAD + BUTTON_H + PAD)
         .min(max_card_h)
@@ -114,12 +111,31 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         ui_text(frame, app, row.x, row, line, p.text, card);
         y += TITLE_LINE;
     }
-    if !detail_lines.is_empty() {
+    if !detail_lines.is_empty() && detail_view_h > 0.0 {
         y += 6.0;
-        for line in &detail_lines {
-            let row = Rect::new(card.x + PAD, y, text_w, DETAIL_LINE);
-            ui_text_small(frame, app, row.x, row, line, p.text_muted, card);
-            y += DETAIL_LINE;
+        let detail_clip = Rect::new(card.x + PAD, y, text_w, detail_view_h);
+        let first_line = ((detail_scroll / DETAIL_LINE).floor() as usize).min(detail_lines.len());
+        let mut ly = detail_clip.y + first_line as f32 * DETAIL_LINE - detail_scroll;
+        for line in &detail_lines[first_line..] {
+            if ly >= detail_clip.bottom() {
+                break;
+            }
+            let row = Rect::new(detail_clip.x, ly, (text_w - 8.0).max(120.0), DETAIL_LINE);
+            ui_text_small(frame, app, row.x, row, line, p.text_muted, detail_clip);
+            ly += DETAIL_LINE;
+        }
+        if detail_max_scroll > 0.5 {
+            let track = Rect::new(detail_clip.right() - 4.0, detail_clip.y, 4.0, detail_clip.h);
+            draw_thin_scrollbar(
+                frame,
+                track,
+                detail_scroll,
+                detail_max_scroll,
+                detail_content_h,
+                24.0,
+                p.scrollbar,
+                detail_clip,
+            );
         }
     }
 
@@ -185,6 +201,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     if let Some(confirm) = app.confirm.as_mut() {
         confirm.confirm_rect = confirm_rect;
         confirm.cancel_rect = cancel_rect;
+        confirm.detail_scroll = detail_scroll;
+        confirm.detail_max_scroll = detail_max_scroll;
     }
 }
 

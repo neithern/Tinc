@@ -1037,6 +1037,7 @@ impl TincApp {
         let now = Instant::now();
         self.error = Some(msg);
         self.error_level = level;
+        self.error_tag = NoticeTag::Default;
         self.error_action = None;
         self.error_leaving = None;
         self.error_entered = Some(now);
@@ -1055,6 +1056,7 @@ impl TincApp {
         let now = Instant::now();
         self.error = Some(msg);
         self.error_level = level;
+        self.error_tag = NoticeTag::Default;
         self.error_action = Some(action);
         self.error_leaving = None;
         self.error_entered = Some(now);
@@ -1093,6 +1095,7 @@ impl TincApp {
     pub(crate) fn dismiss_notice(&mut self) {
         let msg = self.error.take();
         let level = self.error_level;
+        self.error_tag = NoticeTag::Default;
         let action = self.error_action.take();
         if action
             .as_ref()

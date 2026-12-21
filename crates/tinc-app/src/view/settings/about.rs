@@ -84,9 +84,9 @@ pub(super) fn draw_about_page(
         }
     };
 
-    // 简介、软件更新与自动检查开关卡片。
+    // 简介、软件更新、更新日志与自动检查开关卡片。
     let card_y = ver_area.bottom() + 20.0;
-    let info = Rect::new(x, card_y, w, SETTINGS_ROW * 3.0);
+    let info = Rect::new(x, card_y, w, SETTINGS_ROW * 4.0);
     frame.rect_clipped(info, RADIUS_CARD, p.group_bg, clip);
     let r0 = Rect::new(x, card_y, w, SETTINGS_ROW);
     draw_about_row(
@@ -104,10 +104,13 @@ pub(super) fn draw_about_page(
     draw_update_status_row(app, frame, r1, clip);
     let r2 = Rect::new(x, card_y + SETTINGS_ROW * 2.0, w, SETTINGS_ROW);
     draw_separator(frame, p, x, r2.y, w, clip);
+    draw_release_notes_row(app, frame, r2, clip);
+    let r3 = Rect::new(x, card_y + SETTINGS_ROW * 3.0, w, SETTINGS_ROW);
+    draw_separator(frame, p, x, r3.y, w, clip);
     draw_switch_row(
         app,
         frame,
-        r2,
+        r3,
         tr("每日自动检查更新", "Check for Updates Daily"),
         None,
         app.prefs.auto_check_updates,
@@ -197,6 +200,7 @@ pub(super) fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: 
         clip,
     );
     let state = app.settings.update_state.clone();
+    let progress_ratio = state.download_progress_ratio();
     let (hint, hint_color, btn_label, primary, clickable) = match state {
         UpdateUiState::Idle => (
             tr("点击右侧检查是否有新版本", "Click to check for updates").to_owned(),
@@ -234,10 +238,19 @@ pub(super) fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: 
             true,
             true,
         ),
-        UpdateUiState::Downloading { version } => (
-            crate::i18n::tr_fmt!("正在下载 Tinc v{version}…", "Downloading Tinc v{version}…"),
+        UpdateUiState::Downloading {
+            version,
+            downloaded,
+            total,
+            installing,
+        } => (
+            crate::app::update::format_download_status(&version, downloaded, total, installing),
             p.accent,
-            tr("下载中…", "Downloading…"),
+            if installing {
+                tr("安装中…", "Installing…")
+            } else {
+                tr("下载中…", "Downloading…")
+            },
             false,
             false,
         ),
@@ -282,6 +295,56 @@ pub(super) fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: 
             hit: Hit::UpdateAction,
             primary,
             clickable,
+        },
+        clip,
+    );
+    if let Some(ratio) = progress_ratio {
+        let track = Rect::new(
+            row.x + SETTINGS_INSET,
+            row.bottom() - 3.5,
+            (row.w - SETTINGS_INSET * 2.0).max(0.0),
+            2.5,
+        );
+        draw_progress_bar(frame, p, track, ratio, clip);
+    }
+}
+
+/// 在「关于」页卡片内绘制「更新日志」快捷入口（有新版本时预览新版内容，否则查看当前版本日志）。
+fn draw_release_notes_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+    use crate::app::update::UpdateUiState;
+
+    let palette = std::sync::Arc::clone(&app.palette);
+    let p = &*palette;
+    let end = ui_text(
+        frame,
+        app,
+        row.x + SETTINGS_INSET,
+        row,
+        tr("更新日志", "Release Notes"),
+        p.text,
+        clip,
+    );
+    let hint = match &app.settings.update_state {
+        UpdateUiState::Available { latest, .. } => {
+            crate::i18n::tr_fmt!("查看 v{latest} 更新内容", "View v{latest} changelog")
+        }
+        _ => {
+            let ver = winc_version::VERSION;
+            crate::i18n::tr_fmt!("查看 v{ver} 更新内容", "View v{ver} changelog")
+        }
+    };
+    draw_action_row_tail(
+        app,
+        frame,
+        row,
+        end,
+        ActionRowTail {
+            hint: &hint,
+            hint_color: p.text_dim,
+            btn_label: tr("查看", "View"),
+            hit: Hit::ReleaseNotes,
+            primary: false,
+            clickable: true,
         },
         clip,
     );

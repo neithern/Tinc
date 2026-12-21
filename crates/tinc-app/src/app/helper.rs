@@ -800,6 +800,9 @@ impl TincApp {
         if self.poll_update_download() {
             changed = true;
         }
+        if self.poll_release_notes() {
+            changed = true;
+        }
         if changed {
             self.schedule_pty_redraw();
         }

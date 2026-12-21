@@ -18,6 +18,10 @@ pub(crate) enum ConfirmAction {
     OpenExecutable(PathBuf),
     /// 确认将终端 `?` 快捷指令权限模式切换为「全部允许」。
     EnableAgentAllowAll,
+    /// 确认下载并安装指定版本更新。
+    InstallUpdate { version: String, release_url: String },
+    /// 在默认浏览器中打开指定链接（如 GitHub Release 页面）。
+    OpenUrl(String),
 }
 
 /// 确认浮层内可点击的按钮。
@@ -38,6 +42,8 @@ pub(crate) struct ConfirmDialog {
     pub detail: String,
     /// 确认按钮文案。
     pub action_label: String,
+    /// 取消/关闭按钮文案（默认 `common-cancel`）。
+    pub cancel_label: Option<&'static str>,
     /// 是否为危险操作（关闭运行中终端时用错误色突出）。
     pub destructive: bool,
     /// 确认后执行的动作。
@@ -50,6 +56,10 @@ pub(crate) struct ConfirmDialog {
     pub confirm_rect: Rect,
     /// 本帧绘制的取消按钮区域。
     pub cancel_rect: Rect,
+    /// 说明正文区当前纵向滚动偏移（逻辑像素）。
+    pub detail_scroll: f32,
+    /// 说明正文区最大可滚动偏移（逻辑像素）。
+    pub detail_max_scroll: f32,
 }
 
 impl ConfirmDialog {
@@ -63,6 +73,20 @@ impl ConfirmDialog {
             None
         }
     }
+
+    /// 按逻辑像素增量滚动说明正文区（供滚轮与方向键/翻页键共用），偏移变化时返回 `true`。
+    pub(crate) fn scroll_detail(&mut self, delta: f32) -> bool {
+        if self.detail_max_scroll <= 0.5 {
+            return false;
+        }
+        let next = (self.detail_scroll + delta).clamp(0.0, self.detail_max_scroll);
+        if (next - self.detail_scroll).abs() > 0.1 {
+            self.detail_scroll = next;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 impl TincApp {
@@ -72,6 +96,19 @@ impl TincApp {
         title: String,
         detail: String,
         action_label: String,
+        destructive: bool,
+        action: ConfirmAction,
+    ) {
+        self.open_confirm_with_cancel(title, detail, action_label, None, destructive, action);
+    }
+
+    /// 打开窗口内非阻塞确认浮层，并可自定义次要按钮文案（默认 `common-cancel`）。
+    pub(super) fn open_confirm_with_cancel(
+        &mut self,
+        title: String,
+        detail: String,
+        action_label: String,
+        cancel_label: Option<&'static str>,
         destructive: bool,
         action: ConfirmAction,
     ) {
@@ -90,6 +127,7 @@ impl TincApp {
             title,
             detail,
             action_label,
+            cancel_label,
             destructive,
             action,
             hover: None,
@@ -100,6 +138,8 @@ impl TincApp {
             },
             confirm_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
             cancel_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
+            detail_scroll: 0.0,
+            detail_max_scroll: 0.0,
         }));
         self.update_cursor_icon();
         self.request_redraw();
@@ -176,6 +216,13 @@ impl TincApp {
                         crate::agent::AgentPermissionMode::AllowAll;
                     self.apply_prefs_change(false);
                 }
+            }
+            ConfirmAction::InstallUpdate {
+                version,
+                release_url,
+            } => self.trigger_install_update(version, release_url),
+            ConfirmAction::OpenUrl(url) => {
+                links::open_url(&url);
             }
         }
     }

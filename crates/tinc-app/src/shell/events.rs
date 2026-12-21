@@ -34,6 +34,15 @@ impl TincShell {
             MenuCommand::About => {
                 self.open_settings_window(event_loop, Some(crate::app::settings::Page::About));
             }
+            MenuCommand::ReleaseNotes => {
+                if let Some(app) = self.target_window_mut() {
+                    app.open_release_notes();
+                } else {
+                    crate::app::open_url(&crate::app::update::release_tag_url(
+                        winc_version::VERSION,
+                    ));
+                }
+            }
             MenuCommand::NextAttention => self.jump_next_attention(),
             MenuCommand::ToggleQuickTerminal => {
                 #[cfg(target_os = "macos")]

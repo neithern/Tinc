@@ -587,15 +587,25 @@ pub(crate) enum NoticeLevel {
     Info,
 }
 
+/// 右上角 Toast 的业务来源标记（避免异步更新进度与日志加载 Toast 互相覆盖或误绘进度条）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum NoticeTag {
+    #[default]
+    Default,
+    UpdateDownload,
+    LoadingReleaseNotes,
+}
+
 /// 右上角 Toast 操作按钮的语义动作。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ToastActionKind {
     /// 在默认浏览器中打开链接。
     OpenUrl(String),
-    /// 在应用内下载、校验并安装指定版本更新（失败时回退到 Release 页面）。
-    InstallUpdate {
+    /// 弹出新版本更新内容与下载确认浮层。
+    ShowUpdateNotes {
         version: String,
         release_url: String,
+        notes: Option<String>,
     },
     /// 重启已就地替换的 `.app` 并退出当前进程。
     RelaunchApp(PathBuf),
@@ -878,6 +888,8 @@ pub struct TincApp {
     pub error: Option<String>,
     /// 当前右上角 Toast 的显式级别。
     pub(crate) error_level: NoticeLevel,
+    /// 当前右上角 Toast 的业务来源标记。
+    pub(crate) error_tag: NoticeTag,
     /// 非致命错误提示浮条的自动消失时刻。
     error_until: Option<Instant>,
     /// 右上角 Toast 出现时刻（用于与 Winc 一致的滑入淡入动画）。
@@ -954,6 +966,8 @@ pub struct TincApp {
     update_check_rx: Option<mpsc::Receiver<update::UpdateCheckResult>>,
     /// 后台更新下载与安装结果接收端。
     update_download_rx: Option<mpsc::Receiver<update::UpdateDownloadMessage>>,
+    /// 后台按需拉取当前版本更新日志接收端。
+    release_notes_rx: Option<mpsc::Receiver<update::ReleaseNotesResult>>,
     /// macOS 窗口红绿灯管理器（复用 `winc-app/src/macos/window.rs`，含全屏过渡恢复）。
     #[cfg(target_os = "macos")]
     pub(crate) traffic_lights: Option<crate::macos::TrafficLights>,
@@ -1182,6 +1196,7 @@ impl TincApp {
             upload_seq: 0,
             error: None,
             error_level: NoticeLevel::Error,
+            error_tag: NoticeTag::Default,
             error_until: None,
             error_entered: None,
             error_leaving: None,
@@ -1222,6 +1237,7 @@ impl TincApp {
             pty_pending_redraw: false,
             update_check_rx: None,
             update_download_rx: None,
+            release_notes_rx: None,
             last_link_probe_gen: 0,
             #[cfg(target_os = "macos")]
             traffic_lights: None,

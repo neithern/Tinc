@@ -8,9 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use winc_config::Json;
 
-use crate::i18n::{is_en, tr};
+use crate::i18n::tr;
 
-use super::{NoticeLevel, TincApp, ToastAction, ToastActionKind};
+use super::{NoticeLevel, NoticeTag, TincApp, ToastAction, ToastActionKind};
 
 /// 每日自动检查更新的时间间隔（24 小时）。
 pub(crate) const AUTO_UPDATE_INTERVAL_SECS: u64 = 24 * 60 * 60;
@@ -47,6 +47,26 @@ fn releases_latest_api_url() -> String {
     format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest")
 }
 
+/// 构造指定版本 Release API URL（用于拉取更新日志）。
+fn release_tag_api_url(version: &str) -> String {
+    let clean = normalized_version(version);
+    format!("https://api.github.com/repos/{GITHUB_REPO}/releases/tags/v{clean}")
+}
+
+/// 程序内查看更新日志时默认合并展示的最近正式版本数。
+const RECENT_RELEASES_LIMIT: usize = 5;
+
+/// 构造 GitHub Releases 列表 API URL（一次请求拉取最近多个正式版本日志）。
+fn releases_list_api_url(limit: usize) -> String {
+    format!("https://api.github.com/repos/{GITHUB_REPO}/releases?per_page={limit}")
+}
+
+/// 构造指定版本 Release 页面 URL。
+pub(crate) fn release_tag_url(version: &str) -> String {
+    let clean = normalized_version(version);
+    format!("https://github.com/{GITHUB_REPO}/releases/tag/v{clean}")
+}
+
 /// 构造指定版本 Release 附件的下载 URL。
 fn release_asset_url(version: &str, filename: &str) -> String {
     format!("https://github.com/{GITHUB_REPO}/releases/download/v{version}/{filename}")
@@ -62,10 +82,19 @@ pub(crate) enum UpdateUiState {
     Checking,
     /// 已是最新版本。
     UpToDate { current: String },
-    /// 发现可用的新版本。
-    Available { latest: String, release_url: String },
-    /// 正在下载并安装指定版本。
-    Downloading { version: String },
+    /// 发现可用的新版本（含可选的已清理更新日志）。
+    Available {
+        latest: String,
+        release_url: String,
+        notes: Option<String>,
+    },
+    /// 正在下载并安装指定版本（含已下载字节数、可选总大小与校验安装阶段）。
+    Downloading {
+        version: String,
+        downloaded: u64,
+        total: Option<u64>,
+        installing: bool,
+    },
     /// 已替换 `.app` 并验签，等待点击重启生效。
     ReadyToRelaunch { version: String, app_path: PathBuf },
     /// 当前为开发构建或无可写 `.app`，已下载校验并打开 `.dmg`。
@@ -77,13 +106,33 @@ pub(crate) enum UpdateUiState {
     },
 }
 
+impl UpdateUiState {
+    /// 返回下载/安装阶段的进度比例（`0.0..=1.0`）；非下载态或总大小未知时返回 `None`。
+    pub(crate) fn download_progress_ratio(&self) -> Option<f32> {
+        let Self::Downloading {
+            downloaded,
+            total,
+            installing,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        download_progress_ratio(*downloaded, *total, *installing)
+    }
+}
+
 /// 后台检查更新的结果。
 #[derive(Debug, Clone)]
 pub(super) enum UpdateCheckOutcome {
     /// 当前已是最新版本。
     UpToDate { current: String },
-    /// 发现已正式发布的新版本，附带 Release 页面 URL。
-    Available { latest: String, url: String },
+    /// 发现已正式发布的新版本，附带 Release 页面 URL 与可选更新日志。
+    Available {
+        latest: String,
+        url: String,
+        notes: Option<String>,
+    },
     /// 网络请求或版本解析失败。
     Failed,
 }
@@ -109,12 +158,182 @@ pub(super) enum UpdateDownloadResult {
     Failed { reason: String, release_url: String },
 }
 
+/// 后台下载线程回传的事件：实时下载/安装进度或最终结果。
+#[derive(Debug, Clone)]
+pub(super) enum UpdateDownloadEvent {
+    Progress {
+        version: String,
+        downloaded: u64,
+        total: Option<u64>,
+        installing: bool,
+    },
+    Done(UpdateDownloadResult),
+}
+
 /// 后台下载任务回传给主线程的封装消息。
 #[derive(Debug, Clone)]
 pub(super) struct UpdateDownloadMessage {
     /// 是否抑制右上角 Toast（由设置窗口前台发起时仅更新设置内联状态）。
     suppress_toast: bool,
-    result: UpdateDownloadResult,
+    event: UpdateDownloadEvent,
+}
+
+/// 格式化下载与安装阶段的状态文案（供「设置 → 关于」与主窗口 Toast 共用）。
+pub(crate) fn format_download_status(
+    version: &str,
+    downloaded: u64,
+    total: Option<u64>,
+    installing: bool,
+) -> String {
+    if installing {
+        return crate::i18n::tr_fmt!(
+            "正在校验并安装 Tinc v{version}…",
+            "Verifying & installing Tinc v{version}…"
+        );
+    }
+    if let Some(total) = total.filter(|&t| t > 0) {
+        let clamped = downloaded.min(total);
+        let pct = ((clamped * 100) / total).min(100);
+        let done_s = super::paste::format_size(clamped);
+        let total_s = super::paste::format_size(total);
+        return crate::i18n::tr_fmt!(
+            "正在下载 v{version}… {pct}% ({done_s} / {total_s})",
+            "Downloading v{version}… {pct}% ({done_s} / {total_s})"
+        );
+    }
+    if downloaded > 0 {
+        let done_s = super::paste::format_size(downloaded);
+        return crate::i18n::tr_fmt!(
+            "正在下载 v{version}… {done_s}",
+            "Downloading v{version}… {done_s}"
+        );
+    }
+    crate::i18n::tr_fmt!("正在下载 Tinc v{version}…", "Downloading Tinc v{version}…")
+}
+
+/// 计算下载进度比例（`0.0..=1.0`，`installing` 为 `true` 时返回 `1.0`）。
+pub(crate) fn download_progress_ratio(
+    downloaded: u64,
+    total: Option<u64>,
+    installing: bool,
+) -> Option<f32> {
+    if installing {
+        return Some(1.0);
+    }
+    let total = total.filter(|&t| t > 0)?;
+    Some((downloaded as f32 / total as f32).clamp(0.0, 1.0))
+}
+
+/// 后台按需拉取当前版本更新日志的回传结果。
+#[derive(Debug, Clone)]
+pub(super) struct ReleaseNotesResult {
+    version: String,
+    url: String,
+    notes: Option<String>,
+}
+
+/// 本地持久化缓存的 Release 更新日志（供升级后离线秒开查看）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CachedReleaseNotes {
+    version: String,
+    notes: String,
+    url: String,
+    /// 是否已包含从 GitHub 合并拉取的最近多版本更新日志。
+    recent: bool,
+}
+
+fn release_notes_cache_path() -> Option<PathBuf> {
+    crate::paths::config_dir().map(|d| d.join("release-notes.json"))
+}
+
+fn load_cached_release_notes_from(path: &Path, expected_version: &str) -> Option<CachedReleaseNotes> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let Json::Object(obj) = Json::parse(&text)? else {
+        return None;
+    };
+    let version = obj.get("version").and_then(Json::as_str)?;
+    if normalized_version(version) != normalized_version(expected_version) {
+        return None;
+    }
+    let notes = obj.get("notes").and_then(Json::as_str)?.trim();
+    if notes.is_empty() {
+        return None;
+    }
+    let url = obj
+        .get("url")
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| release_tag_url(expected_version), str::to_owned);
+    let recent = obj.get("recent").and_then(Json::as_bool).unwrap_or(false);
+    Some(CachedReleaseNotes {
+        version: normalized_version(version),
+        notes: notes.to_owned(),
+        url,
+        recent,
+    })
+}
+
+fn save_cached_release_notes(version: &str, notes: &str, url: &str, recent: bool) {
+    let cleaned = notes.trim();
+    if cleaned.is_empty() {
+        return;
+    }
+    let Some(path) = release_notes_cache_path() else {
+        return;
+    };
+    let mut obj = std::collections::BTreeMap::new();
+    obj.insert("version".to_owned(), Json::String(normalized_version(version)));
+    obj.insert("notes".to_owned(), Json::String(cleaned.to_owned()));
+    obj.insert("url".to_owned(), Json::String(url.to_owned()));
+    obj.insert("recent".to_owned(), Json::Bool(recent));
+    let payload = Json::Object(obj).compact();
+    crate::paths::enqueue_write_atomic(path, payload, false);
+}
+
+/// 清理 GitHub Release Markdown 正文：裁去固定安装说明与 Full Changelog，去掉粗体/行内代码标记并转为紧凑要点。
+pub(crate) fn clean_release_notes(raw: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("## install on macos") || lower.starts_with("### install on macos") {
+            break;
+        }
+        if lower == "## what's changed" || lower.starts_with("**full changelog**:") {
+            continue;
+        }
+        if trimmed.is_empty() {
+            if lines.last().is_some_and(|l| !l.is_empty()) {
+                lines.push(String::new());
+            }
+            continue;
+        }
+        let cleaned = if let Some(rest) = trimmed
+            .strip_prefix("### ")
+            .or_else(|| trimmed.strip_prefix("## "))
+            .or_else(|| trimmed.strip_prefix("# "))
+        {
+            strip_inline_markdown(rest.trim())
+        } else if let Some(rest) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+        {
+            format!("• {}", strip_inline_markdown(rest.trim()))
+        } else {
+            strip_inline_markdown(trimmed)
+        };
+        if !cleaned.is_empty() {
+            lines.push(cleaned);
+        }
+    }
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines.join("\n")
+}
+
+fn strip_inline_markdown(s: &str) -> String {
+    s.replace("**", "").replace('`', "")
 }
 
 impl TincApp {
@@ -123,6 +342,34 @@ impl TincApp {
         self.settings.update_state = state.clone();
         (self.notify_update_state)(state);
         self.request_redraw();
+    }
+
+    /// 触发指定版本的安装更新（macOS 走应用内下载安装，其他平台打开 Release 页面）。
+    pub(super) fn trigger_install_update(&self, version: String, release_url: String) {
+        if cfg!(target_os = "macos") {
+            (self.install_update_cb)(version, release_url);
+        } else {
+            super::links::open_url(&release_url);
+        }
+    }
+
+    /// 统一上报更新下载/安装失败状态，并按需在右上角展示带发布页兜底按钮的错误提示。
+    fn fail_update_download(&mut self, reason: String, release_url: String, suppress_toast: bool) {
+        self.emit_update_state(UpdateUiState::Failed {
+            reason: reason.clone(),
+            release_url: Some(release_url.clone()),
+        });
+        if !suppress_toast {
+            self.show_notice_with_action(
+                NoticeLevel::Error,
+                reason,
+                ToastAction {
+                    label: tr("前往发布页", "Open Release").to_owned(),
+                    kind: ToastActionKind::OpenUrl(release_url),
+                },
+                Duration::from_secs(15),
+            );
+        }
     }
 
     /// 启动后台检查更新任务（防重复并发，默认展示右上角 Toast）。
@@ -185,29 +432,24 @@ impl TincApp {
         outcome: UpdateCheckOutcome,
     ) {
         match outcome {
-            UpdateCheckOutcome::Available { latest, url } => {
+            UpdateCheckOutcome::Available { latest, url, notes } => {
                 self.prefs.last_update_check_secs = now_unix_secs();
                 self.schedule_prefs_save();
                 (self.notify_config)();
                 self.emit_update_state(UpdateUiState::Available {
                     latest: latest.clone(),
                     release_url: url.clone(),
+                    notes: notes.clone(),
                 });
                 if !suppress_toast {
                     let msg = crate::i18n::tr_fmt!("发现新版本 v{latest}", "New version v{latest}");
-                    let action = if cfg!(target_os = "macos") {
-                        ToastAction {
-                            label: tr("下载更新", "Download Update").to_owned(),
-                            kind: ToastActionKind::InstallUpdate {
-                                version: latest,
-                                release_url: url,
-                            },
-                        }
-                    } else {
-                        ToastAction {
-                            label: tr("前往更新", "Update").to_owned(),
-                            kind: ToastActionKind::OpenUrl(url),
-                        }
+                    let action = ToastAction {
+                        label: tr("查看更新", "View Update").to_owned(),
+                        kind: ToastActionKind::ShowUpdateNotes {
+                            version: latest,
+                            release_url: url,
+                            notes,
+                        },
                     };
                     self.show_notice_with_action(
                         NoticeLevel::Success,
@@ -225,11 +467,10 @@ impl TincApp {
                     current: current.clone(),
                 });
                 if manual && !suppress_toast {
-                    let msg = if is_en() {
-                        format!("You're up to date (v{current})")
-                    } else {
-                        format!("已是最新版本 v{current}")
-                    };
+                    let msg = crate::i18n::tr_fmt!(
+                        "已是最新版本 v{current}",
+                        "You're up to date (v{current})"
+                    );
                     self.show_notice_level(NoticeLevel::Success, msg);
                 }
             }
@@ -254,9 +495,150 @@ impl TincApp {
         }
     }
 
-    /// 在后台线程下载、校验并安装指定版本更新（默认展示右上角 Toast）。
-    pub(super) fn start_update_download(&mut self, version: String, release_url: String) {
-        self.start_update_download_with(version, release_url, false);
+    /// 弹出「新版本更新内容」浮层，展示 Release 日志并提供「下载更新 / 取消」操作。
+    pub(crate) fn show_update_notes_dialog(
+        &mut self,
+        version: String,
+        release_url: String,
+        notes: Option<String>,
+    ) {
+        let title = crate::i18n::tr_fmt!("Tinc v{version} 更新内容", "What's New in Tinc v{version}");
+        let detail = notes
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                let current = normalized_version(winc_version::VERSION);
+                crate::i18n::tr_fmt!(
+                    "当前版本 v{current}，可升级至 v{version}。点击下方按钮立即下载并安装。",
+                    "Current version v{current}. Click below to download and install v{version}."
+                )
+            });
+        let action_label = if cfg!(target_os = "macos") {
+            tr("下载更新", "Download Update")
+        } else {
+            tr("前往更新", "Open Release")
+        }
+        .to_owned();
+        self.open_confirm_with_cancel(
+            title,
+            detail,
+            action_label,
+            Some(winc_i18n::t!("common-close")),
+            false,
+            super::ConfirmAction::InstallUpdate {
+                version,
+                release_url,
+            },
+        );
+    }
+
+    /// 弹出当前版本的「更新日志」浮层（附带前往 GitHub 发布页入口）。
+    fn show_current_release_notes_dialog(&mut self, version: &str, notes: &str, url: String) {
+        let title = crate::i18n::tr_fmt!("Tinc v{version} 更新日志", "Tinc v{version} Release Notes");
+        self.open_confirm_with_cancel(
+            title,
+            notes.to_owned(),
+            tr("前往发布页", "Open Release").to_owned(),
+            Some(winc_i18n::t!("common-close")),
+            false,
+            super::ConfirmAction::OpenUrl(url),
+        );
+    }
+
+    /// 打开更新日志：若有待安装的新版本优先展示新版更新内容，否则展示当前版本日志（优先读离线缓存，未命中时后台按需拉取）。
+    pub(crate) fn open_release_notes(&mut self) {
+        if let UpdateUiState::Available {
+            latest,
+            release_url,
+            notes,
+        } = self.settings.update_state.clone()
+        {
+            self.show_update_notes_dialog(latest, release_url, notes);
+            return;
+        }
+        let current = normalized_version(winc_version::VERSION);
+        let cached = release_notes_cache_path()
+            .and_then(|p| load_cached_release_notes_from(&p, &current));
+        if let Some(cached) = &cached
+            && cached.recent
+        {
+            self.show_current_release_notes_dialog(&cached.version, &cached.notes, cached.url.clone());
+            return;
+        }
+        if self.release_notes_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.release_notes_rx = Some(rx);
+        if !self.is_settings_window && self.error_tag != NoticeTag::UpdateDownload {
+            self.show_notice_level(
+                NoticeLevel::Info,
+                crate::i18n::tr_fmt!("正在获取 v{current} 更新日志…", "Loading v{current} release notes…"),
+            );
+            self.error_tag = NoticeTag::LoadingReleaseNotes;
+        }
+        let wake = self.wake.clone();
+        let fallback_cached = cached;
+        if std::thread::Builder::new()
+            .name("tinc-release-notes".to_owned())
+            .spawn(move || {
+                let fetched = fetch_recent_release_notes(None, RECENT_RELEASES_LIMIT);
+                let (url, notes) = match fetched {
+                    Some((url, notes)) => {
+                        save_cached_release_notes(&current, &notes, &url, true);
+                        (url, Some(notes))
+                    }
+                    None => match fetch_release_notes_for_tag(&current) {
+                        Some((url, notes)) => {
+                            save_cached_release_notes(&current, &notes, &url, false);
+                            (url, Some(notes))
+                        }
+                        None => match fallback_cached {
+                            Some(c) => (c.url, Some(c.notes)),
+                            None => (release_tag_url(&current), None),
+                        },
+                    },
+                };
+                let _ = tx.send(ReleaseNotesResult {
+                    version: current,
+                    url,
+                    notes,
+                });
+                wake();
+            })
+            .is_err()
+        {
+            self.release_notes_rx = None;
+            super::links::open_url(&release_tag_url(winc_version::VERSION));
+        }
+    }
+
+    /// 轮询后台更新日志拉取结果；有状态变化时返回 `true`。
+    pub(super) fn poll_release_notes(&mut self) -> bool {
+        let Some(rx) = self.release_notes_rx.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(result) => {
+                self.release_notes_rx = None;
+                if self.error_tag == NoticeTag::LoadingReleaseNotes {
+                    self.dismiss_notice();
+                }
+                if let Some(notes) = result.notes {
+                    self.show_current_release_notes_dialog(&result.version, &notes, result.url);
+                } else {
+                    super::links::open_url(&result.url);
+                }
+                true
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.release_notes_rx = None;
+                if self.error_tag == NoticeTag::LoadingReleaseNotes {
+                    self.dismiss_notice();
+                }
+                true
+            }
+            Err(mpsc::TryRecvError::Empty) => false,
+        }
     }
 
     /// 在后台线程下载、校验并安装指定版本更新，`suppress_toast` 为 true 时仅同步设置内联状态。
@@ -269,16 +651,29 @@ impl TincApp {
         if self.update_download_rx.is_some() {
             return;
         }
+        if let UpdateUiState::Available {
+            latest,
+            notes: Some(notes),
+            ..
+        } = &self.settings.update_state
+            && normalized_version(latest) == normalized_version(&version)
+        {
+            save_cached_release_notes(&version, notes, &release_url, false);
+        }
         let (tx, rx) = mpsc::channel();
         self.update_download_rx = Some(rx);
         self.emit_update_state(UpdateUiState::Downloading {
             version: version.clone(),
+            downloaded: 0,
+            total: None,
+            installing: false,
         });
         if !suppress_toast {
             self.show_notice_level(
                 NoticeLevel::Info,
-                crate::i18n::tr_fmt!("正在下载 Tinc v{version}…", "Downloading Tinc v{version}…"),
+                format_download_status(&version, 0, None, false),
             );
+            self.error_tag = NoticeTag::UpdateDownload;
             self.error_until = Some(std::time::Instant::now() + Duration::from_secs(180));
         }
         let wake = self.wake.clone();
@@ -286,10 +681,22 @@ impl TincApp {
         if std::thread::Builder::new()
             .name("tinc-update-download".to_owned())
             .spawn(move || {
-                let result = download_and_install_update(&version, &bg_release_url);
+                let on_progress = |downloaded: u64, total: Option<u64>, installing: bool| {
+                    let _ = tx.send(UpdateDownloadMessage {
+                        suppress_toast,
+                        event: UpdateDownloadEvent::Progress {
+                            version: version.clone(),
+                            downloaded,
+                            total,
+                            installing,
+                        },
+                    });
+                    wake();
+                };
+                let result = download_and_install_update(&version, &bg_release_url, &on_progress);
                 let _ = tx.send(UpdateDownloadMessage {
                     suppress_toast,
-                    result,
+                    event: UpdateDownloadEvent::Done(result),
                 });
                 wake();
             })
@@ -298,49 +705,69 @@ impl TincApp {
             self.update_download_rx = None;
             let reason =
                 tr("启动更新下载线程失败", "Failed to start update download").to_owned();
-            self.emit_update_state(UpdateUiState::Failed {
-                reason: reason.clone(),
-                release_url: Some(release_url.clone()),
-            });
-            if !suppress_toast {
-                self.show_notice_with_action(
-                    NoticeLevel::Error,
-                    reason,
-                    ToastAction {
-                        label: tr("前往发布页", "Open Release").to_owned(),
-                        kind: ToastActionKind::OpenUrl(release_url),
-                    },
-                    Duration::from_secs(15),
-                );
-            }
+            self.fail_update_download(reason, release_url, suppress_toast);
         }
     }
 
-    /// 轮询后台下载与安装结果，同步状态并按需弹出重启或打开镜像提示。
+    /// 轮询后台下载进度与安装结果，同步状态并按需弹出重启或打开镜像提示。
     pub(super) fn poll_update_download(&mut self) -> bool {
-        let Some(rx) = self.update_download_rx.as_ref() else {
-            return false;
-        };
-        let msg = match rx.try_recv() {
-            Ok(res) => {
-                self.update_download_rx = None;
-                res
-            }
-            Err(mpsc::TryRecvError::Disconnected) => {
-                self.update_download_rx = None;
-                UpdateDownloadMessage {
-                    suppress_toast: false,
-                    result: UpdateDownloadResult::Failed {
-                        reason: tr("更新下载线程意外中断", "Update download ended unexpectedly")
-                            .to_owned(),
-                        release_url: releases_latest_url(),
-                    },
+        let mut changed = false;
+        let mut final_msg: Option<(bool, UpdateDownloadResult)> = None;
+        while let Some(rx) = self.update_download_rx.as_ref() {
+            match rx.try_recv() {
+                Ok(msg) => {
+                    changed = true;
+                    match msg.event {
+                        UpdateDownloadEvent::Progress {
+                            version,
+                            downloaded,
+                            total,
+                            installing,
+                        } => {
+                            let status_text =
+                                format_download_status(&version, downloaded, total, installing);
+                            self.emit_update_state(UpdateUiState::Downloading {
+                                version,
+                                downloaded,
+                                total,
+                                installing,
+                            });
+                            if !msg.suppress_toast
+                                && self.error.is_some()
+                                && self.error_tag == NoticeTag::UpdateDownload
+                            {
+                                self.error = Some(status_text);
+                                self.error_until =
+                                    Some(std::time::Instant::now() + Duration::from_secs(180));
+                            }
+                        }
+                        UpdateDownloadEvent::Done(result) => {
+                            self.update_download_rx = None;
+                            final_msg = Some((msg.suppress_toast, result));
+                            break;
+                        }
+                    }
                 }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.update_download_rx = None;
+                    changed = true;
+                    final_msg = Some((
+                        false,
+                        UpdateDownloadResult::Failed {
+                            reason: tr("更新下载线程意外中断", "Update download ended unexpectedly")
+                                .to_owned(),
+                            release_url: releases_latest_url(),
+                        },
+                    ));
+                    break;
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
             }
-            Err(mpsc::TryRecvError::Empty) => return false,
+        }
+        let Some((suppress_toast, result)) = final_msg else {
+            return changed;
         };
-        let suppress_toast = msg.suppress_toast;
-        match msg.result {
+        match result {
             UpdateDownloadResult::InstalledAndReady { version, app_path } => {
                 self.emit_update_state(UpdateUiState::ReadyToRelaunch {
                     version: version.clone(),
@@ -377,23 +804,7 @@ impl TincApp {
             UpdateDownloadResult::Failed {
                 reason,
                 release_url,
-            } => {
-                self.emit_update_state(UpdateUiState::Failed {
-                    reason: reason.clone(),
-                    release_url: Some(release_url.clone()),
-                });
-                if !suppress_toast {
-                    self.show_notice_with_action(
-                        NoticeLevel::Error,
-                        reason,
-                        ToastAction {
-                            label: tr("前往发布页", "Open Release").to_owned(),
-                            kind: ToastActionKind::OpenUrl(release_url),
-                        },
-                        Duration::from_secs(15),
-                    );
-                }
-            }
+            } => self.fail_update_download(reason, release_url, suppress_toast),
         }
         true
     }
@@ -409,21 +820,110 @@ impl TincApp {
 /// 在后台线程中通过 GitHub Releases 获取最新发布版本并与当前版本比较。
 fn check_for_updates_blocking() -> UpdateCheckOutcome {
     let current = normalized_version(winc_version::VERSION);
-    let Some((remote_raw, url)) = fetch_latest_release() else {
+    let Some((remote_raw, url, fallback_notes)) = fetch_latest_release() else {
         return UpdateCheckOutcome::Failed;
     };
     let latest = normalized_version(&remote_raw);
     match is_newer(&latest, &current) {
-        Some(true) => UpdateCheckOutcome::Available { latest, url },
+        Some(true) => {
+            let notes = fetch_recent_release_notes(Some(&current), RECENT_RELEASES_LIMIT)
+                .map(|(_, body)| body)
+                .or(fallback_notes)
+                .or_else(|| fetch_release_notes_for_tag(&latest).map(|(_, body)| body));
+            UpdateCheckOutcome::Available { latest, url, notes }
+        }
         Some(false) => UpdateCheckOutcome::UpToDate { current },
         None => UpdateCheckOutcome::Failed,
     }
 }
 
-/// 获取 GitHub 最新正式 Release 的 `(tag, release_url)`：
+/// 请求 GitHub Releases API JSON 响应（供最新版本回退与按需拉取更新日志共用）。
+fn fetch_github_release_api(api_url: &str) -> Option<String> {
+    let output = Command::new(http_client_bin())
+        .args([
+            "--fail",
+            "--silent",
+            "--location",
+            "--header",
+            "Accept: application/vnd.github+json",
+            "--header",
+            "User-Agent: Tinc",
+            "--connect-timeout",
+            "3",
+            "--max-time",
+            "6",
+            api_url,
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout).ok()
+}
+
+/// 按版本号拉取对应 GitHub Release 的 `(html_url, cleaned_notes)`。
+fn fetch_release_notes_for_tag(version: &str) -> Option<(String, String)> {
+    let body = fetch_github_release_api(&release_tag_api_url(version))?;
+    let (_, url, notes) = parse_github_release_json(&body)?;
+    Some((url, notes?))
+}
+
+/// 一次请求拉取最近多个正式 GitHub Release 并合并更新日志（`newer_than` 非空时仅保留高于该版本的条目）。
+/// 多拉取一部分条目，避免草稿/预发布或空正文版本挤占展示配额。
+fn fetch_recent_release_notes(newer_than: Option<&str>, limit: usize) -> Option<(String, String)> {
+    let per_page = (limit.saturating_mul(2)).clamp(limit, 20);
+    let body = fetch_github_release_api(&releases_list_api_url(per_page))?;
+    parse_github_releases_json(&body, newer_than, limit)
+}
+
+/// 从 GitHub Releases 列表 API JSON 数组中提取并合并最近 `limit` 个正式版本的更新日志。
+fn parse_github_releases_json(
+    body: &str,
+    newer_than: Option<&str>,
+    limit: usize,
+) -> Option<(String, String)> {
+    let Json::Array(items) = Json::parse(body)? else {
+        return None;
+    };
+    let mut sections: Vec<(String, String)> = Vec::new();
+    let mut first_url: Option<String> = None;
+    for item in items {
+        let Some((version, url, Some(notes))) = parse_github_release_value(&item) else {
+            continue;
+        };
+        if let Some(base) = newer_than
+            && is_newer(&version, base) != Some(true)
+        {
+            continue;
+        }
+        if first_url.is_none() {
+            first_url = Some(url);
+        }
+        sections.push((version, notes));
+        if sections.len() >= limit {
+            break;
+        }
+    }
+    if sections.is_empty() {
+        return None;
+    }
+    let merged = if sections.len() == 1 {
+        sections.into_iter().next()?.1
+    } else {
+        sections
+            .into_iter()
+            .map(|(ver, notes)| format!("v{ver}\n{notes}"))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
+    Some((first_url.unwrap_or_else(releases_latest_url), merged))
+}
+
+/// 获取 GitHub 最新正式 Release 的 `(tag, release_url, optional_notes)`：
 /// 1. 优先对 `/releases/latest` 发 HEAD 跟随重定向读取 `url_effective`（无 API 限频）；
 /// 2. 重定向解析失败时回退到 `api.github.com/repos/.../releases/latest` JSON。
-fn fetch_latest_release() -> Option<(String, String)> {
+fn fetch_latest_release() -> Option<(String, String, Option<String>)> {
     let latest_url = releases_latest_url();
     if let Ok(output) = Command::new(http_client_bin())
         .args([
@@ -446,32 +946,11 @@ fn fetch_latest_release() -> Option<(String, String)> {
     {
         let effective = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         if let Some(tag) = parse_release_tag_from_url(&effective) {
-            return Some((tag, effective));
+            return Some((tag, effective, None));
         }
     }
 
-    let api_url = releases_latest_api_url();
-    let output = Command::new(http_client_bin())
-        .args([
-            "--fail",
-            "--silent",
-            "--location",
-            "--header",
-            "Accept: application/vnd.github+json",
-            "--header",
-            "User-Agent: Tinc",
-            "--connect-timeout",
-            "3",
-            "--max-time",
-            "6",
-            &api_url,
-        ])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let body = String::from_utf8(output.stdout).ok()?;
+    let body = fetch_github_release_api(&releases_latest_api_url())?;
     parse_github_release_json(&body)
 }
 
@@ -485,9 +964,14 @@ fn parse_release_tag_from_url(url: &str) -> Option<String> {
     Some(normalized_version(tag))
 }
 
-/// 从 GitHub Releases API JSON 响应中提取 `(version, html_url)`。
-fn parse_github_release_json(body: &str) -> Option<(String, String)> {
-    let Json::Object(obj) = Json::parse(body)? else {
+/// 从 GitHub Releases API JSON 响应中提取 `(version, html_url, cleaned_notes)`。
+fn parse_github_release_json(body: &str) -> Option<(String, String, Option<String>)> {
+    let val = Json::parse(body)?;
+    parse_github_release_value(&val)
+}
+
+fn parse_github_release_value(val: &Json) -> Option<(String, String, Option<String>)> {
+    let Json::Object(obj) = val else {
         return None;
     };
     if obj.get("draft").and_then(Json::as_bool) == Some(true)
@@ -503,7 +987,12 @@ fn parse_github_release_json(body: &str) -> Option<(String, String)> {
         .and_then(Json::as_str)
         .filter(|s| !s.is_empty())
         .map_or_else(releases_latest_url, str::to_owned);
-    Some((version, url))
+    let notes = obj
+        .get("body")
+        .and_then(Json::as_str)
+        .map(clean_release_notes)
+        .filter(|s| !s.is_empty());
+    Some((version, url, notes))
 }
 
 /// 根据版本号与 CPU 架构生成与 GitHub Release 工作流一致的 DMG 文件名。
@@ -535,23 +1024,72 @@ fn parse_sha256_entry(sums_text: &str, filename: &str) -> Option<String> {
     None
 }
 
-fn download_and_install_update(version: &str, release_url: &str) -> UpdateDownloadResult {
+/// 预探测待下载文件的 `Content-Length`（跟随重定向后取最后一段响应头）。
+fn fetch_content_length(url: &str) -> Option<u64> {
+    let output = Command::new(http_client_bin())
+        .args([
+            "--fail",
+            "--silent",
+            "--head",
+            "--location",
+            "--connect-timeout",
+            "3",
+            "--max-time",
+            "5",
+            url,
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    parse_content_length_header(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// 从 `curl --head --location` 输出的多段响应头中提取最后一个 `Content-Length`。
+fn parse_content_length_header(headers: &str) -> Option<u64> {
+    let mut found = None;
+    for line in headers.lines() {
+        if let Some((name, val)) = line.split_once(':')
+            && name.trim().eq_ignore_ascii_case("content-length")
+            && let Ok(n) = val.trim().parse::<u64>()
+            && n > 0
+        {
+            found = Some(n);
+        }
+    }
+    found
+}
+
+fn download_and_install_update(
+    version: &str,
+    release_url: &str,
+    on_progress: &impl Fn(u64, Option<u64>, bool),
+) -> UpdateDownloadResult {
+    use std::io::Read as _;
+    use std::process::Stdio;
+
+    let fail = |reason: String| UpdateDownloadResult::Failed {
+        reason,
+        release_url: release_url.to_owned(),
+    };
+
     let clean_ver = normalized_version(version);
     let Some(dmg_name) = dmg_asset_name(&clean_ver, std::env::consts::ARCH) else {
-        return UpdateDownloadResult::Failed {
-            reason: tr("当前系统架构暂不支持自动更新", "Automatic update is unsupported on this architecture").to_owned(),
-            release_url: release_url.to_owned(),
-        };
+        return fail(
+            tr("当前系统架构暂不支持自动更新", "Automatic update is unsupported on this architecture")
+                .to_owned(),
+        );
     };
 
     #[cfg(unix)]
     let dir = match crate::paths::secure_private_temp_dir("tinc-update") {
         Some(dir) => dir,
         None => {
-            return UpdateDownloadResult::Failed {
-                reason: tr("无法创建安全的更新临时目录", "Failed to create secure update directory").to_owned(),
-                release_url: release_url.to_owned(),
-            };
+            return fail(
+                tr("无法创建安全的更新临时目录", "Failed to create secure update directory")
+                    .to_owned(),
+            );
         }
     };
     #[cfg(not(unix))]
@@ -563,7 +1101,10 @@ fn download_and_install_update(version: &str, release_url: &str) -> UpdateDownlo
     let _ = std::fs::remove_file(&sums_path);
 
     let dmg_url = release_asset_url(&clean_ver, &dmg_name);
-    let dmg_ok = Command::new(http_client_bin())
+    let total = fetch_content_length(&dmg_url);
+    on_progress(0, total, false);
+
+    let mut child = match Command::new(http_client_bin())
         .args([
             "--fail",
             "--silent",
@@ -577,23 +1118,61 @@ fn download_and_install_update(version: &str, release_url: &str) -> UpdateDownlo
         ])
         .arg(&dmg_path)
         .arg(&dmg_url)
-        .output();
-    match dmg_ok {
-        Ok(out) if out.status.success() && dmg_path.is_file() => {}
-        Ok(out) => {
-            let _ = std::fs::remove_file(&dmg_path);
-            let detail = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-            return UpdateDownloadResult::Failed {
-                reason: crate::i18n::tr_fmt!("下载更新失败：{detail}", "Failed to download update: {detail}"),
-                release_url: release_url.to_owned(),
-            };
-        }
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
         Err(err) => {
             let _ = std::fs::remove_file(&dmg_path);
-            return UpdateDownloadResult::Failed {
-                reason: crate::i18n::tr_fmt!("下载更新失败：{err}", "Failed to download update: {err}"),
-                release_url: release_url.to_owned(),
-            };
+            return fail(crate::i18n::tr_fmt!(
+                "下载更新失败：{err}",
+                "Failed to download update: {err}"
+            ));
+        }
+    };
+
+    let mut last_reported = 0u64;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) => {
+                let downloaded = std::fs::metadata(&dmg_path).map_or(0, |m| m.len());
+                if downloaded != last_reported {
+                    last_reported = downloaded;
+                    on_progress(downloaded, total, false);
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(err) => break Err(err),
+        }
+    };
+
+    match status {
+        Ok(st) if st.success() && dmg_path.is_file() => {
+            let final_size = std::fs::metadata(&dmg_path).map_or(last_reported, |m| m.len());
+            on_progress(final_size, total.or(Some(final_size)), true);
+        }
+        Ok(_) => {
+            let mut err_buf = String::new();
+            if let Some(mut stderr) = child.stderr.take() {
+                let _ = stderr.read_to_string(&mut err_buf);
+            }
+            let _ = std::fs::remove_file(&dmg_path);
+            let detail = err_buf.trim().to_owned();
+            return fail(crate::i18n::tr_fmt!(
+                "下载更新失败：{detail}",
+                "Failed to download update: {detail}"
+            ));
+        }
+        Err(err) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&dmg_path);
+            return fail(crate::i18n::tr_fmt!(
+                "下载更新失败：{err}",
+                "Failed to download update: {err}"
+            ));
         }
     }
 
@@ -620,10 +1199,10 @@ fn download_and_install_update(version: &str, release_url: &str) -> UpdateDownlo
     {
         let _ = std::fs::remove_file(&dmg_path);
         let _ = std::fs::remove_file(&sums_path);
-        return UpdateDownloadResult::Failed {
-            reason: tr("更新包 SHA256 校验失败，已终止安装", "Update package SHA256 verification failed").to_owned(),
-            release_url: release_url.to_owned(),
-        };
+        return fail(
+            tr("更新包 SHA256 校验失败，已终止安装", "Update package SHA256 verification failed")
+                .to_owned(),
+        );
     }
     let _ = std::fs::remove_file(&sums_path);
 
@@ -874,12 +1453,13 @@ mod tests {
 
     #[test]
     fn parses_github_release_json_skipping_prereleases() {
-        let stable = r#"{"tag_name":"v0.3.90","html_url":"https://github.com/neithern/Tinc/releases/tag/v0.3.90","draft":false,"prerelease":false}"#;
+        let stable = r####"{"tag_name":"v0.3.90","html_url":"https://github.com/neithern/Tinc/releases/tag/v0.3.90","draft":false,"prerelease":false,"body":"## What's Changed\n\n### 修复\n- **SSH**：修复退出残留\n\n## Install on macOS 11 or later\nDownload dmg"}"####;
         assert_eq!(
             parse_github_release_json(stable),
             Some((
                 "0.3.90".to_owned(),
-                "https://github.com/neithern/Tinc/releases/tag/v0.3.90".to_owned()
+                "https://github.com/neithern/Tinc/releases/tag/v0.3.90".to_owned(),
+                Some("修复\n• SSH：修复退出残留".to_owned()),
             ))
         );
         let pre = r#"{"tag_name":"v0.4.0-rc.1","draft":false,"prerelease":true}"#;
@@ -909,5 +1489,32 @@ mod tests {
             Some("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".to_owned())
         );
         assert_eq!(parse_sha256_entry(sums, "missing.dmg"), None);
+    }
+
+    #[test]
+    fn parses_content_length_and_progress_ratio() {
+        let headers = "HTTP/2 302 \r\ncontent-length: 0\r\n\r\nHTTP/2 200 \r\nContent-Length: 5242880\r\n";
+        assert_eq!(super::parse_content_length_header(headers), Some(5_242_880));
+        assert_eq!(super::parse_content_length_header("HTTP/2 200\r\n"), None);
+        assert_eq!(super::download_progress_ratio(250, Some(1000), false), Some(0.25));
+        assert_eq!(super::download_progress_ratio(1200, Some(1000), false), Some(1.0));
+        assert_eq!(super::download_progress_ratio(0, None, false), None);
+        assert_eq!(super::download_progress_ratio(0, None, true), Some(1.0));
+    }
+
+    #[test]
+    fn merges_recent_github_releases_and_filters_newer_than() {
+        let list = r####"[
+            {"tag_name":"v0.4.8","html_url":"https://github.com/neithern/Tinc/releases/tag/v0.4.8","draft":false,"prerelease":false,"body":"- **进度条**：新增下载进度条"},
+            {"tag_name":"v0.4.8-rc.1","draft":false,"prerelease":true,"body":"- rc"},
+            {"tag_name":"v0.4.7","html_url":"https://github.com/neithern/Tinc/releases/tag/v0.4.7","draft":false,"prerelease":false,"body":"- 按需初始化\n\n## Install on macOS 11 or later\ndmg"},
+            {"tag_name":"v0.4.2","html_url":"https://github.com/neithern/Tinc/releases/tag/v0.4.2","draft":false,"prerelease":false,"body":"- ACP TUI"}
+        ]"####;
+        let (url, merged) = super::parse_github_releases_json(list, Some("0.4.2"), 5).unwrap();
+        assert_eq!(url, "https://github.com/neithern/Tinc/releases/tag/v0.4.8");
+        assert_eq!(merged, "v0.4.8\n• 进度条：新增下载进度条\n\nv0.4.7\n• 按需初始化");
+
+        let (_, all_two) = super::parse_github_releases_json(list, None, 2).unwrap();
+        assert_eq!(all_two, "v0.4.8\n• 进度条：新增下载进度条\n\nv0.4.7\n• 按需初始化");
     }
 }
