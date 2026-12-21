@@ -121,7 +121,7 @@
 - **版本升级与发版规范**：
   - 版本号唯一来源为根目录 `VERSION`（由 `shims/winc-version` 编译期读取）。
   - 第 3 位补丁号等于自当前次版本基线提交以来的累计非 merge 提交数（不含本次 `bump version` 提交本身；`0.4.x` 基线为 `de73297` `chore(tinc): bump version to 0.4.0`），通过 `git rev-list --count --no-merges de73297..HEAD` 计算。
-  - 升级前须通过上述必跑验证命令，随后以 `chore(tinc): bump version to <ver>` 单独提交 `VERSION`；若需发版，打 tag `v<ver>` 并推送 `main` 与 `v<ver>` 触发 `.github/workflows/release-tinc-macos.yml`（勿提前手动创建 GitHub Release），待 CI 生成 Release 后再执行 `gh release edit v<ver> --notes-file -` 补充更新日志。
+  - 升级前须通过上述必跑验证命令，随后以 `chore(tinc): bump version to <ver>` 单独提交 `VERSION`；若需发版，使用附注标签 `git tag -a v<ver> -m "<Release Notes>"`（或 `-F <notes_file>`）写入更新日志并推送 `main` 与 `v<ver>` 触发 `.github/workflows/release-tinc-macos.yml`（勿提前手动创建 GitHub Release），CI 会自动读取 tag 注释并附带安装说明直接发布完整 Release（无注释的轻量 tag 仍回退到默认说明 + `--generate-notes`）。
 - **Git 提交守则**：
   - 提交前检查 `git status -s` 与 `git -C vendor/winc status -s`，确保 `vendor/winc/` 内部零改动。
   - 仅在用户明确要求时执行本地 `git commit`；未经明确指示绝不执行 `git push`。

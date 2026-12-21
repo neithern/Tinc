@@ -247,10 +247,15 @@ jobs:
           intel="Tinc-$VERSION-macos-x86_64.dmg"
           sha256sum -- "$arm" "$intel" | diff -u SHA256SUMS -
 
+          tag_message=""
           object_query='.object | [.type, .sha] | join(" ")'
           object=$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq "$object_query")
           while [[ $object == "tag "* ]]; do
-            object=$(gh api "repos/$GH_REPO/git/tags/${object#tag }" --jq "$object_query")
+            tag_json=$(gh api "repos/$GH_REPO/git/tags/${object#tag }")
+            if [[ -z $tag_message ]]; then
+              tag_message=$(jq -r '.message // ""' <<< "$tag_json")
+            fi
+            object=$(jq -r "$object_query" <<< "$tag_json")
           done
           if [[ $object != "commit $COMMIT" ]]; then
             echo "::error::Expected $tag at commit $COMMIT, found $object."
@@ -263,7 +268,7 @@ jobs:
             exit 1
           fi
 
-          cat > release-notes.md <<'NOTES'
+          install_notes=$(cat <<'NOTES'
           ## Install on macOS 11 or later
 
           Download the `arm64.dmg` for Apple silicon or the `x86_64.dmg` for Intel.
@@ -274,5 +279,13 @@ jobs:
           Apple 芯片 Mac 下载 `arm64.dmg`，Intel Mac 下载 `x86_64.dmg`。
           打开镜像后，将 **Tinc** 拖入 **Applications（应用程序）**。应用已使用 Developer ID 签名并通过 Apple 公证。
           NOTES
-          gh release create "$tag" "$arm" "$intel" SHA256SUMS \
-            --verify-tag --target "$COMMIT" --title "Tinc $tag" --notes-file release-notes.md --generate-notes
+          )
+          if [[ -n "${tag_message//[[:space:]]/}" ]]; then
+            printf '%s\n\n%s\n' "$tag_message" "$install_notes" > release-notes.md
+            gh release create "$tag" "$arm" "$intel" SHA256SUMS \
+              --verify-tag --target "$COMMIT" --title "Tinc $tag" --notes-file release-notes.md
+          else
+            printf '%s\n' "$install_notes" > release-notes.md
+            gh release create "$tag" "$arm" "$intel" SHA256SUMS \
+              --verify-tag --target "$COMMIT" --title "Tinc $tag" --notes-file release-notes.md --generate-notes
+          fi
