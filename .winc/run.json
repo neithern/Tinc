@@ -36,5 +36,49 @@
       "cwd": ".",
       "env": {}
     }
+  ],
+  // 调试配置：每项需要 name 和 type（Rust 使用内置 "lldb"，自动调用 xcrun lldb-dap）；request、build、program、args、cwd、env 为可选项。
+  "debug": [
+    {
+      "name": "debug tinc",
+      "type": "lldb",
+      "request": "launch",
+      "build": "CARGO_PROFILE_DEV_DEBUG=full cargo build -p tinc -p tinc-pty -p acp-tty",
+      "program": "target/debug/tinc",
+      "args": [],
+      "cwd": ".",
+      "env": {},
+      "initCommands": [
+        "script import os, shutil, subprocess; rc = shutil.which('rustc') or os.path.expanduser('~/.cargo/bin/rustc'); sr = subprocess.check_output([rc, '--print', 'sysroot'], text=True).strip(); lldb.debugger.HandleCommand('command script import \"' + os.path.join(sr, 'lib', 'rustlib', 'etc', 'lldb_lookup.py') + '\"')"
+      ]
+    },
+    {
+      "name": "debug tinc (clean)",
+      "type": "lldb",
+      "request": "launch",
+      "build": "mkdir -p /tmp/tinc-clean && CARGO_PROFILE_DEV_DEBUG=full cargo build -p tinc -p tinc-pty -p acp-tty",
+      "program": "target/debug/tinc",
+      "args": [],
+      "cwd": ".",
+      "env": {
+        "HOME": "/tmp/tinc-clean"
+      },
+      "initCommands": [
+        "script import os, shutil, subprocess; rc = shutil.which('rustc') or os.path.expanduser('~/.cargo/bin/rustc'); sr = subprocess.check_output([rc, '--print', 'sysroot'], text=True).strip(); lldb.debugger.HandleCommand('command script import \"' + os.path.join(sr, 'lib', 'rustlib', 'etc', 'lldb_lookup.py') + '\"')"
+      ]
+    },
+    {
+      "name": "debug acp-tty",
+      "type": "lldb",
+      "request": "launch",
+      "build": "CARGO_PROFILE_DEV_DEBUG=full cargo build -p acp-tty",
+      "program": "target/debug/acp-tty",
+      "args": ["list"],
+      "cwd": ".",
+      "env": {},
+      "initCommands": [
+        "script import os, shutil, subprocess; rc = shutil.which('rustc') or os.path.expanduser('~/.cargo/bin/rustc'); sr = subprocess.check_output([rc, '--print', 'sysroot'], text=True).strip(); lldb.debugger.HandleCommand('command script import \"' + os.path.join(sr, 'lib', 'rustlib', 'etc', 'lldb_lookup.py') + '\"')"
+      ]
+    }
   ]
 }
