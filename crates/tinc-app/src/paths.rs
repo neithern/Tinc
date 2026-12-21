@@ -237,11 +237,17 @@ pub fn paste_cache_dir() -> PathBuf {
     std::env::temp_dir().join("tinc").join("paste")
 }
 
+/// 返回 OpenSSH `ControlPath` 复用套接字目录路径（不自动创建目录）。
+#[cfg(unix)]
+pub fn ssh_control_dir_path() -> PathBuf {
+    let user = current_user_tag();
+    PathBuf::from(format!("/tmp/tinc-ssh-{user}"))
+}
+
 /// 返回 OpenSSH `ControlPath` 复用套接字目录（放在 `/tmp` 下以保证路径远小于 macOS 104 字节上限）。
 #[cfg(unix)]
 pub fn ssh_control_dir() -> Option<PathBuf> {
-    let user = current_user_tag();
-    let dir = PathBuf::from(format!("/tmp/tinc-ssh-{user}"));
+    let dir = ssh_control_dir_path();
     if std::fs::create_dir_all(&dir).is_err() {
         return None;
     }

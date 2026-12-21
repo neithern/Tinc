@@ -696,6 +696,7 @@ impl TincShell {
         for slot in &mut self.windows {
             slot.app.cleanup_daemon_sessions_on_close(false);
         }
+        crate::app::paste::close_ssh_control_masters();
         crate::paths::flush_async_writes();
         if let Some(marker) = self.running_marker.take() {
             crate::app::output::mark_clean_exit(&marker);

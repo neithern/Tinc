@@ -189,6 +189,9 @@ struct UploadCtx {
 }
 
 /// 为 Tinc 发起的 `ssh` 参数注入 OpenSSH `ControlMaster` 复用选项，返回 `(实际启动参数, ControlPath)`。
+///
+/// 显式设置 `ControlPersist=no`，避免 `exit` 退出 SSH 后 OpenSSH 派生常驻后台 `[mux]` 子进程，
+/// 导致应用关闭后 macOS Dock 仍因 `LaunchServices` 关联子进程显示「正在后台运行」。
 pub(crate) fn ssh_args_with_control(base_args: &[String]) -> (Vec<String>, Option<String>) {
     #[cfg(unix)]
     if let Some(dir) = crate::paths::ssh_control_dir() {
@@ -199,11 +202,68 @@ pub(crate) fn ssh_args_with_control(base_args: &[String]) -> (Vec<String>, Optio
         full.push("-o".to_owned());
         full.push(format!("ControlPath={control_path}"));
         full.push("-o".to_owned());
-        full.push("ControlPersist=60".to_owned());
+        full.push("ControlPersist=no".to_owned());
         full.extend(base_args.iter().cloned());
         return (full, Some(control_path));
     }
     (base_args.to_vec(), None)
+}
+
+/// 关闭指定 OpenSSH `ControlPath` 复用主进程并清理残留套接字（套接字不存在时直接跳过）。
+#[cfg(unix)]
+fn close_ssh_control_socket(socket_path: &Path) {
+    if !socket_path.exists() {
+        return;
+    }
+    let Some(path_str) = socket_path.to_str() else {
+        return;
+    };
+    let ok = Command::new("ssh")
+        .args(["-O", "exit", "-o", &format!("ControlPath={path_str}"), "_"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        let _ = std::fs::remove_file(socket_path);
+    }
+}
+
+/// 退出应用时仅清理 Tinc 批量上传产生的临时 `b-*` OpenSSH 复用套接字，
+/// 避免误杀 `LocalKeepAlive` 保活中的活跃 SSH 终端（后者已通过 `ControlPersist=no` 确保退出即灭）。
+pub(crate) fn close_ssh_control_masters() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt as _;
+        let dir = crate::paths::ssh_control_dir_path();
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        let prefix = format!("b-{}-", std::process::id());
+        for entry in entries.flatten() {
+            let is_batch = entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(&prefix));
+            if is_batch && entry.file_type().is_ok_and(|ft| ft.is_socket()) {
+                close_ssh_control_socket(&entry.path());
+            }
+        }
+    }
+}
+
+/// 批量上传临时 `ControlMaster` 守卫：上传结束、取消或失败时立即关闭后台 `[mux]` 进程。
+#[cfg(unix)]
+struct BatchControlGuard(Option<PathBuf>);
+
+#[cfg(unix)]
+impl Drop for BatchControlGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            close_ssh_control_socket(&path);
+        }
+    }
 }
 
 /// 从 `user@host:port`、`[ipv6]:port` 或 `~/.ssh/config` 主机别名构造 `SshSession`。
@@ -661,19 +721,29 @@ fn upload_to_remote(
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    // 多文件且没有既有 ControlPath 时，为本次批量上传临时复用连接，避免重复握手。
-    let batch_control = if session.control_path.is_none() && items.len() > 1 {
-        #[cfg(unix)]
-        {
-            crate::paths::ssh_control_dir().map(|d| format!("{}/%C", d.to_string_lossy()))
-        }
-        #[cfg(not(unix))]
-        {
+    // 多文件且没有既有 ControlPath 时，为本次批量上传临时复用连接，并在退出本函数时立即关闭。
+    #[cfg(unix)]
+    let _batch_guard = BatchControlGuard(
+        if session.control_path.is_none() && items.len() > 1 {
+            crate::paths::ssh_control_dir().map(|d| {
+                d.join(format!(
+                    "b-{}-{}-{}",
+                    std::process::id(),
+                    ctx.id,
+                    stamp % 100_000
+                ))
+            })
+        } else {
             None
-        }
-    } else {
-        None
-    };
+        },
+    );
+    #[cfg(unix)]
+    let batch_control = _batch_guard
+        .0
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
+    #[cfg(not(unix))]
+    let batch_control: Option<String> = None;
 
     let file_count = items.len();
     let started = Instant::now();
@@ -755,6 +825,7 @@ fn upload_to_remote(
         if let Some(cp) = &session.control_path {
             cmd.args(["-o", "ControlMaster=auto"]);
             cmd.args(["-o", &format!("ControlPath={cp}")]);
+            cmd.args(["-o", "ControlPersist=no"]);
         } else if let Some(cp) = &batch_control {
             cmd.args(["-o", "ControlMaster=auto"]);
             cmd.args(["-o", &format!("ControlPath={cp}")]);
