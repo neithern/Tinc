@@ -136,10 +136,15 @@ impl TincShell {
             self.auto_update_not_before = std::time::Instant::now();
         }
         if language_changed {
-            crate::i18n::apply_choice(config.language);
+            crate::i18n::apply_choice(config.language.as_ref());
             #[cfg(target_os = "macos")]
             {
-                crate::macos::sync_apple_languages(config.language.unwrap_or_default());
+                crate::macos::sync_apple_languages(
+                    config
+                        .language
+                        .as_ref()
+                        .unwrap_or(&winc_i18n::LocaleChoice::Auto),
+                );
                 crate::macos::rebuild_menus();
             }
         }

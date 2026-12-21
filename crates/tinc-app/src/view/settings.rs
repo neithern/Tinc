@@ -488,7 +488,7 @@ fn draw_setting_row(
         | SettingKey::QuickTerminalPosition
         | SettingKey::BellMode => {
             let current = crate::app::settings::setting_choice_label(key, &app.config, &app.prefs);
-            draw_popup_row(app, frame, row, label, key, current, "", Hit::SettingMenu(key), clip);
+            draw_popup_row(app, frame, row, label, key, &current, "", Hit::SettingMenu(key), clip);
         }
         SettingKey::ThemeMode => {
             let choices = [

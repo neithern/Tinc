@@ -518,9 +518,14 @@ pub fn run() {
     let config = crate::paths::config_path()
         .and_then(|path| Config::reload_from(&path).map(|(c, _)| c))
         .unwrap_or_default();
-    crate::i18n::apply_choice(config.language);
+    crate::i18n::apply_choice(config.language.as_ref());
     #[cfg(target_os = "macos")]
-    crate::macos::sync_apple_languages(config.language.unwrap_or_default());
+    crate::macos::sync_apple_languages(
+        config
+            .language
+            .as_ref()
+            .unwrap_or(&winc_i18n::LocaleChoice::Auto),
+    );
     // 读完配置立即在后台线程预加载字体（`cpui_render::FontPreload` 为 `Send`），
     // 与主题加载、`EventLoop::build()`、IPC 监听及 `tinc-pty` 预热并行。
     let font_preload = {

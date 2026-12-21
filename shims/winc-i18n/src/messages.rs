@@ -184,6 +184,7 @@ const MESSAGES: &[(&str, [&str; 3])] = &[
     ("terminal-status-permission", ["需要批准", "需要批准", "Needs approval"]),
     ("terminal-status-question", ["需要回答", "需要回答", "Needs an answer"]),
     ("terminal-tab-default-name", ["终端", "終端機", "Terminal"]),
+    ("terminal-tab-remote", ["{ $name } ({ $host })", "{ $name } ({ $host })", "{ $name } ({ $host })"]),
     ("theme-import-inheritance", ["主题循环引用或继承层数过多。", "主題迴圈引用或繼承層數過多。", "The theme includes itself or the include chain is too deep."]),
     ("theme-import-invalid-color", ["需要十六进制颜色值。", "需要十六進位制顏色值。", "Expected a hexadecimal color."]),
     ("theme-import-invalid-file", ["需要 VS Code 配色主题或扩展清单文件。", "需要 VS Code 配色主題或擴充套件清單檔案。", "Expected a VS Code color theme or extension manifest."]),
@@ -195,4 +196,22 @@ pub(crate) fn lookup(id: &str) -> Option<&'static [&'static str; 3]> {
         .binary_search_by_key(&id, |entry| entry.0)
         .ok()
         .map(|i| &MESSAGES[i].1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_table_is_strictly_sorted_for_binary_search() {
+        for pair in MESSAGES.windows(2) {
+            assert!(
+                pair[0].0 < pair[1].0,
+                "MESSAGES not strictly sorted: {:?} >= {:?}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
+        assert!(lookup("terminal-tab-remote").is_some());
+    }
 }

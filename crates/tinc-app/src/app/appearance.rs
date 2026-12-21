@@ -111,7 +111,7 @@ impl TincApp {
         let zoom_changed = self.applied_config.ui_zoom != config.ui_zoom;
         let turned_off_restore_output = self.applied_config.terminal_restore_output != Some(false)
             && config.terminal_restore_output == Some(false);
-        crate::i18n::apply_choice(config.language);
+        crate::i18n::apply_choice(config.language.as_ref());
         *self.applied_config = config.clone();
         *self.config = config;
         if zoom_changed {

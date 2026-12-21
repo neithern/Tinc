@@ -10,7 +10,7 @@ pub(crate) fn is_changed(
     key: SettingKey,
 ) -> bool {
     match key {
-        SettingKey::Language => config.language.is_some_and(|v| v != LocaleChoice::Auto),
+        SettingKey::Language => config.language.as_ref().is_some_and(|v| *v != LocaleChoice::Auto),
         SettingKey::ThemeMode => config.theme.is_some_and(|v| v != ThemeChoice::Auto),
         SettingKey::Zoom => config.ui_zoom.is_some_and(|v| v != 100),
         SettingKey::UiFont => config.ui_font.is_some(),
@@ -829,12 +829,12 @@ pub(crate) fn start_folder_menu_entries(current: Option<&str>) -> Vec<PopupEntry
 fn setting_choices(key: SettingKey, config: &Config, prefs: &TincPrefs) -> Vec<(&'static str, bool)> {
     match key {
         SettingKey::Language => {
-            let cur = config.language.unwrap_or_default();
+            let cur = config.language.as_ref();
             vec![
-                (tr("跟随系统", "Auto"), cur == LocaleChoice::Auto),
-                (Locale::ZhCn.native_name(), cur == LocaleChoice::Fixed(Locale::ZhCn)),
-                (Locale::ZhHant.native_name(), cur == LocaleChoice::Fixed(Locale::ZhHant)),
-                (Locale::EnUs.native_name(), cur == LocaleChoice::Fixed(Locale::EnUs)),
+                (tr("跟随系统", "Auto"), cur.is_none_or(|v| *v == LocaleChoice::Auto)),
+                (Locale::ZhCn.native_name(), cur == Some(&LocaleChoice::Fixed(Locale::ZhCn))),
+                (Locale::ZhHant.native_name(), cur == Some(&LocaleChoice::Fixed(Locale::ZhHant))),
+                (Locale::EnUs.native_name(), cur == Some(&LocaleChoice::Fixed(Locale::EnUs))),
             ]
         }
         SettingKey::OptionAsMeta => {
@@ -870,12 +870,23 @@ fn setting_choices(key: SettingKey, config: &Config, prefs: &TincPrefs) -> Vec<(
 }
 
 /// 返回多选下拉设置项当前选中的展示文案。
-pub(crate) fn setting_choice_label(key: SettingKey, config: &Config, prefs: &TincPrefs) -> &'static str {
+pub(crate) fn setting_choice_label(
+    key: SettingKey,
+    config: &Config,
+    prefs: &TincPrefs,
+) -> std::borrow::Cow<'static, str> {
+    if key == SettingKey::Language
+        && let Some(LocaleChoice::Custom(tag)) = config.language.as_ref()
+    {
+        return std::borrow::Cow::Owned(tag.clone());
+    }
     let list = setting_choices(key, config, prefs);
-    list.iter()
-        .find(|(_, selected)| *selected)
-        .or_else(|| list.first())
-        .map_or("", |(label, _)| *label)
+    std::borrow::Cow::Borrowed(
+        list.iter()
+            .find(|(_, selected)| *selected)
+            .or_else(|| list.first())
+            .map_or("", |(label, _)| *label),
+    )
 }
 
 /// 构造多选设置项的原生弹出菜单。

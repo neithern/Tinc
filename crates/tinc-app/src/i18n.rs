@@ -84,8 +84,8 @@ pub(crate) fn cjk_language() -> Option<&'static str> {
 }
 
 /// 应用配置中的界面语言选择（`None` 视为跟随系统）。
-pub(crate) fn apply_choice(choice: Option<LocaleChoice>) -> Locale {
-    let locale = choice.unwrap_or_default().resolve();
+pub(crate) fn apply_choice(choice: Option<&LocaleChoice>) -> Locale {
+    let locale = choice.map_or_else(Locale::system, LocaleChoice::resolve);
     winc_i18n::set_locale(locale);
     let _ = LOCALE_INITIALIZED.set(());
     locale

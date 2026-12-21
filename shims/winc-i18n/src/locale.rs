@@ -85,6 +85,60 @@ impl Locale {
         ))
     }
 
+    /// 规范化 BCP 47 语言标签 `tag`（如 `pt_br` → `pt-BR`）；标签不合法时返回 `None`。
+    pub fn normalize_tag(tag: &str) -> Option<String> {
+        let tag = tag.trim();
+        if tag.is_empty() {
+            return None;
+        }
+        let base = tag.split('@').next().unwrap_or(tag);
+        if base.is_empty() {
+            return None;
+        }
+        let mut parts = base.split(['-', '_']);
+        let lang = parts.next()?;
+        if !(2..=3).contains(&lang.len()) || !lang.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return None;
+        }
+        let mut script: Option<&str> = None;
+        let mut region: Option<&str> = None;
+        for sub in parts {
+            if sub.is_empty() {
+                return None;
+            }
+            if script.is_none()
+                && region.is_none()
+                && sub.len() == 4
+                && sub.bytes().all(|b| b.is_ascii_alphabetic())
+            {
+                script = Some(sub);
+            } else if region.is_none()
+                && ((sub.len() == 2 && sub.bytes().all(|b| b.is_ascii_alphabetic()))
+                    || (sub.len() == 3 && sub.bytes().all(|b| b.is_ascii_digit())))
+            {
+                region = Some(sub);
+            } else {
+                return None;
+            }
+        }
+        let mut out = lang.to_ascii_lowercase();
+        if let Some(script) = script {
+            out.push('-');
+            let mut chars = script.chars();
+            if let Some(first) = chars.next() {
+                out.push(first.to_ascii_uppercase());
+                for ch in chars {
+                    out.push(ch.to_ascii_lowercase());
+                }
+            }
+        }
+        if let Some(region) = region {
+            out.push('-');
+            out.push_str(&region.to_ascii_uppercase());
+        }
+        Some(out)
+    }
+
     /// 按系统的首选语言顺序，返回第一种受支持的语言；都不受支持时返回 [`Locale::FALLBACK`]。
     pub fn system() -> Locale {
         sys_locale::get_locales()
@@ -141,17 +195,19 @@ fn parse_bcp47(tag: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
 }
 
 /// 用户在设置中选择的界面语言。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub enum LocaleChoice {
     /// 跟随系统的首选语言，见 [`Locale::system`]。
     #[default]
     Auto,
-    /// 固定使用一种语言。
+    /// 固定使用一种内置语言。
     Fixed(Locale),
+    /// 固定使用外部语言标签（经 [`Locale::normalize_tag`] 规范化）。
+    Custom(String),
 }
 
 impl LocaleChoice {
-    /// 全部选项，顺序与设置中列出的顺序一致。
+    /// 全部内置选项，顺序与设置中列出的顺序一致。
     pub const ALL: [LocaleChoice; Locale::COUNT + 1] = [
         LocaleChoice::Auto,
         LocaleChoice::Fixed(Locale::ZhCn),
@@ -159,30 +215,78 @@ impl LocaleChoice {
         LocaleChoice::Fixed(Locale::EnUs),
     ];
 
-    /// 返回实际使用的语言。
-    pub fn resolve(self) -> Locale {
+    /// 返回实际使用的内置语言。
+    pub fn resolve(&self) -> Locale {
         match self {
             LocaleChoice::Auto => Locale::system(),
-            LocaleChoice::Fixed(locale) => locale,
+            LocaleChoice::Fixed(locale) => *locale,
+            LocaleChoice::Custom(tag) => Locale::matching(tag).unwrap_or(Locale::FALLBACK),
         }
     }
 
     /// 返回配置文件中的写法：`auto` 或语言标签。
-    pub const fn key(self) -> &'static str {
+    pub fn key(&self) -> &str {
         match self {
             LocaleChoice::Auto => "auto",
             LocaleChoice::Fixed(locale) => locale.tag(),
+            LocaleChoice::Custom(tag) => tag.as_str(),
         }
     }
 
-    /// 按配置文件中的写法 `key` 返回选项；`key` 不是 `auto` 或受支持的语言标签时返回 `None`。
+    /// 按配置文件中的写法 `key` 返回选项；`key` 不是 `auto` 或合法 BCP 47 语言标签时返回 `None`。
     pub fn from_key(key: &str) -> Option<LocaleChoice> {
         if key == "auto" {
             return Some(LocaleChoice::Auto);
         }
-        Locale::ALL
+        if let Some(locale) = Locale::ALL
             .into_iter()
-            .find(|locale| locale.tag() == key)
-            .map(LocaleChoice::Fixed)
+            .find(|locale| locale.tag().eq_ignore_ascii_case(key))
+        {
+            return Some(LocaleChoice::Fixed(locale));
+        }
+        let normalized = Locale::normalize_tag(key)?;
+        if let Some(locale) = Locale::ALL
+            .into_iter()
+            .find(|locale| locale.tag().eq_ignore_ascii_case(&normalized))
+        {
+            return Some(LocaleChoice::Fixed(locale));
+        }
+        Some(LocaleChoice::Custom(normalized))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_tag_canonicalizes_valid_and_rejects_malformed() {
+        assert_eq!(Locale::normalize_tag("pt_br").as_deref(), Some("pt-BR"));
+        assert_eq!(
+            Locale::normalize_tag("zh_hans_cn").as_deref(),
+            Some("zh-Hans-CN")
+        );
+        assert_eq!(Locale::normalize_tag("es-419").as_deref(), Some("es-419"));
+        assert_eq!(Locale::normalize_tag("en_US@rg=cnzzzz").as_deref(), Some("en-US"));
+
+        assert_eq!(Locale::normalize_tag(""), None);
+        assert_eq!(Locale::normalize_tag("zh--CN"), None);
+        assert_eq!(Locale::normalize_tag("en-notvalid"), None);
+        assert_eq!(Locale::normalize_tag("en-US-extra"), None);
+        assert_eq!(Locale::normalize_tag("en foo"), None);
+    }
+
+    #[test]
+    fn locale_choice_from_key_distinguishes_builtin_custom_and_invalid() {
+        assert_eq!(LocaleChoice::from_key("auto"), Some(LocaleChoice::Auto));
+        assert_eq!(
+            LocaleChoice::from_key("zh_cn"),
+            Some(LocaleChoice::Fixed(Locale::ZhCn))
+        );
+        assert_eq!(
+            LocaleChoice::from_key("ja_jp"),
+            Some(LocaleChoice::Custom("ja-JP".to_owned()))
+        );
+        assert_eq!(LocaleChoice::from_key("en--bad"), None);
     }
 }
