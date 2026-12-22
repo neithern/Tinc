@@ -6,6 +6,7 @@
 //! - 遇到 `\x1b]7502;md=end\x07`、进入替代屏幕 `\x1b[?1049h` 或会话结束时自动收尾并回收子进程；
 //! - 写回 `winc_pty::Terminal` 前将裸 `\n` 规范化为 `\r\n`，保证表格与行首对齐第 0 列。
 
+use std::borrow::Cow;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -198,12 +199,23 @@ pub fn resolve_acp_tty_binary() -> Option<PathBuf> {
     None
 }
 
-/// 在 `haystack` 中查找 `needle` 首次出现位置。
+/// 在 `haystack` 中查找 `needle` 首次出现位置（按首字节跳扫，避免对无 `0x1b` 的区段逐字节比较）。
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || haystack.len() < needle.len() {
+    let (&first, rest) = needle.split_first()?;
+    if haystack.len() < needle.len() {
         return None;
     }
-    haystack.windows(needle.len()).position(|w| w == needle)
+    let last_start = haystack.len() - needle.len();
+    let mut i = 0usize;
+    while i <= last_start {
+        let rel = haystack[i..=last_start].iter().position(|&b| b == first)?;
+        let pos = i + rel;
+        if &haystack[pos + 1..pos + needle.len()] == rest {
+            return Some(pos);
+        }
+        i = pos + 1;
+    }
+    None
 }
 
 /// 计算 `buf` 末尾与任意目标标记前缀匹配的最长后缀长度（用于跨 `read` 分片保留不完整标记）。
@@ -242,19 +254,23 @@ impl MdFilter {
         }
     }
 
+    /// 向当前活跃子进程写入收尾片段并结束过滤态；若子进程管道已断则回退原样透传 `before`。
+    fn finish_active_with(&mut self, before: &[u8], sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
+        if let Some(mut active) = self.active.take() {
+            let ok = active.write_raw(before);
+            active.finish(sink);
+            if !ok && !before.is_empty() {
+                sink(before);
+            }
+        }
+    }
+
     /// 会话退出时刷完未输出缓冲并回收子进程。
     pub fn finish(&mut self, sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
-        if let Some(active) = self.active.take() {
-            if !self.pending.is_empty() {
-                let tail = std::mem::take(&mut self.pending);
-                let mut a = active;
-                let _ = a.write_raw(&tail);
-                a.finish(sink);
-            } else {
-                active.finish(sink);
-            }
-        } else if !self.pending.is_empty() {
-            let tail = std::mem::take(&mut self.pending);
+        let tail = std::mem::take(&mut self.pending);
+        if self.active.is_some() {
+            self.finish_active_with(&tail, sink);
+        } else if !tail.is_empty() {
             sink(&tail);
         }
     }
@@ -267,12 +283,13 @@ impl MdFilter {
             return;
         }
 
-        let work = if self.pending.is_empty() {
-            bytes.to_vec()
+        // `pending` 为空时直接借用原切片（彩色 ANSI 刷屏也零堆拷贝），仅跨包拼接时才分配。
+        let work: Cow<'_, [u8]> = if self.pending.is_empty() {
+            Cow::Borrowed(bytes)
         } else {
             let mut combined = std::mem::take(&mut self.pending);
             combined.extend_from_slice(bytes);
-            combined
+            Cow::Owned(combined)
         };
 
         let mut pos = 0usize;
@@ -297,14 +314,7 @@ impl MdFilter {
                 if let Some((cp, restart)) = earliest_consume
                     && bail_pos.is_none_or(|bp| cp <= bp)
                 {
-                    let before = &rest[..cp];
-                    let ok = active.write_raw(before);
-                    if let Some(a) = self.active.take() {
-                        a.finish(sink);
-                    }
-                    if !ok && !before.is_empty() {
-                        sink(before);
-                    }
+                    self.finish_active_with(&rest[..cp], sink);
                     if restart {
                         pos += cp + START_MARKER.len();
                         if let Some(child) = ActiveFilter::spawn() {
@@ -315,11 +325,7 @@ impl MdFilter {
                     }
                 } else if let Some(bp) = bail_pos {
                     // 远端切入替代屏幕或返回 Shell 提示符：立即结束过滤态并原样透传后续序列。
-                    let before = &rest[..bp];
-                    let _ = active.write_raw(before);
-                    if let Some(a) = self.active.take() {
-                        a.finish(sink);
-                    }
+                    self.finish_active_with(&rest[..bp], sink);
                     pos += bp;
                 } else {
                     let keep = trailing_marker_prefix_len(
@@ -403,5 +409,20 @@ mod tests {
             trailing_marker_prefix_len(b"done\x1b]133;", &[OSC133_PROMPT, OSC133_DONE]),
             6
         );
+    }
+
+    #[test]
+    fn find_subslice_and_idle_ansi_passthrough_preserve_bytes() {
+        assert_eq!(find_subslice(b"\x1b[31merr\x1b[0m", START_MARKER), None);
+        assert_eq!(find_subslice(b"ab\x1b]7502;md=start\x07cd", START_MARKER), Some(2));
+        assert_eq!(find_subslice(b"\x1b\x1b]7502;md=start\x07", START_MARKER), Some(1));
+
+        let mut filter = MdFilter::default();
+        let mut out = Vec::new();
+        filter.feed(b"\x1b[32mok\x1b[0m\n", &mut |b| out.extend_from_slice(b));
+        filter.feed(b"tail\x1b]75", &mut |b| out.extend_from_slice(b));
+        filter.feed(b"00;title\x07!", &mut |b| out.extend_from_slice(b));
+        filter.finish(&mut |b| out.extend_from_slice(b));
+        assert_eq!(out, b"\x1b[32mok\x1b[0m\ntail\x1b]7500;title\x07!");
     }
 }
