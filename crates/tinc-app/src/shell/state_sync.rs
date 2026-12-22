@@ -59,6 +59,7 @@ impl TincShell {
             focused,
             quick,
             self.search_history.clone(),
+            self.recent_remotes.clone(),
             &self.recorded_version,
             TincState::load,
         )
@@ -207,16 +208,18 @@ impl TincShell {
     }
 
     pub(super) fn sync_search_history_from(&mut self, from_key: u32) {
-        let Some(history) = self
+        let Some((history, recents)) = self
             .slot(from_key)
-            .map(|s| s.app.search_history.clone())
+            .map(|s| (s.app.search_history.clone(), s.app.recent_remotes.clone()))
         else {
             return;
         };
         self.search_history = history.clone();
+        self.recent_remotes = recents.clone();
         for slot in &mut self.windows {
             if slot.key != from_key {
                 slot.app.adopt_search_history(history.clone());
+                slot.app.recent_remotes = recents.clone();
             }
         }
         self.save_all_windows();
@@ -224,12 +227,13 @@ impl TincShell {
 }
 
 /// 汇总待落盘的 `TincState`；当普通窗口列表为空且存在下拉终端快照时，保留已有磁盘状态中的
-/// `windows` 与 `focused`，仅更新 `quick_terminal` 与 `search_history`，避免清空普通窗口快照。
+/// `windows` 与 `focused`，仅更新 `quick_terminal`、`search_history` 与 `recent_remotes`，避免清空普通窗口快照。
 pub(super) fn build_state_for_save(
     saved: Vec<SavedWindow>,
     focused: usize,
     quick: Option<SavedWindow>,
     search_history: Vec<String>,
+    recent_remotes: Vec<String>,
     recorded_version: &str,
     load_existing: impl FnOnce() -> TincState,
 ) -> Option<TincState> {
@@ -241,6 +245,7 @@ pub(super) fn build_state_for_save(
         }
         existing.quick_terminal = Some(quick);
         existing.search_history = search_history;
+        existing.recent_remotes = recent_remotes;
         return Some(existing);
     }
     Some(TincState {
@@ -248,6 +253,7 @@ pub(super) fn build_state_for_save(
         focused: focused.min(saved.len().saturating_sub(1)),
         windows: saved,
         search_history,
+        recent_remotes,
         quick_terminal: quick,
     })
 }

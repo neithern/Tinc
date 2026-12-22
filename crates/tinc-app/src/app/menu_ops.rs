@@ -316,8 +316,34 @@ impl TincApp {
         }
     }
 
+    /// 按最近连接置顶 + 字母排序重排列表并追加到弹出菜单，置顶与常规项之间自动插入分隔线。
+    #[cfg(target_os = "macos")]
+    pub(super) fn append_ordered_entries<T>(
+        entries: &mut Vec<crate::menu::PopupEntry>,
+        items: &mut [T],
+        key: impl Fn(&T) -> &str,
+        recents: &[String],
+        mut make: impl FnMut(usize, &T) -> crate::menu::PopupEntry,
+    ) {
+        let recent_count = state::order_with_recents(items, key, recents);
+        for (i, item) in items.iter().enumerate() {
+            if recent_count > 0 && i == recent_count {
+                entries.push(crate::menu::PopupEntry::Separator);
+            }
+            entries.push(make(i, item));
+        }
+    }
+
+    /// 记录最近连接的远程主机名（SSH / Herdr 机器）并跨窗口同步落盘。
+    pub(super) fn record_recent_remote(&mut self, host: &str) {
+        if state::remember_recent_in(&mut self.recent_remotes, host, state::MAX_RECENT_REMOTES) {
+            (self.notify_search_history)();
+        }
+    }
+
     /// 在新标签中连接到本机 `~/.ssh/config` 中的指定 SSH 主机。
     pub(super) fn connect_ssh_host(&mut self, host: String) {
+        self.record_recent_remote(&host);
         if self.use_hc_backend() {
             self.open_hc_ssh_url(SshUrlSpec {
                 target: host.clone(),
@@ -602,12 +628,14 @@ impl TincApp {
     ) -> Vec<crate::menu::PopupEntry> {
         use crate::menu::PopupEntry;
         self.ssh_hosts_cache = local_ssh_hosts_cached();
-        let mut entries: Vec<PopupEntry> = self
-            .ssh_hosts_cache
-            .iter()
-            .enumerate()
-            .map(|(i, host)| PopupEntry::item(host.clone(), MenuCommand::ConnectSshHost(i), true))
-            .collect();
+        let mut entries: Vec<PopupEntry> = Vec::with_capacity(self.ssh_hosts_cache.len() + 5);
+        Self::append_ordered_entries(
+            &mut entries,
+            &mut self.ssh_hosts_cache,
+            String::as_str,
+            &self.recent_remotes,
+            |i, host| PopupEntry::item(host.clone(), MenuCommand::ConnectSshHost(i), true),
+        );
         if entries.is_empty() && include_empty_placeholder {
             entries.push(PopupEntry::item(
                 tr("未在 ~/.ssh/config 中找到 SSH 主机", "No SSH hosts found in ~/.ssh/config"),

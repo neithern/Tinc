@@ -133,6 +133,7 @@ pub struct TincShell {
     /// 上次保存的下拉终端独立会话（首次创建下拉终端窗口时一次性恢复）。
     quick_saved: Option<SavedWindow>,
     search_history: Vec<String>,
+    recent_remotes: Vec<String>,
     initial_focused: usize,
     show_welcome_help: bool,
     /// 已记录的最高运行版本号（保存 `state.json` 时沿用，防止旧版本退出时回退覆盖高版本）。
@@ -212,6 +213,7 @@ impl TincShell {
         let pending_windows = state.windows;
         let quick_saved = state.quick_terminal;
         let search_history = state.search_history;
+        let recent_remotes = state.recent_remotes;
         let (prefs, hc_config) = crate::app::settings::TincPrefs::load_with_hc();
         // 后台异步清理已失效的 tinc-pty daemon stale socket（绝不误删存活中的旧版本 daemon）。
         tinc_pty::client::spawn_stale_socket_cleanup();
@@ -258,6 +260,7 @@ impl TincShell {
             pending_windows,
             quick_saved,
             search_history,
+            recent_remotes,
             initial_focused,
             show_welcome_help,
             recorded_version,

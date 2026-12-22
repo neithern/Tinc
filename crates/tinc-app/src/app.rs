@@ -835,6 +835,8 @@ pub struct TincApp {
     pub(crate) link_hints: Option<LinkHintState>,
     /// 跨窗口共享的最近搜索词列表（最新的在前）。
     pub(crate) search_history: Vec<String>,
+    /// 跨窗口共享的最近连接远程主机列表（SSH / Herdr 机器，最新的在前）。
+    pub(crate) recent_remotes: Vec<String>,
     /// 下一个终端编号。
     next_id: u16,
     /// 下一个历史行请求编号。
@@ -1048,6 +1050,7 @@ impl TincApp {
         >,
         restore_state: Option<state::SavedWindow>,
         search_history: Vec<String>,
+        recent_remotes: Vec<String>,
         shells: Vec<ShellChoice>,
         prefs: settings::TincPrefs,
         hc_config: hc::HcConfig,
@@ -1180,6 +1183,7 @@ impl TincApp {
             inline_agent: Box::default(),
             link_hints: None,
             search_history,
+            recent_remotes,
             next_id: 0,
             next_request: 0,
             requests: HashMap::new(),

@@ -20,6 +20,8 @@ pub(crate) const MIN_WIDTH: f64 = 360.0;
 pub(crate) const MIN_HEIGHT: f64 = 240.0;
 /// 搜索历史最多保留的条数（对齐 Winc `state.rs`）。
 pub(crate) const MAX_SEARCH_HISTORY: usize = 30;
+/// 最近连接的远程主机（SSH / Herdr 机器）最多保留的条数（用于菜单置顶）。
+pub(crate) const MAX_RECENT_REMOTES: usize = 8;
 
 /// 单个拆分窗格的持久化信息。
 #[derive(Debug, Clone)]
@@ -85,6 +87,8 @@ pub(crate) struct TincState {
     pub last_version: Option<String>,
     /// 最近使用过的终端查找搜索词（最新的在前，跨窗口共用，重启后保留）。
     pub search_history: Vec<String>,
+    /// 最近连接过的远程主机名（SSH / Herdr 机器，最新的在前，跨窗口共用，重启后保留）。
+    pub recent_remotes: Vec<String>,
     /// 最后聚焦的窗口在 `windows` 中的下标。
     pub focused: usize,
     /// 所有打开的普通终端窗口快照（不含下拉终端）。
@@ -98,18 +102,92 @@ pub(crate) fn state_path() -> Option<PathBuf> {
     crate::paths::state_path()
 }
 
+/// 零堆分配的不区分大小写 ASCII 字符串比较（大小写相等时按原字节序兜底）。
+pub(crate) fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
+    for (ba, bb) in a.bytes().zip(b.bytes()) {
+        let ord = ba.to_ascii_lowercase().cmp(&bb.to_ascii_lowercase());
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+/// MRU 列表共享入队内核：非空去重并移至队首，超出 `max_len` 时截断尾部。
+fn push_mru(list: &mut Vec<String>, item: &str, max_len: usize) -> bool {
+    if item.is_empty() || max_len == 0 {
+        return false;
+    }
+    if list.first().map(String::as_str) == Some(item) {
+        return false;
+    }
+    list.retain(|entry| entry != item);
+    list.insert(0, item.to_owned());
+    list.truncate(max_len);
+    true
+}
+
+/// 将非空条目 `item` 记为 MRU 列表最新一条：去重并移至队首，超过 `max_len` 时丢弃最旧条目。
+pub(crate) fn remember_recent_in(list: &mut Vec<String>, item: &str, max_len: usize) -> bool {
+    push_mru(list, item.trim(), max_len)
+}
+
 /// 将非空搜索词 `query` 记为最新一条：去重并移至队首，超过上限时丢弃最旧条目。
 pub(crate) fn remember_search_in(history: &mut Vec<String>, query: &str) -> bool {
-    if query.is_empty() {
-        return false;
+    push_mru(history, query, MAX_SEARCH_HISTORY)
+}
+
+/// 按「最近使用置顶（MRU 顺序）+ 其余不区分大小写字母排序」原地重排菜单项，返回置顶的最近使用项数量。
+pub(crate) fn order_with_recents<T>(
+    items: &mut [T],
+    key: impl Fn(&T) -> &str,
+    recents: &[String],
+) -> usize {
+    items.sort_by(|a, b| {
+        let ka = key(a);
+        let kb = key(b);
+        let ra = recents.iter().position(|r| r == ka);
+        let rb = recents.iter().position(|r| r == kb);
+        match (ra, rb) {
+            (Some(ia), Some(ib)) => ia.cmp(&ib),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => cmp_ascii_ci(ka, kb),
+        }
+    });
+    items
+        .iter()
+        .take_while(|item| {
+            let k = key(item);
+            recents.iter().any(|r| r == k)
+        })
+        .count()
+}
+
+fn parse_string_list(obj: &BTreeMap<String, Json>, key: &str, max_len: usize) -> Vec<String> {
+    obj.get(key)
+        .and_then(Json::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Json::as_str)
+        .filter(|s| !s.is_empty())
+        .take(max_len)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn write_string_list_json(out: &mut String, key: &str, items: &[String], max_len: usize) {
+    if items.is_empty() {
+        return;
     }
-    if history.first().map(String::as_str) == Some(query) {
-        return false;
+    out.push_str(&format!("  \"{key}\": ["));
+    for (i, item) in items.iter().take(max_len).enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&json_string(item));
     }
-    history.retain(|q| q != query);
-    history.insert(0, query.to_owned());
-    history.truncate(MAX_SEARCH_HISTORY);
-    true
+    out.push_str("],\n");
 }
 
 impl TincState {
@@ -127,16 +205,8 @@ impl TincState {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        let search_history: Vec<String> = obj
-            .get("searchHistory")
-            .and_then(Json::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Json::as_str)
-            .filter(|s| !s.is_empty())
-            .take(MAX_SEARCH_HISTORY)
-            .map(str::to_owned)
-            .collect();
+        let search_history = parse_string_list(obj, "searchHistory", MAX_SEARCH_HISTORY);
+        let recent_remotes = parse_string_list(obj, "recentRemotes", MAX_RECENT_REMOTES);
         let quick_terminal = obj
             .get("quickTerminal")
             .and_then(Json::as_object)
@@ -160,6 +230,7 @@ impl TincState {
             return Self {
                 last_version,
                 search_history,
+                recent_remotes,
                 focused,
                 windows,
                 quick_terminal,
@@ -175,6 +246,7 @@ impl TincState {
         Self {
             last_version,
             search_history,
+            recent_remotes,
             focused: 0,
             windows,
             quick_terminal,
@@ -198,16 +270,8 @@ impl TincState {
         if let Some(ver) = self.last_version.as_deref().filter(|s| !s.is_empty()) {
             out.push_str(&format!("  \"lastVersion\": {},\n", json_string(ver)));
         }
-        if !self.search_history.is_empty() {
-            out.push_str("  \"searchHistory\": [");
-            for (i, q) in self.search_history.iter().take(MAX_SEARCH_HISTORY).enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                out.push_str(&json_string(q));
-            }
-            out.push_str("],\n");
-        }
+        write_string_list_json(&mut out, "searchHistory", &self.search_history, MAX_SEARCH_HISTORY);
+        write_string_list_json(&mut out, "recentRemotes", &self.recent_remotes, MAX_RECENT_REMOTES);
         let focused = self.focused.min(self.windows.len().saturating_sub(1));
         out.push_str(&format!("  \"focused\": {focused},\n"));
         out.push_str("  \"windows\": [\n");
@@ -559,6 +623,7 @@ mod tests {
         let state = TincState {
             last_version: Some("0.1.0".to_owned()),
             search_history: vec!["error".to_owned(), "panic".to_owned()],
+            recent_remotes: vec!["prod-api".to_owned(), "staging".to_owned()],
             focused: 1,
             quick_terminal: None,
             windows: vec![
@@ -636,6 +701,7 @@ mod tests {
         let parsed = TincState::parse_str(&state.to_json_string());
         assert_eq!(parsed.last_version.as_deref(), Some("0.1.0"));
         assert_eq!(parsed.search_history, vec!["error", "panic"]);
+        assert_eq!(parsed.recent_remotes, vec!["prod-api", "staging"]);
         assert_eq!(parsed.focused, 1);
         assert_eq!(parsed.windows.len(), 2);
         assert!(parsed.windows[0].agent_sidebar_open);
@@ -723,6 +789,21 @@ mod tests {
     }
 
     #[test]
+    fn order_with_recents_pins_recent_and_sorts_rest_alphabetically() {
+        let mut hosts = vec![
+            "zeta".to_owned(),
+            "Beta".to_owned(),
+            "alpha".to_owned(),
+            "prod-2".to_owned(),
+            "prod-1".to_owned(),
+        ];
+        let recents = vec!["prod-2".to_owned(), "zeta".to_owned(), "missing".to_owned()];
+        let pinned = order_with_recents(&mut hosts, String::as_str, &recents);
+        assert_eq!(pinned, 2);
+        assert_eq!(hosts, vec!["prod-2", "zeta", "alpha", "Beta", "prod-1"]);
+    }
+
+    #[test]
     fn quick_terminal_roundtrip_and_omission() {
         let without = TincState::default();
         assert!(!without.to_json_string().contains("\"quickTerminal\""));
@@ -730,6 +811,7 @@ mod tests {
         let state = TincState {
             last_version: Some("0.1.0".to_owned()),
             search_history: Vec::new(),
+            recent_remotes: Vec::new(),
             focused: 0,
             windows: vec![SavedWindow {
                 window: None,

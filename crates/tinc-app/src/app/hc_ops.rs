@@ -570,12 +570,17 @@ impl TincApp {
             );
             return;
         }
-        let entries: Vec<PopupEntry> = self
-            .hc_live_cache
-            .iter()
-            .enumerate()
-            .map(|(i, item)| {
-                let attached = self.hc_panes.values().any(|hp| hp.addr == item.address);
+        self.hc_live_cache
+            .sort_by(|a, b| state::cmp_ascii_ci(&a.address, &b.address));
+        let mut entries: Vec<PopupEntry> = Vec::with_capacity(self.hc_live_cache.len() + 1);
+        let hc_panes = &self.hc_panes;
+        Self::append_ordered_entries(
+            &mut entries,
+            &mut self.hc_live_cache,
+            |item| item.address.split('/').next().unwrap_or(&item.address),
+            &self.recent_remotes,
+            |i, item| {
+                let attached = hc_panes.values().any(|hp| hp.addr == item.address);
                 let label = match (item.name.is_empty(), item.cwd.is_empty()) {
                     (false, false) => format!(
                         "{} · {} ({})",
@@ -592,8 +597,8 @@ impl TincApp {
                     (true, true) => item.address.clone(),
                 };
                 PopupEntry::checked(label, MenuCommand::AttachHcTerminal(i), true, attached)
-            })
-            .collect();
+            },
+        );
         self.popup_hc_menu(&entries);
     }
 
@@ -602,6 +607,12 @@ impl TincApp {
 
     /// 附加到一个已存在的 `herdr-core` 终端（若本窗口已打开则直接切换焦点；关闭仅 detach 不 kill）。
     pub(super) fn attach_hc_terminal(&mut self, addr: String, cwd: String) {
+        if let Some((machine, _)) = addr.split_once('/')
+            && !machine.is_empty()
+            && machine != "local"
+        {
+            self.record_recent_remote(machine);
+        }
         for (tab_idx, tab) in self.tabs.iter().enumerate() {
             for (pane_at, pane) in tab.split_order().into_iter().enumerate() {
                 if self
@@ -708,11 +719,13 @@ impl TincApp {
             );
             return;
         }
-        let entries: Vec<PopupEntry> = self
-            .hc_machines_cache
-            .iter()
-            .enumerate()
-            .map(|(i, m)| {
+        let mut entries: Vec<PopupEntry> = Vec::with_capacity(self.hc_machines_cache.len() + 1);
+        Self::append_ordered_entries(
+            &mut entries,
+            &mut self.hc_machines_cache,
+            |m| m.name.as_str(),
+            &self.recent_remotes,
+            |i, m| {
                 let state_text = match m.state.as_str() {
                     "connected" => tr("已连接", "connected"),
                     "connecting" => tr("连接中", "connecting"),
@@ -732,8 +745,8 @@ impl TincApp {
                     true,
                     m.state == "connected",
                 )
-            })
-            .collect();
+            },
+        );
         self.popup_hc_menu(&entries);
     }
 
@@ -805,6 +818,7 @@ impl TincApp {
 
     /// 在指定的远程 `herdr-core` 机器上新建一个持久化托管终端标签。
     pub(super) fn new_hc_tab_on_machine(&mut self, machine: String) {
+        self.record_recent_remote(&machine);
         let (id, generation) = self.create_hc_owned_tab(Vec::new(), Some(machine.clone()), None);
         hc::spawn_start(
             self.hc_config.clone(),

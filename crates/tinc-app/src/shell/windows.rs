@@ -258,6 +258,7 @@ impl TincShell {
             notify_shell_command,
             restored,
             self.search_history.clone(),
+            self.recent_remotes.clone(),
             shells,
             self.prefs.clone(),
             self.hc_config.clone(),
