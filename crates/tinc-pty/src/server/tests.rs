@@ -444,3 +444,79 @@ fn pty_daemon_reports_foreground_process_changes() {
     let _ = srv_handle.join();
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn batch_kill_four_sessions_and_immediate_drop_leaves_zero_orphans() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "tinc-pty-batch-kill-{}-{}",
+        std::process::id(),
+        Instant::now().elapsed().as_nanos()
+    ));
+    std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+    let sock = tmp_dir.join("daemon.sock");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let srv_stop = Arc::clone(&stop);
+    let srv_sock = sock.clone();
+    let srv_handle = std::thread::spawn(move || {
+        let cfg = ServerConfig {
+            socket_path: Some(srv_sock),
+            foreground: true,
+            idle_timeout: Duration::from_secs(30),
+        };
+        run_server(cfg, Some(srv_stop)).expect("daemon server ok");
+    });
+
+    let client = connect_with_retry(&sock);
+    let _ = client.hello(Duration::from_secs(2)).expect("hello");
+    let size = Size {
+        cols: 80,
+        rows: 24,
+        width: 0,
+        height: 0,
+    };
+
+    let mut session_ids = Vec::new();
+    for tab in 1..=4_u16 {
+        client
+            .send(&spawn_sh_msg(tab, &tmp_dir, 200, size))
+            .expect("spawn");
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while session_ids.len() < 4 && Instant::now() < deadline {
+        if let Some(CtrlResponse::SessionCreated { session_id, .. }) = client.poll_ctrl() {
+            session_ids.push(session_id);
+        } else {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert_eq!(session_ids.len(), 4, "expected 4 created sessions");
+
+    // 模拟关闭 4 窗格标签：前 3 条非阻塞 Kill，最后 1 条同步等待 Ack 屏障后立刻断开连接。
+    for sid in &session_ids[..3] {
+        client
+            .send_ctrl(&crate::protocol::CtrlRequest::Kill {
+                session_id: sid.clone(),
+            })
+            .expect("send non-blocking kill");
+    }
+    client
+        .kill(&session_ids[3], Duration::from_secs(2))
+        .expect("barrier kill on last session");
+    drop(client);
+
+    // 重新探测守护进程：必须 0 个会话残留（全部进入 closing 并被回收）。
+    let probe = connect_with_retry(&sock);
+    let remaining = probe
+        .list_sessions(Duration::from_secs(2))
+        .expect("list_sessions");
+    assert!(
+        remaining.is_empty(),
+        "expected 0 orphan sessions after batch kill + immediate drop, got {remaining:?}"
+    );
+
+    stop.store(true, Ordering::SeqCst);
+    drop(probe);
+    let _ = srv_handle.join();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

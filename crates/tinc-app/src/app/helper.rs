@@ -502,7 +502,10 @@ impl TincApp {
         }
     }
 
-    /// 显式关闭单个窗格（`⌘W` / 关闭标签 / IPC `tinc close`）：保活窗格非阻塞发送 `Kill`，普通窗格发送 `ToHelper::Close`。
+    /// 显式关闭单个窗格（`⌘W` / 关闭标签 / IPC `tinc close`）：保活窗格发送 `Kill`，普通窗格发送 `ToHelper::Close`。
+    ///
+    /// 当关闭的是该守护进程连接上的最后一个已知保活窗格时，同步等待一次 `Ack` 屏障，
+    /// 保证此前批量发出的非阻塞 `Kill` / `Close` 帧均已由守护进程处理完毕，再释放空闲连接。
     pub(super) fn kill_or_close_pane_transport(&mut self, pane_id: u16, had_output: bool) {
         self.drain_daemon_ctrl_events();
         if had_output {
@@ -515,12 +518,32 @@ impl TincApp {
             );
         }
         if let Some((session_id, sock_str)) = self.daemon_pool.pane_sessions.remove(&pane_id) {
+            let last_on_socket = !self
+                .daemon_pool
+                .pane_sessions
+                .values()
+                .any(|(_, s)| s == &sock_str);
             let sock = PathBuf::from(&sock_str);
             if let Some(dc) = self.daemon_client_for_socket(&sock) {
-                let _ = dc.send_ctrl(&CtrlRequest::Kill { session_id });
+                if last_on_socket {
+                    let _ = dc.kill(&session_id, Duration::from_millis(200));
+                } else {
+                    let _ = dc.send_ctrl(&CtrlRequest::Kill { session_id });
+                }
             }
         } else {
             self.send_to_pane_transport(pane_id, &ToHelper::Close { tab: pane_id });
+            if let Some(Some(sock)) = self.daemon_pool.pane_routes.get(&pane_id) {
+                let sock_str = sock.to_string_lossy();
+                let last_on_socket = !self
+                    .daemon_pool
+                    .pane_sessions
+                    .values()
+                    .any(|(_, s)| s.as_str() == sock_str.as_ref());
+                if last_on_socket && let Some(dc) = self.daemon_client_for_socket(sock) {
+                    let _ = dc.hello(Duration::from_millis(200));
+                }
+            }
         }
         self.daemon_pool.pane_routes.remove(&pane_id);
         self.release_idle_daemon_transports();

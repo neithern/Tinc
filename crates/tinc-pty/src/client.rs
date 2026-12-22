@@ -245,7 +245,9 @@ impl Drop for DaemonClient {
     fn drop(&mut self) {
         #[cfg(unix)]
         {
-            let _ = lock(&self.writer).stream.shutdown(Shutdown::Both);
+            // 仅优雅半关闭写端（发送 FIN），确保守护进程先完整读完内核缓冲中尚未消费的
+            // `Kill` / `Close` 控制帧，避免 `Shutdown::Both` 诱发对端 `ECONNRESET` 丢帧。
+            let _ = lock(&self.writer).stream.shutdown(Shutdown::Write);
         }
     }
 }
