@@ -30,8 +30,9 @@ pub(super) fn draw_popup_row(
         ctrl_w,
         SETTINGS_CONTROL_H,
     );
+    let enabled = crate::app::settings::is_setting_enabled(key, &app.prefs);
     draw_label_with_reset(app, frame, row, label, Some(key), rect.x, clip);
-    if app.settings.hover == Some(hit) {
+    if enabled && app.settings.hover == Some(hit) {
         frame.rect_clipped(rect, RADIUS_ROW, p.hover, clip);
     }
 
@@ -49,20 +50,24 @@ pub(super) fn draw_popup_row(
     };
     let text_w = frame.measure(Font::ui(size), &shown) + more_w;
     let tx = area.right() - text_w;
-    let end = ui_text(frame, app, tx, area, &shown, p.text_muted, area.intersect(clip));
+    let main_color = if enabled { p.text_muted } else { p.text_dim.alpha(0.55) };
+    let dim_color = if enabled { p.text_dim } else { p.text_dim.alpha(0.45) };
+    let end = ui_text(frame, app, tx, area, &shown, main_color, area.intersect(clip));
     if !more.is_empty() {
-        ui_text(frame, app, end, area, more, p.text_dim, area.intersect(clip));
+        ui_text(frame, app, end, area, more, dim_color, area.intersect(clip));
     }
 
     let arrows = (
         rect.right() - SETTINGS_GLYPH_PAD - 3.0,
         rect.y + rect.h / 2.0,
     );
-    icons::up_down(frame, arrows, p.text_dim, clip);
+    icons::up_down(frame, arrows, dim_color, clip);
 
-    let hit_rect = rect.intersect(clip);
-    if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
-        app.settings.hits.push((hit_rect, hit));
+    if enabled {
+        let hit_rect = rect.intersect(clip);
+        if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
+            app.settings.hits.push((hit_rect, hit));
+        }
     }
 }
 

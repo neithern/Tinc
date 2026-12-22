@@ -179,7 +179,7 @@ fn draw_shortcut_row(
         .shortcuts
         .is_customized(action, is_macos)
         .then_some(Hit::ResetShortcut(action));
-    draw_row_label(app, frame, row, title, None, reset_hit, pill_left, clip);
+    draw_row_label(app, frame, row, title, None, reset_hit, pill_left, clip, true);
 
     // 3. 若处于录制态且存在冲突/警告/拒绝提示，在行底绘制内联提示条与操作按钮
     if let Some(pending) = recording.and_then(|r| r.pending) {

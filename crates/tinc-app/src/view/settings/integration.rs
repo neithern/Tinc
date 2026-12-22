@@ -215,6 +215,7 @@ pub(super) fn draw_local_keep_alive_row(
         reset_hit,
         track.x,
         clip,
+        true,
     );
 
     let seg_at = |i: usize| {

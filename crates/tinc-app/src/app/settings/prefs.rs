@@ -160,6 +160,9 @@ impl Osc52Policy {
     }
 }
 
+/// 默认提示音效名称（macOS `/System/Library/Sounds/Glass.aiff`）；空字符串表示系统默认 `NSBeep`。
+pub(crate) const DEFAULT_NOTIFICATION_SOUND: &str = "Glass";
+
 /// 终端响铃（BEL / `\x07`）提示方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BellMode {
@@ -260,6 +263,10 @@ pub(crate) struct TincPrefs {
     pub osc52_write: Osc52Policy,
     /// 终端响铃（BEL）提醒方式（默认视觉闪烁）。
     pub bell_mode: BellMode,
+    /// 终端响铃提示音效名称（默认 `Glass`，空字符串表示系统默认 `NSBeep`）。
+    pub bell_sound: String,
+    /// Agent 通知提示音效名称（默认 `Glass`，空字符串表示系统默认 `NSBeep`）。
+    pub agent_notify_sound: String,
     /// 进程以退出码 0 正常退出后是否自动关闭窗格（默认开启）。
     pub close_on_clean_exit: bool,
     /// 在普通模式下按 `Shift+Enter` 时发送 `CSI 13;2u`（默认关闭）。
@@ -307,6 +314,8 @@ impl Default for TincPrefs {
             agent_notify: AgentNotifyMode::Sound,
             osc52_write: Osc52Policy::Ask,
             bell_mode: BellMode::Visual,
+            bell_sound: DEFAULT_NOTIFICATION_SOUND.to_owned(),
+            agent_notify_sound: DEFAULT_NOTIFICATION_SOUND.to_owned(),
             close_on_clean_exit: true,
             shift_enter_newline: true,
             terminal_line_height: 100,
@@ -444,6 +453,16 @@ impl TincPrefs {
             .and_then(winc_config::Json::as_str)
             .map(BellMode::parse)
             .unwrap_or(BellMode::Visual);
+        let bell_sound = obj
+            .get("bellSound")
+            .and_then(winc_config::Json::as_str)
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_else(|| DEFAULT_NOTIFICATION_SOUND.to_owned());
+        let agent_notify_sound = obj
+            .get("agentNotifySound")
+            .and_then(winc_config::Json::as_str)
+            .map(|s| s.trim().to_owned())
+            .unwrap_or_else(|| DEFAULT_NOTIFICATION_SOUND.to_owned());
         let close_on_clean_exit = obj
             .get("closeOnCleanExit")
             .and_then(winc_config::Json::as_bool)
@@ -551,6 +570,8 @@ impl TincPrefs {
             agent_notify,
             osc52_write,
             bell_mode,
+            bell_sound,
+            agent_notify_sound,
             close_on_clean_exit,
             shift_enter_newline,
             terminal_line_height,
@@ -625,6 +646,15 @@ impl TincPrefs {
             }
             if self.bell_mode != def.bell_mode {
                 w.field_str("bellMode", self.bell_mode.as_str());
+            }
+            if !self.bell_sound.eq_ignore_ascii_case(&def.bell_sound) {
+                w.field_str("bellSound", &self.bell_sound);
+            }
+            if !self
+                .agent_notify_sound
+                .eq_ignore_ascii_case(&def.agent_notify_sound)
+            {
+                w.field_str("agentNotifySound", &self.agent_notify_sound);
             }
             if self.close_on_clean_exit != def.close_on_clean_exit {
                 w.field_bool("closeOnCleanExit", self.close_on_clean_exit);

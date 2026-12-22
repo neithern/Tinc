@@ -1071,7 +1071,7 @@ impl TincApp {
                         match self.prefs.agent_notify {
                             settings::AgentNotifyMode::Off => {}
                             settings::AgentNotifyMode::Sound => {
-                                crate::macos::play_notification_sound();
+                                crate::macos::play_notification_sound(&self.prefs.agent_notify_sound);
                             }
                             settings::AgentNotifyMode::System => {
                                 let title = s
@@ -1119,7 +1119,7 @@ impl TincApp {
                         self.prefs.bell_mode,
                         settings::BellMode::Sound | settings::BellMode::Both
                     ) {
-                        crate::macos::play_notification_sound();
+                        crate::macos::play_notification_sound(&self.prefs.bell_sound);
                     }
                     redraw_bell
                 }
@@ -1132,7 +1132,7 @@ impl TincApp {
                         match self.prefs.agent_notify {
                             settings::AgentNotifyMode::Off => {}
                             settings::AgentNotifyMode::Sound => {
-                                crate::macos::play_notification_sound();
+                                crate::macos::play_notification_sound(&self.prefs.agent_notify_sound);
                             }
                             settings::AgentNotifyMode::System => {
                                 let fallback = self

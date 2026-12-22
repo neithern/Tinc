@@ -374,18 +374,85 @@ pub fn set_default_terminal(make_default: bool) -> bool {
     ok
 }
 
-/// 播放一条 macOS 系统提示音（用于「仅提示音」模式，非阻塞）。
-pub fn play_notification_sound() {
-    // SAFETY: 主线程调用 AppKit `NSSound` 公开 API；未找到指定音效时回退到 `NSBeep`。
+/// 按需枚举本机 macOS 系统与用户音效目录（`/System/Library/Sounds`、`/Library/Sounds`、`~/Library/Sounds`）
+/// 中的可用音效名称；首次打开设置下拉菜单时懒扫描一次并缓存，冷启动零 I/O。
+pub fn system_sound_names() -> &'static [String] {
+    static SOUNDS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    SOUNDS.get_or_init(|| {
+        let mut dirs = vec![
+            std::path::PathBuf::from("/System/Library/Sounds"),
+            std::path::PathBuf::from("/Library/Sounds"),
+        ];
+        if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+            dirs.push(std::path::PathBuf::from(home).join("Library/Sounds"));
+        }
+        let mut names = Vec::new();
+        for dir in dirs {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+                    continue;
+                };
+                if !["aiff", "aif", "wav", "caf", "m4a", "mp3", "au", "snd"]
+                    .iter()
+                    .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+                {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                if !stem.is_empty() && !stem.starts_with('.') {
+                    names.push(stem.to_owned());
+                }
+            }
+        }
+        names.sort_by(|a, b| crate::app::state::cmp_ascii_ci(a, b));
+        names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        names
+    })
+}
+
+/// 播放一条 macOS 系统提示音（用于终端响铃与 Agent 通知提示音，非阻塞）。
+///
+/// `sound_name` 为空字符串时使用系统默认提示音（`NSBeep`），否则按名称调用 `NSSound::soundNamed:`，
+/// 未找到对应音效时自动回退到 `NSBeep`。切换试听不同音效时自动停止上一条仍在播放的系统音效。
+pub fn play_notification_sound(sound_name: &str) {
+    thread_local! {
+        static LAST_SOUND: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    }
+    // SAFETY: 主线程调用 AppKit `NSSound` 公开 API；未找到指定音效或为空时回退到 `NSBeep`。
     unsafe {
-        if let Some(name) = ns_string("Glass") {
+        LAST_SOUND.with(|cell| {
+            if let Some(prev) = cell.borrow().as_deref()
+                && !prev.eq_ignore_ascii_case(sound_name)
+                && let Some(prev_ns) = ns_string(prev)
+            {
+                let prev_sound: *mut AnyObject =
+                    msg_send![class!(NSSound), soundNamed: &*prev_ns];
+                if let Some(prev_sound) = prev_sound.as_ref() {
+                    let _: Bool = msg_send![prev_sound, stop];
+                }
+            }
+        });
+        if !sound_name.is_empty()
+            && let Some(name) = ns_string(sound_name)
+        {
             let sound: *mut AnyObject = msg_send![class!(NSSound), soundNamed: &*name];
             if let Some(sound) = sound.as_ref() {
                 let _: Bool = msg_send![sound, stop];
                 let _: Bool = msg_send![sound, play];
+                LAST_SOUND.with(|cell| *cell.borrow_mut() = Some(sound_name.to_owned()));
                 return;
             }
         }
+        LAST_SOUND.with(|cell| *cell.borrow_mut() = None);
         #[link(name = "AppKit", kind = "framework")]
         unsafe extern "C" {
             fn NSBeep();

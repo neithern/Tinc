@@ -393,6 +393,7 @@ fn draw_row_label(
     reset_hit: Option<Hit>,
     control_x: f32,
     clip: Rect,
+    enabled: bool,
 ) {
     let p = &*app.palette;
     let (title_rect, desc_rect) = if desc.is_some() {
@@ -410,7 +411,8 @@ fn draw_row_label(
     };
     let label_max_w = (control_x - reset_reserve - x).max(24.0);
     let shown_label = truncate_end(frame, title, app.fonts.ui, label_max_w);
-    let end = ui_text(frame, app, x, title_rect, &shown_label, p.text, clip);
+    let title_color = if enabled { p.text } else { p.text_dim };
+    let end = ui_text(frame, app, x, title_rect, &shown_label, title_color, clip);
     if let Some(hit_kind) = reset_hit {
         let hovered = app.settings.hover == Some(hit_kind);
         let color = if hovered { p.accent } else { p.text_dim };
@@ -444,10 +446,11 @@ fn draw_label_with_reset(
     clip: Rect,
 ) {
     let desc = key.and_then(|k| setting_desc_for(app, k));
+    let enabled = key.is_none_or(|k| crate::app::settings::is_setting_enabled(k, &app.prefs));
     let reset_hit = key
-        .filter(|&k| is_changed(&app.config, &app.hc_config, &app.prefs, k))
+        .filter(|&k| enabled && is_changed(&app.config, &app.hc_config, &app.prefs, k))
         .map(Hit::Reset);
-    draw_row_label(app, frame, row, label, desc.as_deref(), reset_hit, control_x, clip);
+    draw_row_label(app, frame, row, label, desc.as_deref(), reset_hit, control_x, clip, enabled);
 }
 
 /// 绘制一组设置项：组标题 + 圆角卡片 + 行间分隔线。
@@ -496,7 +499,9 @@ fn draw_setting_row(
         SettingKey::Language
         | SettingKey::OptionAsMeta
         | SettingKey::QuickTerminalPosition
-        | SettingKey::BellMode => {
+        | SettingKey::BellMode
+        | SettingKey::BellSound
+        | SettingKey::AgentNotifySound => {
             let current = crate::app::settings::setting_choice_label(key, &app.config, &app.prefs);
             draw_popup_row(app, frame, row, label, key, &current, "", Hit::SettingMenu(key), clip);
         }

@@ -593,7 +593,7 @@ impl TincApp {
         match self.prefs.agent_notify {
             settings::AgentNotifyMode::Off => {}
             settings::AgentNotifyMode::Sound => {
-                crate::macos::play_notification_sound();
+                crate::macos::play_notification_sound(&self.prefs.agent_notify_sound);
             }
             settings::AgentNotifyMode::System => {
                 let title = agent_name

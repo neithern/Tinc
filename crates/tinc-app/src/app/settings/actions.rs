@@ -3,6 +3,15 @@
 use super::*;
 
 /// 判断某项设置是否偏离默认值（用于显示「恢复默认」链接）。
+/// 判断某项设置当前是否处于可交互启用状态（如提示音效仅在启用声音提醒时可用）。
+pub(crate) fn is_setting_enabled(key: SettingKey, prefs: &TincPrefs) -> bool {
+    match key {
+        SettingKey::BellSound => matches!(prefs.bell_mode, BellMode::Sound | BellMode::Both),
+        SettingKey::AgentNotifySound => prefs.agent_notify == AgentNotifyMode::Sound,
+        _ => true,
+    }
+}
+
 pub(crate) fn is_changed(
     config: &Config,
     hc: &HcConfig,
@@ -64,6 +73,8 @@ pub(crate) fn is_changed(
         SettingKey::CloseOnCleanExit => !prefs.close_on_clean_exit,
         SettingKey::Osc52Write => prefs.osc52_write != Osc52Policy::Ask,
         SettingKey::BellMode => prefs.bell_mode != BellMode::Visual,
+        SettingKey::BellSound | SettingKey::AgentNotifySound => sound_pref(key, prefs)
+            .is_some_and(|s| !s.eq_ignore_ascii_case(prefs::DEFAULT_NOTIFICATION_SOUND)),
         SettingKey::LocalKeepAlive => hc.local_keep_alive != LocalKeepAlive::BusyOnly,
         SettingKey::TerminalBackend => hc.backend != TerminalBackend::Local,
         SettingKey::HcPath => hc.hc_path.as_deref().is_some_and(|s| !s.trim().is_empty()),
@@ -142,7 +153,13 @@ pub(crate) fn apply_hit(
             }
             HitEffect::None
         }
-        Hit::SettingMenu(key) => HitEffect::OpenSettingMenu(key),
+        Hit::SettingMenu(key) => {
+            if is_setting_enabled(key, prefs) {
+                HitEffect::OpenSettingMenu(key)
+            } else {
+                HitEffect::None
+            }
+        }
         Hit::NamedTheme(dark, idx) => {
             if let Some(entry) = themes.list(dark).get(idx) {
                 if dark {
@@ -464,6 +481,17 @@ pub(crate) fn apply_hit(
                 }
                 SettingKey::BellMode => {
                     prefs.bell_mode = BellMode::Visual;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::BellSound | SettingKey::AgentNotifySound => {
+                    if !is_setting_enabled(key, prefs) {
+                        return HitEffect::None;
+                    }
+                    if let Some(slot) = sound_pref_mut(key, prefs) {
+                        *slot = prefs::DEFAULT_NOTIFICATION_SOUND.to_owned();
+                        #[cfg(target_os = "macos")]
+                        crate::macos::play_notification_sound(slot);
+                    }
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::LocalKeepAlive => {
@@ -868,12 +896,35 @@ fn setting_choices(key: SettingKey, config: &Config, prefs: &TincPrefs) -> Vec<(
     }
 }
 
+fn sound_pref(key: SettingKey, prefs: &TincPrefs) -> Option<&str> {
+    match key {
+        SettingKey::BellSound => Some(&prefs.bell_sound),
+        SettingKey::AgentNotifySound => Some(&prefs.agent_notify_sound),
+        _ => None,
+    }
+}
+
+fn sound_pref_mut(key: SettingKey, prefs: &mut TincPrefs) -> Option<&mut String> {
+    match key {
+        SettingKey::BellSound => Some(&mut prefs.bell_sound),
+        SettingKey::AgentNotifySound => Some(&mut prefs.agent_notify_sound),
+        _ => None,
+    }
+}
+
 /// 返回多选下拉设置项当前选中的展示文案。
 pub(crate) fn setting_choice_label(
     key: SettingKey,
     config: &Config,
     prefs: &TincPrefs,
 ) -> std::borrow::Cow<'static, str> {
+    if let Some(sound) = sound_pref(key, prefs) {
+        return if sound.is_empty() {
+            std::borrow::Cow::Borrowed(tr("系统默认", "System Default"))
+        } else {
+            std::borrow::Cow::Owned(sound.to_owned())
+        };
+    }
     if key == SettingKey::Language
         && let Some(LocaleChoice::Custom(tag)) = config.language.as_ref()
     {
@@ -895,6 +946,28 @@ pub(crate) fn setting_menu_entries(
     config: &Config,
     prefs: &TincPrefs,
 ) -> Vec<PopupEntry> {
+    if let Some(current) = sound_pref(key, prefs) {
+        let sounds = crate::macos::system_sound_names();
+        let mut entries = Vec::with_capacity(sounds.len() + 2);
+        entries.push(PopupEntry::checked(
+            tr("系统默认", "System Default"),
+            MenuCommand::SettingChoice(0),
+            true,
+            current.is_empty(),
+        ));
+        if !sounds.is_empty() {
+            entries.push(PopupEntry::Separator);
+            for (i, name) in sounds.iter().enumerate() {
+                entries.push(PopupEntry::checked(
+                    name.clone(),
+                    MenuCommand::SettingChoice(i + 1),
+                    true,
+                    current.eq_ignore_ascii_case(name),
+                ));
+            }
+        }
+        return entries;
+    }
     setting_choices(key, config, prefs)
         .into_iter()
         .enumerate()
@@ -955,6 +1028,32 @@ pub(crate) fn apply_setting_choice(
             };
             prefs.bell_mode = mode;
             HitEffect::PrefsChanged
+        }
+        SettingKey::BellSound | SettingKey::AgentNotifySound => {
+            #[cfg(target_os = "macos")]
+            {
+                let next = if index == 0 {
+                    String::new()
+                } else if let Some(name) = crate::macos::system_sound_names().get(index - 1) {
+                    name.clone()
+                } else {
+                    return HitEffect::None;
+                };
+                crate::macos::play_notification_sound(&next);
+                let Some(slot) = sound_pref_mut(key, prefs) else {
+                    return HitEffect::None;
+                };
+                if *slot == next {
+                    return HitEffect::None;
+                }
+                *slot = next;
+                HitEffect::PrefsChanged
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = index;
+                HitEffect::None
+            }
         }
         _ => HitEffect::None,
     }

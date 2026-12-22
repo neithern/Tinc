@@ -245,7 +245,7 @@ impl Page {
             },
             SettingSection {
                 title: SectionTitle::Tr("剪贴板与提示", "Clipboard & Alerts"),
-                items: &[K::CopyOnSelect, K::Osc52Write, K::BellMode],
+                items: &[K::CopyOnSelect, K::Osc52Write, K::BellMode, K::BellSound],
             },
         ];
         const INTERACTION_SECTIONS_OTHER: &[SettingSection] = &[
@@ -263,7 +263,27 @@ impl Page {
             },
         ];
 
-        const AGENT_SECTIONS: &[SettingSection] = &[
+        const AGENT_SECTIONS_MAC: &[SettingSection] = &[
+            SettingSection {
+                title: SectionTitle::Tr("快捷指令", "Inline Commands"),
+                items: &[
+                    K::InlineAgentEnabled,
+                    K::DefaultAgent,
+                    K::InlineAgentPermissionMode,
+                    K::InlineAgentExtraArgs,
+                ],
+            },
+            SettingSection {
+                title: SectionTitle::Tr("上下文与通知", "Context & Notifications"),
+                items: &[
+                    K::InlineAgentContinue,
+                    K::InlineAgentAttachErrorContext,
+                    K::AgentNotify,
+                    K::AgentNotifySound,
+                ],
+            },
+        ];
+        const AGENT_SECTIONS_OTHER: &[SettingSection] = &[
             SettingSection {
                 title: SectionTitle::Tr("快捷指令", "Inline Commands"),
                 items: &[
@@ -324,7 +344,13 @@ impl Page {
                     INTERACTION_SECTIONS_OTHER
                 }
             }
-            Page::Agent => AGENT_SECTIONS,
+            Page::Agent => {
+                if is_macos {
+                    AGENT_SECTIONS_MAC
+                } else {
+                    AGENT_SECTIONS_OTHER
+                }
+            }
             Page::Integration => INTEGRATION_SECTIONS,
             Page::Shortcuts | Page::About => &[],
         }
@@ -436,6 +462,10 @@ pub(crate) enum SettingKey {
     Osc52Write,
     /// 终端响铃（BEL）提醒方式。
     BellMode,
+    /// 终端响铃提示音效。
+    BellSound,
+    /// Agent 通知提示音效。
+    AgentNotifySound,
     /// 本地终端内置后台保活策略（关闭 / 仅活跃 / 全部）。
     LocalKeepAlive,
     /// 是否默认使用 `herdr-core` 作为新建终端后端。
@@ -474,7 +504,7 @@ pub(crate) enum SettingKey {
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 50] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 52] = [
     SettingKey::Language,
     SettingKey::ThemeMode,
     SettingKey::Zoom,
@@ -512,6 +542,8 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 50] = [
     SettingKey::CloseOnCleanExit,
     SettingKey::Osc52Write,
     SettingKey::BellMode,
+    SettingKey::BellSound,
+    SettingKey::AgentNotifySound,
     SettingKey::QuickTerminalPosition,
     SettingKey::QuickTerminalWidth,
     SettingKey::QuickTerminalHeight,
@@ -542,6 +574,8 @@ impl SettingKey {
                 self,
                 Self::WindowVibrancy
                     | Self::OptionAsMeta
+                    | Self::BellSound
+                    | Self::AgentNotifySound
                     | Self::QuickTerminalPosition
                     | Self::QuickTerminalWidth
                     | Self::QuickTerminalHeight
@@ -758,6 +792,18 @@ impl SettingKey {
                 tr("响铃提醒", "Terminal Bell"),
                 None,
                 "bell alert sound flash visual 响铃 铃声 闪烁 提示音",
+            ),
+            SettingKey::BellSound => (
+                Page::Interaction,
+                tr("提示音效", "Bell Sound"),
+                None,
+                "bell sound alert audio glass beep 响铃 声音 音效 提示音",
+            ),
+            SettingKey::AgentNotifySound => (
+                Page::Agent,
+                tr("提示音效", "Notification Sound"),
+                None,
+                "agent notify sound alert audio glass beep 通知 声音 音效 提示音",
             ),
             SettingKey::LocalKeepAlive => (
                 Page::Integration,
@@ -1643,8 +1689,8 @@ pub(crate) mod prefs;
 pub(crate) use actions::{
     agent_menu_entries, apply_hit, apply_setting_choice, choose_primary_font,
     default_agent_menu_entries, default_shell_menu_entries, format_shell_command, is_changed,
-    setting_choice_label, setting_menu_entries, start_folder_menu_entries, term_font_menu_entries,
-    toggle_fallback_font, ui_font_menu_entries,
+    is_setting_enabled, setting_choice_label, setting_menu_entries, start_folder_menu_entries,
+    term_font_menu_entries, toggle_fallback_font, ui_font_menu_entries,
 };
 pub(crate) use prefs::{
     AgentNotifyMode, BellMode, Osc52Policy, QuickTerminalHotkey, QuickTerminalPosition, TincPrefs,
@@ -1794,6 +1840,39 @@ mod tests {
             assert_eq!(BellMode::parse(mode.as_str()), mode);
         }
         assert_eq!(BellMode::parse("unexpected"), BellMode::Visual);
+    }
+
+    #[test]
+    fn notification_sound_prefs_roundtrip_and_sparse_default() {
+        let def = TincPrefs::default();
+        assert_eq!(def.bell_sound, "Glass");
+        assert_eq!(def.agent_notify_sound, "Glass");
+        let json_def = def.to_json_string();
+        assert!(!json_def.contains("bellSound"));
+        assert!(!json_def.contains("agentNotifySound"));
+
+        let custom = TincPrefs {
+            bell_sound: "Ping".to_owned(),
+            agent_notify_sound: String::new(),
+            ..TincPrefs::default()
+        };
+        let json_custom = custom.to_json_string();
+        assert!(json_custom.contains("\"bellSound\": \"Ping\""));
+        assert!(json_custom.contains("\"agentNotifySound\": \"\""));
+        let parsed = TincPrefs::from_json_str(&json_custom);
+        assert_eq!(parsed.bell_sound, "Ping");
+        assert_eq!(parsed.agent_notify_sound, "");
+
+        // 仅在启用声音提醒时，对应的提示音效选项才可用。
+        assert!(!super::is_setting_enabled(SettingKey::BellSound, &def));
+        assert!(super::is_setting_enabled(SettingKey::AgentNotifySound, &def));
+        let mut sound_bell = TincPrefs::default();
+        sound_bell.bell_mode = BellMode::Sound;
+        sound_bell.agent_notify = super::AgentNotifyMode::System;
+        assert!(super::is_setting_enabled(SettingKey::BellSound, &sound_bell));
+        assert!(!super::is_setting_enabled(SettingKey::AgentNotifySound, &sound_bell));
+        sound_bell.bell_mode = BellMode::Both;
+        assert!(super::is_setting_enabled(SettingKey::BellSound, &sound_bell));
     }
 
     #[test]

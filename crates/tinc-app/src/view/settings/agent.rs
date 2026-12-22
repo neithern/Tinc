@@ -55,8 +55,9 @@ pub(super) fn draw_agent_page(
     draw_command_preview_row(app, frame, preview_row, clip);
     let y = group1.bottom();
 
-    // 2. 上下文与通知分组。
+    // 2. 上下文与通知分组（直接复用 `Page::Agent.sections()`，避免双处维护平台条件列表）。
     let y = y + SETTINGS_GROUP_GAP;
+    let context_notify_items = crate::app::settings::Page::Agent.sections()[1].items;
     let y = draw_setting_group(
         app,
         frame,
@@ -65,11 +66,7 @@ pub(super) fn draw_agent_page(
         w,
         y,
         tr("上下文与通知", "Context & Notifications"),
-        &[
-            SettingKey::InlineAgentContinue,
-            SettingKey::InlineAgentAttachErrorContext,
-            SettingKey::AgentNotify,
-        ],
+        context_notify_items,
     );
 
     // 3. 已安装的 Agent（本机检测到的 CLI Agent 列表，支持刷新与一键配置）。
