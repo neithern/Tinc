@@ -140,6 +140,32 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     slot.app.poll_terminal();
                 }
             }
+            TincEvent::PrewarmReady(key) => {
+                // 仅当首窗已认领并处于 `in_flight_prewarm` 时才取出挂接；
+                // 若预热在首窗创建前就已完成，保留在 `prewarmed_transport` 中供 `create_app` 直接认领。
+                let transport = if self
+                    .in_flight_prewarm
+                    .as_ref()
+                    .is_some_and(|(pre_key, _)| *pre_key == key)
+                {
+                    self.in_flight_prewarm
+                        .take()
+                        .and_then(|(_, slot)| slot.lock().ok().and_then(|mut g| g.take()))
+                } else {
+                    None
+                };
+                if let Some(transport_opt) = transport {
+                    let ok = transport_opt.is_some();
+                    if let Some(slot) = self.slot_mut(key) {
+                        slot.app.finish_prewarm(transport_opt);
+                    }
+                    self.startup_trace.mark(if ok {
+                        "pty_prewarm_attached"
+                    } else {
+                        "pty_prewarm_fallback"
+                    });
+                }
+            }
             TincEvent::NewWindow => self.spawn_and_raise_window(event_loop),
             TincEvent::OpenSettings(page) => {
                 self.open_settings_window(event_loop, page);

@@ -8,7 +8,7 @@ mod tests;
 mod windows;
 
 use std::path::PathBuf;
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 use cpui_render::FontSystem;
 use winc_config::Config;
@@ -21,6 +21,71 @@ use crate::app::{NoticeLevel, TincApp, ToastAction, ToastActionKind};
 use crate::ipc::IpcRequest;
 use crate::menu::MenuCommand;
 use crate::theme::Themes;
+
+/// 可选的轻量冷启动阶段计时器（设置 `TINC_STARTUP_TRACE=1` 时向 stderr 输出各阶段毫秒耗时，未设置时零开销）。
+pub(super) struct StartupTrace {
+    start: Option<std::time::Instant>,
+    first_window_logged: bool,
+}
+
+impl StartupTrace {
+    fn from_env() -> Self {
+        let enabled = std::env::var_os("TINC_STARTUP_TRACE")
+            .is_some_and(|v| !v.is_empty() && v != "0");
+        Self {
+            start: enabled.then(std::time::Instant::now),
+            first_window_logged: false,
+        }
+    }
+
+    pub(super) fn mark(&self, label: &str) {
+        if let Some(start) = self.start {
+            let ms = start.elapsed().as_secs_f64() * 1000.0;
+            eprintln!("[tinc:startup] +{ms:.1}ms {label}");
+        }
+    }
+
+    pub(super) fn mark_first_window(&mut self, label: &str) {
+        if !self.first_window_logged {
+            self.first_window_logged = true;
+            self.mark(label);
+        }
+    }
+}
+
+/// 后台 `tinc-pty` 预热槽：`None` 表示仍在握手中，`Some(result)` 表示已结束（成功或失败）。
+type PrewarmSlot = Arc<Mutex<Option<Option<crate::app::helper::PtyTransport>>>>;
+
+/// 后台预热工作线程的 RAII 兜底守卫：即使提前返回或 panic 也保证向槽位写入 `Some(None)` 并通知事件循环，避免主窗口永久等待。
+struct PrewarmNotifyGuard {
+    key: u32,
+    slot: PrewarmSlot,
+    proxy: EventLoopProxy<TincEvent>,
+    completed: bool,
+}
+
+impl PrewarmNotifyGuard {
+    fn finish(mut self, transport: Option<crate::app::helper::PtyTransport>) {
+        self.completed = true;
+        if let Ok(mut guard) = self.slot.lock() {
+            *guard = Some(transport);
+        }
+        let _ = self.proxy.send_event(TincEvent::PrewarmReady(self.key));
+    }
+}
+
+impl Drop for PrewarmNotifyGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            if let Ok(mut guard) = self.slot.lock()
+                && guard.is_none()
+            {
+                *guard = Some(None);
+            }
+            let _ = self.proxy.send_event(TincEvent::PrewarmReady(self.key));
+        }
+    }
+}
 
 /// 窗口向 `TincShell` 事件循环发送异步通知的统一轻量桥接器（替代原先 12 个 `Arc<dyn Fn>` 回调）。
 #[derive(Clone)]
@@ -150,6 +215,8 @@ pub(crate) enum TincEvent {
     ConnectMenuReady(Option<bool>),
     /// 后台异步加载完成后的完整主题列表（含自定义主题目录）。
     ThemesLoaded(Arc<Themes>),
+    /// 后台 `tinc-pty` 预热完成（成功或失败），通知对应窗口非阻塞挂接或回退。
+    PrewarmReady(u32),
     /// 错峰恢复下一个尚未创建的后台会话窗口（每次 1 个，避免阻塞首窗绘制与抢占焦点）。
     RestoreNextWindow,
 }
@@ -197,12 +264,17 @@ pub struct TincShell {
     fonts_warmed: bool,
     custom_themes_loaded: bool,
     custom_themes_loading: bool,
-    /// 后台预热的 `tinc-pty` 传输句柄接收端（`Daemon` 与 `Pipe` 模式统一在 `tinc-pty-prewarm` 线程并行启动，首窗创建时认领）。
-    prewarmed_transport_rx: Option<(u32, mpsc::Receiver<crate::app::helper::PtyTransport>)>,
+    /// 后台预热的 `tinc-pty` 传输句柄槽（尚未被首窗认领）。
+    prewarmed_transport: Option<(u32, PrewarmSlot)>,
+    /// 已被首窗认领、仍在后台握手中的 `tinc-pty` 预热槽（与 `prewarmed_transport` 分离，避免第二窗口误认领同一 `key`）。
+    in_flight_prewarm: Option<(u32, PrewarmSlot)>,
     themes: Arc<Themes>,
+    /// 自定义主题目录后台并行加载句柄（仅当配置指定了非内置主题时启动，首窗创建前认领）。
+    theme_preload: Option<std::thread::JoinHandle<(Themes, Vec<String>)>>,
     /// 启动期后台线程预加载的字体句柄（首窗初始化 `FontSystem::from_preload` 时认领，与事件循环/PTY 预热并行）。
     font_preload: Option<std::thread::JoinHandle<Result<cpui_render::FontPreload, cpui_render::Error>>>,
     font_system: Option<FontSystem>,
+    startup_trace: StartupTrace,
     pending_windows: Vec<SavedWindow>,
     /// 上次保存的下拉终端独立会话（首次创建下拉终端窗口时一次性恢复）。
     quick_saved: Option<SavedWindow>,
@@ -222,16 +294,37 @@ pub struct TincShell {
     update_state: crate::app::update::UpdateUiState,
 }
 
+/// 创建 [`TincShell`] 所需的冷启动初始化参数包。
+struct TincShellInit {
+    proxy: EventLoopProxy<TincEvent>,
+    config: Config,
+    prefs: crate::app::settings::TincPrefs,
+    hc_config: crate::app::hc::HcConfig,
+    themes: Arc<Themes>,
+    custom_themes_loaded: bool,
+    theme_preload: Option<std::thread::JoinHandle<(Themes, Vec<String>)>>,
+    font_preload: Option<
+        std::thread::JoinHandle<Result<cpui_render::FontPreload, cpui_render::Error>>,
+    >,
+    startup_trace: StartupTrace,
+}
+
 impl TincShell {
-    fn new(
-        proxy: EventLoopProxy<TincEvent>,
-        config: Config,
-        themes: Arc<Themes>,
-        custom_themes_loaded: bool,
-        font_preload: Option<
-            std::thread::JoinHandle<Result<cpui_render::FontPreload, cpui_render::Error>>,
-        >,
-    ) -> Self {
+    fn new(init: TincShellInit) -> Self {
+        let TincShellInit {
+            proxy,
+            config,
+            prefs,
+            hc_config,
+            themes,
+            custom_themes_loaded,
+            theme_preload,
+            font_preload,
+            startup_trace,
+        } = init;
+        // 尽早启动 `tinc-pty` 后台预热，与 `TincState::load()`、running_marker 及主题/字体加载完全并行。
+        let prewarmed_transport = spawn_pty_prewarm(&proxy, &hc_config);
+        let next_key = if prewarmed_transport.is_some() { 1 } else { 0 };
         let mut state = TincState::load();
         let running_marker = crate::app::output::running_marker_path();
         let crashed_last_time = running_marker
@@ -289,7 +382,6 @@ impl TincShell {
             search_history: state.search_history,
             recent_remotes: state.recent_remotes,
         };
-        let (prefs, hc_config) = crate::app::settings::TincPrefs::load_with_hc();
         // 后台异步清理已失效的 tinc-pty daemon stale socket（绝不误删存活中的旧版本 daemon）。
         tinc_pty::client::spawn_stale_socket_cleanup();
         let probe_hc_now =
@@ -299,13 +391,8 @@ impl TincShell {
         } else {
             false
         };
-        let prewarmed_transport_rx = spawn_pty_prewarm(&proxy, &hc_config);
-        let next_key = if prewarmed_transport_rx.is_some() {
-            1
-        } else {
-            0
-        };
         let shortcuts = Arc::new(crate::app::shortcuts::ShortcutMap::from_prefs(&prefs));
+        startup_trace.mark("shell_ready");
         Self {
             proxy,
             windows: Vec::new(),
@@ -328,10 +415,13 @@ impl TincShell {
             fonts_warmed: false,
             custom_themes_loaded,
             custom_themes_loading: false,
-            prewarmed_transport_rx,
+            prewarmed_transport,
+            in_flight_prewarm: None,
             themes,
+            theme_preload,
             font_preload,
             font_system: None,
+            startup_trace,
             pending_windows,
             quick_saved,
             shared_state,
@@ -528,17 +618,25 @@ impl TincShell {
 fn spawn_pty_prewarm(
     proxy: &EventLoopProxy<TincEvent>,
     hc_config: &crate::app::hc::HcConfig,
-) -> Option<(u32, mpsc::Receiver<crate::app::helper::PtyTransport>)> {
+) -> Option<(u32, PrewarmSlot)> {
     let prewarmed_key = 0u32;
     let use_daemon_prewarm = hc_config.backend == crate::app::hc::TerminalBackend::Local
         && hc_config.local_keep_alive != crate::app::hc::LocalKeepAlive::Off;
     let helper_bin = crate::app::helper::helper_path()?;
-    let (tx, rx) = mpsc::sync_channel(1);
+    let slot: PrewarmSlot = Arc::new(Mutex::new(None));
+    let worker_slot = Arc::clone(&slot);
+    let notify_proxy = proxy.clone();
     let wake_proxy = proxy.clone();
     std::thread::Builder::new()
         .name("tinc-pty-prewarm".to_owned())
         .spawn(move || {
-            if use_daemon_prewarm {
+            let guard = PrewarmNotifyGuard {
+                key: prewarmed_key,
+                slot: worker_slot,
+                proxy: notify_proxy,
+                completed: false,
+            };
+            let transport = if use_daemon_prewarm {
                 let wake: tinc_pty::client::WakeFn = Arc::new(move || {
                     let _ = wake_proxy.send_event(TincEvent::Terminal(prewarmed_key));
                 });
@@ -547,16 +645,21 @@ fn spawn_pty_prewarm(
                     Some(wake),
                 ) && dc.hello(std::time::Duration::from_secs(2)).is_ok()
                 {
-                    let _ = tx.send(crate::app::helper::PtyTransport::Daemon(Box::new(dc)));
+                    Some(crate::app::helper::PtyTransport::Daemon(Box::new(dc)))
+                } else {
+                    None
                 }
-            } else if let Ok(client) = winc_pty::client::Client::start(&helper_bin, move || {
-                let _ = wake_proxy.send_event(TincEvent::Terminal(prewarmed_key));
-            }) {
-                let _ = tx.send(crate::app::helper::PtyTransport::Pipe(client));
-            }
+            } else {
+                winc_pty::client::Client::start(&helper_bin, move || {
+                    let _ = wake_proxy.send_event(TincEvent::Terminal(prewarmed_key));
+                })
+                .ok()
+                .map(crate::app::helper::PtyTransport::Pipe)
+            };
+            guard.finish(transport);
         })
         .ok()?;
-    Some((prewarmed_key, rx))
+    Some((prewarmed_key, slot))
 }
 
 /// 版本升级后首次启动时在后台同步已安装的 Agent Hooks/Skill，并检测 `/usr/local/bin/tinc` 是否需要更新。
@@ -591,10 +694,17 @@ fn spawn_post_upgrade_sync(proxy: EventLoopProxy<TincEvent>) {
 
 /// 启动 Tinc 事件循环。
 pub fn run() {
+    let startup_trace = StartupTrace::from_env();
     crate::shell_command::enter_real_path();
-    let config = crate::paths::config_path()
-        .and_then(|path| Config::reload_from(&path).map(|(c, _)| c))
+    // 单次读取 `config.json` 源码，同时解析 `Config`、`TincPrefs` 与 `HcConfig`，避免冷启动重复读盘。
+    let (config, prefs, hc_config) = crate::paths::config_path()
+        .map(|path| {
+            let (cfg, _problems, source) = Config::load_with_source(&path);
+            let (prefs, hc) = crate::app::settings::TincPrefs::from_config_json_str_with_hc(&source);
+            (cfg, prefs, hc)
+        })
         .unwrap_or_default();
+    startup_trace.mark("config_loaded");
     crate::i18n::apply_choice(config.language.as_ref());
     #[cfg(target_os = "macos")]
     crate::macos::sync_apple_languages(
@@ -613,13 +723,22 @@ pub fn run() {
             .ok()
     };
     let built_in = Themes::built_in();
-    let (themes, custom_themes_loaded) = if config_uses_only_builtin_themes(&config, &built_in) {
-        (Arc::new(built_in), false)
-    } else {
-        let themes_dir = crate::paths::themes_dir();
-        let (loaded, _) = Themes::load(themes_dir.as_deref());
-        (Arc::new(loaded), true)
-    };
+    let (themes, custom_themes_loaded, theme_preload) =
+        if config_uses_only_builtin_themes(&config, &built_in) {
+            (Arc::new(built_in), false, None)
+        } else {
+            let themes_dir = crate::paths::themes_dir();
+            let handle = std::thread::Builder::new()
+                .name("tinc-themes-load".to_owned())
+                .spawn(move || Themes::load(themes_dir.as_deref()))
+                .ok();
+            if handle.is_some() {
+                (Arc::new(built_in), false, handle)
+            } else {
+                let (loaded, _) = Themes::load(crate::paths::themes_dir().as_deref());
+                (Arc::new(loaded), true, None)
+            }
+        };
     let event_loop = match EventLoop::<TincEvent>::with_user_event().build() {
         Ok(el) => el,
         Err(err) => {
@@ -633,6 +752,7 @@ pub fn run() {
             return;
         }
     };
+    startup_trace.mark("event_loop_ready");
     #[cfg(target_os = "macos")]
     {
         let proxy = event_loop.create_proxy();
@@ -646,13 +766,17 @@ pub fn run() {
             let _ = proxy.send_event(TincEvent::Ipc(req, reply));
         }
     });
-    let mut shell = TincShell::new(
-        event_loop.create_proxy(),
+    let mut shell = TincShell::new(TincShellInit {
+        proxy: event_loop.create_proxy(),
         config,
+        prefs,
+        hc_config,
         themes,
         custom_themes_loaded,
+        theme_preload,
         font_preload,
-    );
+        startup_trace,
+    });
     if let Err(err) = event_loop.run_app(&mut shell) {
         eprintln!(
             "{}",

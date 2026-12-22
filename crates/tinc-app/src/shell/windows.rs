@@ -155,27 +155,43 @@ impl TincShell {
         }
     }
 
+    fn ensure_themes_ready(&mut self) {
+        if let Some(handle) = self.theme_preload.take()
+            && let Ok((loaded, _)) = handle.join()
+        {
+            self.themes = Arc::new(loaded);
+            self.custom_themes_loaded = true;
+        }
+    }
+
     fn create_app(
         &mut self,
         font_system: FontSystem,
         restored: Option<SavedWindow>,
         is_settings_window: bool,
     ) -> (u32, TincApp) {
-        let (key, prewarmed_client) = if !is_settings_window {
-            if let Some((pre_key, rx)) = self.prewarmed_transport_rx.take() {
-                // 等待正在进行的后台预热（若后台失败丢弃 tx 会立即返回 Disconnected），
-                // 避免丢弃在途连接并在主线程重复派生子进程。
-                let client = rx.recv_timeout(std::time::Duration::from_secs(2)).ok();
-                (pre_key, client)
+        self.ensure_themes_ready();
+        let (key, prewarmed_client, prewarm_pending) = if !is_settings_window {
+            if let Some((pre_key, slot)) = self.prewarmed_transport.take() {
+                // 非阻塞认领：若后台 `tinc-pty` 预热已就绪则直接接管；若仍在握手，
+                // 先让首窗立即完成首帧绘制与显示，稍后由 `TincEvent::PrewarmReady` 无缝挂接。
+                let ready = slot.lock().ok().and_then(|mut g| g.take());
+                match ready {
+                    Some(client) => (pre_key, client, false),
+                    None => {
+                        self.in_flight_prewarm = Some((pre_key, slot));
+                        (pre_key, None, true)
+                    }
+                }
             } else {
                 let key = self.next_key;
                 self.next_key += 1;
-                (key, None)
+                (key, None, false)
             }
         } else {
             let key = self.next_key;
             self.next_key += 1;
-            (key, None)
+            (key, None, false)
         };
         let proxy = self.proxy.clone();
         let wake = Arc::new(move || {
@@ -200,6 +216,7 @@ impl TincShell {
             hc_available: self.hc_available,
             is_settings_window,
             prewarmed_client,
+            prewarm_pending,
         });
         app.adopt_shortcuts(Arc::clone(&self.shortcuts));
         app.adopt_update_state(self.update_state.clone());
@@ -238,6 +255,14 @@ impl TincShell {
             })
         };
         app.attach_window(window, background);
+        if !quick && !app.is_settings_window {
+            let mode = if app.has_any_transport() {
+                "first_window_shown (prewarm=attached)"
+            } else {
+                "first_window_shown (prewarm=pending)"
+            };
+            self.startup_trace.mark_first_window(mode);
+        }
         self.windows.push(WindowSlot {
             key,
             app,

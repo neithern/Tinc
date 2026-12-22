@@ -119,7 +119,7 @@ impl PtyTransport {
 
 impl TincApp {
     /// 是否存在至少一个活跃的终端传输通道（主传输、副 `Pipe` 或副 `Daemon`）。
-    pub(super) fn has_any_transport(&self) -> bool {
+    pub(crate) fn has_any_transport(&self) -> bool {
         self.client.is_some()
             || self.daemon_pool.aux_pipe.is_some()
             || !self.daemon_pool.aux_daemons.is_empty()
@@ -151,7 +151,7 @@ impl TincApp {
 
     /// 启动主终端传输层：本地启用保活（`BusyOnly` / `All`）时优先连接或拉起 `tinc-pty --daemon`（失败时平滑回退直连管道）。
     pub fn start_helper(&mut self) {
-        if self.client.is_some() {
+        if self.client.is_some() || self.prewarm_pending {
             return;
         }
         let Some(path) = helper_path() else {
@@ -192,6 +192,28 @@ impl TincApp {
                     NoticeLevel::Error,
                     crate::i18n::tr_fmt!("启动 tinc-pty 失败：{err}", "Failed to launch tinc-pty: {err}"),
                 );
+            }
+        }
+    }
+
+    /// 接收后台 `tinc-pty` 预热结果并完成非阻塞挂接；若后台预热失败则回退到常规 `start_helper()`。
+    pub(crate) fn finish_prewarm(&mut self, transport: Option<PtyTransport>) {
+        if !self.prewarm_pending {
+            return;
+        }
+        self.prewarm_pending = false;
+        if self.client.is_some() || self.is_settings_window || self.should_close {
+            return;
+        }
+        if let Some(transport) = transport {
+            self.client = Some(transport);
+            self.crashed = false;
+            self.broadcast_theme();
+            self.poll_terminal();
+        } else {
+            self.start_helper();
+            if self.has_any_transport() {
+                self.poll_terminal();
             }
         }
     }

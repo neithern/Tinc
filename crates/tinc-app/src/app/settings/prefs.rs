@@ -336,16 +336,10 @@ impl Default for TincPrefs {
 }
 
 impl TincPrefs {
-    /// 单次读取并解析 `config.json`，同时提取 `TincPrefs`（`"tinc"` 节）与 `HcConfig`（`"tinc"."hc"` 子节），
-    /// 避免冷启动阶段重复读盘与重复 JSONC 解析。
-    pub(crate) fn load_with_hc() -> (Self, crate::app::hc::HcConfig) {
-        let Some(path) = crate::paths::config_path() else {
-            return (Self::default(), crate::app::hc::HcConfig::default());
-        };
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return (Self::default(), crate::app::hc::HcConfig::default());
-        };
-        let Some(json) = parse_jsonc(&text) else {
+    /// 从已读入内存的完整 `config.json` 文本单次解析 `TincPrefs`（`"tinc"` 节）与 `HcConfig`（`"tinc"."hc"` 子节），
+    /// 供冷启动路径复用 `Config::load_with_source` 源码，避免重复读盘与重复 JSONC 解析。
+    pub(crate) fn from_config_json_str_with_hc(text: &str) -> (Self, crate::app::hc::HcConfig) {
+        let Some(json) = parse_jsonc(text) else {
             return (Self::default(), crate::app::hc::HcConfig::default());
         };
         let Some(tinc_obj) = json
@@ -368,17 +362,7 @@ impl TincPrefs {
 
     /// 从完整 `config.json` 文本解析 `"tinc"` 节偏好；缺失或格式无效时返回默认值。
     pub(crate) fn from_config_json_str(text: &str) -> Self {
-        let Some(json) = parse_jsonc(text) else {
-            return Self::default();
-        };
-        let Some(tinc_obj) = json
-            .as_object()
-            .and_then(|root| root.get("tinc"))
-            .and_then(winc_config::Json::as_object)
-        else {
-            return Self::default();
-        };
-        Self::from_json_object(tinc_obj)
+        Self::from_config_json_str_with_hc(text).0
     }
 
     /// 从单个 JSON 对象文本解析偏好（供单测直接解析 `"tinc"` 节内容）。

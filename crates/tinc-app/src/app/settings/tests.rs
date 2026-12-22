@@ -569,3 +569,30 @@ fn disabled_sound_choice_cannot_mutate_prefs() {
         super::prefs::DEFAULT_NOTIFICATION_SOUND
     );
 }
+
+#[test]
+fn from_config_json_str_with_hc_parses_both_sections_in_single_pass() {
+    use crate::app::hc::{LocalKeepAlive, TerminalBackend};
+
+    let raw = r#"{
+        // JSONC comment
+        "tinc": {
+            "bellMode": "sound",
+            "bellSound": "Ping",
+            "hc": {
+                "backend": "hc",
+                "localKeepAlive": "all"
+            }
+        }
+    }"#;
+    let (prefs, hc) = TincPrefs::from_config_json_str_with_hc(raw);
+    assert_eq!(prefs.bell_mode, BellMode::Sound);
+    assert_eq!(prefs.bell_sound, "Ping");
+    assert_eq!(hc.backend, TerminalBackend::HerdrCore);
+    assert_eq!(hc.local_keep_alive, LocalKeepAlive::All);
+
+    // 缺失或非法内容时回退默认值
+    let (empty_prefs, empty_hc) = TincPrefs::from_config_json_str_with_hc("");
+    assert_eq!(empty_prefs, TincPrefs::default());
+    assert_eq!(empty_hc, crate::app::hc::HcConfig::default());
+}

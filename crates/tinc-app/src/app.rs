@@ -981,6 +981,8 @@ pub struct TincApp {
     /// macOS 窗口红绿灯管理器（复用 `winc-app/src/macos/window.rs`，含全屏过渡恢复）。
     #[cfg(target_os = "macos")]
     pub(crate) traffic_lights: Option<crate::macos::TrafficLights>,
+    /// 后台预热的 `tinc-pty` 传输仍在握手阶段：窗口先完成首帧展示，就绪后由 `PrewarmReady` 无缝挂接。
+    prewarm_pending: bool,
     /// 本窗口最近已处理的后台链接探测代数（避免多窗口共用全局 Bool 互相吞掉刷新信号）。
     last_link_probe_gen: u64,
     #[cfg(target_os = "macos")]
@@ -1018,6 +1020,7 @@ pub(crate) struct TincAppInit {
     pub(crate) hc_available: bool,
     pub(crate) is_settings_window: bool,
     pub(crate) prewarmed_client: Option<helper::PtyTransport>,
+    pub(crate) prewarm_pending: bool,
 }
 
 impl TincApp {
@@ -1038,7 +1041,9 @@ impl TincApp {
             hc_available,
             is_settings_window,
             prewarmed_client,
+            prewarm_pending,
         } = init;
+        let prewarm_pending = prewarm_pending && prewarmed_client.is_none();
         let state::SharedUiState {
             search_history,
             recent_remotes,
@@ -1248,6 +1253,7 @@ impl TincApp {
             update_check_rx: None,
             update_download_rx: None,
             release_notes_rx: None,
+            prewarm_pending,
             last_link_probe_gen: 0,
             #[cfg(target_os = "macos")]
             traffic_lights: None,
@@ -1319,11 +1325,12 @@ impl TincApp {
         if !self.is_settings_window {
             if self.has_any_transport() {
                 self.broadcast_theme();
-            } else {
-                self.start_helper();
-            }
-            if self.has_any_transport() {
                 self.poll_terminal();
+            } else if !self.prewarm_pending {
+                self.start_helper();
+                if self.has_any_transport() {
+                    self.poll_terminal();
+                }
             }
         }
         // 先在窗口显示前绘制首帧再显示，避免最大化启动或首帧丢失导致白屏/全空（对齐 Winc）。
