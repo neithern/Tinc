@@ -122,7 +122,7 @@ impl TincApp {
         };
         state::SavedPane {
             cwd: String::from_utf8_lossy(&pane.cwd).into_owned(),
-            share: pane.share,
+            share: 1.0,
             hc: hc_addr,
             hc_attached,
             daemon_session,
@@ -425,7 +425,6 @@ impl TincApp {
         fresh.output = output_name;
         let (mut all, at) = take_group(&mut self.tabs, self.active);
         if let Some(slot) = all.get_mut(at) {
-            fresh.share = slot.share;
             *slot = fresh;
         }
         put_group(&mut self.tabs, self.active, all, at);
@@ -523,8 +522,7 @@ impl TincApp {
             put_group(&mut self.tabs, tab_idx, all, at);
             return;
         };
-        let mut detached = all.remove(pos);
-        detached.share = 1.0;
+        let detached = all.remove(pos);
         let new_at = if at == pos {
             pos.min(all.len().saturating_sub(1))
         } else if pos < at {
@@ -678,7 +676,7 @@ impl TincApp {
     }
 
     /// 查找包含指定窗格 ID 的标签下标。
-    fn tab_index_for_pane(&self, pane_id: u16) -> Option<usize> {
+    pub(crate) fn tab_index_for_pane(&self, pane_id: u16) -> Option<usize> {
         self.tabs
             .iter()
             .position(|t| t.panes().any(|pane| pane.id == pane_id))
@@ -795,9 +793,10 @@ impl TincApp {
         if tab.pane_count() < 2 {
             return;
         }
-        if let Some(pos) = tab.split_order().iter().position(|p| p.id == pane_id)
-            && pos != tab.pane_at()
-        {
+        let Some(pos) = tab.pane_index(pane_id) else {
+            return;
+        };
+        if pos != tab.pane_at() {
             self.focus_pane(pos);
         }
         let Some(layout) = self.split_layouts.get_mut(self.active) else {
@@ -1138,11 +1137,7 @@ impl TincApp {
     }
 
     pub(super) fn close_pane_by_id(&mut self, id: u16) {
-        let Some(index) = self
-            .tabs
-            .iter()
-            .position(|t| t.panes().any(|pane| pane.id == id))
-        else {
+        let Some(index) = self.tab_index_for_pane(id) else {
             // `!self.ready` 期间通过 IPC 预分配但尚未落地的窗格：直接取消待启动项。
             self.pending_spawns.retain(|req| req.id != Some(id));
             return;
@@ -1575,7 +1570,6 @@ impl TincApp {
                 }
                 let mut pane = TermTab::new(id, size);
                 pane.cwd = cwd;
-                pane.share = saved_pane.share;
                 pane.name = saved_tab.name.clone();
                 panes.push(pane);
             } else if immediate {
@@ -1594,7 +1588,6 @@ impl TincApp {
                 );
                 let mut pane = TermTab::new(id, size);
                 pane.cwd = cwd;
-                pane.share = saved_pane.share;
                 pane.name = saved_tab.name.clone();
                 pane.output = output_name;
                 panes.push(pane);
@@ -1613,7 +1606,6 @@ impl TincApp {
                 });
                 let mut pane = TermTab::new(id, size);
                 pane.cwd = cwd;
-                pane.share = saved_pane.share;
                 pane.name = saved_tab.name.clone();
                 pane.output = saved_pane.output;
                 panes.push(pane);

@@ -427,9 +427,7 @@ fn tab_bar_popover_anchor(app: &App, prev_open: bool) -> Option<(usize, Rect)> {
         _ if prev_open => match app.agent_panel.hover {
             Some(AgentPanelHit::Popover(tab_idx)) => Some(tab_idx),
             Some(AgentPanelHit::PaneCell(pane_id) | AgentPanelHit::PaneCellApprove(pane_id)) => {
-                app.tabs
-                    .iter()
-                    .position(|t| t.panes().any(|pane| pane.id == pane_id))
+                app.tab_index_for_pane(pane_id)
             }
             _ => None,
         },
@@ -479,11 +477,7 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
     let (tab_idx, badge, leaving_at) = if let Some((t, rect)) = app.agent_panel.popover_anchor {
         (t, rect, None)
     } else if let Some((pane_id, rect, at)) = app.agent_panel.popover_leaving {
-        let Some(t) = app
-            .tabs
-            .iter()
-            .position(|tab| tab.panes().any(|p| p.id == pane_id))
-        else {
+        let Some(t) = app.tab_index_for_pane(pane_id) else {
             app.agent_panel.popover_leaving = None;
             return;
         };

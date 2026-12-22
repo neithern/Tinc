@@ -616,19 +616,11 @@ impl TincApp {
             return;
         };
         self.close_global_find();
-        let Some(tab_idx) = self
-            .tabs
-            .iter()
-            .position(|t| t.panes().any(|p| p.id == hit.pane_id))
-        else {
+        let Some(tab_idx) = self.tab_index_for_pane(hit.pane_id) else {
             return;
         };
         self.activate_tab(tab_idx);
-        if let Some(at) = self
-            .tabs
-            .get(tab_idx)
-            .and_then(|t| t.split_order().iter().position(|p| p.id == hit.pane_id))
-        {
+        if let Some(at) = self.tabs.get(tab_idx).and_then(|t| t.pane_index(hit.pane_id)) {
             self.focus_pane(at);
         }
         let start = Point {
@@ -742,7 +734,7 @@ pub(crate) fn collect_global_find_hits(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::terminal::TermSplit;
+    use crate::app::terminal::put_group;
     use winc_pty::protocol::{Line, Size};
 
     fn make_pane(id: u16, name: &str, history_lines: &[&str], screen_lines: &[&str]) -> TermTab {
@@ -777,15 +769,12 @@ mod tests {
 
     #[test]
     fn global_find_across_tabs_and_panes() {
-        let mut tab0 = make_pane(1, "api", &["booting server"], &["ERROR: bind failed", "ready"]);
+        let tab0 = make_pane(1, "api", &["booting server"], &["ERROR: bind failed", "ready"]);
         let pane2 = make_pane(2, "", &[], &["error: timeout in worker"]);
-        tab0.split = Some(Box::new(TermSplit {
-            others: vec![pane2],
-            at: 0,
-        }));
         let tab1 = make_pane(3, "web", &["compiled ok"], &["Warning: Error boundary missing"]);
 
-        let tabs = [tab0, tab1];
+        let mut tabs = vec![tab1];
+        put_group(&mut tabs, 0, vec![tab0, pane2], 0);
         let hits = collect_global_find_hits(&tabs, "error", false, false, false, 50, 300)
             .expect("valid query");
         assert_eq!(hits.len(), 3);

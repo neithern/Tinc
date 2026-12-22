@@ -592,11 +592,7 @@ impl TincApp {
         if let Some(layout) = self.split_layouts.get(index) {
             layout.compute(body, &pane_order)
         } else {
-            let shares: Vec<(u16, f32)> = tab
-                .split_order()
-                .into_iter()
-                .map(|p| (p.id, p.share))
-                .collect();
+            let shares: Vec<(u16, f32)> = pane_order.iter().map(|&id| (id, 1.0)).collect();
             TabLayout::from_horizontal_panes(&shares).compute(body, &pane_order)
         }
     }
@@ -623,7 +619,7 @@ impl TincApp {
     /// 当前活动标签中指定窗格的可见卡片矩形（未显示或被放大隐藏时返回 `None`）。
     pub(crate) fn pane_rect_by_id(&self, id: u16) -> Option<Rect> {
         let tab = self.tabs.get(self.active)?;
-        let idx = tab.split_order().iter().position(|p| p.id == id)?;
+        let idx = tab.pane_index(id)?;
         self.pane_rects_opt(self.active, tab).get(idx).copied().flatten()
     }
 
@@ -777,7 +773,7 @@ impl TincApp {
     /// 计算指定 `pane_id` 在所属标签分屏布局下的目标网格尺寸（未命中或放大隐藏时回退默认整窗尺寸）。
     pub(super) fn grid_size_for_pane(&self, pane_id: u16) -> Size {
         for (index, tab) in self.tabs.iter().enumerate() {
-            if let Some(pos) = tab.split_order().iter().position(|p| p.id == pane_id) {
+            if let Some(pos) = tab.pane_index(pane_id) {
                 if let Some(Some(rect)) = self.pane_rects_opt(index, tab).get(pos).copied() {
                     return self.grid_size_for(rect);
                 }

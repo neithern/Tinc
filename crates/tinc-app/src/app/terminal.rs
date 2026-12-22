@@ -46,6 +46,13 @@ pub(super) mod helper {
 #[allow(dead_code)]
 pub(crate) mod tab;
 
+/// 拆分树占位模块（满足 `tab.rs::TermSplit::layout` 的字段签名；Tinc 使用独立的 `crate::app::layout::TabLayout` 管理多窗格树）。
+#[allow(dead_code)]
+pub(crate) mod split_layout {
+    #[derive(Debug, Default)]
+    pub(crate) struct PaneLayout;
+}
+
 /// 运行配置占位模块（满足 `tab.rs` 的字段签名，纯本地终端模式不使用）。
 #[allow(dead_code)]
 pub(crate) mod run {
@@ -88,7 +95,7 @@ pub(crate) fn take_group(tabs: &mut Vec<TermTab>, index: usize) -> (Vec<TermTab>
     match focused.split.take() {
         None => (vec![focused], 0),
         Some(split) => {
-            let TermSplit { mut others, at } = *split;
+            let TermSplit { mut others, at, .. } = *split;
             others.insert(at, focused);
             (others, at)
         }
@@ -100,7 +107,11 @@ pub(crate) fn put_group(tabs: &mut Vec<TermTab>, index: usize, mut all: Vec<Term
     let at = at.min(all.len().saturating_sub(1));
     let mut focused = all.remove(at);
     if !all.is_empty() {
-        focused.split = Some(Box::new(TermSplit { others: all, at }));
+        focused.split = Some(Box::new(TermSplit {
+            others: all,
+            at,
+            layout: split_layout::PaneLayout,
+        }));
     }
     tabs.insert(index, focused);
 }
@@ -109,9 +120,6 @@ pub(crate) fn put_group(tabs: &mut Vec<TermTab>, index: usize, mut all: Vec<Term
 pub(crate) fn insert_pane(tabs: &mut Vec<TermTab>, index: usize, tab: TermTab) {
     let (mut all, at) = take_group(tabs, index);
     all.insert(at + 1, tab);
-    for pane in &mut all {
-        pane.share = 1.0;
-    }
     put_group(tabs, index, all, at + 1);
 }
 

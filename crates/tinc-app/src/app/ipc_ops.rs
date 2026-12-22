@@ -31,9 +31,7 @@ impl TincApp {
     }
     /// 检查本窗口是否包含指定窗格编号（供本地 IPC 路由使用）。
     pub(crate) fn ipc_has_pane(&self, pane: u16) -> bool {
-        self.tabs
-            .iter()
-            .any(|tab| tab.panes().any(|p| p.id == pane))
+        self.tab_index_for_pane(pane).is_some()
     }
 
     /// 按语义标签在本窗口内查找窗格编号。
@@ -66,11 +64,7 @@ impl TincApp {
     /// 通过 IPC 重命名指定窗格所在标签页（空字符串清除自定义名称，恢复自动标题）。
     pub(crate) fn ipc_rename_tab(&mut self, pane: Option<u16>, name: &str) -> Result<u16, String> {
         let target_id = self.resolve_target_pane_id(pane)?;
-        let Some(tab_idx) = self
-            .tabs
-            .iter()
-            .position(|t| t.panes().any(|p| p.id == target_id))
-        else {
+        let Some(tab_idx) = self.tab_index_for_pane(target_id) else {
             return Err(pane_not_found_err(target_id));
         };
         let cleaned = name.trim().to_owned();
@@ -107,10 +101,7 @@ impl TincApp {
     /// 通过 IPC 切换指定窗格（或活动窗格）的分屏最大化状态，返回 `(pane_id, zoomed)`。
     pub(crate) fn ipc_zoom_pane(&mut self, pane: Option<u16>) -> Result<(u16, bool), String> {
         let target_id = self.resolve_target_pane_id(pane)?;
-        if let Some(tab_idx) = self
-            .tabs
-            .iter()
-            .position(|t| t.panes().any(|p| p.id == target_id))
+        if let Some(tab_idx) = self.tab_index_for_pane(target_id)
             && tab_idx != self.active
         {
             self.activate_tab(tab_idx);
@@ -387,19 +378,11 @@ impl TincApp {
 
     /// 通过 IPC 切换到并聚焦指定窗格。
     pub(crate) fn ipc_focus_pane(&mut self, pane: u16) -> Result<(), String> {
-        let Some(tab_idx) = self
-            .tabs
-            .iter()
-            .position(|t| t.panes().any(|p| p.id == pane))
-        else {
+        let Some(tab_idx) = self.tab_index_for_pane(pane) else {
             return Err(pane_not_found_err(pane));
         };
         self.activate_tab(tab_idx);
-        if let Some(at) = self.tabs[tab_idx]
-            .split_order()
-            .iter()
-            .position(|p| p.id == pane)
-        {
+        if let Some(at) = self.tabs[tab_idx].pane_index(pane) {
             self.focus_pane(at);
         }
         if let Some(window) = &self.window {
