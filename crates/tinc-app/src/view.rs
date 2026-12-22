@@ -402,18 +402,30 @@ pub(in crate::view) fn pill_button_width(
         .ceil()
 }
 
+/// 胶囊圆角文本按钮渲染参数。
+#[derive(Clone, Copy)]
+pub(in crate::view) struct PillButton<'a> {
+    pub(in crate::view) rect: Rect,
+    pub(in crate::view) label: &'a str,
+    pub(in crate::view) role: PillButtonRole,
+    pub(in crate::view) hovered: bool,
+    pub(in crate::view) enabled: bool,
+}
+
 /// 绘制全胶囊圆角文本操作按钮。
-#[allow(clippy::too_many_arguments)]
 pub(in crate::view) fn draw_pill_button(
     app: &App,
     frame: &mut Frame<'_>,
-    rect: Rect,
-    label: &str,
-    role: PillButtonRole,
-    hovered: bool,
-    enabled: bool,
+    btn: PillButton<'_>,
     clip: Rect,
 ) {
+    let PillButton {
+        rect,
+        label,
+        role,
+        hovered,
+        enabled,
+    } = btn;
     let p = &*app.palette;
     let active_hover = enabled && hovered;
     let (fill, text_color) = match role {
@@ -499,19 +511,44 @@ pub(in crate::view) fn draw_search_options(
     }
 }
 
+/// 将与 `clip` 相交后非空的矩形登记到命中列表（避免各视图重复编写裁剪 + 宽高判正样板）。
+pub(in crate::view) fn push_clipped_hit<T>(
+    hits: &mut Vec<(Rect, T)>,
+    rect: Rect,
+    clip: Rect,
+    hit: T,
+) {
+    let hit_rect = rect.intersect(clip);
+    if hit_rect.w > 0.0 && hit_rect.h > 0.0 {
+        hits.push((hit_rect, hit));
+    }
+}
+
+/// 紧凑文字按钮渲染参数。
+#[derive(Clone, Copy)]
+pub(in crate::view) struct TextButton<'a> {
+    pub(in crate::view) rect: Rect,
+    pub(in crate::view) text: &'a str,
+    pub(in crate::view) radius: f32,
+    pub(in crate::view) bg: Option<Color>,
+    pub(in crate::view) fg: Color,
+}
+
 /// 绘制带圆角背景（可选）的居中紧凑文字按钮（供「打开设置文件…」「全部恢复默认」「取消/替换」等共用），
 /// 返回裁剪后非空的命中矩形。
-#[allow(clippy::too_many_arguments)]
 pub(in crate::view) fn draw_text_button(
     app: &App,
     frame: &mut Frame<'_>,
-    rect: Rect,
-    text: &str,
-    radius: f32,
-    bg: Option<Color>,
-    fg: Color,
+    btn: TextButton<'_>,
     clip: Rect,
 ) -> Option<Rect> {
+    let TextButton {
+        rect,
+        text,
+        radius,
+        bg,
+        fg,
+    } = btn;
     if let Some(fill) = bg {
         frame.rect_clipped(rect, radius, fill, clip);
     }
@@ -522,22 +559,35 @@ pub(in crate::view) fn draw_text_button(
     (hit.w > 0.0 && hit.h > 0.0).then_some(hit)
 }
 
+/// 垂直滚动条绘制的几何与滚动状态参数（配色统一读取 `app.palette.scrollbar` / `scrollbar_active`）。
+#[derive(Clone, Copy)]
+pub(in crate::view) struct ScrollbarSpec {
+    pub(in crate::view) target: crate::app::geometry::ScrollbarTarget,
+    pub(in crate::view) track: Rect,
+    pub(in crate::view) hit_right: f32,
+    pub(in crate::view) scroll: f32,
+    pub(in crate::view) max_scroll: f32,
+    pub(in crate::view) clip: Rect,
+}
+
 /// 绘制可交互垂直滚动条滑块并登记本帧热区（对齐 Winc `editor/scrollbar.rs` 与 `cfe7a901f`：
 /// 平时自动隐藏，滚动/悬停/拖动时淡入并在 800ms 后淡出；悬停或按住拖动时随 `heat` 向内侧平滑加宽并加深颜色）。
-#[allow(clippy::too_many_arguments)]
 pub(in crate::view) fn draw_scrollbar_thumb(
     app: &App,
     frame: &mut Frame<'_>,
-    target: crate::app::geometry::ScrollbarTarget,
-    track: Rect,
     thumb: Rect,
-    hit_right: f32,
-    scroll: f32,
-    max_scroll: f32,
-    base_color: Color,
-    active_color: Color,
-    clip: Rect,
+    spec: ScrollbarSpec,
 ) {
+    let ScrollbarSpec {
+        target,
+        track,
+        hit_right,
+        scroll,
+        max_scroll,
+        clip,
+    } = spec;
+    let base_color = app.palette.scrollbar;
+    let active_color = app.palette.scrollbar_active;
     let hit = Rect::new(
         hit_right - winc_theme::SCROLLBAR_HIT,
         track.y,
@@ -569,43 +619,23 @@ pub(in crate::view) fn draw_scrollbar_thumb(
 }
 
 /// 绘制垂直滚动条滑块（供设置正文、Agent 侧边栏、确认/日志弹窗与全局查找列表共用，支持自动隐藏、悬停加粗与拖动）。
-#[allow(clippy::too_many_arguments)]
 pub(in crate::view) fn draw_thin_scrollbar(
     app: &App,
     frame: &mut Frame<'_>,
-    target: crate::app::geometry::ScrollbarTarget,
-    track: Rect,
-    hit_right: f32,
-    scroll: f32,
-    max_scroll: f32,
     content_h: f32,
     min_thumb: f32,
-    base_color: Color,
-    active_color: Color,
-    clip: Rect,
+    spec: ScrollbarSpec,
 ) {
-    if max_scroll <= 0.5 || content_h <= 0.0 || track.h <= 0.0 {
+    if spec.max_scroll <= 0.5 || content_h <= 0.0 || spec.track.h <= 0.0 {
         return;
     }
     let thumb = crate::app::geometry::scrollbar_thumb_rect(
-        track,
-        scroll / max_scroll,
-        track.h / content_h,
+        spec.track,
+        spec.scroll / spec.max_scroll,
+        spec.track.h / content_h,
         min_thumb,
     );
-    draw_scrollbar_thumb(
-        app,
-        frame,
-        target,
-        track,
-        thumb,
-        hit_right,
-        scroll,
-        max_scroll,
-        base_color,
-        active_color,
-        clip,
-    );
+    draw_scrollbar_thumb(app, frame, thumb, spec);
 }
 
 /// 绘制细水平进度条（供 SSH 上传 Toast、更新下载 Toast 与「设置 → 关于」软件更新行共用）。

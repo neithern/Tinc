@@ -4,7 +4,7 @@ use super::{
 };
 use crate::app::TextMetrics;
 use crate::app::hc::{HcConfig, TerminalBackend};
-use crate::app::state::{SavedPane, SavedTab, SavedWindow, TincState};
+use crate::app::state::{SavedPane, SavedTab, SavedWindow, SharedUiState, TincState};
 use crate::app::tabs::{DeferredPaneSpawn, DeferredTabSpawn, pop_deferred_tab_for_pane};
 use crate::theme::{Themes, ViewFonts};
 
@@ -35,7 +35,16 @@ fn sample_window(cwd: &str) -> SavedWindow {
 
 #[test]
 fn build_state_for_save_skips_when_both_normal_and_quick_are_empty() {
-    let out = build_state_for_save(Vec::new(), 0, None, vec!["foo".to_owned()], Vec::new(), "0.4.0", || {
+    let out = build_state_for_save(
+        Vec::new(),
+        0,
+        None,
+        SharedUiState {
+            search_history: vec!["foo".to_owned()],
+            recent_remotes: Vec::new(),
+        },
+        "0.4.0",
+        || {
         panic!("should not load existing state when nothing to save")
     });
     assert!(out.is_none());
@@ -57,8 +66,10 @@ fn build_state_for_save_preserves_existing_windows_when_only_quick_terminal_is_o
         Vec::new(),
         0,
         Some(new_quick),
-        vec!["new".to_owned()],
-        vec!["new-host".to_owned()],
+        SharedUiState {
+            search_history: vec!["new".to_owned()],
+            recent_remotes: vec!["new-host".to_owned()],
+        },
         "0.4.0",
         move || existing_state,
     )
@@ -155,7 +166,14 @@ fn take_focused_pending_window_prioritizes_focused_and_preserves_rest_for_save()
     // 模拟中途保存：已打开的焦点窗口 + 尚未错峰恢复的 pending_windows 合并保存，不丢失任何窗口。
     let mut merged = vec![focused_win];
     merged.extend(pending.iter().cloned());
-    let saved = build_state_for_save(merged, 0, None, Vec::new(), Vec::new(), "0.4.0", TincState::default)
+    let saved = build_state_for_save(
+        merged,
+        0,
+        None,
+        SharedUiState::default(),
+        "0.4.0",
+        TincState::default,
+    )
         .expect("saved state");
     assert_eq!(saved.windows.len(), 3);
     assert_eq!(saved.focused, 0);

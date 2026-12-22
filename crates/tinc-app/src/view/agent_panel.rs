@@ -77,10 +77,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
                 false,
             );
             icons::close(frame, center(close), 6.5, p.text_muted, header.intersect(clip));
-            let hit = close.intersect(clip);
-            if hit.w > 0.0 && hit.h > 0.0 {
-                app.agent_panel.hits.push((hit, AgentPanelHit::Close));
-            }
+            push_clipped_hit(&mut app.agent_panel.hits, close, clip, AgentPanelHit::Close);
             let right_x = close.x - 6.0;
             let title_clip = Rect::new(
                 header.x + PAD_X,
@@ -151,8 +148,10 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
                         app,
                         frame,
                         entry,
-                        idx == app.agent_panel.selected,
-                        picking_target,
+                        EntryRowState {
+                            selected: idx == app.agent_panel.selected,
+                            picking_target,
+                        },
                         row,
                         list_clip,
                         &mut list_hits,
@@ -166,16 +165,16 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         draw_thin_scrollbar(
             app,
             frame,
-            crate::app::geometry::ScrollbarTarget::AgentPanel,
-            Rect::new(panel.right() - 5.0, list_rect.y, 4.0, list_rect.h),
-            panel.right(),
-            app.agent_panel.scroll,
-            app.agent_panel.max_scroll,
             total_h,
             24.0,
-            p.scrollbar,
-            p.scrollbar_active,
-            clip,
+            ScrollbarSpec {
+                target: crate::app::geometry::ScrollbarTarget::AgentPanel,
+                track: Rect::new(panel.right() - 5.0, list_rect.y, 4.0, list_rect.h),
+                hit_right: panel.right(),
+                scroll: app.agent_panel.scroll,
+                max_scroll: app.agent_panel.max_scroll,
+                clip,
+            },
         );
 
     });
@@ -187,17 +186,25 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     app.agent_panel.cached_entries = entries;
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct EntryRowState {
+    selected: bool,
+    picking_target: bool,
+}
+
 fn draw_entry_row(
     app: &App,
     frame: &mut Frame<'_>,
     entry: &AgentPanelEntry,
-    selected: bool,
-    picking_target: bool,
+    state: EntryRowState,
     row: Rect,
     clip: Rect,
     hits: &mut Vec<(Rect, AgentPanelHit)>,
 ) {
+    let EntryRowState {
+        selected,
+        picking_target,
+    } = state;
     let p = &*app.palette;
     let row_hovered = matches!(
         app.agent_panel.hover,
@@ -246,16 +253,18 @@ fn draw_entry_row(
         draw_pane_agent_badge(
             app,
             frame,
-            Some(kind),
-            (row.x + 16.0, top_y + top_h / 2.0),
-            14.0,
-            2.0,
-            entry.visual_state,
-            entry.progress,
-            base_icon_color,
-            row_surface_bg,
-            (row.x + 7.5, row.y + 7.5),
-            None,
+            PaneBadgeSpec {
+                agent_kind: Some(kind),
+                icon_center: (row.x + 16.0, top_y + top_h / 2.0),
+                icon_size: 14.0,
+                bar_h: 2.0,
+                visual_state: entry.visual_state,
+                progress: entry.progress,
+                base_icon_color,
+                surface_bg: row_surface_bg,
+                dot_center: (row.x + 7.5, row.y + 7.5),
+                fallback_dot: None,
+            },
             clip,
         );
         row.x + 28.0
@@ -264,16 +273,18 @@ fn draw_entry_row(
         if !draw_pane_agent_badge(
             app,
             frame,
-            None,
-            (0.0, 0.0),
-            0.0,
-            0.0,
-            entry.visual_state,
-            None,
-            p.text_muted,
-            row_surface_bg,
-            (row.x + 7.5, row.y + 7.5),
-            None,
+            PaneBadgeSpec {
+                agent_kind: None,
+                icon_center: (0.0, 0.0),
+                icon_size: 0.0,
+                bar_h: 0.0,
+                visual_state: entry.visual_state,
+                progress: None,
+                base_icon_color: p.text_muted,
+                surface_bg: row_surface_bg,
+                dot_center: (row.x + 7.5, row.y + 7.5),
+                fallback_dot: None,
+            },
             clip,
         ) && entry.visual_state == crate::app::agent_panel::AgentVisualState::Idle
             && let Some(mark) = entry.mark
@@ -295,10 +306,7 @@ fn draw_entry_row(
         );
         let lock_hovered = app.agent_panel.hover == Some(lock_hit_kind);
         draw_lock_button(frame, p, lock_btn, entry.locked, lock_hovered, clip);
-        let hit_rect = lock_btn.intersect(clip);
-        if hit_rect.w > 0.0 && hit_rect.h > 0.0 {
-            hits.push((hit_rect, lock_hit_kind));
-        }
+        push_clipped_hit(hits, lock_btn, clip, lock_hit_kind);
         top_right = lock_btn.x - 4.0;
     }
     if !entry.ended
@@ -339,10 +347,12 @@ fn draw_entry_row(
         draw_row_action_btn(
             app,
             frame,
-            action_btn,
-            AgentPanelHit::SendTarget(entry.pane_id),
-            0.16,
-            clip,
+            RowActionBtn {
+                rect: action_btn,
+                hit: AgentPanelHit::SendTarget(entry.pane_id),
+                idle_alpha: 0.16,
+                clip,
+            },
             hits,
             icons::external,
         );
@@ -355,10 +365,12 @@ fn draw_entry_row(
         draw_row_action_btn(
             app,
             frame,
-            action_btn,
-            AgentPanelHit::Approve(entry.pane_id),
-            0.18,
-            clip,
+            RowActionBtn {
+                rect: action_btn,
+                hit: AgentPanelHit::Approve(entry.pane_id),
+                idle_alpha: 0.18,
+                clip,
+            },
             hits,
             |frame, pt, fg, clip| icons::check(frame, pt, 10.5, fg, clip),
         );
@@ -389,17 +401,27 @@ fn draw_entry_row(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_row_action_btn(
-    app: &App,
-    frame: &mut Frame<'_>,
-    btn: Rect,
+#[derive(Clone, Copy)]
+struct RowActionBtn {
+    rect: Rect,
     hit: AgentPanelHit,
     idle_alpha: f32,
     clip: Rect,
+}
+
+fn draw_row_action_btn(
+    app: &App,
+    frame: &mut Frame<'_>,
+    btn: RowActionBtn,
     hits: &mut Vec<(Rect, AgentPanelHit)>,
     draw_icon: impl FnOnce(&mut Frame<'_>, (f32, f32), Color, Rect),
 ) {
+    let RowActionBtn {
+        rect: btn,
+        hit,
+        idle_alpha,
+        clip,
+    } = btn;
     let p = &*app.palette;
     let on = app.agent_panel.hover == Some(hit);
     let fill = if on {
@@ -410,10 +432,7 @@ fn draw_row_action_btn(
     let fg = if on { p.text_on_accent } else { p.accent };
     frame.rect_clipped(btn, btn.h / 2.0, fill, clip);
     draw_icon(frame, center(btn), fg, clip);
-    let hit_rect = btn.intersect(clip);
-    if hit_rect.w > 0.0 && hit_rect.h > 0.0 {
-        hits.push((hit_rect, hit));
-    }
+    push_clipped_hit(hits, btn, clip, hit);
 }
 
 /// 计算顶部标签栏悬停时对应的左底对齐浮窗锚点（单标签仅 1 个窗格时不弹出）。
@@ -559,11 +578,13 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
                 pane,
                 cell,
                 clip,
-                leaving_at.is_none(),
-                is_active_cell,
-                is_hovered,
-                is_broadcast,
-                zoomed_pane == Some(pane_id),
+                PopoverCellFlags {
+                    interactive: leaving_at.is_none(),
+                    is_active_cell,
+                    is_hovered,
+                    is_broadcast,
+                    is_zoomed: zoomed_pane == Some(pane_id),
+                },
             );
 
             if leaving_at.is_none() {
@@ -723,7 +744,15 @@ fn popover_cell_subtitle(
     p.text_dim
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Copy)]
+struct PopoverCellFlags {
+    interactive: bool,
+    is_active_cell: bool,
+    is_hovered: bool,
+    is_broadcast: bool,
+    is_zoomed: bool,
+}
+
 fn draw_popover_cell(
     app: &App,
     frame: &mut Frame<'_>,
@@ -731,12 +760,15 @@ fn draw_popover_cell(
     pane: &crate::app::terminal::TermTab,
     cell: Rect,
     clip: Rect,
-    interactive: bool,
-    is_active_cell: bool,
-    is_hovered: bool,
-    is_broadcast: bool,
-    is_zoomed: bool,
+    flags: PopoverCellFlags,
 ) -> Option<Rect> {
+    let PopoverCellFlags {
+        interactive,
+        is_active_cell,
+        is_hovered,
+        is_broadcast,
+        is_zoomed,
+    } = flags;
     use crate::app::agent_panel::AgentVisualState;
     let is_locked = app.locked_panes.contains(&pane.id);
     let snap = app.pane_agent_snapshot(pane.id);
@@ -857,16 +889,18 @@ fn draw_popover_cell(
         draw_pane_agent_badge(
             app,
             frame,
-            Some(kind),
-            (cx, cy),
-            icon_size,
-            1.6,
-            visual_state,
-            if pane.ended.is_none() { progress } else { None },
-            fg,
-            fill_color,
-            (tx + 2.5, cy),
-            None,
+            PaneBadgeSpec {
+                agent_kind: Some(kind),
+                icon_center: (cx, cy),
+                icon_size,
+                bar_h: 1.6,
+                visual_state,
+                progress: if pane.ended.is_none() { progress } else { None },
+                base_icon_color: fg,
+                surface_bg: fill_color,
+                dot_center: (tx + 2.5, cy),
+                fallback_dot: None,
+            },
             cell_clip,
         );
         if cell.w >= 46.0 {
@@ -878,16 +912,18 @@ fn draw_popover_cell(
             && draw_pane_agent_badge(
                 app,
                 frame,
-                None,
-                (0.0, 0.0),
-                0.0,
-                0.0,
-                visual_state,
-                None,
-                fg,
-                fill_color,
-                (tx + 2.5, top_row.y + top_row.h / 2.0),
-                dot_color,
+                PaneBadgeSpec {
+                    agent_kind: None,
+                    icon_center: (0.0, 0.0),
+                    icon_size: 0.0,
+                    bar_h: 0.0,
+                    visual_state,
+                    progress: None,
+                    base_icon_color: fg,
+                    surface_bg: fill_color,
+                    dot_center: (tx + 2.5, top_row.y + top_row.h / 2.0),
+                    fallback_dot: dot_color,
+                },
                 cell_clip,
             )
         {
@@ -962,12 +998,9 @@ fn draw_popover_cell(
     None
 }
 
-/// 统一绘制窗格的 Agent 图标或回退状态点（供侧边栏行与标签悬停 Popover 单元格共用）；
-/// 返回是否实际绘制了图标或状态点。
-#[allow(clippy::too_many_arguments)]
-fn draw_pane_agent_badge(
-    app: &App,
-    frame: &mut Frame<'_>,
+/// 窗格 Agent 徽标或状态点绘制规格。
+#[derive(Clone, Copy)]
+struct PaneBadgeSpec {
     agent_kind: Option<crate::agent::AgentKind>,
     icon_center: (f32, f32),
     icon_size: f32,
@@ -978,23 +1011,45 @@ fn draw_pane_agent_badge(
     surface_bg: Color,
     dot_center: (f32, f32),
     fallback_dot: Option<Color>,
+}
+
+/// 统一绘制窗格的 Agent 图标或回退状态点（供侧边栏行与标签悬停 Popover 单元格共用）；
+/// 返回是否实际绘制了图标或状态点。
+fn draw_pane_agent_badge(
+    app: &App,
+    frame: &mut Frame<'_>,
+    spec: PaneBadgeSpec,
     clip: Rect,
 ) -> bool {
+    let PaneBadgeSpec {
+        agent_kind,
+        icon_center,
+        icon_size,
+        bar_h,
+        visual_state,
+        progress,
+        base_icon_color,
+        surface_bg,
+        dot_center,
+        fallback_dot,
+    } = spec;
     let p = &*app.palette;
+    let anim = super::terminal::AgentAnim::from_app(app);
     if let Some(kind) = agent_kind {
         super::terminal::draw_agent_icon_with_status(
             frame,
             p,
-            kind,
-            icon_center,
-            icon_size,
-            bar_h,
-            visual_state,
-            progress,
-            base_icon_color,
-            surface_bg,
-            app.agent_status_anim_phase(),
-            app.animations_enabled(),
+            super::terminal::AgentIconSpec {
+                kind,
+                center: icon_center,
+                icon_size,
+                bar_h,
+                state: visual_state,
+                progress,
+                base_icon_color,
+                cutout_bg: surface_bg,
+            },
+            anim,
             clip,
         );
         return true;
@@ -1005,8 +1060,7 @@ fn draw_pane_agent_badge(
             dot_center,
             dc,
             visual_state,
-            app.agent_status_anim_phase(),
-            app.animations_enabled(),
+            anim,
             1.0,
             clip,
         );

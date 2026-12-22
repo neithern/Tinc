@@ -61,10 +61,7 @@ pub(super) fn draw_agent_page(
     let y = draw_setting_group(
         app,
         frame,
-        clip,
-        x,
-        w,
-        y,
+        GroupLayout::new(clip, x, w, y),
         tr("上下文与通知", "Context & Notifications"),
         context_notify_items,
     );
@@ -190,11 +187,13 @@ pub(super) fn draw_default_agent_row(
     draw_label_with_reset(
         app,
         frame,
-        row,
-        SettingKey::DefaultAgent.spec().title,
-        Some(SettingKey::DefaultAgent),
+        RowMeta::new(
+            row,
+            clip,
+            SettingKey::DefaultAgent.spec().title,
+            Some(SettingKey::DefaultAgent),
+        ),
         rect.x,
-        clip,
     );
     if app.settings.hover == Some(Hit::DefaultAgentMenu) {
         frame.rect_clipped(rect, RADIUS_ROW, p.hover, clip);
@@ -232,10 +231,7 @@ pub(super) fn draw_default_agent_row(
     );
     icons::up_down(frame, arrows, p.text_dim, clip);
 
-    let hit_rect = rect.intersect(clip);
-    if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
-        app.settings.hits.push((hit_rect, Hit::DefaultAgentMenu));
-    }
+    push_clipped_hit(&mut app.settings.hits, rect, clip, Hit::DefaultAgentMenu);
 }
 
 /// 绘制「附加 CLI 参数」单行输入框（位于 `Box<SettingsUi>` 内，Enter 或失焦自动保存）。
@@ -257,11 +253,13 @@ pub(super) fn draw_agent_extra_args_row(
     draw_label_with_reset(
         app,
         frame,
-        row,
-        SettingKey::InlineAgentExtraArgs.spec().title,
-        Some(SettingKey::InlineAgentExtraArgs),
+        RowMeta::new(
+            row,
+            clip,
+            SettingKey::InlineAgentExtraArgs.spec().title,
+            Some(SettingKey::InlineAgentExtraArgs),
+        ),
         rect.x,
-        clip,
     );
     let focused = app.focused && app.focus == Focus::SettingsAgentArgs;
     field_box(app, frame, rect, p.editor_bg, focused, false);
@@ -322,17 +320,16 @@ fn draw_command_preview_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, cli
     draw_pill_button(
         app,
         frame,
-        btn,
-        btn_label,
-        PillButtonRole::Secondary,
-        hovered,
-        true,
+        PillButton {
+            rect: btn,
+            label: btn_label,
+            role: PillButtonRole::Secondary,
+            hovered,
+            enabled: true,
+        },
         clip,
     );
-    let hit_rect = btn.intersect(clip);
-    if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
-        app.settings.hits.push((hit_rect, Hit::CopyCommandPreview));
-    }
+    push_clipped_hit(&mut app.settings.hits, btn, clip, Hit::CopyCommandPreview);
 }
 
 /// 绘制单个 AI Agent 集成行（含「一键配置 / 重新配置」按钮）。
@@ -407,17 +404,16 @@ fn draw_agent_integration_row(
     draw_pill_button(
         app,
         frame,
-        install_btn,
-        install_label,
-        install_role,
-        install_hovered,
-        !installing,
+        PillButton {
+            rect: install_btn,
+            label: install_label,
+            role: install_role,
+            hovered: install_hovered,
+            enabled: !installing,
+        },
         clip,
     );
     if !installing {
-        let hit_rect = install_btn.intersect(clip);
-        if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
-            app.settings.hits.push((hit_rect, install_hit));
-        }
+        push_clipped_hit(&mut app.settings.hits, install_btn, clip, install_hit);
     }
 }

@@ -7,7 +7,7 @@ use super::TincEvent;
 use super::TincShell;
 #[cfg(target_os = "macos")]
 use crate::app::NoticeLevel;
-use crate::app::state::{SavedWindow, TincState};
+use crate::app::state::{SavedWindow, SharedUiState, TincState};
 
 impl TincShell {
     /// 汇总当前所有普通窗口状态与焦点索引并写回 `state.json`（运行期防抖保存）。
@@ -58,8 +58,7 @@ impl TincShell {
             saved,
             focused,
             quick,
-            self.search_history.clone(),
-            self.recent_remotes.clone(),
+            self.shared_state.clone(),
             &self.recorded_version,
             TincState::load,
         )
@@ -208,18 +207,17 @@ impl TincShell {
     }
 
     pub(super) fn sync_search_history_from(&mut self, from_key: u32) {
-        let Some((history, recents)) = self
-            .slot(from_key)
-            .map(|s| (s.app.search_history.clone(), s.app.recent_remotes.clone()))
-        else {
+        let Some(shared) = self.slot(from_key).map(|s| SharedUiState {
+            search_history: s.app.search_history.clone(),
+            recent_remotes: s.app.recent_remotes.clone(),
+        }) else {
             return;
         };
-        self.search_history = history.clone();
-        self.recent_remotes = recents.clone();
+        self.shared_state = shared.clone();
         for slot in &mut self.windows {
             if slot.key != from_key {
-                slot.app.adopt_search_history(history.clone());
-                slot.app.recent_remotes = recents.clone();
+                slot.app.adopt_search_history(shared.search_history.clone());
+                slot.app.recent_remotes = shared.recent_remotes.clone();
             }
         }
         self.save_all_windows();
@@ -227,13 +225,12 @@ impl TincShell {
 }
 
 /// 汇总待落盘的 `TincState`；当普通窗口列表为空且存在下拉终端快照时，保留已有磁盘状态中的
-/// `windows` 与 `focused`，仅更新 `quick_terminal`、`search_history` 与 `recent_remotes`，避免清空普通窗口快照。
+/// `windows` 与 `focused`，仅更新 `quick_terminal` 与 `shared_state`，避免清空普通窗口快照。
 pub(super) fn build_state_for_save(
     saved: Vec<SavedWindow>,
     focused: usize,
     quick: Option<SavedWindow>,
-    search_history: Vec<String>,
-    recent_remotes: Vec<String>,
+    shared_state: SharedUiState,
     recorded_version: &str,
     load_existing: impl FnOnce() -> TincState,
 ) -> Option<TincState> {
@@ -244,16 +241,16 @@ pub(super) fn build_state_for_save(
             existing.last_version = Some(recorded_version.to_owned());
         }
         existing.quick_terminal = Some(quick);
-        existing.search_history = search_history;
-        existing.recent_remotes = recent_remotes;
+        existing.search_history = shared_state.search_history;
+        existing.recent_remotes = shared_state.recent_remotes;
         return Some(existing);
     }
     Some(TincState {
         last_version: Some(recorded_version.to_owned()),
         focused: focused.min(saved.len().saturating_sub(1)),
         windows: saved,
-        search_history,
-        recent_remotes,
+        search_history: shared_state.search_history,
+        recent_remotes: shared_state.recent_remotes,
         quick_terminal: quick,
     })
 }

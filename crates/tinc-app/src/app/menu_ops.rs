@@ -21,15 +21,15 @@ impl TincApp {
                 if self.is_settings_window || self.settings.open {
                     self.close_settings();
                 } else {
-                    (self.open_settings_cb)(None);
+                    self.shell.open_settings(None);
                 }
                 self.request_redraw();
             }
             MenuCommand::Shortcuts => {
-                (self.open_settings_cb)(Some(settings::Page::Shortcuts));
+                self.shell.open_settings(Some(settings::Page::Shortcuts));
             }
             MenuCommand::About => {
-                (self.open_settings_cb)(Some(settings::Page::About));
+                self.shell.open_settings(Some(settings::Page::About));
             }
             MenuCommand::ReleaseNotes => self.open_release_notes(),
             MenuCommand::OpenGitHub => links::open_url(&update::repo_url()),
@@ -42,7 +42,7 @@ impl TincApp {
                     self.new_tab_with_shell(cwd, Some((choice.program, choice.args)));
                 }
             }
-            MenuCommand::NewWindow => (self.open_window)(),
+            MenuCommand::NewWindow => self.shell.open_window(),
             MenuCommand::SplitRight => self.split_active_tab(),
             MenuCommand::SplitDown => self.split_active_tab_down(),
             MenuCommand::ToggleZoomPane => self.toggle_zoom_pane(),
@@ -337,7 +337,7 @@ impl TincApp {
     /// 记录最近连接的远程主机名（SSH / Herdr 机器）并跨窗口同步落盘。
     pub(super) fn record_recent_remote(&mut self, host: &str) {
         if state::remember_recent_in(&mut self.recent_remotes, host, state::MAX_RECENT_REMOTES) {
-            (self.notify_search_history)();
+            self.shell.notify_shared_state();
         }
     }
 
@@ -670,7 +670,7 @@ impl TincApp {
     pub(super) fn show_connect_menu(&mut self, rect: Rect) {
         if !self.connect_probed {
             self.pending_connect_menu = Some(rect);
-            (self.request_connect_probe)();
+            self.shell.request_connect_probe();
             self.request_redraw();
             return;
         }

@@ -170,16 +170,16 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
                 draw_thin_scrollbar(
                     app,
                     frame,
-                    crate::app::geometry::ScrollbarTarget::Confirm,
-                    track,
-                    detail_clip.right(),
-                    detail_scroll,
-                    detail_max_scroll,
                     detail_content_h,
                     24.0,
-                    p.scrollbar,
-                    p.scrollbar_active,
-                    detail_clip,
+                    ScrollbarSpec {
+                        target: crate::app::geometry::ScrollbarTarget::Confirm,
+                        track,
+                        hit_right: detail_clip.right(),
+                        scroll: detail_scroll,
+                        max_scroll: detail_max_scroll,
+                        clip: detail_clip,
+                    },
                 );
             }
         }
@@ -204,11 +204,13 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         draw_pill_button(
             app,
             frame,
-            confirm_rect,
-            &action_label,
-            confirm_role,
-            hover == Some(ConfirmHit::Confirm),
-            true,
+            PillButton {
+                rect: confirm_rect,
+                label: &action_label,
+                role: confirm_role,
+                hovered: hover == Some(ConfirmHit::Confirm),
+                enabled: true,
+            },
             card,
         );
 
@@ -226,11 +228,13 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         draw_pill_button(
             app,
             frame,
-            cancel_rect,
-            cancel_label,
-            PillButtonRole::Secondary,
-            hover == Some(ConfirmHit::Cancel),
-            true,
+            PillButton {
+                rect: cancel_rect,
+                label: cancel_label,
+                role: PillButtonRole::Secondary,
+                hovered: hover == Some(ConfirmHit::Cancel),
+                enabled: true,
+            },
             card,
         );
     });

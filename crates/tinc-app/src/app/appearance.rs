@@ -303,7 +303,7 @@ impl TincApp {
             self.hc_config.hc_path = next;
             self.hc_config.save();
             self.spawn_settings_probe(true, true);
-            (self.notify_config)();
+            self.shell.notify_config();
             self.request_redraw();
         }
     }
@@ -326,7 +326,7 @@ impl TincApp {
             if self.agents_probe_started_at.is_none() {
                 self.agents_probe_started_at = Some(Instant::now());
             }
-            (self.request_agents_probe)(force);
+            self.shell.request_agents_probe(force);
             self.request_redraw();
         }
     }
@@ -424,7 +424,7 @@ impl TincApp {
             self.apply_window_appearance();
             self.place_traffic_lights();
         }
-        (self.notify_config)();
+        self.shell.notify_config();
         self.request_redraw();
     }
 
@@ -462,7 +462,7 @@ impl TincApp {
         let cfg = (*self.config).clone();
         self.adopt_config(cfg);
         self.config_save_due = Some(Instant::now() + CONFIG_SAVE_DELAY);
-        (self.notify_config)();
+        self.shell.notify_config();
     }
 
     /// 标记 Tinc 独立偏好已变更，延迟防抖写回 `config.json`。

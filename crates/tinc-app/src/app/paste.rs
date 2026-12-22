@@ -1104,7 +1104,7 @@ impl TincApp {
         {
             self.prefs.hc_guide_dismissed = true;
             self.prefs.save();
-            (self.notify_config)();
+            self.shell.notify_config();
         }
         self.error_until = None;
         self.error_entered = None;

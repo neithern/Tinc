@@ -933,31 +933,8 @@ pub struct TincApp {
     pub should_close: bool,
     /// 唤醒辅助进程消息处理的回调。
     wake: Arc<dyn Fn() + Send + Sync>,
-    /// 请求外壳新建窗口的回调。
-    open_window: Arc<dyn Fn() + Send + Sync>,
-    /// 请求外壳打开或聚焦单例设置窗口的回调。
-    open_settings_cb: Arc<dyn Fn(Option<settings::Page>) + Send + Sync>,
-    /// 通知外壳配置已变更（广播给其他窗口）。
-    notify_config: Arc<dyn Fn() + Send + Sync>,
-    /// 通知外壳搜索历史已变更（同步给其他窗口并写回 `state.json`）。
-    notify_search_history: Arc<dyn Fn() + Send + Sync>,
-    /// 通知外壳汇总所有窗口状态并写回 `state.json`。
-    save_state_cb: Arc<dyn Fn() + Send + Sync>,
-    /// 通知外壳在主终端窗口触发检查更新。
-    check_updates_cb: Arc<dyn Fn() + Send + Sync>,
-    /// 通知外壳触发指定版本的应用内下载与安装。
-    install_update_cb: Arc<dyn Fn(String, String) + Send + Sync>,
-    /// 通知外壳更新状态变更（广播给设置窗口及其他窗口）。
-    notify_update_state: Arc<dyn Fn(update::UpdateUiState) + Send + Sync>,
-    /// 通知外壳重启已就地更新的应用包并退出当前进程。
-    relaunch_cb: Arc<dyn Fn(PathBuf) + Send + Sync>,
-    /// 向外壳请求按需在后台异步探测本机已安装 AI Agent（参数 `force` 控制是否忽略缓存强制重扫）。
-    request_agents_probe: Arc<dyn Fn(bool) + Send + Sync>,
-    /// 向外壳请求按需在后台异步探测 `~/.ssh/config` 与 `hc` 可用性（供首次点击「连接到…」使用）。
-    request_connect_probe: Arc<dyn Fn() + Send + Sync>,
-    /// 通知外壳命令行入口授权安装/卸载已完成。
-    #[cfg(target_os = "macos")]
-    notify_shell_command: Arc<dyn Fn(crate::shell_command::Done) + Send + Sync>,
+    /// 向外壳事件循环发送异步通知的统一桥接器。
+    shell: crate::shell::ShellBridge,
     /// 按当前显示器刷新率缓存的帧间隔（默认 60Hz），避免高频 PTY 期间重复查询 `AppKit`。
     cached_frame_interval: Duration,
     /// 缓存的窗口最小化状态，避免 `about_to_wait` 每轮遍历窗口触发 `AppKit` FFI 查询。
@@ -1025,39 +1002,47 @@ enum PublishedSelection {
     Field { focus: Focus, len: usize, start: usize, end: usize },
 }
 
+/// 创建 [`TincApp`] 窗口实例所需的初始化参数包。
+pub(crate) struct TincAppInit {
+    pub(crate) window_key: u32,
+    pub(crate) config: Config,
+    pub(crate) themes: Arc<Themes>,
+    pub(crate) font_system: FontSystem,
+    pub(crate) wake: Arc<dyn Fn() + Send + Sync>,
+    pub(crate) shell: crate::shell::ShellBridge,
+    pub(crate) restore_state: Option<state::SavedWindow>,
+    pub(crate) shared_state: state::SharedUiState,
+    pub(crate) shells: Vec<ShellChoice>,
+    pub(crate) prefs: settings::TincPrefs,
+    pub(crate) hc_config: hc::HcConfig,
+    pub(crate) hc_available: bool,
+    pub(crate) is_settings_window: bool,
+    pub(crate) prewarmed_client: Option<helper::PtyTransport>,
+}
+
 impl TincApp {
     /// 创建一个新的 Tinc 窗口状态。
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new(
-        window_key: u32,
-        config: Config,
-        themes: Arc<Themes>,
-        font_system: FontSystem,
-        wake: Arc<dyn Fn() + Send + Sync>,
-        open_window: Arc<dyn Fn() + Send + Sync>,
-        open_settings_cb: Arc<dyn Fn(Option<settings::Page>) + Send + Sync>,
-        notify_config: Arc<dyn Fn() + Send + Sync>,
-        notify_search_history: Arc<dyn Fn() + Send + Sync>,
-        save_state_cb: Arc<dyn Fn() + Send + Sync>,
-        check_updates_cb: Arc<dyn Fn() + Send + Sync>,
-        install_update_cb: Arc<dyn Fn(String, String) + Send + Sync>,
-        notify_update_state: Arc<dyn Fn(update::UpdateUiState) + Send + Sync>,
-        relaunch_cb: Arc<dyn Fn(PathBuf) + Send + Sync>,
-        request_agents_probe: Arc<dyn Fn(bool) + Send + Sync>,
-        request_connect_probe: Arc<dyn Fn() + Send + Sync>,
-        #[cfg(target_os = "macos")] notify_shell_command: Arc<
-            dyn Fn(crate::shell_command::Done) + Send + Sync,
-        >,
-        restore_state: Option<state::SavedWindow>,
-        search_history: Vec<String>,
-        recent_remotes: Vec<String>,
-        shells: Vec<ShellChoice>,
-        prefs: settings::TincPrefs,
-        hc_config: hc::HcConfig,
-        hc_available: bool,
-        is_settings_window: bool,
-        prewarmed_client: Option<helper::PtyTransport>,
-    ) -> Self {
+    pub(crate) fn new(init: TincAppInit) -> Self {
+        let TincAppInit {
+            window_key,
+            config,
+            themes,
+            font_system,
+            wake,
+            shell,
+            restore_state,
+            shared_state,
+            shells,
+            prefs,
+            hc_config,
+            hc_available,
+            is_settings_window,
+            prewarmed_client,
+        } = init;
+        let state::SharedUiState {
+            search_history,
+            recent_remotes,
+        } = shared_state;
         let mut fonts = ViewFonts::of(&config);
         apply_terminal_line_height(&mut fonts, prefs.terminal_line_height);
         let metrics = TextMetrics::placeholder(&fonts);
@@ -1239,19 +1224,7 @@ impl TincApp {
             clipboard: None,
             should_close: false,
             wake,
-            open_window,
-            open_settings_cb,
-            notify_config,
-            notify_search_history,
-            save_state_cb,
-            check_updates_cb,
-            install_update_cb,
-            notify_update_state,
-            relaunch_cb,
-            request_agents_probe,
-            request_connect_probe,
-            #[cfg(target_os = "macos")]
-            notify_shell_command,
+            shell,
             cached_frame_interval: Duration::from_micros(16_667),
             cached_minimized: false,
             cached_occluded: false,

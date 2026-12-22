@@ -459,16 +459,16 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
                 draw_thin_scrollbar(
                     app,
                     frame,
-                    crate::app::geometry::ScrollbarTarget::GlobalFind,
-                    track,
-                    card.right(),
-                    gf.scroll as f32,
-                    max_scroll as f32,
                     total_hits as f32 / visible_max as f32 * track.h,
                     16.0,
-                    p.scrollbar,
-                    p.scrollbar_active,
-                    card,
+                    ScrollbarSpec {
+                        target: crate::app::geometry::ScrollbarTarget::GlobalFind,
+                        track,
+                        hit_right: card.right(),
+                        scroll: gf.scroll as f32,
+                        max_scroll: max_scroll as f32,
+                        clip: card,
+                    },
                 );
             }
         }
@@ -748,11 +748,13 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
             draw_pill_button(
                 app,
                 frame,
-                btn,
-                label,
-                PillButtonRole::Primary,
-                btn_hovered,
-                true,
+                PillButton {
+                    rect: btn,
+                    label,
+                    role: PillButtonRole::Primary,
+                    hovered: btn_hovered,
+                    enabled: true,
+                },
                 rect,
             );
             action_btn_rect = Some(btn);

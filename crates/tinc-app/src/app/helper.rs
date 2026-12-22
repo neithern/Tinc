@@ -799,7 +799,7 @@ impl TincApp {
         }
         if self.settings.poll_probe() {
             self.hc_available = self.settings.hc_bin_path.is_some();
-            (self.notify_config)();
+            self.shell.notify_config();
             changed = true;
         }
         if self.settings.poll_action() {
@@ -807,7 +807,7 @@ impl TincApp {
             self.agents_probe_started_at = None;
             self.installed_agents_mask =
                 crate::agent::installed_agents_mask(&self.settings.installed_agents);
-            (self.notify_config)();
+            self.shell.notify_config();
             changed = true;
         }
         let probe_gen = links::link_probe_gen();

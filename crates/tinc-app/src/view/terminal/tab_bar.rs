@@ -57,19 +57,32 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     }
 
     let new = Rect::new(new_x, button_y, BUTTON, BUTTON);
-    draw_header_icon_button(app, frame, new, header, HeaderHit::New, false, &mut hits, |f, c, col, clip| {
-        icons::plus(f, c, 9.0, col, clip);
-    });
+    draw_header_icon_button(
+        app,
+        frame,
+        HeaderIconBtn {
+            rect: new,
+            clip: header,
+            hit: HeaderHit::New,
+            loading: false,
+        },
+        &mut hits,
+        |f, c, col, clip| {
+            icons::plus(f, c, 9.0, col, clip);
+        },
+    );
 
     let new_agent_loading =
         app.pending_new_agent_tab_menu.is_some() && app.agents_probe_started_at.is_some();
     draw_header_icon_button(
         app,
         frame,
-        new_agent,
-        header,
-        HeaderHit::NewAgentTab,
-        new_agent_loading,
+        HeaderIconBtn {
+            rect: new_agent,
+            clip: header,
+            hit: HeaderHit::NewAgentTab,
+            loading: new_agent_loading,
+        },
         &mut hits,
         icons::sparkle,
     );
@@ -77,10 +90,12 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     draw_header_icon_button(
         app,
         frame,
-        connect,
-        header,
-        HeaderHit::ConnectMenu,
-        app.pending_connect_menu.is_some(),
+        HeaderIconBtn {
+            rect: connect,
+            clip: header,
+            hit: HeaderHit::ConnectMenu,
+            loading: app.pending_connect_menu.is_some(),
+        },
         &mut hits,
         icons::remote,
     );
@@ -99,10 +114,12 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     draw_header_icon_button(
         app,
         frame,
-        sidebar_btn,
-        full_header,
-        HeaderHit::AgentPanel,
-        false,
+        HeaderIconBtn {
+            rect: sidebar_btn,
+            clip: full_header,
+            hit: HeaderHit::AgentPanel,
+            loading: false,
+        },
         &mut hits,
         |f, c, col, clip| icons::sidebar(f, c, app.agent_panel.open, col, clip),
     );
@@ -110,18 +127,29 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     app.header_hits = hits;
 }
 
-/// 绘制顶栏单个图标按钮（统一处理悬停态、异步探测转菊花与点击命中区域登记）。
-#[allow(clippy::too_many_arguments)]
-fn draw_header_icon_button(
-    app: &App,
-    frame: &mut Frame<'_>,
+/// 顶栏图标按钮的布局与状态参数。
+#[derive(Clone, Copy)]
+struct HeaderIconBtn {
     rect: Rect,
     clip: Rect,
     hit: HeaderHit,
     loading: bool,
+}
+
+/// 绘制顶栏单个图标按钮（统一处理悬停态、异步探测转菊花与点击命中区域登记）。
+fn draw_header_icon_button(
+    app: &App,
+    frame: &mut Frame<'_>,
+    btn: HeaderIconBtn,
     hits: &mut Vec<(Rect, HeaderHit)>,
     draw_icon: impl FnOnce(&mut Frame<'_>, (f32, f32), Color, Rect),
 ) {
+    let HeaderIconBtn {
+        rect,
+        clip,
+        hit,
+        loading,
+    } = btn;
     let p = &app.palette;
     let hovered = app.hover == Some(hit);
     draw_button(frame, p, rect, clip, hovered, false);
@@ -366,8 +394,7 @@ pub(super) fn draw_terminal_tab(
                 dot_center,
                 dot_color,
                 vs,
-                app.agent_status_anim_phase(),
-                app.animations_enabled(),
+                AgentAnim::from_app(app),
                 1.0,
                 clip,
             );
@@ -384,11 +411,13 @@ pub(super) fn draw_terminal_tab(
         frame,
         rect,
         clip,
-        tab_display_heading(app, tab),
-        color,
-        cutout_bg,
-        agent_badges,
-        non_agent_leading_dot,
+        TabLabelSpec {
+            label: tab_display_heading(app, tab),
+            color,
+            cutout_bg,
+            badges: agent_badges,
+            has_leading_dot: non_agent_leading_dot,
+        },
     );
 
     // 底部 2px 进度条（方案 A：有 Agent 图标的标签由图标下方微条直接承载 OSC 7501 进度，避免双条叠加；
@@ -447,22 +476,40 @@ pub(in crate::view) fn draw_status_dot(frame: &mut Frame<'_>, rect: Rect, color:
     frame.rect_clipped(at, 2.5, color, clip);
 }
 
+/// Agent 状态微动效的共享相位与开关参数。
+#[derive(Clone, Copy)]
+pub(in crate::view) struct AgentAnim {
+    pub(in crate::view) phase_secs: f32,
+    pub(in crate::view) animated: bool,
+}
+
+impl AgentAnim {
+    pub(in crate::view) fn from_app(app: &App) -> Self {
+        Self {
+            phase_secs: app.agent_status_anim_phase(),
+            animated: app.animations_enabled(),
+        }
+    }
+}
+
 /// 在指定中心点绘制统一的 Agent 状态小图标/动画指示器（四处 UI 共用，`scale` 控制缩放比例）：
 /// - `Working`：旋转 250° 弧环 + 淡底轨（减弱动态效果时为静态点 + 淡环）；
 /// - `Blocked`：实心核心点 + 1.4s 缓出扩散呼吸波纹环；
 /// - `Error`：实心红点 + 静态外环（0 FPS）；
 /// - `DoneUnread`：实心绿点（0 FPS）。
-#[allow(clippy::too_many_arguments)]
 pub(in crate::view) fn draw_agent_status_indicator(
     frame: &mut Frame<'_>,
     (cx, cy): (f32, f32),
     color: Color,
     state: crate::app::agent_panel::AgentVisualState,
-    phase_secs: f32,
-    animated: bool,
+    anim: AgentAnim,
     scale: f32,
     clip: Rect,
 ) {
+    let AgentAnim {
+        phase_secs,
+        animated,
+    } = anim;
     use crate::app::agent_panel::AgentVisualState;
     use std::f32::consts::{PI, TAU};
 
@@ -530,6 +577,19 @@ pub(in crate::view) fn mark_color(p: &Palette, mark: TabMark) -> Color {
 /// 标签栏多 Agent 徽标并排时的中心间距（逻辑像素，12.5px 图标 + 5px 净间距，避免微流光条与右上角标碰撞）。
 const TAB_AGENT_STEP: f32 = 17.5;
 
+/// Agent 图标与状态指示的绘制规格。
+#[derive(Clone, Copy)]
+pub(in crate::view) struct AgentIconSpec {
+    pub(in crate::view) kind: crate::agent::AgentKind,
+    pub(in crate::view) center: (f32, f32),
+    pub(in crate::view) icon_size: f32,
+    pub(in crate::view) bar_h: f32,
+    pub(in crate::view) state: crate::app::agent_panel::AgentVisualState,
+    pub(in crate::view) progress: Option<u8>,
+    pub(in crate::view) base_icon_color: Color,
+    pub(in crate::view) cutout_bg: Color,
+}
+
 /// 方案 3（原色图标 + 底部微流光条 + 右上角完成绿点）：以 Agent 图标为核心、克制联动状态动效
 /// （Agent 面板与顶栏标签共用，图标本身颜色保持不变，仅 Ended 降灰）：
 /// - `Idle`：仅干净原色图标，零光条零圆点（0 FPS）；
@@ -538,22 +598,27 @@ const TAB_AGENT_STEP: f32 = 17.5;
 /// - `Blocked`：原色图标 + 底部琥珀呼吸条（减弱动态效果时为静态琥珀条）；
 /// - `DoneUnread`：原色图标 + 右上角静态镂空绿点，呼应 Tinc 图标上的绿色 `i` 点（0 FPS）；
 /// - `Error`：原色图标 + 右上角静态镂空红点（0 FPS）。
-#[allow(clippy::too_many_arguments)]
 pub(in crate::view) fn draw_agent_icon_with_status(
     frame: &mut Frame<'_>,
     p: &Palette,
-    kind: crate::agent::AgentKind,
-    (cx, cy): (f32, f32),
-    icon_size: f32,
-    bar_h: f32,
-    state: crate::app::agent_panel::AgentVisualState,
-    progress: Option<u8>,
-    base_icon_color: Color,
-    cutout_bg: Color,
-    phase_secs: f32,
-    animated: bool,
+    spec: AgentIconSpec,
+    anim: AgentAnim,
     clip: Rect,
 ) {
+    let AgentIconSpec {
+        kind,
+        center: (cx, cy),
+        icon_size,
+        bar_h,
+        state,
+        progress,
+        base_icon_color,
+        cutout_bg,
+    } = spec;
+    let AgentAnim {
+        phase_secs,
+        animated,
+    } = anim;
     use crate::app::agent_panel::AgentVisualState;
     use std::f32::consts::TAU;
 
@@ -655,21 +720,34 @@ fn tab_display_heading<'a>(app: &'a App, tab: &'a TermTab) -> &'a str {
     crate::app::agent_panel::resolve_agent_pane_heading(agent, &tab.title, tab.label())
 }
 
-#[allow(clippy::too_many_arguments)]
+/// 标签标题与徽标绘制参数。
+#[derive(Clone, Copy)]
+pub(super) struct TabLabelSpec<'a> {
+    pub(super) label: &'a str,
+    pub(super) color: Color,
+    pub(super) cutout_bg: Color,
+    pub(super) badges: &'a [crate::app::agent_panel::TabAgentBadge],
+    pub(super) has_leading_dot: bool,
+}
+
 pub(super) fn draw_tab_label(
     app: &App,
     frame: &mut Frame<'_>,
     rect: Rect,
     clip: Rect,
-    label: &str,
-    color: Color,
-    cutout_bg: Color,
-    badges: &[crate::app::agent_panel::TabAgentBadge],
-    has_leading_dot: bool,
+    spec: TabLabelSpec<'_>,
 ) {
     const ICON_SIZE: f32 = 12.5;
     const BAR_H: f32 = 2.0;
     const FIRST_CX: f32 = 13.5;
+
+    let TabLabelSpec {
+        label,
+        color,
+        cutout_bg,
+        badges,
+        has_leading_dot,
+    } = spec;
 
     let text_left = if badges.is_empty() {
         if has_leading_dot {
@@ -685,23 +763,23 @@ pub(super) fn draw_tab_label(
         if icon_clip.w > 0.0 && icon_clip.h > 0.0 {
             let p = &*app.palette;
             let cy = rect.y + TAB_PILL_HEIGHT / 2.0;
-            let phase = app.agent_status_anim_phase();
-            let animated = app.animations_enabled();
+            let anim = AgentAnim::from_app(app);
             for (idx, badge) in badges.iter().take(visible_count).enumerate() {
                 let cx = rect.x + FIRST_CX + idx as f32 * TAB_AGENT_STEP;
                 draw_agent_icon_with_status(
                     frame,
                     p,
-                    badge.kind,
-                    (cx, cy),
-                    ICON_SIZE,
-                    BAR_H,
-                    badge.visual_state,
-                    badge.progress,
-                    color,
-                    cutout_bg,
-                    phase,
-                    animated,
+                    AgentIconSpec {
+                        kind: badge.kind,
+                        center: (cx, cy),
+                        icon_size: ICON_SIZE,
+                        bar_h: BAR_H,
+                        state: badge.visual_state,
+                        progress: badge.progress,
+                        base_icon_color: color,
+                        cutout_bg,
+                    },
+                    anim,
                     icon_clip,
                 );
             }

@@ -16,11 +16,85 @@ use winit::event_loop::{EventLoop, EventLoopProxy};
 
 #[cfg(target_os = "macos")]
 use crate::app::OpenTarget;
-use crate::app::state::{SavedWindow, TincState};
+use crate::app::state::{SavedWindow, SharedUiState, TincState};
 use crate::app::{NoticeLevel, TincApp, ToastAction, ToastActionKind};
 use crate::ipc::IpcRequest;
 use crate::menu::MenuCommand;
 use crate::theme::Themes;
+
+/// 窗口向 `TincShell` 事件循环发送异步通知的统一轻量桥接器（替代原先 12 个 `Arc<dyn Fn>` 回调）。
+#[derive(Clone)]
+pub(crate) struct ShellBridge {
+    proxy: EventLoopProxy<TincEvent>,
+    window_key: u32,
+}
+
+impl ShellBridge {
+    pub(crate) fn new(proxy: EventLoopProxy<TincEvent>, window_key: u32) -> Self {
+        Self { proxy, window_key }
+    }
+
+    pub(crate) fn open_window(&self) {
+        let _ = self.proxy.send_event(TincEvent::NewWindow);
+    }
+
+    pub(crate) fn open_settings(&self, page: Option<crate::app::settings::Page>) {
+        let _ = self.proxy.send_event(TincEvent::OpenSettings(page));
+    }
+
+    pub(crate) fn notify_config(&self) {
+        let _ = self
+            .proxy
+            .send_event(TincEvent::ConfigChanged(self.window_key));
+    }
+
+    pub(crate) fn notify_shared_state(&self) {
+        let _ = self
+            .proxy
+            .send_event(TincEvent::SearchHistoryChanged(self.window_key));
+    }
+
+    pub(crate) fn save_state(&self) {
+        let _ = self.proxy.send_event(TincEvent::SaveState);
+    }
+
+    pub(crate) fn check_updates(&self) {
+        let _ = self
+            .proxy
+            .send_event(TincEvent::MenuCommand(MenuCommand::CheckForUpdates));
+    }
+
+    pub(crate) fn install_update(&self, version: String, release_url: String) {
+        let _ = self
+            .proxy
+            .send_event(TincEvent::InstallUpdate(version, release_url));
+    }
+
+    pub(crate) fn notify_update_state(&self, state: crate::app::update::UpdateUiState) {
+        let _ = self.proxy.send_event(TincEvent::UpdateStateChanged(state));
+    }
+
+    pub(crate) fn relaunch(&self, app_path: PathBuf) {
+        let _ = self.proxy.send_event(TincEvent::RelaunchApp(app_path));
+    }
+
+    pub(crate) fn request_agents_probe(&self, force: bool) {
+        let _ = self
+            .proxy
+            .send_event(TincEvent::ProbeInstalledAgents(force));
+    }
+
+    pub(crate) fn request_connect_probe(&self) {
+        let _ = self.proxy.send_event(TincEvent::ProbeConnectMenu);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn notify_shell_command(&self, done: crate::shell_command::Done) {
+        let _ = self
+            .proxy
+            .send_event(TincEvent::ShellCommandDone(self.window_key, done));
+    }
+}
 
 /// 发往 Tinc 事件循环的自定义事件。
 #[derive(Debug)]
@@ -132,8 +206,7 @@ pub struct TincShell {
     pending_windows: Vec<SavedWindow>,
     /// 上次保存的下拉终端独立会话（首次创建下拉终端窗口时一次性恢复）。
     quick_saved: Option<SavedWindow>,
-    search_history: Vec<String>,
-    recent_remotes: Vec<String>,
+    shared_state: SharedUiState,
     initial_focused: usize,
     show_welcome_help: bool,
     /// 已记录的最高运行版本号（保存 `state.json` 时沿用，防止旧版本退出时回退覆盖高版本）。
@@ -212,8 +285,10 @@ impl TincShell {
         let initial_focused = state.focused;
         let pending_windows = state.windows;
         let quick_saved = state.quick_terminal;
-        let search_history = state.search_history;
-        let recent_remotes = state.recent_remotes;
+        let shared_state = SharedUiState {
+            search_history: state.search_history,
+            recent_remotes: state.recent_remotes,
+        };
         let (prefs, hc_config) = crate::app::settings::TincPrefs::load_with_hc();
         // 后台异步清理已失效的 tinc-pty daemon stale socket（绝不误删存活中的旧版本 daemon）。
         tinc_pty::client::spawn_stale_socket_cleanup();
@@ -259,8 +334,7 @@ impl TincShell {
             font_system: None,
             pending_windows,
             quick_saved,
-            search_history,
-            recent_remotes,
+            shared_state,
             initial_focused,
             show_welcome_help,
             recorded_version,

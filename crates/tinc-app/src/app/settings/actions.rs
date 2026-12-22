@@ -1032,6 +1032,9 @@ pub(crate) fn apply_setting_choice(
         SettingKey::BellSound | SettingKey::AgentNotifySound => {
             #[cfg(target_os = "macos")]
             {
+                if !is_setting_enabled(key, prefs) {
+                    return HitEffect::None;
+                }
                 let next = if index == 0 {
                     String::new()
                 } else if let Some(name) = crate::macos::system_sound_names().get(index - 1) {

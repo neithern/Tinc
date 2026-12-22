@@ -3,18 +3,15 @@
 use super::*;
 
 /// 绘制带右侧下拉箭头的原生菜单行（供字体、默认 Shell 与启动目录共用）。
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_popup_row(
     app: &mut App,
     frame: &mut Frame<'_>,
-    row: Rect,
-    label: &str,
-    key: SettingKey,
+    meta: RowMeta<'_>,
     main: &str,
     more: &str,
     hit: Hit,
-    clip: Rect,
 ) {
+    let RowMeta { row, clip, key, .. } = meta;
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let size = app.fonts.ui;
@@ -30,8 +27,8 @@ pub(super) fn draw_popup_row(
         ctrl_w,
         SETTINGS_CONTROL_H,
     );
-    let enabled = crate::app::settings::is_setting_enabled(key, &app.prefs);
-    draw_label_with_reset(app, frame, row, label, Some(key), rect.x, clip);
+    let enabled = key.is_none_or(|k| crate::app::settings::is_setting_enabled(k, &app.prefs));
+    draw_label_with_reset(app, frame, meta, rect.x);
     if enabled && app.settings.hover == Some(hit) {
         frame.rect_clipped(rect, RADIUS_ROW, p.hover, clip);
     }
@@ -64,23 +61,16 @@ pub(super) fn draw_popup_row(
     icons::up_down(frame, arrows, dim_color, clip);
 
     if enabled {
-        let hit_rect = rect.intersect(clip);
-        if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
-            app.settings.hits.push((hit_rect, hit));
-        }
+        push_clipped_hit(&mut app.settings.hits, rect, clip, hit);
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_font_row(
     app: &mut App,
     frame: &mut Frame<'_>,
-    row: Rect,
-    label: &str,
-    key: SettingKey,
+    meta: RowMeta<'_>,
     configured: Option<&str>,
     hit: Hit,
-    clip: Rect,
 ) {
     let list = winc_config::font_list(configured);
     let (main, more) = match list.split_first() {
@@ -88,23 +78,20 @@ pub(super) fn draw_font_row(
         Some((first, _)) => (*first, String::new()),
         None => (t!("settings-font-default"), String::new()),
     };
-    draw_popup_row(app, frame, row, label, key, main, &more, hit, clip);
+    draw_popup_row(app, frame, meta, main, &more, hit);
 }
 
 /// 绘制深色或浅色主题分组：4 列 16:10 `mini_window` 缩略图 + 双环选中边框 + 居中名称（与 Winc 一致）。
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_theme_section(
     app: &mut App,
     frame: &mut Frame<'_>,
-    clip: Rect,
-    x: f32,
-    w: f32,
-    mut y: f32,
+    layout: GroupLayout,
     title: &str,
     dark: bool,
 ) -> f32 {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
+    let GroupLayout { x, mut y, w, clip } = layout;
     y = draw_heading(app, frame, x, y, w, title, clip);
 
     let selected_id = if dark {
@@ -166,28 +153,22 @@ pub(super) fn draw_theme_section(
         let lx = (name.x + (name.w - lw) / 2.0).round();
         ui_text_small(frame, app, lx, name, &label, color, name.intersect(clip));
 
-        let hit_rect = tile.intersect(clip);
-        if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
-            app.settings.hits.push((hit_rect, hit));
-        }
+        push_clipped_hit(&mut app.settings.hits, tile, clip, hit);
     }
     group.bottom()
 }
 
 
 /// 绘制动态宽度的分段控件行（供 Meta 键与右键单击共用）。
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_segmented_row<T: Copy + PartialEq>(
     app: &mut App,
     frame: &mut Frame<'_>,
-    row: Rect,
-    label: &str,
-    key: SettingKey,
+    meta: RowMeta<'_>,
     current: T,
     choices: &[(T, &str)],
     make_hit: fn(T) -> Hit,
-    clip: Rect,
 ) {
+    let RowMeta { row, clip, .. } = meta;
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let font = Font::ui(app.fonts.ui_small);
@@ -202,7 +183,7 @@ pub(super) fn draw_segmented_row<T: Copy + PartialEq>(
         track_w,
         SETTINGS_CONTROL_H,
     );
-    draw_label_with_reset(app, frame, row, label, Some(key), track.x, clip);
+    draw_label_with_reset(app, frame, meta, track.x);
     let seg_at = |i: usize| {
         let offset: f32 = widths[..i].iter().sum();
         Rect::new(
@@ -237,10 +218,7 @@ pub(super) fn draw_segmented_row<T: Copy + PartialEq>(
         let tw = frame.measure(font, text);
         let tx = (seg.x + (seg.w - tw) / 2.0).round();
         ui_text_small(frame, app, tx, seg, text, color, clip);
-        let hit_rect = seg.intersect(clip);
-        if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
-            app.settings.hits.push((hit_rect, hit));
-        }
+        push_clipped_hit(&mut app.settings.hits, seg, clip, hit);
     }
 }
 
@@ -272,7 +250,7 @@ pub(super) fn draw_search_results(
         if page == Page::Shortcuts {
             let gap = if drew_any { SETTINGS_GROUP_GAP } else { 0.0 };
             let (next_y, matched_any) =
-                draw_shortcut_search_group(app, frame, clip, x, w, y + gap, &q);
+                draw_shortcut_search_group(app, frame, GroupLayout::new(clip, x, w, y + gap), &q);
             if matched_any {
                 y = next_y;
                 drew_any = true;
@@ -289,7 +267,7 @@ pub(super) fn draw_search_results(
         if drew_any {
             y += SETTINGS_GROUP_GAP;
         }
-        y = draw_setting_group(app, frame, clip, x, w, y, page.title(), &keys);
+        y = draw_setting_group(app, frame, GroupLayout::new(clip, x, w, y), page.title(), &keys);
         drew_any = true;
     }
 
@@ -311,20 +289,20 @@ pub(super) fn draw_separator(frame: &mut Frame<'_>, p: &Palette, x: f32, y: f32,
 }
 
 /// 数值步进控件（对齐 Winc `draw_stepper`：按钮平时透明，悬停现底色，到上下限时变淡不可点）。
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_stepper_row(
     app: &mut App,
     frame: &mut Frame<'_>,
-    row: Rect,
-    label: &str,
-    key: Option<SettingKey>,
-    value: &str,
-    at_min: bool,
-    at_max: bool,
-    dec: Hit,
-    inc: Hit,
-    clip: Rect,
+    meta: RowMeta<'_>,
+    spec: StepperSpec<'_>,
 ) {
+    let RowMeta { row, clip, .. } = meta;
+    let StepperSpec {
+        value,
+        at_min,
+        at_max,
+        dec,
+        inc,
+    } = spec;
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let val_w = frame
@@ -344,7 +322,7 @@ pub(super) fn draw_stepper_row(
         SETTINGS_STEP_W,
         SETTINGS_CONTROL_H,
     );
-    draw_label_with_reset(app, frame, row, label, key, dec_rect.x, clip);
+    draw_label_with_reset(app, frame, meta, dec_rect.x);
 
     for (rect, hit, enabled, is_plus) in [
         (dec_rect, dec, !at_min, false),
@@ -363,10 +341,7 @@ pub(super) fn draw_stepper_row(
             icons::minus(frame, center(rect), 8.0, color, clip);
         }
         if enabled {
-            let hit_rect = rect.intersect(clip);
-            if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
-                app.settings.hits.push((hit_rect, hit));
-            }
+            push_clipped_hit(&mut app.settings.hits, rect, clip, hit);
         }
     }
 
@@ -376,17 +351,14 @@ pub(super) fn draw_stepper_row(
 }
 
 /// 开关控件行（复用 `controls::switch`）。
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_switch_row(
     app: &mut App,
     frame: &mut Frame<'_>,
-    row: Rect,
-    label: &str,
-    key: Option<SettingKey>,
+    meta: RowMeta<'_>,
     on: bool,
     hit: Hit,
-    clip: Rect,
 ) {
+    let RowMeta { row, clip, .. } = meta;
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let track = Rect::new(
@@ -395,12 +367,9 @@ pub(super) fn draw_switch_row(
         SETTINGS_SWITCH_W,
         SETTINGS_SWITCH_H,
     );
-    draw_label_with_reset(app, frame, row, label, key, track.x, clip);
+    draw_label_with_reset(app, frame, meta, track.x);
     controls::switch(frame, p, track, if on { 1.0 } else { 0.0 }, clip);
-    let hit_rect = track.inset(-4.0, -4.0).intersect(clip);
-    if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
-        app.settings.hits.push((hit_rect, hit));
-    }
+    push_clipped_hit(&mut app.settings.hits, track.inset(-4.0, -4.0), clip, hit);
 }
 
 /// 示意小窗口主题缩略图（原样移植自 `winc-app/src/view/settings.rs::mini_window`）。

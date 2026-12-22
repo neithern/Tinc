@@ -110,12 +110,14 @@ pub(super) fn draw_about_page(
     draw_switch_row(
         app,
         frame,
-        r3,
-        tr("每日自动检查更新", "Check for Updates Daily"),
-        None,
+        RowMeta::new(
+            r3,
+            clip,
+            tr("每日自动检查更新", "Check for Updates Daily"),
+            None,
+        ),
         app.prefs.auto_check_updates,
         Hit::AutoCheckUpdates,
-        clip,
     );
     let ai_y = info.bottom() + SETTINGS_GROUP_GAP;
     let ai_y = draw_heading(app, frame, x, ai_y, w, tr("Agent 支持", "Agent Support"), clip);

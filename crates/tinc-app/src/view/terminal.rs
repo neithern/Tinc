@@ -88,7 +88,8 @@ use overlays::{draw_error_toast, draw_find, draw_find_marks, draw_global_find, d
 use overlays::FindMarkLayout;
 use tab_bar::draw_header;
 pub(super) use tab_bar::{
-    draw_agent_icon_with_status, draw_agent_status_indicator, draw_status_dot, mark_color,
+    AgentAnim, AgentIconSpec, draw_agent_icon_with_status, draw_agent_status_indicator,
+    draw_status_dot, mark_color,
 };
 
 /// 在圆角岛屿区域内绘制窗格内容：
@@ -313,19 +314,21 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
                     app,
                     frame,
                     p,
-                    rect,
-                    pane_id,
-                    expanded,
-                    interactive,
-                    locked,
-                    can_split_right,
-                    can_split_down,
-                    pane_count > 1,
-                    zoomed && is_active_pane,
-                    overlay_top,
-                    opacity,
-                    dy,
-                    avoid_rect,
+                    PaneToolbarSpec {
+                        pane_rect: rect,
+                        pane_id,
+                        expanded,
+                        interactive,
+                        locked,
+                        can_split_right,
+                        can_split_down,
+                        can_zoom: pane_count > 1,
+                        is_zoomed: zoomed && is_active_pane,
+                        bar_y: overlay_top,
+                        opacity,
+                        dy,
+                        cursor_rect: avoid_rect,
+                    },
                 ) {
                     badge_right = toolbar.x - 8.0;
                 } else if show_toolbar {
@@ -387,15 +390,9 @@ fn draw_floating_toolbar_surface(frame: &mut Frame<'_>, p: &Palette, bar: Rect, 
     frame.rect_clipped(bar, radius, p.popup_bg.alpha(1.0), clip);
 }
 
-/// 在窗格右上角绘制复用弹出浮层样式（`draw_raised_surface`，实色不透明 + 柔影细边）的浮动工具栏：
-/// - 若工具栏区域会覆盖当前可见的终端光标（含输入法组字区）或行内 `?` Agent 输入条，直接隐藏且不注册命中区；
-/// - 悬停窗格时展示：关闭窗格（仅多窗格时显示）、放大/还原（仅多窗格时显示）、向右拆分、向下拆分、锁定/解锁；
-/// - 未悬停但窗格处于锁定状态时，仅保留同风格的锁定状态按钮常驻提示。
-#[allow(clippy::too_many_arguments)]
-fn draw_pane_toolbar(
-    app: &mut App,
-    frame: &mut Frame<'_>,
-    p: &Palette,
+/// 窗格右上角浮动工具栏的渲染参数。
+#[derive(Clone, Copy)]
+struct PaneToolbarSpec {
     pane_rect: Rect,
     pane_id: u16,
     expanded: bool,
@@ -409,7 +406,33 @@ fn draw_pane_toolbar(
     opacity: f32,
     dy: f32,
     cursor_rect: Option<Rect>,
+}
+
+/// 在窗格右上角绘制复用弹出浮层样式（`draw_raised_surface`，实色不透明 + 柔影细边）的浮动工具栏：
+/// - 若工具栏区域会覆盖当前可见的终端光标（含输入法组字区）或行内 `?` Agent 输入条，直接隐藏且不注册命中区；
+/// - 悬停窗格时展示：关闭窗格（仅多窗格时显示）、放大/还原（仅多窗格时显示）、向右拆分、向下拆分、锁定/解锁；
+/// - 未悬停但窗格处于锁定状态时，仅保留同风格的锁定状态按钮常驻提示。
+fn draw_pane_toolbar(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    spec: PaneToolbarSpec,
 ) -> Option<Rect> {
+    let PaneToolbarSpec {
+        pane_rect,
+        pane_id,
+        expanded,
+        interactive,
+        locked,
+        can_split_right,
+        can_split_down,
+        can_zoom,
+        is_zoomed,
+        bar_y,
+        opacity,
+        dy,
+        cursor_rect,
+    } = spec;
     let btn = BUTTON_SMALL;
     let mut items = Vec::with_capacity(5);
     if expanded {
@@ -569,12 +592,34 @@ fn draw_pane(
         let (number, block_index) = match view_row {
             ViewRow::Line(number) => (number, tab.block_at(number)),
             ViewRow::Fold(block, hidden) => {
-                draw_band(app, frame, tab, view_row, Some(block), row, band_clip, hover_band);
+                draw_band(
+                    app,
+                    frame,
+                    tab,
+                    band_clip,
+                    BandRow {
+                        row: view_row,
+                        block_index: Some(block),
+                        at: row,
+                        hover_band,
+                    },
+                );
                 draw_fold(app, frame, row, (block, hidden), hover_band, view);
                 continue;
             }
         };
-        draw_band(app, frame, tab, view_row, block_index, row, band_clip, hover_band);
+        draw_band(
+            app,
+            frame,
+            tab,
+            band_clip,
+            BandRow {
+                row: view_row,
+                block_index,
+                at: row,
+                hover_band,
+            },
+        );
         if number == tab.history.1 + u64::from(tab.cursor.row) {
             cursor_y = Some(y);
         }
@@ -691,15 +736,15 @@ fn draw_pane(
         draw_scrollbar_thumb(
             app,
             frame,
-            crate::app::geometry::ScrollbarTarget::Terminal(pane_id),
-            track,
             thumb,
-            card.right(),
-            tab.scroll as f32 + tab.scroll_frac,
-            tab.max_scroll() as f32,
-            p.scrollbar,
-            p.scrollbar_active,
-            card,
+            ScrollbarSpec {
+                target: crate::app::geometry::ScrollbarTarget::Terminal(pane_id),
+                track,
+                hit_right: card.right(),
+                scroll: tab.scroll as f32 + tab.scroll_frac,
+                max_scroll: tab.max_scroll() as f32,
+                clip: card,
+            },
         );
     }
 
@@ -930,11 +975,13 @@ fn draw_inline_agent_capsule(
             if let Some(hit) = draw_text_button(
                 app,
                 frame,
-                pill,
-                toggle_tag,
-                pill.h / 2.0,
-                None,
-                toggle_fg,
+                TextButton {
+                    rect: pill,
+                    text: toggle_tag,
+                    radius: pill.h / 2.0,
+                    bg: None,
+                    fg: toggle_fg,
+                },
                 pane_rect,
             ) {
                 push_inline_hit(&mut app.header_hits, hit, HeaderHit::InlineAgentContinue);
@@ -1034,18 +1081,29 @@ fn draw_link_hint_pill(
     ui_text_small(frame, app, tx, pill, &hint.label, p.editor_bg, view);
 }
 
+/// 命令块左侧色带单行参数。
+#[derive(Clone, Copy)]
+struct BandRow {
+    row: ViewRow,
+    block_index: Option<usize>,
+    at: Rect,
+    hover_band: Option<usize>,
+}
+
 /// 命令块左侧色带。
-#[allow(clippy::too_many_arguments)]
 fn draw_band(
     app: &App,
     frame: &mut Frame<'_>,
     tab: &TermTab,
-    row: ViewRow,
-    block_index: Option<usize>,
-    at: Rect,
     card: Rect,
-    hover_band: Option<usize>,
+    band: BandRow,
 ) {
+    let BandRow {
+        row,
+        block_index,
+        at,
+        hover_band,
+    } = band;
     let index = match row {
         ViewRow::Fold(block, _) => Some(block),
         ViewRow::Line(_) => block_index,

@@ -8,10 +8,9 @@ use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, Position};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{Window, WindowAttributes};
 
-use super::{TincEvent, TincShell, WindowSlot};
+use super::{ShellBridge, TincEvent, TincShell, WindowSlot};
 use crate::app::state::{DEFAULT_HEIGHT, DEFAULT_WIDTH, MIN_HEIGHT, MIN_WIDTH, SavedWindow};
-use crate::app::{TincApp, build_font_set};
-use crate::menu::MenuCommand;
+use crate::app::{TincApp, TincAppInit, build_font_set};
 
 /// 窗口至少要有该尺寸（逻辑像素）留在显示器内（对齐 Winc `placement::VISIBLE_MARGIN`）。
 const VISIBLE_MARGIN: f64 = 128.0;
@@ -182,90 +181,26 @@ impl TincShell {
         let wake = Arc::new(move || {
             let _ = proxy.send_event(TincEvent::Terminal(key));
         });
-        let new_window_proxy = self.proxy.clone();
-        let open_window = Arc::new(move || {
-            let _ = new_window_proxy.send_event(TincEvent::NewWindow);
-        });
-        let settings_proxy = self.proxy.clone();
-        let open_settings_cb = Arc::new(move |page| {
-            let _ = settings_proxy.send_event(TincEvent::OpenSettings(page));
-        });
-        let cfg_proxy = self.proxy.clone();
-        let notify_config = Arc::new(move || {
-            let _ = cfg_proxy.send_event(TincEvent::ConfigChanged(key));
-        });
-        let history_proxy = self.proxy.clone();
-        let notify_search_history = Arc::new(move || {
-            let _ = history_proxy.send_event(TincEvent::SearchHistoryChanged(key));
-        });
-        let save_proxy = self.proxy.clone();
-        let save_state_cb = Arc::new(move || {
-            let _ = save_proxy.send_event(TincEvent::SaveState);
-        });
-        let update_proxy = self.proxy.clone();
-        let check_updates_cb = Arc::new(move || {
-            let _ = update_proxy.send_event(TincEvent::MenuCommand(MenuCommand::CheckForUpdates));
-        });
-        let install_proxy = self.proxy.clone();
-        let install_update_cb = Arc::new(move |version, release_url| {
-            let _ = install_proxy.send_event(TincEvent::InstallUpdate(version, release_url));
-        });
-        let update_state_proxy = self.proxy.clone();
-        let notify_update_state = Arc::new(move |state| {
-            let _ = update_state_proxy.send_event(TincEvent::UpdateStateChanged(state));
-        });
-        let relaunch_proxy = self.proxy.clone();
-        let relaunch_cb = Arc::new(move |app_path| {
-            let _ = relaunch_proxy.send_event(TincEvent::RelaunchApp(app_path));
-        });
-        let agents_probe_proxy = self.proxy.clone();
-        let request_agents_probe = Arc::new(move |force| {
-            let _ = agents_probe_proxy.send_event(TincEvent::ProbeInstalledAgents(force));
-        });
-        let connect_probe_proxy = self.proxy.clone();
-        let request_connect_probe = Arc::new(move || {
-            let _ = connect_probe_proxy.send_event(TincEvent::ProbeConnectMenu);
-        });
-        #[cfg(target_os = "macos")]
-        let notify_shell_command = {
-            let sc_proxy = self.proxy.clone();
-            Arc::new(move |done| {
-                let _ = sc_proxy.send_event(TincEvent::ShellCommandDone(key, done));
-            })
-        };
         let shells = self
             .shells
             .clone()
             .unwrap_or_else(crate::app::terminal::minimal_local_shells);
-        let mut app = TincApp::new(
-            key,
-            self.config.clone(),
-            Arc::clone(&self.themes),
+        let mut app = TincApp::new(TincAppInit {
+            window_key: key,
+            config: self.config.clone(),
+            themes: Arc::clone(&self.themes),
             font_system,
             wake,
-            open_window,
-            open_settings_cb,
-            notify_config,
-            notify_search_history,
-            save_state_cb,
-            check_updates_cb,
-            install_update_cb,
-            notify_update_state,
-            relaunch_cb,
-            request_agents_probe,
-            request_connect_probe,
-            #[cfg(target_os = "macos")]
-            notify_shell_command,
-            restored,
-            self.search_history.clone(),
-            self.recent_remotes.clone(),
+            shell: ShellBridge::new(self.proxy.clone(), key),
+            restore_state: restored,
+            shared_state: self.shared_state.clone(),
             shells,
-            self.prefs.clone(),
-            self.hc_config.clone(),
-            self.hc_available,
+            prefs: self.prefs.clone(),
+            hc_config: self.hc_config.clone(),
+            hc_available: self.hc_available,
             is_settings_window,
             prewarmed_client,
-        );
+        });
         app.adopt_shortcuts(Arc::clone(&self.shortcuts));
         app.adopt_update_state(self.update_state.clone());
         if let Some(agents) = &self.installed_agents {

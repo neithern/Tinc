@@ -340,14 +340,14 @@ impl TincApp {
     /// 同步更新状态到当前窗口及所有其他窗口（包含独立设置窗口）。
     fn emit_update_state(&mut self, state: UpdateUiState) {
         self.settings.update_state = state.clone();
-        (self.notify_update_state)(state);
+        self.shell.notify_update_state(state);
         self.request_redraw();
     }
 
     /// 触发指定版本的安装更新（macOS 走应用内下载安装，其他平台打开 Release 页面）。
     pub(super) fn trigger_install_update(&self, version: String, release_url: String) {
         if cfg!(target_os = "macos") {
-            (self.install_update_cb)(version, release_url);
+            self.shell.install_update(version, release_url);
         } else {
             super::links::open_url(&release_url);
         }
@@ -435,7 +435,7 @@ impl TincApp {
             UpdateCheckOutcome::Available { latest, url, notes } => {
                 self.prefs.last_update_check_secs = now_unix_secs();
                 self.schedule_prefs_save();
-                (self.notify_config)();
+                self.shell.notify_config();
                 self.emit_update_state(UpdateUiState::Available {
                     latest: latest.clone(),
                     release_url: url.clone(),
@@ -462,7 +462,7 @@ impl TincApp {
             UpdateCheckOutcome::UpToDate { current } => {
                 self.prefs.last_update_check_secs = now_unix_secs();
                 self.schedule_prefs_save();
-                (self.notify_config)();
+                self.shell.notify_config();
                 self.emit_update_state(UpdateUiState::UpToDate {
                     current: current.clone(),
                 });
@@ -813,7 +813,7 @@ impl TincApp {
     pub(super) fn relaunch_updated_app(&mut self, app_path: &Path) {
         self.flush_pending_config_saves();
         self.save_state();
-        (self.relaunch_cb)(app_path.to_path_buf());
+        self.shell.relaunch(app_path.to_path_buf());
     }
 }
 

@@ -357,7 +357,7 @@ impl TincApp {
             if self.is_settings_window || self.settings.open {
                 self.close_settings();
             } else {
-                (self.open_settings_cb)(None);
+                self.shell.open_settings(None);
             }
             self.request_redraw();
             return;
@@ -704,11 +704,11 @@ impl TincApp {
                 if self.is_settings_window || self.settings.open {
                     self.close_settings();
                 } else {
-                    (self.open_settings_cb)(None);
+                    self.shell.open_settings(None);
                 }
                 self.request_redraw();
             }
-            ShortcutAction::NewWindow => (self.open_window)(),
+            ShortcutAction::NewWindow => self.shell.open_window(),
             ShortcutAction::CloseWindow => self.request_close_window(),
             ShortcutAction::NewTab => self.new_tab(self.active_cwd()),
             ShortcutAction::ReopenClosedTab => self.reopen_closed_tab(),
@@ -840,7 +840,7 @@ impl TincApp {
     /// 打开设置界面：主窗口委托外壳聚焦单例设置窗口，独立设置窗口则直接激活并按需探测「集成」页。
     pub(super) fn open_settings(&mut self) {
         if !self.is_settings_window {
-            (self.open_settings_cb)(None);
+            self.shell.open_settings(None);
             return;
         }
         self.dismiss_tooltip();
@@ -1042,7 +1042,7 @@ impl TincApp {
         }
         self.cancel_shortcut_recording();
         self.schedule_prefs_save();
-        (self.notify_config)();
+        self.shell.notify_config();
         self.request_redraw();
     }
 
@@ -1057,7 +1057,7 @@ impl TincApp {
         );
         self.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs));
         self.schedule_prefs_save();
-        (self.notify_config)();
+        self.shell.notify_config();
         self.request_redraw();
     }
 
@@ -1066,7 +1066,7 @@ impl TincApp {
         reset_all_shortcuts(&mut self.prefs);
         self.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs));
         self.schedule_prefs_save();
-        (self.notify_config)();
+        self.shell.notify_config();
         self.request_redraw();
     }
 
@@ -1104,12 +1104,12 @@ impl TincApp {
         if outcome == Outcome::Denied {
             self.settings.shell_command_busy = true;
             self.settings.shell_command_notice = None;
-            let notify = Arc::clone(&self.notify_shell_command);
+            let shell = self.shell.clone();
             let _ = std::thread::Builder::new()
                 .name("tinc-shell-cmd".to_owned())
                 .spawn(move || {
                     let outcome = shell_command::run_authorized(&placement, installing);
-                    notify(Done { outcome });
+                    shell.notify_shell_command(Done { outcome });
                 });
             self.request_redraw();
             return;

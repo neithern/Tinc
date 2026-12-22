@@ -80,6 +80,15 @@ pub(crate) struct SavedWindow {
     pub tabs: Vec<SavedTab>,
 }
 
+/// 跨窗口共享且持久化到 `state.json` 的轻量界面状态（搜索历史 + 最近连接的远程主机）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SharedUiState {
+    /// 最近使用过的终端查找搜索词（最新的在前）。
+    pub search_history: Vec<String>,
+    /// 最近连接过的远程主机名（SSH / Herdr 机器，最新的在前）。
+    pub recent_remotes: Vec<String>,
+}
+
 /// Tinc 独立多窗口会话状态。
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TincState {

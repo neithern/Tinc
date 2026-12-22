@@ -94,7 +94,7 @@ impl TincApp {
             return;
         }
         self.sync_find_field_history();
-        (self.notify_search_history)();
+        self.shell.notify_shared_state();
     }
 
     /// 以指定关键字打开或更新查找条并立即刷新匹配结果。
@@ -151,7 +151,7 @@ impl TincApp {
         if let Some(find) = &mut self.find {
             find.field.set_history(std::iter::empty());
         }
-        (self.notify_search_history)();
+        self.shell.notify_shared_state();
         self.request_redraw();
     }
 

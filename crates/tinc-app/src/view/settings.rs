@@ -201,11 +201,13 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         if let Some(hit) = draw_text_button(
             app,
             frame,
-            open_btn,
-            open_label,
-            RADIUS_TAB,
-            hovered.then_some(p.hover),
-            fg,
+            TextButton {
+                rect: open_btn,
+                text: open_label,
+                radius: RADIUS_TAB,
+                bg: hovered.then_some(p.hover),
+                fg,
+            },
             header,
         ) {
             app.settings.hits.push((hit, Hit::OpenConfig));
@@ -263,21 +265,21 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     draw_thin_scrollbar(
         app,
         frame,
-        crate::app::geometry::ScrollbarTarget::Settings,
-        Rect::new(
-            body.right() - sb_w - winc_theme::SCROLLBAR_INSET,
-            body.y,
-            sb_w,
-            body.h,
-        ),
-        body.right(),
-        app.settings.scroll,
-        app.settings.max_scroll,
         content_h,
         24.0,
-        p.scrollbar,
-        p.scrollbar_active,
-        card,
+        ScrollbarSpec {
+            target: crate::app::geometry::ScrollbarTarget::Settings,
+            track: Rect::new(
+                body.right() - sb_w - winc_theme::SCROLLBAR_INSET,
+                body.y,
+                sb_w,
+                body.h,
+            ),
+            hit_right: body.right(),
+            scroll: app.settings.scroll,
+            max_scroll: app.settings.max_scroll,
+            clip: card,
+        },
     );
 
     // 卡片本体与（浮层模式下的）遮罩兜底命中。
@@ -382,21 +384,66 @@ fn two_lines(row: Rect) -> (Rect, Rect) {
     (top, bottom)
 }
 
+/// 设置页分组绘制的几何布局（合并 `(x, y, w, clip)`）。
+#[derive(Clone, Copy)]
+pub(super) struct GroupLayout {
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) w: f32,
+    pub(super) clip: Rect,
+}
+
+impl GroupLayout {
+    pub(super) const fn new(clip: Rect, x: f32, w: f32, y: f32) -> Self {
+        Self { x, y, w, clip }
+    }
+}
+
+/// 单个设置行控件的公共元数据（合并 `row`、`clip`、`label`、`key`）。
+#[derive(Clone, Copy)]
+pub(super) struct RowMeta<'a> {
+    pub(super) row: Rect,
+    pub(super) clip: Rect,
+    pub(super) label: &'a str,
+    pub(super) key: Option<SettingKey>,
+}
+
+impl<'a> RowMeta<'a> {
+    pub(super) const fn new(row: Rect, clip: Rect, label: &'a str, key: Option<SettingKey>) -> Self {
+        Self { row, clip, label, key }
+    }
+}
+
+/// 左侧标题与说明渲染参数。
+#[derive(Clone, Copy)]
+pub(super) struct RowLabel<'a> {
+    pub(super) title: &'a str,
+    pub(super) desc: Option<&'a str>,
+    pub(super) reset_hit: Option<Hit>,
+    pub(super) enabled: bool,
+}
+
+/// 步进控件行的数值与边界描述。
+#[derive(Clone, Copy)]
+pub(super) struct StepperSpec<'a> {
+    pub(super) value: &'a str,
+    pub(super) at_min: bool,
+    pub(super) at_max: bool,
+    pub(super) dec: Hit,
+    pub(super) inc: Hit,
+}
+
 /// 绘制设置项左侧标题、可选「恢复默认」链接与可选副标题说明（常规设置行与快捷键行共用）。
-#[allow(clippy::too_many_arguments)]
 fn draw_row_label(
     app: &mut App,
     frame: &mut Frame<'_>,
     row: Rect,
-    title: &str,
-    desc: Option<&str>,
-    reset_hit: Option<Hit>,
-    control_x: f32,
     clip: Rect,
-    enabled: bool,
+    control_x: f32,
+    label: RowLabel<'_>,
 ) {
     let p = &*app.palette;
-    let (title_rect, desc_rect) = if desc.is_some() {
+    let (title_rect, desc_rect) = if label.desc.is_some() {
         let (top, bottom) = two_lines(row);
         (top, Some(bottom))
     } else {
@@ -404,29 +451,30 @@ fn draw_row_label(
     };
     let x = row.x + SETTINGS_INSET;
     let reset_label = tr("恢复默认", "Reset");
-    let reset_reserve = if reset_hit.is_some() {
+    let reset_reserve = if label.reset_hit.is_some() {
         frame.measure(Font::ui(app.fonts.ui), reset_label) + 18.0
     } else {
         8.0
     };
     let label_max_w = (control_x - reset_reserve - x).max(24.0);
-    let shown_label = truncate_end(frame, title, app.fonts.ui, label_max_w);
-    let title_color = if enabled { p.text } else { p.text_dim };
+    let shown_label = truncate_end(frame, label.title, app.fonts.ui, label_max_w);
+    let title_color = if label.enabled { p.text } else { p.text_dim };
     let end = ui_text(frame, app, x, title_rect, &shown_label, title_color, clip);
-    if let Some(hit_kind) = reset_hit {
+    if let Some(hit_kind) = label.reset_hit {
         let hovered = app.settings.hover == Some(hit_kind);
         let color = if hovered { p.accent } else { p.text_dim };
         let rx = end + 10.0;
         if rx + 16.0 < control_x {
             let last = ui_text(frame, app, rx, title_rect, reset_label, color, clip);
-            let hit =
-                Rect::new(rx - 4.0, title_rect.y, last - rx + 8.0, title_rect.h).intersect(clip);
-            if hit.h > 0.0 && hit.w > 0.0 {
-                app.settings.hits.push((hit, hit_kind));
-            }
+            push_clipped_hit(
+                &mut app.settings.hits,
+                Rect::new(rx - 4.0, title_rect.y, last - rx + 8.0, title_rect.h),
+                clip,
+                hit_kind,
+            );
         }
     }
-    if let (Some(desc), Some(bottom)) = (desc, desc_rect) {
+    if let (Some(desc), Some(bottom)) = (label.desc, desc_rect) {
         let room = (control_x - 12.0 - x).max(0.0);
         if room > 8.0 {
             let shown = truncate_end(frame, desc, app.fonts.ui_small, room);
@@ -439,34 +487,41 @@ fn draw_row_label(
 fn draw_label_with_reset(
     app: &mut App,
     frame: &mut Frame<'_>,
-    row: Rect,
-    label: &str,
-    key: Option<SettingKey>,
+    meta: RowMeta<'_>,
     control_x: f32,
-    clip: Rect,
 ) {
-    let desc = key.and_then(|k| setting_desc_for(app, k));
-    let enabled = key.is_none_or(|k| crate::app::settings::is_setting_enabled(k, &app.prefs));
-    let reset_hit = key
+    let desc = meta.key.and_then(|k| setting_desc_for(app, k));
+    let enabled = meta.key.is_none_or(|k| crate::app::settings::is_setting_enabled(k, &app.prefs));
+    let reset_hit = meta
+        .key
         .filter(|&k| enabled && is_changed(&app.config, &app.hc_config, &app.prefs, k))
         .map(Hit::Reset);
-    draw_row_label(app, frame, row, label, desc.as_deref(), reset_hit, control_x, clip, enabled);
+    draw_row_label(
+        app,
+        frame,
+        meta.row,
+        meta.clip,
+        control_x,
+        RowLabel {
+            title: meta.label,
+            desc: desc.as_deref(),
+            reset_hit,
+            enabled,
+        },
+    );
 }
 
 /// 绘制一组设置项：组标题 + 圆角卡片 + 行间分隔线。
-#[allow(clippy::too_many_arguments)]
 fn draw_setting_group(
     app: &mut App,
     frame: &mut Frame<'_>,
-    clip: Rect,
-    x: f32,
-    w: f32,
-    mut y: f32,
+    layout: GroupLayout,
     title: &str,
     keys: &[SettingKey],
 ) -> f32 {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
+    let GroupLayout { x, mut y, w, clip } = layout;
     y = draw_heading(app, frame, x, y, w, title, clip);
     let total_h: f32 = keys.iter().map(|&k| setting_row_height(k)).sum();
     let group = Rect::new(x, y, w, total_h);
@@ -493,6 +548,7 @@ fn draw_setting_row(
     clip: Rect,
 ) {
     let label = key.spec().title;
+    let meta = RowMeta::new(row, clip, label, Some(key));
     let weight_min = *Config::FONT_WEIGHT_RANGE.start() as u16;
     let weight_max = *Config::FONT_WEIGHT_RANGE.end() as u16;
     match key {
@@ -503,7 +559,7 @@ fn draw_setting_row(
         | SettingKey::BellSound
         | SettingKey::AgentNotifySound => {
             let current = crate::app::settings::setting_choice_label(key, &app.config, &app.prefs);
-            draw_popup_row(app, frame, row, label, key, &current, "", Hit::SettingMenu(key), clip);
+            draw_popup_row(app, frame, meta, &current, "", Hit::SettingMenu(key));
         }
         SettingKey::ThemeMode => {
             let choices = [
@@ -514,13 +570,10 @@ fn draw_setting_row(
             draw_segmented_row(
                 app,
                 frame,
-                row,
-                label,
-                key,
+                meta,
                 app.config.theme.unwrap_or(ThemeChoice::Auto),
                 &choices,
                 Hit::ThemeMode,
-                clip,
             );
         }
         SettingKey::CursorStyle => {
@@ -532,13 +585,10 @@ fn draw_setting_row(
             draw_segmented_row(
                 app,
                 frame,
-                row,
-                label,
-                key,
+                meta,
                 app.config.terminal_cursor_style.unwrap_or(CursorStyle::Block),
                 &choices,
                 Hit::CursorStyle,
-                clip,
             );
         }
         SettingKey::Osc52Write => {
@@ -551,13 +601,10 @@ fn draw_setting_row(
             draw_segmented_row(
                 app,
                 frame,
-                row,
-                label,
-                key,
+                meta,
                 app.prefs.osc52_write,
                 &choices,
                 Hit::Osc52Write,
-                clip,
             );
         }
         SettingKey::InlineAgentPermissionMode => {
@@ -570,13 +617,10 @@ fn draw_setting_row(
             draw_segmented_row(
                 app,
                 frame,
-                row,
-                label,
-                key,
+                meta,
                 app.prefs.inline_agent_permission,
                 &choices,
                 Hit::InlineAgentPermissionMode,
-                clip,
             );
         }
         SettingKey::AgentNotify => {
@@ -589,13 +633,10 @@ fn draw_setting_row(
             draw_segmented_row(
                 app,
                 frame,
-                row,
-                label,
-                key,
+                meta,
                 app.prefs.agent_notify,
                 &choices,
                 Hit::AgentNotify,
-                clip,
             );
         }
         SettingKey::Zoom => {
@@ -603,15 +644,14 @@ fn draw_setting_row(
             draw_stepper_row(
                 app,
                 frame,
-                row,
-                label,
-                Some(key),
-                &format!("{cur}%"),
-                cur <= ZOOM_STEPS[0],
-                cur >= *ZOOM_STEPS.last().unwrap_or(&200),
-                Hit::Zoom(false),
-                Hit::Zoom(true),
-                clip,
+                meta,
+                StepperSpec {
+                    value: &format!("{cur}%"),
+                    at_min: cur <= ZOOM_STEPS[0],
+                    at_max: cur >= *ZOOM_STEPS.last().unwrap_or(&200),
+                    dec: Hit::Zoom(false),
+                    inc: Hit::Zoom(true),
+                },
             );
         }
         SettingKey::WindowOpacity => {
@@ -619,15 +659,14 @@ fn draw_setting_row(
             draw_stepper_row(
                 app,
                 frame,
-                row,
-                label,
-                Some(key),
-                &format!("{cur}%"),
-                cur <= 40,
-                cur >= 100,
-                Hit::WindowOpacity(false),
-                Hit::WindowOpacity(true),
-                clip,
+                meta,
+                StepperSpec {
+                    value: &format!("{cur}%"),
+                    at_min: cur <= 40,
+                    at_max: cur >= 100,
+                    dec: Hit::WindowOpacity(false),
+                    inc: Hit::WindowOpacity(true),
+                },
             );
         }
         SettingKey::WindowVibrancy => {
@@ -640,27 +679,15 @@ fn draw_setting_row(
             draw_segmented_row(
                 app,
                 frame,
-                row,
-                label,
-                key,
+                meta,
                 app.prefs.window_vibrancy,
                 &choices,
                 Hit::WindowVibrancy,
-                clip,
             );
         }
         SettingKey::UiFont => {
             let configured = app.config.ui_font.clone();
-            draw_font_row(
-                app,
-                frame,
-                row,
-                label,
-                key,
-                configured.as_deref(),
-                Hit::UiFontMenu,
-                clip,
-            );
+            draw_font_row(app, frame, meta, configured.as_deref(), Hit::UiFontMenu);
         }
         SettingKey::UiSize => {
             let size = app.config.ui_size.unwrap_or(UI_FONT);
@@ -668,15 +695,14 @@ fn draw_setting_row(
             draw_stepper_row(
                 app,
                 frame,
-                row,
-                label,
-                Some(key),
-                &format!("{size:.0}"),
-                size <= *range.start(),
-                size >= *range.end(),
-                Hit::UiSize(false),
-                Hit::UiSize(true),
-                clip,
+                meta,
+                StepperSpec {
+                    value: &format!("{size:.0}"),
+                    at_min: size <= *range.start(),
+                    at_max: size >= *range.end(),
+                    dec: Hit::UiSize(false),
+                    inc: Hit::UiSize(true),
+                },
             );
         }
         SettingKey::UiFontWeight => {
@@ -684,44 +710,33 @@ fn draw_setting_row(
             draw_stepper_row(
                 app,
                 frame,
-                row,
-                label,
-                Some(key),
-                &format!("{weight}"),
-                weight <= weight_min,
-                weight >= weight_max,
-                Hit::UiFontWeight(false),
-                Hit::UiFontWeight(true),
-                clip,
+                meta,
+                StepperSpec {
+                    value: &format!("{weight}"),
+                    at_min: weight <= weight_min,
+                    at_max: weight >= weight_max,
+                    dec: Hit::UiFontWeight(false),
+                    inc: Hit::UiFontWeight(true),
+                },
             );
         }
         SettingKey::TermFont => {
             let configured = app.config.terminal_font.clone();
-            draw_font_row(
-                app,
-                frame,
-                row,
-                label,
-                key,
-                configured.as_deref(),
-                Hit::TermFontMenu,
-                clip,
-            );
+            draw_font_row(app, frame, meta, configured.as_deref(), Hit::TermFontMenu);
         }
         SettingKey::TermSize => {
             let size = app.config.terminal_size.unwrap_or(CODE_FONT);
             draw_stepper_row(
                 app,
                 frame,
-                row,
-                label,
-                Some(key),
-                &format!("{size:.0}"),
-                size <= 8.0,
-                size >= 32.0,
-                Hit::TermSize(false),
-                Hit::TermSize(true),
-                clip,
+                meta,
+                StepperSpec {
+                    value: &format!("{size:.0}"),
+                    at_min: size <= 8.0,
+                    at_max: size >= 32.0,
+                    dec: Hit::TermSize(false),
+                    inc: Hit::TermSize(true),
+                },
             );
         }
         SettingKey::TermFontWeight => {
@@ -729,41 +744,36 @@ fn draw_setting_row(
             draw_stepper_row(
                 app,
                 frame,
-                row,
-                label,
-                Some(key),
-                &format!("{weight}"),
-                weight <= weight_min,
-                weight >= weight_max,
-                Hit::TermFontWeight(false),
-                Hit::TermFontWeight(true),
-                clip,
+                meta,
+                StepperSpec {
+                    value: &format!("{weight}"),
+                    at_min: weight <= weight_min,
+                    at_max: weight >= weight_max,
+                    dec: Hit::TermFontWeight(false),
+                    inc: Hit::TermFontWeight(true),
+                },
             );
         }
         SettingKey::CursorBlinking => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.config.terminal_cursor_blinking != Some(false),
             Hit::CursorBlinking,
-            clip,
         ),
         SettingKey::TermLineHeight => {
             let cur = app.prefs.terminal_line_height;
             draw_stepper_row(
                 app,
                 frame,
-                row,
-                label,
-                Some(key),
-                &format!("{cur}%"),
-                cur <= 90,
-                cur >= 160,
-                Hit::TermLineHeight(false),
-                Hit::TermLineHeight(true),
-                clip,
+                meta,
+                StepperSpec {
+                    value: &format!("{cur}%"),
+                    at_min: cur <= 90,
+                    at_max: cur >= 160,
+                    dec: Hit::TermLineHeight(false),
+                    inc: Hit::TermLineHeight(true),
+                },
             );
         }
         SettingKey::TermPadding => {
@@ -771,15 +781,14 @@ fn draw_setting_row(
             draw_stepper_row(
                 app,
                 frame,
-                row,
-                label,
-                Some(key),
-                &format!("{cur} px"),
-                cur == 0,
-                cur >= 32,
-                Hit::TermPadding(false),
-                Hit::TermPadding(true),
-                clip,
+                meta,
+                StepperSpec {
+                    value: &format!("{cur} px"),
+                    at_min: cur == 0,
+                    at_max: cur >= 32,
+                    dec: Hit::TermPadding(false),
+                    inc: Hit::TermPadding(true),
+                },
             );
         }
         SettingKey::Scrollback => {
@@ -787,15 +796,14 @@ fn draw_setting_row(
             draw_stepper_row(
                 app,
                 frame,
-                row,
-                label,
-                Some(key),
-                &format!("{lines}"),
-                lines <= 1_000,
-                lines >= 100_000,
-                Hit::Scrollback(false),
-                Hit::Scrollback(true),
-                clip,
+                meta,
+                StepperSpec {
+                    value: &format!("{lines}"),
+                    at_min: lines <= 1_000,
+                    at_max: lines >= 100_000,
+                    dec: Hit::Scrollback(false),
+                    inc: Hit::Scrollback(true),
+                },
             );
         }
         SettingKey::Contrast => {
@@ -803,26 +811,22 @@ fn draw_setting_row(
             draw_stepper_row(
                 app,
                 frame,
-                row,
-                label,
-                Some(key),
-                &format!("{contrast:.1}"),
-                contrast <= 0.0,
-                contrast >= 7.0,
-                Hit::Contrast(false),
-                Hit::Contrast(true),
-                clip,
+                meta,
+                StepperSpec {
+                    value: &format!("{contrast:.1}"),
+                    at_min: contrast <= 0.0,
+                    at_max: contrast >= 7.0,
+                    dec: Hit::Contrast(false),
+                    inc: Hit::Contrast(true),
+                },
             );
         }
         SettingKey::BoldBright => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.config.terminal_bold_is_bright == Some(true),
             Hit::BoldBright,
-            clip,
         ),
         SettingKey::DefaultShell => draw_default_shell_row(app, frame, row, clip),
         SettingKey::StartFolder => draw_start_folder_row(app, frame, row, clip),
@@ -837,131 +841,97 @@ fn draw_setting_row(
             draw_segmented_row(
                 app,
                 frame,
-                row,
-                label,
-                key,
+                meta,
                 app.config
                     .terminal_right_click
                     .unwrap_or(TerminalRightClick::Menu),
                 &choices,
                 Hit::RightClick,
-                clip,
             );
         }
         SettingKey::CopyOnSelect => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.config.terminal_copy_on_select == Some(true),
             Hit::CopyOnSelect,
-            clip,
         ),
         SettingKey::ClickToMoveCursor => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.prefs.click_to_move_cursor,
             Hit::ClickToMoveCursor,
-            clip,
         ),
         SettingKey::ShiftEnterNewline => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.prefs.shift_enter_newline,
             Hit::ShiftEnterNewline,
-            clip,
         ),
         SettingKey::WheelZoom => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.config.wheel_zoom != Some(false),
             Hit::WheelZoom,
-            clip,
         ),
         SettingKey::ShellIntegration => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.config.terminal_shell_integration != Some(false),
             Hit::ShellIntegration,
-            clip,
         ),
         SettingKey::Prompt => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.config.terminal_prompt != Some(false),
             Hit::Prompt,
-            clip,
         ),
         SettingKey::RestoreSession => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.config.terminal_restore_session != Some(false),
             Hit::RestoreSession,
-            clip,
         ),
         SettingKey::RestoreOutput => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.config.terminal_restore_output != Some(false),
             Hit::RestoreOutput,
-            clip,
         ),
         SettingKey::ConfirmClose => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.config.terminal_confirm_close != Some(false),
             Hit::ConfirmClose,
-            clip,
         ),
         SettingKey::CloseOnCleanExit => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.prefs.close_on_clean_exit,
             Hit::CloseOnCleanExit,
-            clip,
         ),
         SettingKey::QuickTerminalWidth => {
             let cur = app.prefs.quick_terminal_width;
             draw_stepper_row(
                 app,
                 frame,
-                row,
-                label,
-                Some(key),
-                &format!("{cur}%"),
-                cur <= 30,
-                cur >= 100,
-                Hit::QuickTerminalWidth(false),
-                Hit::QuickTerminalWidth(true),
-                clip,
+                meta,
+                StepperSpec {
+                    value: &format!("{cur}%"),
+                    at_min: cur <= 30,
+                    at_max: cur >= 100,
+                    dec: Hit::QuickTerminalWidth(false),
+                    inc: Hit::QuickTerminalWidth(true),
+                },
             );
         }
         SettingKey::QuickTerminalHeight => {
@@ -969,36 +939,29 @@ fn draw_setting_row(
             draw_stepper_row(
                 app,
                 frame,
-                row,
-                label,
-                Some(key),
-                &format!("{cur}%"),
-                cur <= 30,
-                cur >= 80,
-                Hit::QuickTerminalHeight(false),
-                Hit::QuickTerminalHeight(true),
-                clip,
+                meta,
+                StepperSpec {
+                    value: &format!("{cur}%"),
+                    at_min: cur <= 30,
+                    at_max: cur >= 80,
+                    dec: Hit::QuickTerminalHeight(false),
+                    inc: Hit::QuickTerminalHeight(true),
+                },
             );
         }
         SettingKey::QuickTerminalAnimate => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.prefs.quick_terminal_animate,
             Hit::QuickTerminalAnimate,
-            clip,
         ),
         SettingKey::QuickTerminalHideOnBlur => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.prefs.quick_terminal_hide_on_blur,
             Hit::QuickTerminalHideOnBlur,
-            clip,
         ),
         SettingKey::LocalKeepAlive => {
             integration::draw_local_keep_alive_row(app, frame, row, label, clip);
@@ -1006,55 +969,40 @@ fn draw_setting_row(
         SettingKey::TerminalBackend => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.hc_config.backend == TerminalBackend::HerdrCore,
             Hit::TerminalBackend,
-            clip,
         ),
         SettingKey::HcPath => draw_hc_path_row(app, frame, row, clip),
         SettingKey::InlineAgentEnabled => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.prefs.inline_agent_enabled,
             Hit::InlineAgentEnabled,
-            clip,
         ),
         SettingKey::RemoteMdRender => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.prefs.remote_md_render,
             Hit::RemoteMdRender,
-            clip,
         ),
         SettingKey::DefaultAgent => draw_default_agent_row(app, frame, row, clip),
         SettingKey::InlineAgentExtraArgs => draw_agent_extra_args_row(app, frame, row, clip),
         SettingKey::InlineAgentContinue => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.prefs.inline_agent_continue,
             Hit::InlineAgentContinue,
-            clip,
         ),
         SettingKey::InlineAgentAttachErrorContext => draw_switch_row(
             app,
             frame,
-            row,
-            label,
-            Some(key),
+            meta,
             app.prefs.inline_agent_attach_error_context,
             Hit::InlineAgentAttachErrorContext,
-            clip,
         ),
     }
 }
@@ -1074,7 +1022,13 @@ fn draw_page_sections(
         if i > 0 {
             y += SETTINGS_GROUP_GAP;
         }
-        y = draw_setting_group(app, frame, clip, x, w, y, section.title.get(), section.items);
+        y = draw_setting_group(
+            app,
+            frame,
+            GroupLayout::new(clip, x, w, y),
+            section.title.get(),
+            section.items,
+        );
     }
     y
 }
@@ -1092,12 +1046,30 @@ fn draw_appearance(
         if i > 0 {
             y += SETTINGS_GROUP_GAP;
         }
-        y = draw_setting_group(app, frame, clip, x, w, y, section.title.get(), section.items);
+        y = draw_setting_group(
+            app,
+            frame,
+            GroupLayout::new(clip, x, w, y),
+            section.title.get(),
+            section.items,
+        );
         if section.items == [SettingKey::ThemeMode] {
             y += SETTINGS_GROUP_GAP;
-            y = draw_theme_section(app, frame, clip, x, w, y, tr("深色主题", "Dark Themes"), true);
+            y = draw_theme_section(
+                app,
+                frame,
+                GroupLayout::new(clip, x, w, y),
+                tr("深色主题", "Dark Themes"),
+                true,
+            );
             y += SETTINGS_GROUP_GAP;
-            y = draw_theme_section(app, frame, clip, x, w, y, tr("浅色主题", "Light Themes"), false);
+            y = draw_theme_section(
+                app,
+                frame,
+                GroupLayout::new(clip, x, w, y),
+                tr("浅色主题", "Light Themes"),
+                false,
+            );
         }
     }
     y

@@ -128,11 +128,13 @@ fn draw_reset_all_button(
     if let Some(hit) = draw_text_button(
         app,
         frame,
-        btn,
-        label,
-        RADIUS_ROW,
-        hovered.then_some(p.hover),
-        fg,
+        TextButton {
+            rect: btn,
+            text: label,
+            radius: RADIUS_ROW,
+            bg: hovered.then_some(p.hover),
+            fg,
+        },
         clip,
     ) {
         app.settings.hits.push((hit, Hit::ResetAllShortcuts));
@@ -166,11 +168,10 @@ fn draw_shortcut_row(
         app,
         frame,
         row,
-        action,
-        recording.is_some(),
-        recording.and_then(|r| r.pending),
-        is_macos,
         clip,
+        action,
+        recording.map(|r| r.pending),
+        is_macos,
     );
 
     // 2. 左侧标题与偏离默认时的「恢复默认」小链接
@@ -179,7 +180,19 @@ fn draw_shortcut_row(
         .shortcuts
         .is_customized(action, is_macos)
         .then_some(Hit::ResetShortcut(action));
-    draw_row_label(app, frame, row, title, None, reset_hit, pill_left, clip, true);
+    draw_row_label(
+        app,
+        frame,
+        row,
+        clip,
+        pill_left,
+        RowLabel {
+            title,
+            desc: None,
+            reset_hit,
+            enabled: true,
+        },
+    );
 
     // 3. 若处于录制态且存在冲突/警告/拒绝提示，在行底绘制内联提示条与操作按钮
     if let Some(pending) = recording.and_then(|r| r.pending) {
@@ -194,16 +207,14 @@ fn draw_shortcut_row(
 }
 
 /// 在行右侧绘制可点击的按键帽胶囊（正常态 / 悬停态 / 录制态 / 禁绑态），返回胶囊左边界。
-#[allow(clippy::too_many_arguments)]
 fn draw_shortcut_pill(
     app: &mut App,
     frame: &mut Frame<'_>,
     row: Rect,
-    action: ShortcutAction,
-    is_recording: bool,
-    pending: Option<ShortcutPending>,
-    is_macos: bool,
     clip: Rect,
+    action: ShortcutAction,
+    recording: Option<Option<ShortcutPending>>,
+    is_macos: bool,
 ) -> f32 {
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
@@ -214,7 +225,7 @@ fn draw_shortcut_pill(
     let pill_h = SETTINGS_CONTROL_H;
     let pill_y = row.y + (row.h - pill_h) / 2.0;
 
-    if is_recording {
+    if let Some(pending) = recording {
         // 录制态：若当前按住了修饰键，实时展示按住的修饰键帽 + `…`；否则展示引导提示。
         let mut live_caps = [""; 5];
         let mut live_len = 0usize;
@@ -243,10 +254,7 @@ fn draw_shortcut_pill(
             frame.rect_clipped(pill, RADIUS_ROW, p.accent.alpha(0.14), clip);
             outline(frame, p.accent, pill, RADIUS_ROW, clip);
             draw_keycaps_in_rect(app, frame, pill, &live_caps[..live_len], clip);
-            let hit_rect = pill.intersect(clip);
-            if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
-                app.settings.hits.push((hit_rect, hit));
-            }
+            push_clipped_hit(&mut app.settings.hits, pill, clip, hit);
             return pill.x;
         }
 
@@ -262,10 +270,7 @@ fn draw_shortcut_pill(
             frame.rect_clipped(pill, RADIUS_ROW, p.warning.alpha(0.14), clip);
             outline(frame, p.warning, pill, RADIUS_ROW, clip);
             draw_keycaps_in_rect(app, frame, pill, &caps[..len], clip);
-            let hit_rect = pill.intersect(clip);
-            if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
-                app.settings.hits.push((hit_rect, hit));
-            }
+            push_clipped_hit(&mut app.settings.hits, pill, clip, hit);
             return pill.x;
         }
 
@@ -277,10 +282,7 @@ fn draw_shortcut_pill(
         outline(frame, p.accent, pill, RADIUS_ROW, clip);
         let tx = (pill.x + (pill.w - tw) / 2.0).round();
         ui_text_small(frame, app, tx, pill, prompt, p.accent, clip);
-        let hit_rect = pill.intersect(clip);
-        if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
-            app.settings.hits.push((hit_rect, hit));
-        }
+        push_clipped_hit(&mut app.settings.hits, pill, clip, hit);
         return pill.x;
     }
 
@@ -294,10 +296,7 @@ fn draw_shortcut_pill(
             outline(frame, p.popup_border, pill, RADIUS_ROW, clip);
         }
         draw_keycaps_in_rect(app, frame, pill, &caps[..len], clip);
-        let hit_rect = pill.intersect(clip);
-        if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
-            app.settings.hits.push((hit_rect, hit));
-        }
+        push_clipped_hit(&mut app.settings.hits, pill, clip, hit);
         return pill.x;
     }
 
@@ -313,10 +312,7 @@ fn draw_shortcut_pill(
     }
     let tx = (pill.x + (pill.w - tw) / 2.0).round();
     ui_text_small(frame, app, tx, pill, unset, p.text_dim, clip);
-    let hit_rect = pill.intersect(clip);
-    if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
-        app.settings.hits.push((hit_rect, hit));
-    }
+    push_clipped_hit(&mut app.settings.hits, pill, clip, hit);
     pill.x
 }
 
@@ -391,11 +387,13 @@ fn draw_pending_banner(
     if let Some(hit_c) = draw_text_button(
         app,
         frame,
-        cancel_rect,
-        cancel_label,
-        RADIUS_ROW,
-        cancel_hover.then_some(p.hover),
-        if cancel_hover { p.text } else { p.text_muted },
+        TextButton {
+            rect: cancel_rect,
+            text: cancel_label,
+            radius: RADIUS_ROW,
+            bg: cancel_hover.then_some(p.hover),
+            fg: if cancel_hover { p.text } else { p.text_muted },
+        },
         clip,
     ) {
         app.settings.hits.push((hit_c, Hit::CancelShortcutRecord));
@@ -414,9 +412,18 @@ fn draw_pending_banner(
         let btn = Rect::new(right, btn_y, bw, btn_h);
         let hovered = app.settings.hover == Some(Hit::ConfirmShortcutPending);
         let bg = accent.alpha(if hovered { 0.28 } else { 0.18 });
-        if let Some(hit_ok) =
-            draw_text_button(app, frame, btn, lbl, RADIUS_ROW, Some(bg), accent, clip)
-        {
+        if let Some(hit_ok) = draw_text_button(
+            app,
+            frame,
+            TextButton {
+                rect: btn,
+                text: lbl,
+                radius: RADIUS_ROW,
+                bg: Some(bg),
+                fg: accent,
+            },
+            clip,
+        ) {
             app.settings.hits.push((hit_ok, Hit::ConfirmShortcutPending));
         }
     }
@@ -475,16 +482,13 @@ fn draw_pending_banner(
 }
 
 /// 在设置搜索结果中绘制匹配的快捷键分组（支持原地点击录制与单项恢复）。
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_shortcut_search_group(
     app: &mut App,
     frame: &mut Frame<'_>,
-    clip: Rect,
-    x: f32,
-    w: f32,
-    mut y: f32,
+    layout: GroupLayout,
     q: &str,
 ) -> (f32, bool) {
+    let GroupLayout { x, mut y, w, clip } = layout;
     let is_macos = cfg!(target_os = "macos");
     let mut matched = [ShortcutAction::OpenSettings; ShortcutAction::COUNT];
     let mut count = 0usize;

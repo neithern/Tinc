@@ -18,10 +18,7 @@ pub(super) fn draw_integration_page(
     let y = draw_setting_group(
         app,
         frame,
-        clip,
-        x,
-        w,
-        y,
+        GroupLayout::new(clip, x, w, y),
         "Shell",
         &[SettingKey::Prompt, SettingKey::ShellIntegration],
     );
@@ -148,18 +145,17 @@ pub(super) fn draw_action_row_tail(
     draw_pill_button(
         app,
         frame,
-        btn,
-        tail.btn_label,
-        role,
-        hovered,
-        tail.clickable,
+        PillButton {
+            rect: btn,
+            label: tail.btn_label,
+            role,
+            hovered,
+            enabled: tail.clickable,
+        },
         clip,
     );
     if tail.clickable {
-        let hit = btn.intersect(clip);
-        if hit.h > 0.0 && hit.w > 0.0 {
-            app.settings.hits.push((hit, tail.hit));
-        }
+        push_clipped_hit(&mut app.settings.hits, btn, clip, tail.hit);
     }
 }
 
@@ -210,12 +206,14 @@ pub(super) fn draw_local_keep_alive_row(
         app,
         frame,
         top_rect,
-        label,
-        None,
-        reset_hit,
-        track.x,
         clip,
-        true,
+        track.x,
+        RowLabel {
+            title: label,
+            desc: None,
+            reset_hit,
+            enabled: true,
+        },
     );
 
     let seg_at = |i: usize| {
@@ -514,13 +512,15 @@ pub(super) fn draw_default_shell_row(app: &mut App, frame: &mut Frame<'_>, row: 
     draw_popup_row(
         app,
         frame,
-        row,
-        t!("settings-terminal-shell"),
-        SettingKey::DefaultShell,
+        RowMeta::new(
+            row,
+            clip,
+            t!("settings-terminal-shell"),
+            Some(SettingKey::DefaultShell),
+        ),
         &display,
         "",
         Hit::DefaultShellMenu,
-        clip,
     );
 }
 
@@ -538,13 +538,15 @@ pub(super) fn draw_start_folder_row(app: &mut App, frame: &mut Frame<'_>, row: R
     draw_popup_row(
         app,
         frame,
-        row,
-        t!("settings-terminal-start-folder"),
-        SettingKey::StartFolder,
+        RowMeta::new(
+            row,
+            clip,
+            t!("settings-terminal-start-folder"),
+            Some(SettingKey::StartFolder),
+        ),
         &display,
         "",
         Hit::StartFolderMenu,
-        clip,
     );
 }
 
@@ -562,11 +564,13 @@ pub(super) fn draw_hc_path_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, 
     draw_label_with_reset(
         app,
         frame,
-        row,
-        SettingKey::HcPath.spec().title,
-        Some(SettingKey::HcPath),
+        RowMeta::new(
+            row,
+            clip,
+            SettingKey::HcPath.spec().title,
+            Some(SettingKey::HcPath),
+        ),
         rect.x,
-        clip,
     );
     let focused = app.focused && app.focus == Focus::SettingsHcPath;
     field_box(app, frame, rect, p.editor_bg, focused, false);
