@@ -30,6 +30,10 @@ const OSC133_DONE: &[u8] = b"\x1b]133;D";
 const MAX_FILTER_PENDING_INPUT: usize = 4 << 20;
 /// 过滤子进程收尾期间最多排队等待的后续原始输出；超限则放弃该次渲染并原样补发，避免快速输出造成无界内存。
 const MAX_CLOSING_PENDING_BYTES: usize = 4 << 20;
+/// 后台启动 md-render 期间最多暂存的后续过滤输入；超限则放弃本次过滤并原样补发。
+const MAX_STARTING_PENDING_BYTES: usize = 4 << 20;
+/// 后台启动 md-render 的最长等待时间；超时则降级为原样透传，避免输出被无限期搁置。
+const MD_RENDER_SPAWN_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// 将过滤子进程 stdin 写端设为非阻塞，避免慢/挂起的 `md-render` 阻塞整个 daemon poll 线程。
 #[allow(unsafe_code)]
@@ -58,7 +62,8 @@ struct ActiveFilter {
 }
 
 impl ActiveFilter {
-    fn spawn() -> Option<Self> {
+    /// 在调用线程中同步解析并启动 md-render 子进程（生产路径应经后台 helper 线程调用）。
+    fn spawn_blocking() -> Option<Self> {
         let exe = resolve_acp_tty_binary()?;
         let mut child = Command::new(exe)
             .args(["md-render", "--tty"])
@@ -256,6 +261,38 @@ impl Drop for ActiveFilter {
     }
 }
 
+/// 后台启动 md-render 的中间态：helper 线程完成后经 `rx` 交付（`None` 表示启动失败）。
+struct StartingFilter {
+    rx: Receiver<Option<ActiveFilter>>,
+    /// 启动期间已到达的过滤输入；子进程就绪后按原顺序回放，超时/失败则原样补发。
+    pending_input: VecDeque<u8>,
+    deadline: Instant,
+}
+
+impl StartingFilter {
+    fn new(rx: Receiver<Option<ActiveFilter>>) -> Self {
+        Self {
+            rx,
+            pending_input: VecDeque::new(),
+            deadline: Instant::now() + MD_RENDER_SPAWN_TIMEOUT,
+        }
+    }
+}
+
+/// 用独立 helper 线程执行 `resolve_acp_tty_binary` 与 `Command::spawn`，避免阻塞单线程 poll 循环。
+fn spawn_filter_thread() -> Option<Receiver<Option<ActiveFilter>>> {
+    let (tx, rx) = mpsc::channel::<Option<ActiveFilter>>();
+    thread::Builder::new()
+        .name("tinc-pty-md-spawn".to_owned())
+        .spawn(move || {
+            let filter = ActiveFilter::spawn_blocking();
+            // 接收端已超时/丢弃时 send 返回 Err 并附带 filter，drop 时由 ActiveFilter::drop 回收子进程。
+            let _ = tx.send(filter);
+        })
+        .ok()?;
+    Some(rx)
+}
+
 /// 将裸 `\n` 规范化为 `\r\n`（兼容 `winc_pty::Terminal::feed` 终端光标归零约定）。
 fn emit_crlf(bytes: &[u8], last_was_cr: &mut bool, sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
     if !bytes.contains(&b'\n') {
@@ -385,22 +422,30 @@ fn trailing_marker_prefix_len(buf: &[u8], markers: &[&[u8]]) -> usize {
 }
 
 /// 每会话一个的轻量 OSC 7502 Markdown 旁路过滤器。
+#[cfg(test)]
+type TestSpawn = Box<dyn Fn() -> Option<Receiver<Option<ActiveFilter>>> + Send>;
+
 #[derive(Default)]
 pub struct MdFilter {
     active: Option<ActiveFilter>,
     pending: Vec<u8>,
     closing: Vec<ActiveFilter>,
+    /// 后台启动 md-render 的中间态（构造子进程期间继续有界缓存后续输入）。
+    starting: Option<StartingFilter>,
+    #[cfg(test)]
+    test_spawn: Option<TestSpawn>,
 }
 
 impl MdFilter {
     /// 当前是否正处于远端 Markdown 过滤态。
     #[inline]
     pub fn is_active(&self) -> bool {
-        self.active.is_some() || !self.closing.is_empty()
+        self.active.is_some() || !self.closing.is_empty() || self.starting.is_some()
     }
 
     /// 非阻塞回收 `acp-tty md-render` 已产出的渲染字节并喂给 `sink`。
     pub fn drain_output(&mut self, sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
+        self.poll_starting(sink);
         let active_alive = self.active.as_mut().is_none_or(|active| active.drain(sink));
         if !active_alive && let Some(mut active) = self.active.take() {
             active.begin_finish();
@@ -417,6 +462,72 @@ impl MdFilter {
         if self.closing.is_empty() && self.active.is_none() && !self.pending.is_empty() {
             let deferred = std::mem::take(&mut self.pending);
             self.feed(&deferred, sink);
+        }
+    }
+
+    /// 创建异步启动：生产路径用 helper 线程；测试可注入同步返回的假启动结果。
+    fn spawn_filter_async(&self) -> Option<Receiver<Option<ActiveFilter>>> {
+        #[cfg(test)]
+        if let Some(spawn) = &self.test_spawn {
+            return spawn();
+        }
+        spawn_filter_thread()
+    }
+
+    /// 启动期间把新输入追加到有界暂存队列；超限时丢弃本次过滤，按原顺序补发旧暂存与新字节。
+    fn queue_while_starting(&mut self, bytes: &[u8], sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
+        let Some(starting) = self.starting.as_mut() else {
+            sink(bytes);
+            return;
+        };
+        if starting.pending_input.len().saturating_add(bytes.len()) <= MAX_STARTING_PENDING_BYTES {
+            starting.pending_input.extend(bytes.iter().copied());
+        } else {
+            let starting = self.starting.take().expect("starting checked above");
+            let pending: Vec<u8> = starting.pending_input.into_iter().collect();
+            if !pending.is_empty() {
+                sink(&pending);
+            }
+            if !bytes.is_empty() {
+                sink(bytes);
+            }
+        }
+    }
+
+    /// 轮询后台启动结果：成功则接管子进程并回放已缓存输入；失败/超时则按原顺序原样补发。
+    fn poll_starting(&mut self, sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
+        let Some(starting) = self.starting.as_ref() else {
+            return;
+        };
+        let result: Result<Option<ActiveFilter>, ()> = match starting.rx.try_recv() {
+            Ok(filter) => Ok(filter),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Ok(None),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                if Instant::now() >= starting.deadline {
+                    Ok(None)
+                } else {
+                    Err(())
+                }
+            }
+        };
+        let Ok(filter) = result else {
+            return;
+        };
+        let starting = self.starting.take().expect("starting checked above");
+        match filter {
+            Some(filter) => {
+                self.active = Some(filter);
+                let buffered: Vec<u8> = starting.pending_input.into_iter().collect();
+                if !buffered.is_empty() {
+                    self.feed(&buffered, sink);
+                }
+            }
+            None => {
+                let pending: Vec<u8> = starting.pending_input.into_iter().collect();
+                if !pending.is_empty() {
+                    sink(&pending);
+                }
+            }
         }
     }
 
@@ -472,6 +583,10 @@ impl MdFilter {
 
     /// 会话退出时刷完未输出缓冲并开始非阻塞收尾（由 `drain_output` 逐帧推进）。
     pub fn finish(&mut self, sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
+        // 后台启动尚未落定：继续等待 helper 完成或超时，由 drain_output 接管/降级，不丢已缓存内容。
+        if self.starting.is_some() {
+            return;
+        }
         if self.active.is_some() {
             let tail = std::mem::take(&mut self.pending);
             self.finish_active_with(&tail);
@@ -485,6 +600,11 @@ impl MdFilter {
 
     /// 处理一段来自 PTY 的原始输出字节。
     pub fn feed(&mut self, bytes: &[u8], sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
+        // 后台启动 md-render 尚未完成：先有界暂存，待 helper 就绪后按原顺序回放。
+        if self.starting.is_some() {
+            self.queue_while_starting(bytes, sink);
+            return;
+        }
         // 上一段 filter 仍在收尾：先排队，等它结束后按原顺序继续解释。
         if !self.closing.is_empty() {
             self.queue_while_closing(bytes, sink);
@@ -508,6 +628,10 @@ impl MdFilter {
         let mut pos = 0usize;
         while pos < work.len() {
             let rest = &work[pos..];
+            if self.starting.is_some() {
+                self.queue_while_starting(rest, sink);
+                break;
+            }
             if !self.closing.is_empty() {
                 self.queue_while_closing(rest, sink);
                 break;
@@ -581,8 +705,8 @@ impl MdFilter {
                     sink(&rest[..sp]);
                 }
                 pos += sp + START_MARKER.len();
-                if let Some(child) = ActiveFilter::spawn() {
-                    self.active = Some(child);
+                if let Some(rx) = self.spawn_filter_async() {
+                    self.starting = Some(StartingFilter::new(rx));
                 }
             } else {
                 let keep = trailing_marker_prefix_len(rest, &[START_MARKER]);
@@ -602,6 +726,59 @@ impl MdFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 用 `/bin/cat` 充当确定性的假 `md-render`：原样回显 stdin，供异步接管/顺序测试使用。
+    fn spawn_cat_filter() -> ActiveFilter {
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("/bin/cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn fake md-render cat");
+        let stdin = child.stdin.take().unwrap();
+        assert!(set_stdin_nonblocking(&stdin));
+        let mut stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let reader = thread::spawn(move || {
+            let mut buf = [0u8; 256];
+            loop {
+                match stdout.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        ActiveFilter {
+            child,
+            stdin: Some(stdin),
+            pending_input: VecDeque::new(),
+            fallback: Vec::new(),
+            rx,
+            reader: Some(reader),
+            last_was_cr: false,
+            finish_at: None,
+            reader_closed: false,
+            kill_sent: false,
+        }
+    }
+
+    fn test_spawner() -> (MdFilter, mpsc::Sender<Option<ActiveFilter>>) {
+        use std::sync::{Arc, Mutex};
+
+        let (tx, rx) = mpsc::channel::<Option<ActiveFilter>>();
+        let slot = Arc::new(Mutex::new(Some(rx)));
+        let filter = MdFilter {
+            test_spawn: Some(Box::new(move || slot.lock().unwrap().take())),
+            ..MdFilter::default()
+        };
+        (filter, tx)
+    }
 
     #[test]
     fn emit_crlf_normalizes_bare_lf_without_doubling_existing_crlf() {
@@ -699,6 +876,8 @@ mod tests {
             }),
             pending: Vec::new(),
             closing: Vec::new(),
+            starting: None,
+            test_spawn: None,
         };
 
         let started = Instant::now();
@@ -773,6 +952,8 @@ mod tests {
             }),
             pending: Vec::new(),
             closing: Vec::new(),
+            starting: None,
+            test_spawn: None,
         };
 
         // 子进程完全不读 stdin：连续喂入超过管道缓冲与排队上限的字节也必须立即返回。
@@ -860,6 +1041,8 @@ mod tests {
                 reader_closed: false,
                 kill_sent: false,
             }],
+            starting: None,
+            test_spawn: None,
         };
 
         let cap = MAX_CLOSING_PENDING_BYTES;
@@ -889,5 +1072,98 @@ mod tests {
         let mut tail = Vec::new();
         filter.feed(b"tail", &mut |bytes| tail.extend_from_slice(bytes));
         assert_eq!(tail, b"tail");
+    }
+
+    #[test]
+    fn async_spawn_adopts_late_filter_in_order() {
+        let (mut filter, tx) = test_spawner();
+        let mut out = Vec::new();
+        let mut first = START_MARKER.to_vec();
+        first.extend_from_slice(b"hello ");
+        filter.feed(&first, &mut |bytes| out.extend_from_slice(bytes));
+        filter.feed(b"world", &mut |bytes| out.extend_from_slice(bytes));
+        assert!(filter.is_active(), "async spawn should hold filter active");
+        assert!(out.is_empty(), "input must wait for the child to start");
+
+        // helper 尚未交付子进程：drain 必须非阻塞且保留缓存。
+        filter.drain_output(&mut |bytes| out.extend_from_slice(bytes));
+        assert!(out.is_empty());
+        assert!(filter.starting.is_some());
+
+        tx.send(Some(spawn_cat_filter()))
+            .expect("deliver fake md-render filter");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while out != b"hello world" && Instant::now() < deadline {
+            filter.drain_output(&mut |bytes| out.extend_from_slice(bytes));
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            out, b"hello world",
+            "buffered input must replay in order to the adopted child"
+        );
+
+        filter.feed(END_MARKER, &mut |bytes| out.extend_from_slice(bytes));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while filter.is_active() && Instant::now() < deadline {
+            filter.drain_output(&mut |bytes| out.extend_from_slice(bytes));
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!filter.is_active(), "END must close and reap the child");
+        assert_eq!(out, b"hello world");
+        filter.feed(b"tail", &mut |bytes| out.extend_from_slice(bytes));
+        assert_eq!(out, b"hello worldtail");
+    }
+
+    #[test]
+    fn async_spawn_failure_and_timeout_fall_back_in_order() {
+        let (mut filter, tx) = test_spawner();
+        let mut out = Vec::new();
+        let mut first = START_MARKER.to_vec();
+        first.extend_from_slice(b"FAILED");
+        filter.feed(&first, &mut |bytes| out.extend_from_slice(bytes));
+        filter.drain_output(&mut |bytes| out.extend_from_slice(bytes));
+        assert!(filter.is_active());
+        assert!(out.is_empty());
+        tx.send(None).expect("deliver spawn failure");
+        filter.drain_output(&mut |bytes| out.extend_from_slice(bytes));
+        assert!(!filter.is_active(), "failed spawn must fall back promptly");
+        assert_eq!(out, b"FAILED");
+        filter.feed(b"tail", &mut |bytes| out.extend_from_slice(bytes));
+        assert_eq!(out, b"FAILEDtail");
+
+        // 启动 helper 迟迟不返回：超时后同样按序原样补发。
+        let (mut filter, _tx) = test_spawner();
+        let mut out = Vec::new();
+        let mut first = START_MARKER.to_vec();
+        first.extend_from_slice(b"SLOW");
+        filter.feed(&first, &mut |bytes| out.extend_from_slice(bytes));
+        assert!(out.is_empty());
+        filter.starting.as_mut().unwrap().deadline = Instant::now() - Duration::from_millis(1);
+        filter.drain_output(&mut |bytes| out.extend_from_slice(bytes));
+        assert!(!filter.is_active(), "timed out spawn must fall back");
+        assert_eq!(out, b"SLOW");
+        filter.feed(b"after", &mut |bytes| out.extend_from_slice(bytes));
+        assert_eq!(out, b"SLOWafter");
+    }
+
+    #[test]
+    fn async_start_pending_is_bounded() {
+        let (mut filter, _tx) = test_spawner();
+        let mut out = Vec::new();
+        let cap = MAX_STARTING_PENDING_BYTES;
+        let mut first = START_MARKER.to_vec();
+        let marker_len = first.len();
+        first.resize(marker_len + cap, b'a');
+        filter.feed(&first, &mut |bytes| out.extend_from_slice(bytes));
+        assert!(filter.is_active());
+        assert!(out.is_empty());
+        assert_eq!(filter.starting.as_ref().unwrap().pending_input.len(), cap);
+
+        // 再超一个字节即触发有序原样补发，不会无界扩展启动暂存。
+        filter.feed(b"b", &mut |bytes| out.extend_from_slice(bytes));
+        assert!(!filter.is_active());
+        assert_eq!(out.len(), cap + 1);
+        assert!(out[..cap].iter().all(|&b| b == b'a'));
+        assert_eq!(out[cap], b'b');
     }
 }

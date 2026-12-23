@@ -1088,6 +1088,61 @@ impl TextLayoutCache {
         );
         out
     }
+
+    /// 命中/计算截断结果并直接返回缓存内的 `&str`（不 clone `String`，避免逐帧分配）。
+    ///
+    /// 调用方持有返回切片期间，不得再次借用同一个 `TextLayoutCache`（`RefCell` 运行时借用）；
+    /// 适合在 `ui_text` 等不触碰缓存的立即绘制调用中使用。
+    pub(crate) fn fit_cached<'a>(
+        &'a mut self,
+        frame: &mut Frame<'_>,
+        size: f32,
+        max: f32,
+        middle: bool,
+        text: &str,
+    ) -> &'a str {
+        self.fit_cached_impl(size, max, middle, text, || {
+            let out = if middle {
+                ellipsize(frame, text, size, max)
+            } else {
+                truncate_end(frame, text, size, max)
+            };
+            out.into_owned()
+        })
+    }
+
+    /// [`Self::fit_cached`] 的纯缓存实现（`compute` 可注入，便于单测缓存命中不重复计算）。
+    fn fit_cached_impl<'a>(
+        &'a mut self,
+        size: f32,
+        max: f32,
+        middle: bool,
+        text: &str,
+        compute: impl FnOnce() -> String,
+    ) -> &'a str {
+        if text.is_empty() {
+            return "";
+        }
+        let bits = size.to_bits();
+        let q_max = Self::quantize_max(max);
+        let key = Self::hash_fit(bits, q_max, middle, text);
+        let hit = self.fit_cache.get(&key).is_some_and(
+            |(k_bits, k_max, k_mid, k_text, _)| {
+                *k_bits == bits && *k_max == q_max && *k_mid == middle && k_text == text
+            },
+        );
+        if !hit {
+            let out = compute();
+            if self.fit_cache.len() >= MAX_TEXT_FIT_CACHE && !self.fit_cache.contains_key(&key) {
+                self.fit_cache.clear();
+            }
+            self.fit_cache.insert(
+                key,
+                (bits, q_max, middle, text.to_owned(), out),
+            );
+        }
+        self.fit_cache.get(&key).map_or("", |entry| entry.4.as_str())
+    }
 }
 
 /// 缓存测量界面字体宽度（相同字号与文案复用结果，避免每帧 `harfrust` 整形）。
@@ -1277,6 +1332,28 @@ mod tests {
         assert!(cache.measure_cache.is_empty());
         assert!(cache.fit_cache.is_empty());
     }
+
+    #[test]
+    fn fit_cached_returns_borrowed_cache_without_recomputing_or_cloning() {
+        let mut cache = TextLayoutCache::default();
+        let mut compute_calls = 0usize;
+        let first = cache.fit_cached_impl(13.0, 80.2, false, "long name", || {
+            compute_calls += 1;
+            "long…".to_owned()
+        });
+        assert_eq!(first, "long…");
+        let second = cache.fit_cached_impl(13.0, 80.24, false, "long name", || {
+            compute_calls += 1;
+            "changed".to_owned()
+        });
+        assert_eq!(second, "long…");
+        assert_eq!(compute_calls, 1);
+        // 空文案不进入缓存、直接借用静态空串。
+        let empty = cache.fit_cached_impl(13.0, 80.0, false, "", || {
+            compute_calls += 1;
+            "unused".to_owned()
+        });
+        assert!(empty.is_empty());
+        assert_eq!(compute_calls, 1);
+    }
 }
-
-

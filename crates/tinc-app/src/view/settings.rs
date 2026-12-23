@@ -4,7 +4,7 @@
 //! 分段控件、透明悬停步进器、圆钮开关、4 列 16:10 `mini_window` 主题缩略图与双环选中框、
 //! 「恢复默认」链接、Winc 风格按键帽、以及居中图标与点击复制版本号的关于页）。
 
-use cpui_render::{Color, Font, Frame, Rect, Stroke};
+use cpui_render::{Color, Frame, Rect, Stroke};
 use winc_config::{Config, CursorStyle, TerminalRightClick, ThemeChoice};
 use winc_i18n::t;
 
@@ -42,6 +42,18 @@ const THUMB_RADIUS: f32 = 6.0;
 const CHIP_H: f32 = 20.0;
 /// 名称下方还有一行说明文字时的行高（逻辑像素，与 Winc `SETTINGS_ROW_TALL` 一致）。
 const SETTINGS_ROW_TALL: f32 = 54.0;
+
+/// 在栈缓冲上格式化设置步进值（最多 23 字节），避免每帧 `format!()` 的堆分配。
+/// 返回值只在本次调用内有效；当前数值/字号/百分比均远短于缓冲容量。
+fn format_value_stack<'a>(buf: &'a mut [u8; 24], args: std::fmt::Arguments<'_>) -> &'a str {
+    use std::io::Write as _;
+    let mut cursor = std::io::Cursor::new(&mut buf[..]);
+    if cursor.write_fmt(args).is_err() {
+        return "";
+    }
+    let len = cursor.position() as usize;
+    std::str::from_utf8(&buf[..len]).unwrap_or("")
+}
 
 /// 绘制设置界面（支持独立全窗口模式与弹窗卡片模式）并更新命中列表与最大滚动量。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
@@ -186,7 +198,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
 
     // 右上角「打开设置文件…」按钮：直接打开 config.json。
     let open_label = tr("打开设置文件…", "Open Settings File…");
-    let open_tw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), open_label);
+    let open_tw = measure_cached(app, frame, app.theme_state.fonts.ui_small, open_label);
     let open_w = (open_tw + 16.0).ceil();
     let open_x = (open_right - open_w).round();
     if open_x > page_title_end + 12.0 {
@@ -514,14 +526,23 @@ fn draw_row_label(
     let x = row.x + SETTINGS_INSET;
     let reset_label = tr("恢复默认", "Reset");
     let reset_reserve = if label.reset_hit.is_some() {
-        frame.measure(Font::ui(app.theme_state.fonts.ui), reset_label) + 18.0
+        measure_cached(app, frame, app.theme_state.fonts.ui, reset_label) + 18.0
     } else {
         8.0
     };
     let label_max_w = (control_x - reset_reserve - x).max(24.0);
-    let shown_label = truncate_end(frame, label.title, app.theme_state.fonts.ui, label_max_w);
     let title_color = if label.enabled { p.text } else { p.text_dim };
-    let end = ui_text(frame, app, x, title_rect, &shown_label, title_color, clip);
+    let end = {
+        let mut cache = app.runtime_caches.render_cache.text_cache.borrow_mut();
+        let shown_label = cache.fit_cached(
+            frame,
+            app.theme_state.fonts.ui,
+            label_max_w,
+            false,
+            label.title,
+        );
+        ui_text(frame, app, x, title_rect, shown_label, title_color, clip)
+    };
     if let Some(hit_kind) = label.reset_hit {
         let hovered = app.settings.hover == Some(hit_kind);
         let color = if hovered { p.accent } else { p.text_dim };
@@ -539,8 +560,15 @@ fn draw_row_label(
     if let (Some(desc), Some(bottom)) = (label.desc, desc_rect) {
         let room = (control_x - 12.0 - x).max(0.0);
         if room > 8.0 {
-            let shown = truncate_end(frame, desc, app.theme_state.fonts.ui_small, room);
-            ui_text_small(frame, app, x, bottom, &shown, p.text_muted, clip);
+            let mut cache = app.runtime_caches.render_cache.text_cache.borrow_mut();
+            let shown = cache.fit_cached(
+                frame,
+                app.theme_state.fonts.ui_small,
+                room,
+                false,
+                desc,
+            );
+            ui_text_small(frame, app, x, bottom, shown, p.text_muted, clip);
         }
     }
 }
@@ -703,12 +731,14 @@ fn draw_setting_row(
         }
         SettingKey::Zoom => {
             let cur = app.config.ui_zoom.unwrap_or(100);
+            let mut value_buf = [0u8; 24];
+            let value = format_value_stack(&mut value_buf, format_args!("{cur}%"));
             draw_stepper_row(
                 app,
                 frame,
                 meta,
                 StepperSpec {
-                    value: &format!("{cur}%"),
+                    value,
                     at_min: cur <= ZOOM_STEPS[0],
                     at_max: cur >= *ZOOM_STEPS.last().unwrap_or(&200),
                     dec: Hit::Zoom(false),
@@ -718,12 +748,14 @@ fn draw_setting_row(
         }
         SettingKey::WindowOpacity => {
             let cur = app.prefs_state.prefs.window_opacity;
+            let mut value_buf = [0u8; 24];
+            let value = format_value_stack(&mut value_buf, format_args!("{cur}%"));
             draw_stepper_row(
                 app,
                 frame,
                 meta,
                 StepperSpec {
-                    value: &format!("{cur}%"),
+                    value,
                     at_min: cur <= 40,
                     at_max: cur >= 100,
                     dec: Hit::WindowOpacity(false),
@@ -754,12 +786,14 @@ fn draw_setting_row(
         SettingKey::UiSize => {
             let size = app.config.ui_size.unwrap_or(UI_FONT);
             let range = Config::UI_SIZE_RANGE;
+            let mut value_buf = [0u8; 24];
+            let value = format_value_stack(&mut value_buf, format_args!("{size:.0}"));
             draw_stepper_row(
                 app,
                 frame,
                 meta,
                 StepperSpec {
-                    value: &format!("{size:.0}"),
+                    value,
                     at_min: size <= *range.start(),
                     at_max: size >= *range.end(),
                     dec: Hit::UiSize(false),
@@ -769,12 +803,14 @@ fn draw_setting_row(
         }
         SettingKey::UiFontWeight => {
             let weight = app.config.ui_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT);
+            let mut value_buf = [0u8; 24];
+            let value = format_value_stack(&mut value_buf, format_args!("{weight}"));
             draw_stepper_row(
                 app,
                 frame,
                 meta,
                 StepperSpec {
-                    value: &format!("{weight}"),
+                    value,
                     at_min: weight <= weight_min,
                     at_max: weight >= weight_max,
                     dec: Hit::UiFontWeight(false),
@@ -788,12 +824,14 @@ fn draw_setting_row(
         }
         SettingKey::TermSize => {
             let size = app.config.terminal_size.unwrap_or(CODE_FONT);
+            let mut value_buf = [0u8; 24];
+            let value = format_value_stack(&mut value_buf, format_args!("{size:.0}"));
             draw_stepper_row(
                 app,
                 frame,
                 meta,
                 StepperSpec {
-                    value: &format!("{size:.0}"),
+                    value,
                     at_min: size <= 8.0,
                     at_max: size >= 32.0,
                     dec: Hit::TermSize(false),
@@ -803,12 +841,14 @@ fn draw_setting_row(
         }
         SettingKey::TermFontWeight => {
             let weight = app.config.terminal_font_weight.unwrap_or(DEFAULT_FONT_WEIGHT);
+            let mut value_buf = [0u8; 24];
+            let value = format_value_stack(&mut value_buf, format_args!("{weight}"));
             draw_stepper_row(
                 app,
                 frame,
                 meta,
                 StepperSpec {
-                    value: &format!("{weight}"),
+                    value,
                     at_min: weight <= weight_min,
                     at_max: weight >= weight_max,
                     dec: Hit::TermFontWeight(false),
@@ -825,12 +865,14 @@ fn draw_setting_row(
         ),
         SettingKey::TermLineHeight => {
             let cur = app.prefs_state.prefs.terminal_line_height;
+            let mut value_buf = [0u8; 24];
+            let value = format_value_stack(&mut value_buf, format_args!("{cur}%"));
             draw_stepper_row(
                 app,
                 frame,
                 meta,
                 StepperSpec {
-                    value: &format!("{cur}%"),
+                    value,
                     at_min: cur <= 90,
                     at_max: cur >= 160,
                     dec: Hit::TermLineHeight(false),
@@ -840,12 +882,14 @@ fn draw_setting_row(
         }
         SettingKey::TermPadding => {
             let cur = app.prefs_state.prefs.terminal_padding;
+            let mut value_buf = [0u8; 24];
+            let value = format_value_stack(&mut value_buf, format_args!("{cur} px"));
             draw_stepper_row(
                 app,
                 frame,
                 meta,
                 StepperSpec {
-                    value: &format!("{cur} px"),
+                    value,
                     at_min: cur == 0,
                     at_max: cur >= 32,
                     dec: Hit::TermPadding(false),
@@ -855,12 +899,14 @@ fn draw_setting_row(
         }
         SettingKey::Scrollback => {
             let lines = app.config.terminal_scrollback.unwrap_or(10_000);
+            let mut value_buf = [0u8; 24];
+            let value = format_value_stack(&mut value_buf, format_args!("{lines}"));
             draw_stepper_row(
                 app,
                 frame,
                 meta,
                 StepperSpec {
-                    value: &format!("{lines}"),
+                    value,
                     at_min: lines <= 1_000,
                     at_max: lines >= 100_000,
                     dec: Hit::Scrollback(false),
@@ -870,12 +916,14 @@ fn draw_setting_row(
         }
         SettingKey::Contrast => {
             let contrast = app.config.terminal_minimum_contrast.unwrap_or(3.0);
+            let mut value_buf = [0u8; 24];
+            let value = format_value_stack(&mut value_buf, format_args!("{contrast:.1}"));
             draw_stepper_row(
                 app,
                 frame,
                 meta,
                 StepperSpec {
-                    value: &format!("{contrast:.1}"),
+                    value,
                     at_min: contrast <= 0.0,
                     at_max: contrast >= 7.0,
                     dec: Hit::Contrast(false),
@@ -983,12 +1031,14 @@ fn draw_setting_row(
         ),
         SettingKey::QuickTerminalWidth => {
             let cur = app.prefs_state.prefs.quick_terminal_width;
+            let mut value_buf = [0u8; 24];
+            let value = format_value_stack(&mut value_buf, format_args!("{cur}%"));
             draw_stepper_row(
                 app,
                 frame,
                 meta,
                 StepperSpec {
-                    value: &format!("{cur}%"),
+                    value,
                     at_min: cur <= 30,
                     at_max: cur >= 100,
                     dec: Hit::QuickTerminalWidth(false),
@@ -998,12 +1048,14 @@ fn draw_setting_row(
         }
         SettingKey::QuickTerminalHeight => {
             let cur = app.prefs_state.prefs.quick_terminal_height;
+            let mut value_buf = [0u8; 24];
+            let value = format_value_stack(&mut value_buf, format_args!("{cur}%"));
             draw_stepper_row(
                 app,
                 frame,
                 meta,
                 StepperSpec {
-                    value: &format!("{cur}%"),
+                    value,
                     at_min: cur <= 30,
                     at_max: cur >= 80,
                     dec: Hit::QuickTerminalHeight(false),
@@ -1226,6 +1278,30 @@ mod tests {
                 &themes,
             ),
             HitEffect::None
+        );
+    }
+
+    #[test]
+    fn stepper_values_format_on_stack_without_allocating() {
+        let mut buf = [0u8; 24];
+        assert_eq!(
+            super::format_value_stack(&mut buf, format_args!("{}%", 100u16)),
+            "100%"
+        );
+        let mut buf = [0u8; 24];
+        assert_eq!(
+            super::format_value_stack(&mut buf, format_args!("{:.1}", 3.0f32)),
+            "3.0"
+        );
+        let mut buf = [0u8; 24];
+        assert_eq!(
+            super::format_value_stack(&mut buf, format_args!("{} px", 32u16)),
+            "32 px"
+        );
+        let mut buf = [0u8; 24];
+        assert_eq!(
+            super::format_value_stack(&mut buf, format_args!("{}", 100_000u32)),
+            "100000"
         );
     }
 }

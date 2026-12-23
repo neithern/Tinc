@@ -325,16 +325,25 @@ fn draw_entry_row(
 
     let top_w = (top_right - text_x - 2.0).max(24.0);
     let top_row = Rect::new(text_x, top_y, top_w, top_h);
-    let shown_heading = truncate_end_cached(app, frame, &entry.heading, app.theme_state.fonts.ui, top_row.w);
-    ui_text(
-        frame,
-        app,
-        text_x,
-        top_row,
-        &shown_heading,
-        if entry.ended { p.text_dim } else { p.text },
-        top_row.intersect(clip),
-    );
+    {
+        let mut cache = app.runtime_caches.render_cache.text_cache.borrow_mut();
+        let shown_heading = cache.fit_cached(
+            frame,
+            app.theme_state.fonts.ui,
+            top_row.w,
+            false,
+            &entry.heading,
+        );
+        ui_text(
+            frame,
+            app,
+            text_x,
+            top_row,
+            shown_heading,
+            if entry.ended { p.text_dim } else { p.text },
+            top_row.intersect(clip),
+        );
+    }
 
     // 第二行右侧紧凑操作按钮（一键发送 / 一键允许），固定在右下角避免与右上角窗格数冲突。
     let mut sub_right = row.right() - 8.0;
@@ -385,16 +394,25 @@ fn draw_entry_row(
         (sub_right - text_x).max(24.0),
         BUTTON_SMALL,
     );
-    let shown_sub = truncate_end_cached(app, frame, &entry.subtitle, app.theme_state.fonts.ui_small, sub_row.w);
-    ui_text_small(
-        frame,
-        app,
-        sub_row.x,
-        sub_row,
-        &shown_sub,
-        crate::app::agent_panel::agent_state_text_color(p, entry.visual_state),
-        sub_row.intersect(clip),
-    );
+    {
+        let mut cache = app.runtime_caches.render_cache.text_cache.borrow_mut();
+        let shown_sub = cache.fit_cached(
+            frame,
+            app.theme_state.fonts.ui_small,
+            sub_row.w,
+            false,
+            &entry.subtitle,
+        );
+        ui_text_small(
+            frame,
+            app,
+            sub_row.x,
+            sub_row,
+            shown_sub,
+            crate::app::agent_panel::agent_state_text_color(p, entry.visual_state),
+            sub_row.intersect(clip),
+        );
+    }
 
     let row_hit = row.intersect(clip);
     if row_hit.w > 0.0 && row_hit.h > 0.0 {
@@ -940,8 +958,9 @@ fn draw_popover_cell(
             &pane.title,
             pane.label(),
         );
-        let label = truncate_end(frame, heading, app.theme_state.fonts.ui_small, avail_w);
-        ui_text_small(frame, app, tx, top_row, &label, fg, cell_clip);
+        let mut cache = app.runtime_caches.render_cache.text_cache.borrow_mut();
+        let label = cache.fit_cached(frame, app.theme_state.fonts.ui_small, avail_w, false, heading);
+        ui_text_small(frame, app, tx, top_row, label, fg, cell_clip);
     }
 
     if two_line {
@@ -963,8 +982,15 @@ fn draw_popover_cell(
             let sub_right = approve_btn.map_or(cell.right() - 7.0, |b| b.x - 4.0);
             let sub_row = Rect::new(cell.x + 7.0, sub_y, (sub_right - (cell.x + 7.0)).max(0.0), sub_h);
             if sub_row.w >= 18.0 {
-                let shown_sub = truncate_end(frame, &sub_text, app.theme_state.fonts.ui_small, sub_row.w);
-                ui_text_small(frame, app, sub_row.x, sub_row, &shown_sub, sub_color, cell_clip);
+                let mut cache = app.runtime_caches.render_cache.text_cache.borrow_mut();
+                let shown_sub = cache.fit_cached(
+                    frame,
+                    app.theme_state.fonts.ui_small,
+                    sub_row.w,
+                    false,
+                    &sub_text,
+                );
+                ui_text_small(frame, app, sub_row.x, sub_row, shown_sub, sub_color, cell_clip);
             }
         }
     }
