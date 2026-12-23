@@ -15,9 +15,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 
-/// IPC 服务器允许同时处理的最大并发连接数（避免异常客户端风暴耗尽线程）。
+/// IPC 服务器允许同时排队与处理的最大连接数（避免异常客户端风暴耗尽内存）。
 #[cfg(unix)]
 const MAX_CONCURRENT_IPC: usize = 32;
+
+/// IPC 复用工作线程上限（按需惰性扩容，空闲时不创建，并发 `tinc wait` + `tinc ls` 时互不阻塞）。
+#[cfg(unix)]
+const IPC_MAX_WORKERS: usize = 8;
 
 /// 单条 IPC 请求行的最大字节数（1 MiB），防止恶意或异常长行占满内存。
 #[cfg(unix)]
@@ -338,7 +342,7 @@ pub fn start_server(
     let _ = SOCKET_PATH.set(path.clone());
 
     let dispatch = std::sync::Arc::new(dispatch);
-    let active = std::sync::Arc::new(AtomicUsize::new(0));
+    let busy = std::sync::Arc::new(AtomicUsize::new(0));
     let created = std::sync::Arc::new(AtomicBool::new(false));
     let created_bg = std::sync::Arc::clone(&created);
     let bg_path = path.clone();
@@ -367,38 +371,86 @@ pub fn start_server(
                 true,
             );
 
-            for mut stream in listener.incoming().flatten() {
-                let mut cur = active.load(Ordering::Acquire);
-                let acquired = loop {
+            // 有界队列 + 按需惰性扩容的复用工作线程池（0 → 最多 `IPC_MAX_WORKERS` 条，避免每次连接新建线程）。
+            // `busy` 统计排队中 + 处理中的总在途连接数，既严格限制总并发不超过 `MAX_CONCURRENT_IPC`，
+            // 也确保同时到达 `tinc wait` 与 `tinc ls` 时立即扩容、互不阻塞。
+            // `alive_workers` 追踪当前存活的 worker 数，避免某个 worker 意外 panic 后永不补拉导致连接滞留。
+            let (tx, rx) = mpsc::sync_channel::<UnixStream>(MAX_CONCURRENT_IPC);
+            let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+            let alive_workers = std::sync::Arc::new(AtomicUsize::new(0));
+            let mut next_worker_id = 0usize;
+
+            for stream in listener.incoming().flatten() {
+                let mut cur = busy.load(Ordering::Acquire);
+                let in_flight = loop {
                     if cur >= MAX_CONCURRENT_IPC {
-                        break false;
+                        break None;
                     }
-                    match active.compare_exchange_weak(
+                    match busy.compare_exchange_weak(
                         cur,
                         cur + 1,
                         Ordering::AcqRel,
                         Ordering::Acquire,
                     ) {
-                        Ok(_) => break true,
+                        Ok(_) => break Some(cur + 1),
                         Err(next) => cur = next,
                     }
                 };
-                if !acquired {
-                    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-                    let resp = json_error("too_many_connections");
-                    let _ = stream.write_all(resp.as_bytes());
-                    let _ = stream.write_all(b"\n");
-                    let _ = stream.flush();
+                let Some(in_flight) = in_flight else {
+                    reject_too_many(stream);
+                    continue;
+                };
+                if let Err(err) = tx.try_send(stream) {
+                    busy.fetch_sub(1, Ordering::AcqRel);
+                    let stream = match err {
+                        mpsc::TrySendError::Full(s) | mpsc::TrySendError::Disconnected(s) => s,
+                    };
+                    reject_too_many(stream);
                     continue;
                 }
-                let guard = ActiveIpcGuard(std::sync::Arc::clone(&active));
-                let dispatch = std::sync::Arc::clone(&dispatch);
-                let _ = std::thread::Builder::new()
-                    .name("tinc-ipc-conn".to_owned())
-                    .spawn(move || {
-                        let _guard = guard;
-                        handle_connection(stream, &*dispatch);
-                    });
+                let alive = alive_workers.load(Ordering::Acquire);
+                if in_flight > alive && alive < IPC_MAX_WORKERS {
+                    let worker_id = next_worker_id;
+                    let worker_rx = std::sync::Arc::clone(&rx);
+                    let worker_busy = std::sync::Arc::clone(&busy);
+                    let worker_alive = std::sync::Arc::clone(&alive_workers);
+                    let worker_dispatch = std::sync::Arc::clone(&dispatch);
+                    alive_workers.fetch_add(1, Ordering::AcqRel);
+                    if std::thread::Builder::new()
+                        .name(format!("tinc-ipc-worker-{worker_id}"))
+                        .spawn(move || {
+                            let _alive_guard = DecOnDrop(&worker_alive);
+                            loop {
+                                let stream = {
+                                    let guard = worker_rx.lock().unwrap_or_else(|e| e.into_inner());
+                                    guard.recv()
+                                };
+                                let Ok(stream) = stream else {
+                                    break;
+                                };
+                                let _guard = DecOnDrop(&worker_busy);
+                                handle_connection(stream, &*worker_dispatch);
+                            }
+                        })
+                        .is_ok()
+                    {
+                        next_worker_id = next_worker_id.wrapping_add(1);
+                    } else {
+                        alive_workers.fetch_sub(1, Ordering::AcqRel);
+                        if alive_workers.load(Ordering::Acquire) == 0 {
+                            // 极端场景下无任何存活 worker 且线程创建失败：在 accept 线程内联处理，避免连接永久滞留通道。
+                            let queued = rx
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .try_recv()
+                                .ok();
+                            if let Some(stream) = queued {
+                                let _guard = DecOnDrop(&busy);
+                                handle_connection(stream, &*dispatch);
+                            }
+                        }
+                    }
+                }
             }
         })
         .ok()?;
@@ -407,10 +459,19 @@ pub fn start_server(
 }
 
 #[cfg(unix)]
-struct ActiveIpcGuard(std::sync::Arc<AtomicUsize>);
+fn reject_too_many(mut stream: UnixStream) {
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let resp = json_error("too_many_connections");
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.write_all(b"\n");
+    let _ = stream.flush();
+}
 
 #[cfg(unix)]
-impl Drop for ActiveIpcGuard {
+struct DecOnDrop<'a>(&'a AtomicUsize);
+
+#[cfg(unix)]
+impl Drop for DecOnDrop<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }

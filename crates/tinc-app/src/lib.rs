@@ -28,6 +28,8 @@ pub(crate) mod shell;
 pub(crate) mod shell_command;
 /// 主窗口、终端与设置浮层视图绘制（镜像 `winc-app/src/view` 结构）。
 pub(crate) mod view;
+/// 进程级懒启动常驻后台 worker 轻量封装（`FifoWorker` / `QueueWorker` / `LatestSlot`）。
+pub(crate) mod worker;
 
 /// 直接挂载 `winc-app` 的界面图标模块。
 #[allow(dead_code, missing_docs, unused_imports)]

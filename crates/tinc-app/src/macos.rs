@@ -471,15 +471,13 @@ pub fn post_notification(title: &str, subtitle: &str, body: &str) {
     } else {
         format!("display notification \"{body}\" with title \"{title}\" subtitle \"{subtitle}\"")
     };
-    let _ = std::thread::Builder::new()
-        .name("tinc-notify".to_owned())
-        .spawn(move || {
-            let _ = std::process::Command::new("osascript")
-                .args(["-e", &script])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        });
+    let _ = crate::worker::run_blocking(move || {
+        let _ = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    });
 }
 
 fn sanitize_applescript(input: &str, max_chars: usize) -> String {

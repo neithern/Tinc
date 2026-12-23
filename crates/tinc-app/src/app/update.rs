@@ -462,15 +462,11 @@ impl TincApp {
         self.runtime_caches.update_channels.check_rx = Some(rx);
         self.emit_update_state(UpdateUiState::Checking);
         let wake = self.window_host.wake.clone();
-        if std::thread::Builder::new()
-            .name("tinc-update-check".to_owned())
-            .spawn(move || {
-                let mut guard = UpdateCheckSendGuard::new(tx, wake, manual, suppress_toast);
-                let outcome = check_for_updates_blocking();
-                guard.send_result(outcome);
-            })
-            .is_err()
-        {
+        if !crate::worker::run_blocking(move || {
+            let mut guard = UpdateCheckSendGuard::new(tx, wake, manual, suppress_toast);
+            let outcome = check_for_updates_blocking();
+            guard.send_result(outcome);
+        }) {
             self.runtime_caches.update_channels.check_rx = None;
             self.handle_update_outcome(manual, suppress_toast, UpdateCheckOutcome::Failed);
         }
@@ -652,35 +648,31 @@ impl TincApp {
         }
         let wake = self.window_host.wake.clone();
         let fallback_cached = cached;
-        if std::thread::Builder::new()
-            .name("tinc-release-notes".to_owned())
-            .spawn(move || {
-                let fetched = fetch_recent_release_notes(None, RECENT_RELEASES_LIMIT);
-                let (url, notes) = match fetched {
+        if !crate::worker::run_blocking(move || {
+            let fetched = fetch_recent_release_notes(None, RECENT_RELEASES_LIMIT);
+            let (url, notes) = match fetched {
+                Some((url, notes)) => {
+                    save_cached_release_notes(&current, &notes, &url, true);
+                    (url, Some(notes))
+                }
+                None => match fetch_release_notes_for_tag(&current) {
                     Some((url, notes)) => {
-                        save_cached_release_notes(&current, &notes, &url, true);
+                        save_cached_release_notes(&current, &notes, &url, false);
                         (url, Some(notes))
                     }
-                    None => match fetch_release_notes_for_tag(&current) {
-                        Some((url, notes)) => {
-                            save_cached_release_notes(&current, &notes, &url, false);
-                            (url, Some(notes))
-                        }
-                        None => match fallback_cached {
-                            Some(c) => (c.url, Some(c.notes)),
-                            None => (release_tag_url(&current), None),
-                        },
+                    None => match fallback_cached {
+                        Some(c) => (c.url, Some(c.notes)),
+                        None => (release_tag_url(&current), None),
                     },
-                };
-                let _ = tx.send(ReleaseNotesResult {
-                    version: current,
-                    url,
-                    notes,
-                });
-                wake();
-            })
-            .is_err()
-        {
+                },
+            };
+            let _ = tx.send(ReleaseNotesResult {
+                version: current,
+                url,
+                notes,
+            });
+            wake();
+        }) {
             self.runtime_caches.update_channels.notes_rx = None;
             super::links::open_url(&release_tag_url(winc_version::VERSION));
         }
@@ -752,30 +744,26 @@ impl TincApp {
         }
         let wake = self.window_host.wake.clone();
         let bg_release_url = release_url.clone();
-        if std::thread::Builder::new()
-            .name("tinc-update-download".to_owned())
-            .spawn(move || {
-                let on_progress = |downloaded: u64, total: Option<u64>, installing: bool| {
-                    let _ = tx.send(UpdateDownloadMessage {
-                        suppress_toast,
-                        event: UpdateDownloadEvent::Progress {
-                            version: version.clone(),
-                            downloaded,
-                            total,
-                            installing,
-                        },
-                    });
-                    wake();
-                };
-                let result = download_and_install_update(&version, &bg_release_url, &on_progress);
+        if !crate::worker::run_blocking(move || {
+            let on_progress = |downloaded: u64, total: Option<u64>, installing: bool| {
                 let _ = tx.send(UpdateDownloadMessage {
                     suppress_toast,
-                    event: UpdateDownloadEvent::Done(result),
+                    event: UpdateDownloadEvent::Progress {
+                        version: version.clone(),
+                        downloaded,
+                        total,
+                        installing,
+                    },
                 });
                 wake();
-            })
-            .is_err()
-        {
+            };
+            let result = download_and_install_update(&version, &bg_release_url, &on_progress);
+            let _ = tx.send(UpdateDownloadMessage {
+                suppress_toast,
+                event: UpdateDownloadEvent::Done(result),
+            });
+            wake();
+        }) {
             self.runtime_caches.update_channels.download_rx = None;
             let reason =
                 tr("启动更新下载线程失败", "Failed to start update download").to_owned();

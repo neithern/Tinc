@@ -21,7 +21,8 @@ struct LinkProbeReq {
 static LOCAL_LINK_CACHE: OnceLock<Mutex<HashMap<LinkCacheKey, (Instant, LinkCacheVal)>>> =
     OnceLock::new();
 static LINK_PROBE_IN_FLIGHT: OnceLock<Mutex<HashSet<LinkCacheKey>>> = OnceLock::new();
-static LINK_PROBE_TX: OnceLock<std::sync::mpsc::Sender<LinkProbeReq>> = OnceLock::new();
+static LINK_PROBE_WORKER: crate::worker::QueueWorker<crate::worker::LatestSlot<LinkProbeReq>> =
+    crate::worker::QueueWorker::new("tinc-link-probe", run_link_probe);
 static LINK_PROBE_GEN: AtomicU64 = AtomicU64::new(0);
 
 fn link_cache() -> &'static Mutex<HashMap<LinkCacheKey, (Instant, LinkCacheVal)>> {
@@ -32,52 +33,54 @@ fn link_in_flight() -> &'static Mutex<HashSet<LinkCacheKey>> {
     LINK_PROBE_IN_FLIGHT.get_or_init(|| Mutex::new(HashSet::new()))
 }
 
+fn run_link_probe(req: LinkProbeReq) {
+    let resolved = resolve_local_candidate(&req.raw, &req.cwd).map(|p| {
+        let is_file = p.is_file();
+        (p, is_file)
+    });
+    let key = (req.raw, req.cwd);
+    {
+        let mut cache = link_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= LOCAL_LINK_CACHE_CAP {
+            let now = Instant::now();
+            cache.retain(|_, (at, _)| now.duration_since(*at) < LOCAL_LINK_CACHE_TTL);
+            if cache.len() >= LOCAL_LINK_CACHE_CAP {
+                cache.clear();
+            }
+        }
+        cache.insert(key.clone(), (Instant::now(), resolved));
+    }
+    link_in_flight()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&key);
+    LINK_PROBE_GEN.fetch_add(1, Ordering::Release);
+    (req.wake)();
+}
+
 fn enqueue_link_probe(raw: String, cwd: Vec<u8>, wake: Arc<dyn Fn() + Send + Sync>) {
     let key = (raw.clone(), cwd.clone());
     {
         let mut inflight = link_in_flight().lock().unwrap_or_else(|e| e.into_inner());
-        if !inflight.insert(key) {
+        if !inflight.insert(key.clone()) {
             return;
         }
     }
-    let tx = LINK_PROBE_TX.get_or_init(|| {
-        let (tx, rx) = std::sync::mpsc::channel::<LinkProbeReq>();
-        let _ = std::thread::Builder::new()
-            .name("tinc-link-probe".to_owned())
-            .spawn(move || {
-                while let Ok(req) = rx.recv() {
-                    let resolved = resolve_local_candidate(&req.raw, &req.cwd)
-                        .map(|p| {
-                            let is_file = p.is_file();
-                            (p, is_file)
-                        });
-                    let key = (req.raw, req.cwd);
-                    {
-                        let mut cache = link_cache().lock().unwrap_or_else(|e| e.into_inner());
-                        if cache.len() >= LOCAL_LINK_CACHE_CAP {
-                            let now = Instant::now();
-                            cache.retain(|_, (at, _)| now.duration_since(*at) < LOCAL_LINK_CACHE_TTL);
-                            if cache.len() >= LOCAL_LINK_CACHE_CAP {
-                                cache.clear();
-                            }
-                        }
-                        cache.insert(key.clone(), (Instant::now(), resolved));
-                    }
-                    link_in_flight()
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(&key);
-                    LINK_PROBE_GEN.fetch_add(1, Ordering::Release);
-                    (req.wake)();
-                }
-            });
-        tx
-    });
-    if let Err(err) = tx.send(LinkProbeReq { raw, cwd, wake }) {
+    // 最新覆盖语义：鼠标快速划过多条路径时只保留最新一条待探测，释放被覆盖旧项的 in-flight 标记。
+    let Some(replaced) =
+        LINK_PROBE_WORKER.update(|slot| slot.replace(LinkProbeReq { raw, cwd, wake }))
+    else {
         link_in_flight()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .remove(&(err.0.raw, err.0.cwd));
+            .remove(&key);
+        return;
+    };
+    if let Some(old) = replaced {
+        link_in_flight()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(old.raw, old.cwd));
     }
 }
 

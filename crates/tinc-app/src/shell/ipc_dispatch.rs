@@ -318,38 +318,36 @@ impl TincShell {
                     .unwrap_or(crate::ipc::DEFAULT_WAIT_TIMEOUT_MS)
                     .clamp(100, crate::ipc::MAX_WAIT_TIMEOUT_MS);
                 let overall = std::time::Duration::from_millis(ms.saturating_add(1_200));
-                let _ = std::thread::Builder::new()
-                    .name("tinc-wait-agg".to_owned())
-                    .spawn(move || match mode {
-                        crate::ipc::WaitMode::Any => {
-                            let resp = agg_rx
-                                .recv_timeout(overall)
-                                .unwrap_or_else(|_| crate::ipc::json_error("wait_timeout"));
-                            let _ = reply.send(resp);
-                        }
-                        crate::ipc::WaitMode::All => {
-                            let deadline = std::time::Instant::now() + overall;
-                            let mut results = Vec::with_capacity(count);
-                            while results.len() < count {
-                                let rem =
-                                    deadline.saturating_duration_since(std::time::Instant::now());
-                                if rem.is_zero() {
-                                    break;
-                                }
-                                match agg_rx.recv_timeout(rem) {
-                                    Ok(item) => results.push(item),
-                                    Err(_) => break,
-                                }
+                let _ = crate::worker::run_blocking(move || match mode {
+                    crate::ipc::WaitMode::Any => {
+                        let resp = agg_rx
+                            .recv_timeout(overall)
+                            .unwrap_or_else(|_| crate::ipc::json_error("wait_timeout"));
+                        let _ = reply.send(resp);
+                    }
+                    crate::ipc::WaitMode::All => {
+                        let deadline = std::time::Instant::now() + overall;
+                        let mut results = Vec::with_capacity(count);
+                        while results.len() < count {
+                            let rem =
+                                deadline.saturating_duration_since(std::time::Instant::now());
+                            if rem.is_zero() {
+                                break;
                             }
-                            let all_ok = results.len() == count
-                                && results.iter().all(|r| crate::ipc::json_is_ok(r));
-                            let _ = reply.send(format!(
-                                r#"{{"ok":{},"mode":"all","results":[{}]}}"#,
-                                if all_ok { "true" } else { "false" },
-                                results.join(",")
-                            ));
+                            match agg_rx.recv_timeout(rem) {
+                                Ok(item) => results.push(item),
+                                Err(_) => break,
+                            }
                         }
-                    });
+                        let all_ok = results.len() == count
+                            && results.iter().all(|r| crate::ipc::json_is_ok(r));
+                        let _ = reply.send(format!(
+                            r#"{{"ok":{},"mode":"all","results":[{}]}}"#,
+                            if all_ok { "true" } else { "false" },
+                            results.join(",")
+                        ));
+                    }
+                });
             }
             IpcRequest::Capture {
                 pane,

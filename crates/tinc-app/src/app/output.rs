@@ -12,6 +12,18 @@ use super::*;
 /// 上次的输出最多读入的字节数（1 MiB），与 `tinc-pty` 辅助进程保存的上限一致。
 const REPLAY_BYTES: u64 = 1 << 20;
 
+struct ReplayRead {
+    path: PathBuf,
+    reply: crate::worker::OneshotTx<Vec<u8>>,
+}
+
+static REPLAY_WORKER: crate::worker::FifoWorker<ReplayRead> =
+    crate::worker::FifoWorker::new("tinc-replay-worker", run_replay_read);
+
+fn run_replay_read(job: ReplayRead) {
+    job.reply.send(load_replay_bytes(&job.path));
+}
+
 /// 新建或恢复终端窗格时的输出记录参数。
 pub(super) struct OutputStart {
     /// 保存的文件名，记在 `TermTab.output` 与 `state.json` 中。
@@ -46,7 +58,7 @@ impl TincApp {
         Some(start_output_deferred(&dir, saved))
     }
 
-    /// 将读取崩溃回放的磁盘 I/O 移到后台线程；读完后经 `TincEvent::ReplayReady` 再发 Spawn。
+    /// 将读取崩溃回放的磁盘 I/O 投递到单条复用回放 worker 线程；读完后经 `TincEvent::ReplayReady` 再发 Spawn。
     pub(super) fn defer_replay_spawn(
         &mut self,
         pane_id: u16,
@@ -56,14 +68,22 @@ impl TincApp {
     ) {
         let shell = self.window_host.shell.clone();
         let wake = Arc::clone(&self.window_host.wake);
-        let loaded = std::thread::Builder::new()
-            .name(format!("tinc-replay-{pane_id}"))
-            .spawn(move || {
-                let bytes = load_replay_bytes(&replay_path);
-                shell.notify_replay_ready(pane_id, bytes);
-                wake();
-            });
-        if loaded.is_ok() {
+        let enqueued = REPLAY_WORKER
+            .call(|reply| ReplayRead {
+                path: replay_path,
+                reply,
+            })
+            .and_then(|rx| {
+                crate::worker::spawn_async(async move {
+                    // 即使回放 worker 异常丢弃任务也以空回放推进 Spawn，避免窗格永久卡在 `pending_replays`。
+                    let bytes = rx.await.unwrap_or_default();
+                    shell.notify_replay_ready(pane_id, bytes);
+                    wake();
+                })
+            })
+            .map(crate::worker::TaskHandle::detach)
+            .is_some();
+        if enqueued {
             self.tabs_state.session_lifecycle.pending_replays
                 .insert(pane_id, PendingReplaySpawn { spawn, welcome });
         } else {
@@ -228,13 +248,16 @@ fn prune_dir(dir: &Path, keep: &HashSet<String>) {
     }
 }
 
-/// 在后台线程删掉 `dir` 中不在 `keep` 里的文件（与 Winc `prune_in_background` 保持一致）。
+/// 在后台线程池删掉 `dir` 中不在 `keep` 里的文件（与 Winc `prune_in_background` 保持一致）。
 pub(crate) fn prune_in_background(dir: PathBuf, keep: HashSet<String>) {
-    let spawned = std::thread::Builder::new()
-        .name("tinc-terminal-outputs".to_owned())
-        .spawn(move || prune_dir(&dir, &keep));
-    if let Err(error) = spawned {
-        eprintln!("{}", crate::i18n::tr_fmt!("tinc: 无法清理终端输出：{error}", "tinc: failed to prune terminal outputs: {error}"));
+    if !crate::worker::run_blocking(move || prune_dir(&dir, &keep)) {
+        eprintln!(
+            "{}",
+            crate::i18n::tr(
+                "tinc: 无法清理终端输出：后台工作线程启动失败",
+                "tinc: failed to prune terminal outputs: failed to start background worker",
+            )
+        );
     }
 }
 

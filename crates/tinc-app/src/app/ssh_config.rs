@@ -61,13 +61,10 @@ pub(crate) fn spawn_refresh_ssh_hosts() {
     {
         return;
     }
-    let spawned = std::thread::Builder::new()
-        .name("tinc-ssh-hosts".to_owned())
-        .spawn(|| {
-            refresh_ssh_hosts_blocking();
-            SSH_HOSTS_REFRESHING.store(false, Ordering::Release);
-        });
-    if spawned.is_err() {
+    if !crate::worker::run_blocking(|| {
+        refresh_ssh_hosts_blocking();
+        SSH_HOSTS_REFRESHING.store(false, Ordering::Release);
+    }) {
         SSH_HOSTS_REFRESHING.store(false, Ordering::Release);
     }
 }

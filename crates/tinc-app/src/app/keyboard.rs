@@ -930,12 +930,10 @@ impl TincApp {
             self.settings.shell_command_busy = true;
             self.settings.shell_command_notice = None;
             let shell = self.window_host.shell.clone();
-            let _ = std::thread::Builder::new()
-                .name("tinc-shell-cmd".to_owned())
-                .spawn(move || {
-                    let outcome = shell_command::run_authorized(&placement, installing);
-                    shell.notify_shell_command(Done { outcome });
-                });
+            let _ = crate::worker::run_blocking(move || {
+                let outcome = shell_command::run_authorized(&placement, installing);
+                shell.notify_shell_command(Done { outcome });
+            });
             self.request_redraw();
             return;
         }

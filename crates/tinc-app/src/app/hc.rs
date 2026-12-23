@@ -511,13 +511,11 @@ pub(crate) fn spawn_install(
     tx: Sender<HcEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
-    let _ = std::thread::Builder::new()
-        .name("tinc-hc-install".to_owned())
-        .spawn(move || {
-            let result = run_install(&cfg);
-            let _ = tx.send(HcEvent::Installed { result });
-            wake();
-        });
+    let _ = crate::worker::run_blocking(move || {
+        let result = run_install(&cfg);
+        let _ = tx.send(HcEvent::Installed { result });
+        wake();
+    });
 }
 
 fn run_install(cfg: &HcConfig) -> Result<String, String> {
@@ -655,21 +653,19 @@ pub(crate) fn spawn_start(
     tx: Sender<HcEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
-    let _ = std::thread::Builder::new()
-        .name(format!("tinc-hc-start-{pane_id}"))
-        .spawn(move || {
-            let result = run_start(&cfg, &cwd, machine.as_deref(), shell_integration, window_key)
-                .map_err(|e| e.message);
-            let _ = tx.send(HcEvent::Started {
-                pane_id,
-                generation,
-                result,
-            });
-            wake();
+    let _ = crate::worker::run_blocking(move || {
+        let result = run_start(&cfg, &cwd, machine.as_deref(), shell_integration, window_key)
+            .map_err(|e| e.message);
+        let _ = tx.send(HcEvent::Started {
+            pane_id,
+            generation,
+            result,
         });
+        wake();
+    });
 }
 
-/// 在后台线程确保 SSH 目标已注册到 `herdr-core`（必要时执行 `hc machine add`），随后在该机器上启动托管终端。
+/// 在后台线程池确保 SSH 目标已注册到 `herdr-core`（必要时执行 `hc machine add`），随后在该机器上启动托管终端。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_start_ssh(
     cfg: HcConfig,
@@ -682,21 +678,19 @@ pub(crate) fn spawn_start_ssh(
     tx: Sender<HcEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
-    let _ = std::thread::Builder::new()
-        .name(format!("tinc-hc-ssh-{pane_id}"))
-        .spawn(move || {
-            let result = run_start_ssh(&cfg, &target, &host_name, &cwd, window_key)
-                .map_err(|e| e.message);
-            let _ = tx.send(HcEvent::Started {
-                pane_id,
-                generation,
-                result,
-            });
-            wake();
+    let _ = crate::worker::run_blocking(move || {
+        let result = run_start_ssh(&cfg, &target, &host_name, &cwd, window_key)
+            .map_err(|e| e.message);
+        let _ = tx.send(HcEvent::Started {
+            pane_id,
+            generation,
+            result,
         });
+        wake();
+    });
 }
 
-/// 在后台线程检查持久化的 `hc` 地址是否仍存活，供重启恢复时决定 attach 还是新建。
+/// 在后台线程池检查持久化的 `hc` 地址是否仍存活，供重启恢复时决定 attach 还是新建。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn spawn_restore_check(
     cfg: HcConfig,
@@ -707,34 +701,32 @@ pub(crate) fn spawn_restore_check(
     tx: Sender<HcEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
-    let _ = std::thread::Builder::new()
-        .name(format!("tinc-hc-restore-{pane_id}"))
-        .spawn(move || {
-            let (alive, cwd, missing_space) = match run_get(&cfg, &addr) {
-                Ok((state, live_cwd, where_space)) if state == "live" => {
-                    let chosen = if live_cwd.is_empty() {
-                        fallback_cwd
-                    } else {
-                        live_cwd
-                    };
-                    let missing = !addr.contains('/') && where_space.is_empty();
-                    (true, chosen, missing)
-                }
-                _ => (false, fallback_cwd, false),
-            };
-            let _ = tx.send(HcEvent::Restored {
-                pane_id,
-                generation,
-                addr,
-                cwd,
-                alive,
-                missing_space,
-            });
-            wake();
+    let _ = crate::worker::run_blocking(move || {
+        let (alive, cwd, missing_space) = match run_get(&cfg, &addr) {
+            Ok((state, live_cwd, where_space)) if state == "live" => {
+                let chosen = if live_cwd.is_empty() {
+                    fallback_cwd
+                } else {
+                    live_cwd
+                };
+                let missing = !addr.contains('/') && where_space.is_empty();
+                (true, chosen, missing)
+            }
+            _ => (false, fallback_cwd, false),
+        };
+        let _ = tx.send(HcEvent::Restored {
+            pane_id,
+            generation,
+            addr,
+            cwd,
+            alive,
+            missing_space,
         });
+        wake();
+    });
 }
 
-/// 在后台线程检查 `hc attach` 退出后目标终端是否仍然存活（可选延迟用于断线重试）。
+/// 在后台线程池检查 `hc attach` 退出后目标终端是否仍然存活（可选延迟用于断线重试）。
 pub(crate) fn spawn_check_exit(
     cfg: HcConfig,
     pane_id: u16,
@@ -744,84 +736,127 @@ pub(crate) fn spawn_check_exit(
     tx: Sender<HcEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
-    let _ = std::thread::Builder::new()
-        .name(format!("tinc-hc-check-{pane_id}"))
-        .spawn(move || {
-            if let Some(d) = delay {
-                std::thread::sleep(d);
-            }
-            let check = match run_get(&cfg, &addr) {
-                Ok((state, _, _)) if state == "live" => HcExitCheck::Live,
-                Ok(_) => HcExitCheck::Gone,
-                Err(err) if err.is_gone() => HcExitCheck::Gone,
-                Err(err) => HcExitCheck::Unreachable(err.message),
-            };
-            let _ = tx.send(HcEvent::ExitChecked {
-                pane_id,
-                generation,
-                check,
-            });
-            wake();
+    let _ = crate::worker::run_blocking(move || {
+        if let Some(d) = delay {
+            std::thread::sleep(d);
+        }
+        let check = match run_get(&cfg, &addr) {
+            Ok((state, _, _)) if state == "live" => HcExitCheck::Live,
+            Ok(_) => HcExitCheck::Gone,
+            Err(err) if err.is_gone() => HcExitCheck::Gone,
+            Err(err) => HcExitCheck::Unreachable(err.message),
+        };
+        let _ = tx.send(HcEvent::ExitChecked {
+            pane_id,
+            generation,
+            check,
         });
+        wake();
+    });
 }
 
-/// 在后台线程执行 `hc ls --json` 列出所有运行中的 `herdr-core` 终端。
+/// 在后台线程池执行 `hc ls --json` 列出所有运行中的 `herdr-core` 终端。
 pub(crate) fn spawn_list_live(
     cfg: HcConfig,
     tx: Sender<HcEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
-    let _ = std::thread::Builder::new()
-        .name("tinc-hc-ls".to_owned())
-        .spawn(move || {
-            let result = run_list_live(&cfg).map_err(|e| e.message);
-            let _ = tx.send(HcEvent::LiveListed { result });
-            wake();
-        });
+    let _ = crate::worker::run_blocking(move || {
+        let result = run_list_live(&cfg).map_err(|e| e.message);
+        let _ = tx.send(HcEvent::LiveListed { result });
+        wake();
+    });
 }
 
-/// 在后台线程为恢复后的本地 `herdr-core` 终端补打 `herdr.space` 归属标签。
-pub(crate) fn spawn_ensure_space_label(cfg: HcConfig, addr: String, cwd: String) {
-    let _ = std::thread::Builder::new()
-        .name("tinc-hc-label".to_owned())
-        .spawn(move || {
+enum HcFireJob {
+    Kill { cfg: HcConfig, addr: String },
+    SendCtrlBackslash { cfg: HcConfig, addr: String },
+    Label { cfg: HcConfig, addr: String, cwd: String },
+}
+
+#[derive(Default)]
+struct HcFireQueue {
+    /// 按 `addr` 去重覆盖的 `label` 请求（同一窗格快速切换目录时只保留最新 cwd）。
+    labels: std::collections::HashMap<String, (HcConfig, String)>,
+    /// 保持提交顺序的 `kill` / `keys` 请求。
+    fifo: std::collections::VecDeque<HcFireJob>,
+}
+
+impl HcFireQueue {
+    fn push_label(&mut self, cfg: HcConfig, addr: String, cwd: String) {
+        self.labels.insert(addr, (cfg, cwd));
+    }
+
+    fn push_kill(&mut self, cfg: HcConfig, addr: String) {
+        self.labels.remove(&addr);
+        self.fifo.push_back(HcFireJob::Kill { cfg, addr });
+    }
+
+    fn push_ctrl_backslash(&mut self, cfg: HcConfig, addr: String) {
+        self.fifo
+            .push_back(HcFireJob::SendCtrlBackslash { cfg, addr });
+    }
+}
+
+impl crate::worker::WorkerQueue for HcFireQueue {
+    type Job = HcFireJob;
+
+    fn pop_next(&mut self) -> Option<Self::Job> {
+        if let Some(job) = self.fifo.pop_front() {
+            return Some(job);
+        }
+        let addr = self.labels.keys().next().cloned()?;
+        self.labels
+            .remove(&addr)
+            .map(|(cfg, cwd)| HcFireJob::Label { cfg, addr, cwd })
+    }
+}
+
+static HC_FIRE_WORKER: crate::worker::QueueWorker<HcFireQueue> =
+    crate::worker::QueueWorker::new("tinc-hc-worker", run_hc_fire_job);
+
+fn run_hc_fire_job(job: HcFireJob) {
+    match job {
+        HcFireJob::Kill { cfg, addr } => {
+            let _ = hc_run(&cfg, &["kill", "--json", &addr]);
+        }
+        HcFireJob::SendCtrlBackslash { cfg, addr } => {
+            let _ = hc_run(&cfg, &["keys", "--json", &addr, r"ctrl+\"]);
+        }
+        HcFireJob::Label { cfg, addr, cwd } => {
             let scope = if cwd.is_empty() { "tinc" } else { cwd.as_str() };
             let label = herdr_space_label(scope);
             let _ = hc_run(&cfg, &["label", "--json", &addr, &label]);
-        });
+        }
+    }
 }
 
-/// 在后台线程执行 `hc machine ls --json` 列出所有已添加的远程机器。
+/// 在复用后台 worker 线程为恢复后的本地 `herdr-core` 终端补打 `herdr.space` 归属标签（同 `addr` 自动覆盖最新 cwd）。
+pub(crate) fn spawn_ensure_space_label(cfg: HcConfig, addr: String, cwd: String) {
+    HC_FIRE_WORKER.update(|q| q.push_label(cfg, addr, cwd));
+}
+
+/// 在后台线程池执行 `hc machine ls --json` 列出所有已添加的远程机器。
 pub(crate) fn spawn_list_machines(
     cfg: HcConfig,
     tx: Sender<HcEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
 ) {
-    let _ = std::thread::Builder::new()
-        .name("tinc-hc-machines".to_owned())
-        .spawn(move || {
-            let result = run_list_machines(&cfg).map_err(|e| e.message);
-            let _ = tx.send(HcEvent::MachinesListed { result });
-            wake();
-        });
+    let _ = crate::worker::run_blocking(move || {
+        let result = run_list_machines(&cfg).map_err(|e| e.message);
+        let _ = tx.send(HcEvent::MachinesListed { result });
+        wake();
+    });
 }
 
-/// 在后台线程结束 `herdr-core` 中对应的终端进程。
+/// 在复用后台 worker 线程结束 `herdr-core` 中对应的终端进程（同时取消该终端尚未执行的旧打标任务）。
 pub(crate) fn spawn_kill(cfg: HcConfig, addr: String) {
-    let _ = std::thread::Builder::new()
-        .name("tinc-hc-kill".to_owned())
-        .spawn(move || {
-            let _ = hc_run(&cfg, &["kill", "--json", &addr]);
-        });
+    HC_FIRE_WORKER.update(|q| q.push_kill(cfg, addr));
 }
 
-/// 在后台线程通过 `hc keys` 向目标终端透传 `Ctrl+\`（避免被 `hc attach` 吞掉导致 detach）。
+/// 在复用后台 worker 线程通过 `hc keys` 向目标终端透传 `Ctrl+\`（避免被 `hc attach` 吞掉导致 detach）。
 pub(crate) fn spawn_send_ctrl_backslash(cfg: HcConfig, addr: String) {
-    let _ = std::thread::Builder::new()
-        .name("tinc-hc-keys".to_owned())
-        .spawn(move || {
-            let _ = hc_run(&cfg, &["keys", "--json", &addr, r"ctrl+\"]);
-        });
+    HC_FIRE_WORKER.update(|q| q.push_ctrl_backslash(cfg, addr));
 }
 
 /// 按机器名从 `hc machine ls --json` 中查找对应的 SSH 目标（供远端文件上传使用）。
@@ -1358,5 +1393,30 @@ mod tests {
         let ls_ac = BackendTint::Lost.overlay_color(&p, true).unwrap();
         assert!((ls_in.a - 0.08).abs() < 1e-6);
         assert!((ls_ac.a - 0.14).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hc_fire_queue_coalesces_labels_and_prioritizes_kill() {
+        use crate::worker::WorkerQueue as _;
+
+        let mut q = HcFireQueue::default();
+        let cfg = HcConfig::default();
+        q.push_label(cfg.clone(), "1".into(), "/old".into());
+        q.push_label(cfg.clone(), "1".into(), "/new".into());
+        q.push_label(cfg.clone(), "2".into(), "/keep".into());
+        // kill 会取消同 addr 的旧 label，并优先于其他 label 执行。
+        q.push_kill(cfg.clone(), "1".into());
+        q.push_ctrl_backslash(cfg, "2".into());
+
+        assert!(matches!(q.pop_next(), Some(HcFireJob::Kill { addr, .. }) if addr == "1"));
+        assert!(matches!(
+            q.pop_next(),
+            Some(HcFireJob::SendCtrlBackslash { addr, .. }) if addr == "2"
+        ));
+        assert!(matches!(
+            q.pop_next(),
+            Some(HcFireJob::Label { addr, cwd, .. }) if addr == "2" && cwd == "/keep"
+        ));
+        assert!(q.pop_next().is_none());
     }
 }

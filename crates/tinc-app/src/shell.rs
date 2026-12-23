@@ -511,24 +511,20 @@ impl TincShell {
             self.fonts_warmed = true;
         }
         let proxy = self.proxy.clone();
-        if std::thread::Builder::new()
-            .name("tinc-settings-warmup".to_owned())
-            .spawn(move || {
-                if need_themes {
-                    let themes_dir = crate::paths::themes_dir();
-                    let (loaded, _) = Themes::load(themes_dir.as_deref());
-                    let _ = proxy.send_event(TincEvent::ThemesLoaded(Arc::new(loaded)));
-                }
-                if need_shells {
-                    let shells = crate::app::terminal::detect_local_shells();
-                    let _ = proxy.send_event(TincEvent::ShellsDetected(shells));
-                }
-                if need_fonts {
-                    let _ = cpui_render::installed_fonts();
-                }
-            })
-            .is_err()
-        {
+        if !crate::worker::run_blocking(move || {
+            if need_themes {
+                let themes_dir = crate::paths::themes_dir();
+                let (loaded, _) = Themes::load(themes_dir.as_deref());
+                let _ = proxy.send_event(TincEvent::ThemesLoaded(Arc::new(loaded)));
+            }
+            if need_shells {
+                let shells = crate::app::terminal::detect_local_shells();
+                let _ = proxy.send_event(TincEvent::ShellsDetected(shells));
+            }
+            if need_fonts {
+                let _ = cpui_render::installed_fonts();
+            }
+        }) {
             if need_themes {
                 self.custom_themes_loading = false;
             }
@@ -559,17 +555,13 @@ impl TincShell {
         self.connect_probing = true;
         let proxy = self.proxy.clone();
         let hc_config = need_hc.then(|| self.hc_config.clone());
-        if std::thread::Builder::new()
-            .name("tinc-connect-probe".to_owned())
-            .spawn(move || {
-                if need_ssh {
-                    crate::app::ssh_config::refresh_ssh_hosts_blocking();
-                }
-                let hc_avail = hc_config.map(|cfg| crate::app::hc::is_available(&cfg));
-                let _ = proxy.send_event(TincEvent::ConnectMenuReady(hc_avail));
-            })
-            .is_err()
-        {
+        if !crate::worker::run_blocking(move || {
+            if need_ssh {
+                crate::app::ssh_config::refresh_ssh_hosts_blocking();
+            }
+            let hc_avail = hc_config.map(|cfg| crate::app::hc::is_available(&cfg));
+            let _ = proxy.send_event(TincEvent::ConnectMenuReady(hc_avail));
+        }) {
             self.connect_probing = false;
             for slot in &mut self.windows {
                 if slot.app.runtime_caches.probes.pending_connect_menu.take().is_some() {
@@ -607,14 +599,10 @@ impl TincShell {
         }
         // Agent 探测包含 `acp-tty probe dsh`（单次握手约 0.8s），在独立后台线程异步执行并广播结果。
         let proxy = self.proxy.clone();
-        if std::thread::Builder::new()
-            .name("tinc-agent-probe".to_owned())
-            .spawn(move || {
-                let agents = crate::agent::detect_installed_agents();
-                let _ = proxy.send_event(TincEvent::InstalledAgentsDetected(agents));
-            })
-            .is_err()
-        {
+        if !crate::worker::run_blocking(move || {
+            let agents = crate::agent::detect_installed_agents();
+            let _ = proxy.send_event(TincEvent::InstalledAgentsDetected(agents));
+        }) {
             self.agents_probing = false;
             for slot in &mut self.windows {
                 slot.app.runtime_caches.probes.agents_probe_started_at = None;
@@ -638,69 +626,66 @@ fn spawn_pty_prewarm(
     let worker_slot = Arc::clone(&slot);
     let notify_proxy = proxy.clone();
     let wake_proxy = proxy.clone();
-    std::thread::Builder::new()
-        .name("tinc-pty-prewarm".to_owned())
-        .spawn(move || {
-            let guard = PrewarmNotifyGuard {
-                key: prewarmed_key,
-                slot: worker_slot,
-                proxy: notify_proxy,
-                completed: false,
-            };
-            let transport = if use_daemon_prewarm {
-                let wake: tinc_pty::client::WakeFn = Arc::new(move || {
-                    let _ = wake_proxy.send_event(TincEvent::Terminal(prewarmed_key));
-                });
-                if let Ok(dc) = tinc_pty::client::DaemonClient::connect_or_spawn_with_wake(
-                    &helper_bin,
-                    Some(wake),
-                ) && dc.hello(std::time::Duration::from_secs(2)).is_ok()
-                {
-                    Some(crate::app::helper::PtyTransport::Daemon(Box::new(dc)))
-                } else {
-                    None
-                }
+    if !crate::worker::run_blocking(move || {
+        let guard = PrewarmNotifyGuard {
+            key: prewarmed_key,
+            slot: worker_slot,
+            proxy: notify_proxy,
+            completed: false,
+        };
+        let transport = if use_daemon_prewarm {
+            let wake: tinc_pty::client::WakeFn = Arc::new(move || {
+                let _ = wake_proxy.send_event(TincEvent::Terminal(prewarmed_key));
+            });
+            if let Ok(dc) = tinc_pty::client::DaemonClient::connect_or_spawn_with_wake(
+                &helper_bin,
+                Some(wake),
+            ) && dc.hello(std::time::Duration::from_secs(2)).is_ok()
+            {
+                Some(crate::app::helper::PtyTransport::Daemon(Box::new(dc)))
             } else {
-                winc_pty::client::Client::start(&helper_bin, move || {
-                    let _ = wake_proxy.send_event(TincEvent::Terminal(prewarmed_key));
-                })
-                .ok()
-                .map(crate::app::helper::PtyTransport::Pipe)
-            };
-            guard.finish(transport);
-        })
-        .ok()?;
+                None
+            }
+        } else {
+            winc_pty::client::Client::start(&helper_bin, move || {
+                let _ = wake_proxy.send_event(TincEvent::Terminal(prewarmed_key));
+            })
+            .ok()
+            .map(crate::app::helper::PtyTransport::Pipe)
+        };
+        guard.finish(transport);
+    }) {
+        return None;
+    }
     Some((prewarmed_key, slot))
 }
 
 /// 版本升级后首次启动时在后台同步已安装的 Agent Hooks/Skill，并检测 `/usr/local/bin/tinc` 是否需要更新。
 fn spawn_post_upgrade_sync(proxy: EventLoopProxy<TincEvent>) {
-    let _ = std::thread::Builder::new()
-        .name("tinc-post-upgrade".to_owned())
-        .spawn(move || {
-            for (kind, status) in crate::agent::detect_installed_agents() {
-                if status.hooks_installed || status.skill_installed {
-                    let _ = crate::agent::install_all_for(kind);
-                }
+    let _ = crate::worker::run_blocking(move || {
+        for (kind, status) in crate::agent::detect_installed_agents() {
+            if status.hooks_installed || status.skill_installed {
+                let _ = crate::agent::install_all_for(kind);
             }
-            #[cfg(target_os = "macos")]
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use crate::shell_command::{Outcome, install, needs_upgrade_sync, placement};
+            if let Some(place) = placement()
+                && needs_upgrade_sync(&place, winc_version::VERSION)
+                && !matches!(install(&place), Outcome::Installed)
             {
-                use crate::shell_command::{Outcome, install, needs_upgrade_sync, placement};
-                if let Some(place) = placement()
-                    && needs_upgrade_sync(&place, winc_version::VERSION)
-                    && !matches!(install(&place), Outcome::Installed)
-                {
-                    let msg = crate::i18n::tr(
-                        "Tinc 已升级，/usr/local/bin/tinc 需要更新以匹配新版本",
-                        "Tinc was updated; /usr/local/bin/tinc needs updating to match",
-                    )
-                    .to_owned();
-                    let _ = proxy.send_event(TincEvent::PostUpgradeNotice(msg));
-                }
+                let msg = crate::i18n::tr(
+                    "Tinc 已升级，/usr/local/bin/tinc 需要更新以匹配新版本",
+                    "Tinc was updated; /usr/local/bin/tinc needs updating to match",
+                )
+                .to_owned();
+                let _ = proxy.send_event(TincEvent::PostUpgradeNotice(msg));
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = proxy;
-        });
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = proxy;
+    });
 }
 
 /// 启动 Tinc 事件循环。

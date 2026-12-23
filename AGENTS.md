@@ -73,7 +73,7 @@
   - `app/settings.rs` & `app/settings/{actions,prefs}.rs` / `app/shortcuts.rs` / `app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs` / `app/update.rs`。
 - **视图与平台桥接**：
   - `view.rs` & `view/{terminal,agent_panel,agent_icons,settings,confirm,tooltip}`。
-  - `ipc.rs`（含零中间分配 `JsonWriter`）、`mcp.rs`、`cli.rs`、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`paths.rs`、`i18n.rs`。
+  - `ipc.rs`（含零中间分配 `JsonWriter`）、`mcp.rs`、`cli.rs`、`worker.rs`（进程级懒启动常驻 worker 封装）、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`paths.rs`、`i18n.rs`。
 
 ### `crates/tinc-pty/src/`
 - `server.rs`：`ServerConfig`、`DaemonServer` 调度与 `run_server` / `run_stdio_pipe` 主循环。
@@ -97,6 +97,16 @@
 - 冷状态装箱保持 `std::mem::size_of::<TincApp>() <= 4096 B`（由单测 `tinc_app_size_stays_compact` 守卫）；IPC/MCP 序列化统一使用 `ipc::JsonWriter`。
 - 首窗创建前 `spawn_pty_prewarm` 在 `tinc-pty-prewarm` 后台线程并行拉起 `Daemon` 或 `Pipe` 传输；自定义主题异步加载，字体列表、本地 Shell、`hc`、Agent 探活与 `~/.ssh/config` 均按需在首次触达对应入口时后台异步探测，不在启动阶段抢占主线程或拉起多余子进程；多窗口与多标签错峰恢复。
 - 字体枚举、集成页探测（30s TTL）、`⌘+悬停` 路径探测（`tinc-link-probe`，5s TTL）、`~/.ssh/config`（30s TTL）、剪贴板 `TIFF → PNG` 编码与 SSH 上传全部下沉后台线程，主线程零阻塞。
+
+### 线程模型与后台任务规范
+- **零外部 async 运行时（方案 B：统一 `async/.await` 编排 + 专用执行层）**：统一基于 `std::thread` / `std::sync` / `std::future`（不引入 Tokio 等外部运行时，保持冷启动与二进制体积紧凑），所有封装集中在 `crates/tinc-app/src/worker.rs`。
+- **异步编排层（`worker::spawn_async` + `TaskHandle`）**：懒启动单条 `tinc-async` 调度线程，负责多步异步流程编排、`OneshotRx` `.await` 与 `Drop` 自动取消；**严禁**在 `spawn_async` 内直接调用同步阻塞 I/O，必须下沉到专用 worker 或 `worker::spawn_blocking`。
+- **高频 / 专用域保留独立常驻单 worker（`crate::worker`）**：
+  - 顺序消费用 `worker::FifoWorker<T>`（支持同步 `send` 与异步 `call().await`，如 `output.rs` 的 `tinc-replay-worker`）；需要去重、最新覆盖或优先级调度用 `worker::QueueWorker<Q>`（内置 `worker::LatestSlot<T>`，支持 `update` 与 `call().await`，如 `links.rs` 的 `tinc-link-probe`、`hc.rs` 的 `tinc-hc-worker`）。
+  - 所有常驻 worker 均按首次投递**懒启动**，严禁冷启动预建空闲线程；需要批量合并且退出前可排空的写盘队列（`paths.rs` 的 `tinc-io-writer`）保留 `flush_async_writes()` 守卫。
+- **零散一次性阻塞任务收口到通用阻塞线程池（`worker::run_blocking` / `worker::spawn_blocking`）**：0 → 16 线程按需惰性扩容、空闲 30s 自动回收（`tinc-bg-N`），覆盖升级检查/下载、`hc` 启动/探测、设置探测、剪贴板转码/SSH 上传、系统通知与 `wait` 聚合等；**禁止**在业务代码里随手新增裸 `std::thread::spawn`（仅保留需同步 `.join()` 的子进程管道读取线程及 `ipc.rs` 独立连接池）。
+- **并发长连接用独立受限惰性线程池**：如 `ipc.rs`（`tinc wait` 与 `tinc ls` 并发）采用有界队列 + 0 → `IPC_MAX_WORKERS` 按需扩容，并用 `AtomicUsize` + `Drop` guard 同时约束总在途数与存活 worker 数（异常退出自动补拉，全失败时内联降级）。
+- **锁与异常守卫**：禁止嵌套持锁；调用 `Condvar::notify_one()` 前先释放 `MutexGuard`；统一处理锁 poison（`unwrap_or_else(|e| e.into_inner())`）；异步回包带 `generation` / `revision` 过滤过期结果并通过 `wake()` / `EventLoopProxy` 唤醒主线程；外部子进程调用须设置超时并清理句柄。
 
 ### 磁盘 I/O 与并发安全
 - `$HOME` 与 `hc` 路径进程内缓存；`config.json` 与 `state.json` 采用防抖写盘 + 后台单写者队列（`paths::enqueue_write_atomic`），退出或打开配置前调用 `paths::flush_async_writes()`。

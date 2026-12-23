@@ -1148,22 +1148,20 @@ impl SettingsUi {
         let (tx, rx) = mpsc::channel();
         self.probe_rx = Some(rx);
         self.probe_in_flight = true;
-        let _ = std::thread::Builder::new()
-            .name("tinc-settings-probe".to_owned())
-            .spawn(move || {
-                crate::app::hc::invalidate_hc_bin_cache();
-                let result = SettingsProbeResult {
-                    hc_bin_path: crate::app::hc::resolve_hc_bin(&hc),
-                    pty_daemon_status: tinc_pty::client::DaemonClient::probe_active_info(),
-                    #[cfg(target_os = "macos")]
-                    default_terminal: crate::macos::is_default_terminal(),
-                    #[cfg(target_os = "macos")]
-                    shell_command_status: crate::shell_command::current_status(),
-                    clear_notices,
-                };
-                let _ = tx.send(result);
-                wake();
-            });
+        let _ = crate::worker::run_blocking(move || {
+            crate::app::hc::invalidate_hc_bin_cache();
+            let result = SettingsProbeResult {
+                hc_bin_path: crate::app::hc::resolve_hc_bin(&hc),
+                pty_daemon_status: tinc_pty::client::DaemonClient::probe_active_info(),
+                #[cfg(target_os = "macos")]
+                default_terminal: crate::macos::is_default_terminal(),
+                #[cfg(target_os = "macos")]
+                shell_command_status: crate::shell_command::current_status(),
+                clear_notices,
+            };
+            let _ = tx.send(result);
+            wake();
+        });
     }
 
     /// 非阻塞消费后台探测结果，若有更新返回 `true`。
@@ -1227,22 +1225,20 @@ impl SettingsUi {
             tr("正在配置…", "Configuring…").to_owned(),
             false,
         ));
-        let _ = std::thread::Builder::new()
-            .name("tinc-agent-install".to_owned())
-            .spawn(move || {
-                let result = crate::agent::install_all_for(kind).map(|_| ());
-                let installed_agents = if result.is_ok() {
-                    crate::agent::detect_installed_agents()
-                } else {
-                    Vec::new()
-                };
-                let _ = tx.send(SettingsActionResult::AgentInstalled {
-                    kind,
-                    result,
-                    installed_agents,
-                });
-                wake();
+        let _ = crate::worker::run_blocking(move || {
+            let result = crate::agent::install_all_for(kind).map(|_| ());
+            let installed_agents = if result.is_ok() {
+                crate::agent::detect_installed_agents()
+            } else {
+                Vec::new()
+            };
+            let _ = tx.send(SettingsActionResult::AgentInstalled {
+                kind,
+                result,
+                installed_agents,
             });
+            wake();
+        });
     }
 
     /// 在后台线程切换 macOS 系统默认终端设置并回读最新状态。
@@ -1258,14 +1254,12 @@ impl SettingsUi {
         self.toggling_default_terminal = true;
         let tx = self.action_tx.clone();
         self.default_terminal = next;
-        let _ = std::thread::Builder::new()
-            .name("tinc-default-term".to_owned())
-            .spawn(move || {
-                let _ = crate::macos::set_default_terminal(next);
-                let actual = crate::macos::is_default_terminal();
-                let _ = tx.send(SettingsActionResult::DefaultTerminalToggled(actual));
-                wake();
-            });
+        let _ = crate::worker::run_blocking(move || {
+            let _ = crate::macos::set_default_terminal(next);
+            let actual = crate::macos::is_default_terminal();
+            let _ = tx.send(SettingsActionResult::DefaultTerminalToggled(actual));
+            wake();
+        });
     }
 
     /// 在后台线程清理内置保活守护进程中所有未附加的后台会话，完成后刷新状态并唤醒主线程。
@@ -1276,13 +1270,11 @@ impl SettingsUi {
         self.pty_daemon_pruning = true;
         self.pty_daemon_notice = None;
         let tx = self.action_tx.clone();
-        let _ = std::thread::Builder::new()
-            .name("tinc-pty-prune".to_owned())
-            .spawn(move || {
-                let result = tinc_pty::client::prune_active_detached();
-                let _ = tx.send(SettingsActionResult::PtyDaemonPruned { result });
-                wake();
-            });
+        let _ = crate::worker::run_blocking(move || {
+            let result = tinc_pty::client::prune_active_detached();
+            let _ = tx.send(SettingsActionResult::PtyDaemonPruned { result });
+            wake();
+        });
     }
 
     /// 非阻塞消费后台设置操作结果，返回本次的 UI 更新摘要。

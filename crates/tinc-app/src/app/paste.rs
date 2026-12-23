@@ -1268,26 +1268,24 @@ impl TincApp {
             let tx = self.transport_state.paste_state.paste_tx.clone();
             let wake = Arc::clone(&self.window_host.wake);
             let dir = crate::paths::paste_cache_dir();
-            let _ = std::thread::Builder::new()
-                .name(format!("tinc-paste-img-{pane_id}"))
-                .spawn(move || {
-                    let result = match dir {
-                        Some(dir) => img
-                            .into_png()
-                            .and_then(|png| save_local_png(&dir, &png).map_err(|e| e.to_string())),
-                        None => Err(crate::i18n::tr(
-                            "无法创建私有的粘贴缓存目录",
-                            "Could not create a private paste cache directory",
-                        )
-                        .to_owned()),
-                    };
-                    let _ = tx.send(PasteEvent::LocalImageSaved {
-                        upload_id: None,
-                        pane: pane_id,
-                        result,
-                    });
-                    wake();
+            let _ = crate::worker::run_blocking(move || {
+                let result = match dir {
+                    Some(dir) => img
+                        .into_png()
+                        .and_then(|png| save_local_png(&dir, &png).map_err(|e| e.to_string())),
+                    None => Err(crate::i18n::tr(
+                        "无法创建私有的粘贴缓存目录",
+                        "Could not create a private paste cache directory",
+                    )
+                    .to_owned()),
+                };
+                let _ = tx.send(PasteEvent::LocalImageSaved {
+                    upload_id: None,
+                    pane: pane_id,
+                    result,
                 });
+                wake();
+            });
             return true;
         }
         false
@@ -1401,26 +1399,24 @@ impl TincApp {
         let tx = self.transport_state.paste_state.paste_tx.clone();
         let wake = Arc::clone(&self.window_host.wake);
         let local_png_dir = crate::paths::paste_cache_dir();
-        let _ = std::thread::Builder::new()
-            .name(format!("tinc-ssh-upload-{pane_id}"))
-            .spawn(move || {
-                let ctx = UploadCtx {
+        let _ = crate::worker::run_blocking(move || {
+            let ctx = UploadCtx {
+                id,
+                cancel,
+                tx: tx.clone(),
+                wake: Arc::clone(&wake),
+            };
+            let (host, outcome) = upload_to_remote(target, payload, local_png_dir, pane_id, ctx);
+            if let Some(outcome) = outcome {
+                let _ = tx.send(PasteEvent::RemoteUploaded {
                     id,
-                    cancel,
-                    tx: tx.clone(),
-                    wake: Arc::clone(&wake),
-                };
-                let (host, outcome) = upload_to_remote(target, payload, local_png_dir, pane_id, ctx);
-                if let Some(outcome) = outcome {
-                    let _ = tx.send(PasteEvent::RemoteUploaded {
-                        id,
-                        pane: pane_id,
-                        host,
-                        outcome,
-                    });
-                    wake();
-                }
-            });
+                    pane: pane_id,
+                    host,
+                    outcome,
+                });
+                wake();
+            }
+        });
     }
 
     /// 消费后台粘贴/上传线程回传的事件，更新进度、完成路径粘贴或展示状态提示。
