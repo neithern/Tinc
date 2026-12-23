@@ -851,6 +851,8 @@ impl DaemonServer {
                     sess.term.set_theme(Some(theme));
                 }
             }
+            // Winc 编辑器远端连接代理消息，Tinc 本地守护进程不承载远端 PTY 转发。
+            ToHelper::SpawnRemote { .. } | ToHelper::Remote { .. } => {}
         }
     }
 

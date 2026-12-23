@@ -12,7 +12,7 @@ pub(crate) fn pty_msg_meta(msg: &FromHelper) -> Option<(u16, bool)> {
         | FromHelper::Exited { tab, .. }
         | FromHelper::Disconnected { tab, .. }
         | FromHelper::Failed { tab, .. } => Some((*tab, false)),
-        FromHelper::Hello { .. } => None,
+        FromHelper::Hello { .. } | FromHelper::Remote { .. } => None,
     }
 }
 

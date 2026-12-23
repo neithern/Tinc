@@ -1411,6 +1411,8 @@ impl TincApp {
                 );
                 true
             }
+            // Winc 编辑器远端连接代理消息，Tinc 不走编辑器远端隧道转发。
+            FromHelper::Remote { .. } => false,
         }
     }
 
