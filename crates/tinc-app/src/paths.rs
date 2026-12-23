@@ -226,15 +226,46 @@ pub fn shell_dir() -> Option<PathBuf> {
     config_dir().map(|dir| dir.join("shell"))
 }
 
-/// 返回粘贴截图的本地缓存目录（`$XDG_CACHE_HOME/tinc/paste`，默认 `~/.cache/tinc/paste`）。
-pub fn paste_cache_dir() -> PathBuf {
-    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("tinc").join("paste");
+/// 从 `$XDG_CACHE_HOME` / `$HOME` 推导粘贴缓存根目录；缺失或非绝对路径时返回 `None`，
+/// **绝不**回退到共享临时目录（避免同机其他用户预建符号链接/目录劫持截图缓存）。
+fn paste_cache_base(xdg: Option<&std::ffi::OsStr>, home: Option<&str>) -> Option<PathBuf> {
+    if let Some(base) = xdg.map(PathBuf::from).filter(|p| p.is_absolute()) {
+        return Some(base);
     }
-    if let Some(home) = cached_home() {
-        return PathBuf::from(home).join(".cache").join("tinc").join("paste");
+    home.filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join(".cache"))
+}
+
+/// 在给定缓存根目录下创建/校验最终 `tinc/paste` 叶子目录：Unix 下必须是当前用户拥有的
+/// `0700` 真实目录（拒绝符号链接、属主不符或权限过宽），失败时返回 `None`。
+fn secure_paste_cache_dir(base: &Path) -> Option<PathBuf> {
+    let tinc = base.join("tinc");
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(&tinc).ok()?;
+        // 既有安装中 `tinc` 目录可能为 0755，仅校验它不是符号链接；最终 `paste` 叶子严格 0700。
+        let meta = std::fs::symlink_metadata(&tinc).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return None;
+        }
+        tinc_pty::secure_private_dir(&tinc.join("paste"))
     }
-    std::env::temp_dir().join("tinc").join("paste")
+    #[cfg(not(unix))]
+    {
+        let dir = tinc.join("paste");
+        std::fs::create_dir_all(&dir).ok()?;
+        Some(dir)
+    }
+}
+
+/// 返回当前用户私有的粘贴截图缓存目录（`$XDG_CACHE_HOME/tinc/paste`，默认 `~/.cache/tinc/paste`）。
+///
+/// - 目录不存在时以 `0700` 创建；已存在时校验非符号链接、属主为当前用户且权限未放宽；
+/// - `$XDG_CACHE_HOME` / `$HOME` 均缺失或目录不安全时返回 `None`，不回退共享临时目录。
+pub fn paste_cache_dir() -> Option<PathBuf> {
+    let xdg = std::env::var_os("XDG_CACHE_HOME").filter(|v| !v.is_empty());
+    let base = paste_cache_base(xdg.as_deref(), cached_home())?;
+    secure_paste_cache_dir(&base)
 }
 
 /// 返回 OpenSSH `ControlPath` 复用套接字目录路径（不自动创建目录）。
@@ -345,5 +376,47 @@ mod tests {
             assert_eq!(expand_home("~"), Some(PathBuf::from(&home)));
             assert_eq!(expand_home("~/sub"), Some(PathBuf::from(&home).join("sub")));
         }
+    }
+
+    #[test]
+    fn paste_cache_base_never_falls_back_to_shared_tmp() {
+        use std::ffi::OsStr;
+        assert_eq!(paste_cache_base(None, None), None);
+        assert_eq!(paste_cache_base(None, Some("")), None);
+        assert_eq!(paste_cache_base(Some(OsStr::new("relative/cache")), None), None);
+        assert_eq!(
+            paste_cache_base(Some(OsStr::new("/var/cache/xdg")), Some("/home/u")),
+            Some(PathBuf::from("/var/cache/xdg"))
+        );
+        assert_eq!(
+            paste_cache_base(None, Some("/home/u")),
+            Some(PathBuf::from("/home/u/.cache"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secure_paste_cache_dir_creates_private_leaf_and_rejects_symlinks() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let base = std::env::temp_dir().join(format!("tinc-paste-dir-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let base = base.join("cache");
+        let dir = secure_paste_cache_dir(&base).expect("should create private paste dir");
+        assert_eq!(dir, base.join("tinc").join("paste"));
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+        assert_eq!(secure_paste_cache_dir(&base), Some(dir.clone()));
+
+        // 把叶子目录替换为指向受害者目录的符号链接：必须拒绝，且不得改动受害者权限。
+        std::fs::remove_dir_all(&dir).unwrap();
+        let victim = base.join("victim");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&victim, &dir).unwrap();
+        assert!(secure_paste_cache_dir(&base).is_none());
+        let victim_mode = std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777;
+        assert_eq!(victim_mode, 0o755);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

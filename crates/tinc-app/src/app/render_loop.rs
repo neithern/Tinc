@@ -574,13 +574,8 @@ impl TincApp {
         if let Some(at) = self.runtime_caches.timers.config_save_due {
             if now >= at {
                 self.runtime_caches.timers.config_save_due = None;
-                if let Some(path) = crate::paths::config_path() {
-                    let cfg = (*self.config).clone();
-                    let saved = std::mem::replace(&mut *self.prefs_state.settings_sync.saved_config, (*self.config).clone());
-                    crate::paths::enqueue_write_task(move || {
-                        let _ = cfg.save_to(&path, &saved);
-                    });
-                }
+                // 权威配置由外壳在合并设置后统一原子落盘；窗口防抖计时器只做清理，
+                // 不再用本窗口快照写 config.json（否则会覆盖其他窗口已合并的字段）。
             } else {
                 due = Some(due.map_or(at, |d| d.min(at)));
             }
@@ -593,7 +588,7 @@ impl TincApp {
         if let Some(at) = self.runtime_caches.timers.prefs_save_due {
             if now >= at {
                 self.runtime_caches.timers.prefs_save_due = None;
-                self.prefs_state.prefs.save();
+                // 偏好/`hc` 与 Config 同属外壳权威快照；窗口本地不再整节写盘（见 prefs.rs）。
             } else {
                 due = Some(due.map_or(at, |d| d.min(at)));
             }

@@ -361,6 +361,7 @@ impl TincPrefs {
     }
 
     /// 从完整 `config.json` 文本解析 `"tinc"` 节偏好；缺失或格式无效时返回默认值。
+    #[cfg(test)]
     pub(crate) fn from_config_json_str(text: &str) -> Self {
         Self::from_config_json_str_with_hc(text).0
     }
@@ -705,7 +706,11 @@ impl TincPrefs {
         w.into_string()
     }
 
-    /// 同步将当前偏好合并写回指定 `config.json` 路径的 `"tinc"` 顶层节（保留 `"hc"` 子节、其他节、注释与私有权限）。
+    /// 仅测试/离线工具使用：把当前偏好合并写回指定 `config.json` 的 `"tinc"` 顶层节。
+    ///
+    /// 应用运行期不再走逐窗口整节写入；外壳接受设置变更后统一调用 [`schedule_canonical_save`]
+    /// 原子写入 config+prefs+hc 的同一份权威快照，避免窗口用旧快照回填其他窗口的字段。
+    #[cfg(test)]
     pub(crate) fn save_to_config(&self, path: &std::path::Path) -> std::io::Result<()> {
         let existing = read_existing_config(path)?;
         let existing_hc = crate::app::hc::HcConfig::from_config_json_str(&existing);
@@ -716,19 +721,13 @@ impl TincPrefs {
         crate::paths::write_atomic(path, &merged, private)
     }
 
-    /// 将当前偏好异步合并写回 `config.json` 的 `"tinc"` 节（与 `Config::save_to` 共用同一后台单写者队列，零竞态）。
-    pub(crate) fn save(&self) {
-        let Some(path) = crate::paths::config_path() else {
-            return;
-        };
-        let prefs = self.clone();
-        crate::paths::enqueue_write_task(move || {
-            let _ = prefs.save_to_config(&path);
-        });
-    }
+    /// 偏好持久化由外壳权威快照统一负责（见 [`schedule_canonical_save`]）。窗口本地不再直接写盘，
+    /// 保留该方法以兼容既有调用点；调用方随后都会 `notify_settings_changed`，由外壳合并并落盘。
+    pub(crate) fn save(&self) {}
 }
 
-/// 同步将 `hc` 配置合并写回指定 `config.json` 路径的 `"tinc"."hc"` 子节（保留 `TincPrefs`、其他节、注释与私有权限）。
+/// 仅测试/离线工具使用：将 `hc` 配置合并写回指定 `config.json` 路径的 `"tinc"."hc"` 子节。
+#[cfg(test)]
 pub(crate) fn save_hc_to_config(
     path: &std::path::Path,
     hc: &crate::app::hc::HcConfig,
@@ -742,11 +741,263 @@ pub(crate) fn save_hc_to_config(
     crate::paths::write_atomic(path, &merged, private)
 }
 
+#[cfg(test)]
 fn read_existing_config(path: &std::path::Path) -> std::io::Result<String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(text),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
         Err(err) => Err(err),
+    }
+}
+
+/// 外壳权威设置的待落盘快照：`Config`、`TincPrefs`、`HcConfig` 必须来自同一个已接受修订。
+struct CanonicalSnapshot {
+    path: std::path::PathBuf,
+    rev: u64,
+    config: winc_config::Config,
+    prefs: TincPrefs,
+    hc: crate::app::hc::HcConfig,
+}
+
+/// 进程内唯一的外壳配置写入协调器：合并最新待写快照、维护 `Config` 增量基线并记录已写修订。
+struct CanonicalAuthority {
+    pending: Option<CanonicalSnapshot>,
+    scheduled: bool,
+    base: Option<(std::path::PathBuf, winc_config::Config)>,
+    last_written: Option<(std::path::PathBuf, u64)>,
+}
+
+static CANONICAL_AUTHORITY: std::sync::Mutex<CanonicalAuthority> =
+    std::sync::Mutex::new(CanonicalAuthority {
+        pending: None,
+        scheduled: false,
+        base: None,
+        last_written: None,
+    });
+
+fn canonical_authority() -> std::sync::MutexGuard<'static, CanonicalAuthority> {
+    CANONICAL_AUTHORITY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 记录外壳最新已接受修订的权威配置快照；若尚未排队则投递到单写者线程。
+///
+/// 多次快速变更只保留最新待写快照（并按修订号跳过已写版本），由单写者线程串行原子落盘。
+/// `base_config_if_first` 仅在该路径尚无 `Config` 增量基线时采用（通常是本次合并前的权威配置），
+/// 之后始终以最近一次成功落盘的内容为基线，保留未改字段与未知键。
+pub(crate) fn schedule_canonical_save(
+    path: std::path::PathBuf,
+    config: winc_config::Config,
+    base_config_if_first: winc_config::Config,
+    prefs: TincPrefs,
+    hc: crate::app::hc::HcConfig,
+    rev: u64,
+) {
+    let enqueue = {
+        let mut authority = canonical_authority();
+        if authority
+            .last_written
+            .as_ref()
+            .is_some_and(|(written_path, written_rev)| *written_path == path && rev <= *written_rev)
+        {
+            return;
+        }
+        if !authority
+            .base
+            .as_ref()
+            .is_some_and(|(base_path, _)| *base_path == path)
+        {
+            authority.base = Some((path.clone(), base_config_if_first));
+        }
+        authority.pending = Some(CanonicalSnapshot {
+            path,
+            rev,
+            config,
+            prefs,
+            hc,
+        });
+        if authority.scheduled {
+            false
+        } else {
+            authority.scheduled = true;
+            true
+        }
+    };
+    if enqueue {
+        crate::paths::enqueue_write_task(drain_canonical_authority);
+    }
+}
+
+/// 单写者线程上的排空任务：总是写入当时最新的权威快照，期间到达的更新继续合并到下一轮。
+fn drain_canonical_authority() {
+    loop {
+        let snapshot = { canonical_authority().pending.take() };
+        let Some(snapshot) = snapshot else {
+            let mut authority = canonical_authority();
+            if authority.pending.is_none() {
+                authority.scheduled = false;
+                break;
+            }
+            continue;
+        };
+        let base = canonical_authority()
+            .base
+            .as_ref()
+            .filter(|(base_path, _)| *base_path == snapshot.path)
+            .map(|(_, config)| config.clone())
+            .unwrap_or_default();
+        match write_canonical_config(
+            &snapshot.path,
+            &snapshot.config,
+            &base,
+            &snapshot.prefs,
+            &snapshot.hc,
+        ) {
+            Ok(saved) => {
+                let mut authority = canonical_authority();
+                authority.base = Some((snapshot.path.clone(), saved));
+                authority.last_written = Some((snapshot.path, snapshot.rev));
+            }
+            Err(err) => {
+                eprintln!("tinc: failed to persist canonical settings: {err}");
+                // 保留快照供下次变更/显式 flush 重试（不覆盖写入期间刚到的最新快照）。
+                let mut authority = canonical_authority();
+                if authority.pending.is_none() {
+                    authority.pending = Some(snapshot);
+                }
+                authority.scheduled = false;
+                break;
+            }
+        }
+    }
+}
+
+/// 排空外壳权威配置的待写快照并等待单写者队列落盘完成（用于关窗/退出/打开配置文件前）。
+pub(crate) fn flush_canonical_save() {
+    // 允许一次立即重试：写入失败时 drain 会把快照留在 pending 中，退出路径再排空一次。
+    for _ in 0..2 {
+        let enqueue = {
+            let mut authority = canonical_authority();
+            if authority.pending.is_some() && !authority.scheduled {
+                authority.scheduled = true;
+                true
+            } else {
+                false
+            }
+        };
+        if enqueue {
+            crate::paths::enqueue_write_task(drain_canonical_authority);
+        }
+        crate::paths::flush_async_writes();
+        if canonical_authority().pending.is_none() {
+            break;
+        }
+    }
+}
+
+/// 将权威 `Config` / `TincPrefs` / `HcConfig` 作为同一份快照一次性原子写入 `config.json`。
+///
+/// - `Config` 部分沿用 `Config::save_to` 的增量字段语义：只覆盖相对 `base_config` 改动过的字段，
+///   未改字段保留磁盘内容（含未知键）；`base_config` 必须是上次成功落盘的配置。
+/// - `tinc` 节（prefs + hc）由同一快照整体生成，不会出现 prefs 与 hc 分别用磁盘旧值回填对方。
+/// - 最终只做一次 `write_atomic` 替换真正的 `config.json`，避免进程内或崩溃窗口看到半新文件。
+///
+/// 返回写入后文件对应的 `Config`，供下一次写入作为增量基线。
+pub(crate) fn write_canonical_config(
+    path: &std::path::Path,
+    config: &winc_config::Config,
+    base_config: &winc_config::Config,
+    prefs: &TincPrefs,
+    hc: &crate::app::hc::HcConfig,
+) -> std::io::Result<winc_config::Config> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let old = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err),
+    };
+    let private = should_write_private(path, hc);
+    if config == base_config && !old.trim().is_empty() {
+        // 只有 prefs/hc 变化时保留原文件文本（含注释、未知键与未改的 Config 节），只替换 `tinc` 节；
+        // 避免每次改偏好都走 Config 全量 render 而丢掉用户注释。
+        let final_text = merge_tinc_section_with_hc(&old, prefs, hc).unwrap_or_else(|| old.clone());
+        let final_text = if final_text.trim().is_empty() {
+            "{}\n".to_owned()
+        } else {
+            final_text
+        };
+        if old.is_empty() || final_text != old {
+            crate::paths::write_atomic(path, &final_text, private)?;
+        }
+        return Ok(base_config.clone());
+    }
+    let mut temp = None;
+    for _ in 0..32 {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate =
+            std::env::temp_dir().join(format!("tinc-config-{}-{seq}.json", std::process::id()));
+        match write_private_temp(&candidate, &old) {
+            Ok(()) => {
+                temp = Some(candidate);
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    let Some(temp) = temp else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "could not allocate a temporary config file",
+        ));
+    };
+    // 空/缺失文件没有可保留的旧 Config 内容：以默认配置为基线渲染，避免 `self == base` 的字段被当成
+    // “未改且原文件无值”而遗漏。
+    let save_base = if old.trim().is_empty() {
+        winc_config::Config::default()
+    } else {
+        base_config.clone()
+    };
+    let result = (|| -> std::io::Result<winc_config::Config> {
+        let saved = config.save_to(&temp, &save_base)?;
+        let rendered = std::fs::read_to_string(&temp)?;
+        let private = private || file_is_private(&temp);
+        // 临时文件位于系统临时目录，Config::save_to 的原文件备份也落在那里；需要时把真实路径旁的
+        // config.json.bak 补回，保持注释/损坏文件被整份重写前的备份语义。
+        if saved.backup.is_some() {
+            crate::paths::write_atomic(&path.with_extension("json.bak"), &old, private)?;
+        }
+        let final_text = match merge_tinc_section_with_hc(&rendered, prefs, hc) {
+            Some(text) => text,
+            None => rendered,
+        };
+        crate::paths::write_atomic(path, &final_text, private)?;
+        Ok(saved.config)
+    })();
+    let _ = std::fs::remove_file(&temp);
+    let _ = std::fs::remove_file(temp.with_extension("json.bak"));
+    result
+}
+
+/// 以 0600 权限新建临时配置文件并写入原内容（Unix；其他平台退回普通写）。
+fn write_private_temp(path: &std::path::Path, content: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(content.as_bytes())?;
+        file.sync_data()
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, content)
     }
 }
 
@@ -1142,3 +1393,149 @@ fn expand_removal_span(text: &str, key_start: usize, val_end: usize) -> (usize, 
     (cut_start, cut_end)
 }
 
+#[cfg(test)]
+mod canonical_tests {
+    use super::{
+        TincPrefs, flush_canonical_save, schedule_canonical_save, write_canonical_config,
+    };
+    use crate::app::hc::{HcConfig, LocalKeepAlive, TerminalBackend};
+    use winc_config::Config;
+
+    fn sample_hc() -> HcConfig {
+        HcConfig {
+            backend: TerminalBackend::HerdrCore,
+            local_keep_alive: LocalKeepAlive::All,
+            hc_path: Some("/opt/bin/hc".to_owned()),
+            env: vec!["TOKEN=secret".to_owned()],
+        }
+    }
+
+    #[test]
+    fn write_canonical_config_merges_config_prefs_and_hc_in_one_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let base = Config::default();
+        let mut config = base.clone();
+        config.ui_zoom = Some(110);
+        let mut prefs = TincPrefs::default();
+        prefs.window_opacity = 90;
+        let hc = sample_hc();
+
+        let saved = write_canonical_config(&path, &config, &base, &prefs, &hc).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (parsed, _) = Config::parse(&text);
+        assert_eq!(parsed.ui_zoom, Some(110));
+        assert_eq!(saved.ui_zoom, Some(110));
+        assert_eq!(TincPrefs::from_config_json_str(&text), prefs);
+        assert_eq!(HcConfig::from_config_json_str(&text), hc);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "hc.env must keep config.json private");
+        }
+
+        // 模拟外部编辑给未改动的字段/未知顶层键：下一次增量写入仍保留它，并同时更新 prefs 与 hc。
+        let body = text.trim_end();
+        let close = body.rfind('}').unwrap();
+        let insert_at = body[..close].trim_end().len();
+        let edited = format!(
+            "{},\n  \"unknownKey\": true\n{}",
+            &body[..insert_at],
+            &body[close..]
+        );
+        std::fs::write(&path, edited).unwrap();
+
+        let mut config2 = saved.clone();
+        config2.terminal_size = Some(15.0);
+        let mut prefs2 = prefs.clone();
+        prefs2.quick_terminal_width = 80;
+        let mut hc2 = hc.clone();
+        hc2.local_keep_alive = LocalKeepAlive::BusyOnly;
+        let saved2 = write_canonical_config(&path, &config2, &saved, &prefs2, &hc2).unwrap();
+        let text2 = std::fs::read_to_string(&path).unwrap();
+        let (parsed2, _) = Config::parse(&text2);
+        assert_eq!(parsed2.ui_zoom, Some(110));
+        assert_eq!(parsed2.terminal_size, Some(15.0));
+        assert_eq!(saved2.terminal_size, Some(15.0));
+        assert_eq!(TincPrefs::from_config_json_str(&text2), prefs2);
+        assert_eq!(HcConfig::from_config_json_str(&text2), hc2);
+        assert!(text2.contains("\"unknownKey\": true"));
+    }
+
+    #[test]
+    fn scheduled_canonical_save_coalesces_latest_revision_and_can_clear_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let base = Config::default();
+        let mut config = base.clone();
+        config.ui_zoom = Some(110);
+        let mut prefs = TincPrefs::default();
+        prefs.window_opacity = 90;
+
+        schedule_canonical_save(path.clone(), config.clone(), base.clone(), prefs.clone(), sample_hc(), 1);
+        config.terminal_size = Some(15.0);
+        prefs.quick_terminal_width = 80;
+        schedule_canonical_save(path.clone(), config, base.clone(), prefs.clone(), sample_hc(), 2);
+        flush_canonical_save();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (parsed, _) = Config::parse(&text);
+        assert_eq!(parsed.ui_zoom, Some(110));
+        assert_eq!(parsed.terminal_size, Some(15.0));
+        assert_eq!(TincPrefs::from_config_json_str(&text), prefs);
+        assert_eq!(HcConfig::from_config_json_str(&text), sample_hc());
+
+        // 相对已落盘基线恢复默认：字段应从文件中删除，tinc 节也一并移除（不再残留旧值）。
+        schedule_canonical_save(
+            path.clone(),
+            Config::default(),
+            base,
+            TincPrefs::default(),
+            HcConfig::default(),
+            3,
+        );
+        flush_canonical_save();
+        let cleared = std::fs::read_to_string(&path).unwrap();
+        let (parsed, _) = Config::parse(&cleared);
+        assert_eq!(parsed.ui_zoom, None);
+        assert_eq!(parsed.terminal_size, None);
+        assert!(!cleared.contains("\"tinc\""));
+        assert_eq!(TincPrefs::from_config_json_str(&cleared), TincPrefs::default());
+    }
+
+    #[test]
+    fn prefs_only_canonical_write_preserves_existing_config_comments() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let existing = "{\n  // user comment\n  \"terminal\": { \"size\": 14.0 }\n}\n";
+        std::fs::write(&path, existing).unwrap();
+        let base = Config::parse(existing).0;
+        let mut prefs = TincPrefs::default();
+        prefs.window_opacity = 90;
+
+        let returned = write_canonical_config(&path, &base, &base, &prefs, &HcConfig::default())
+            .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("// user comment"));
+        assert_eq!(TincPrefs::from_config_json_str(&text), prefs);
+        assert_eq!(returned.terminal_size, Some(14.0));
+    }
+
+    #[test]
+    fn prefs_only_write_with_missing_file_keeps_non_default_config_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.json");
+        let mut base = Config::default();
+        base.ui_zoom = Some(110);
+        let config = base.clone();
+        let mut prefs = TincPrefs::default();
+        prefs.window_opacity = 90;
+
+        write_canonical_config(&path, &config, &base, &prefs, &HcConfig::default()).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (parsed, _) = Config::parse(&text);
+        assert_eq!(parsed.ui_zoom, Some(110));
+        assert_eq!(TincPrefs::from_config_json_str(&text), prefs);
+    }
+}

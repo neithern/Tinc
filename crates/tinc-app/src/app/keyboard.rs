@@ -9,6 +9,15 @@ use super::shortcuts::{
 mod encode;
 mod on_key;
 
+/// 设置页键盘导航是否应在当前焦点下让位给 IME：文本输入框正在组字时，
+/// Tab / 方向键 / Enter 等交给字段与输入法处理，避免导航抢键清空 `field_preedit`。
+fn settings_keyboard_nav_yields_to_ime(focus: Focus, field_preedit: &str) -> bool {
+    matches!(
+        focus,
+        Focus::SettingsSearch | Focus::SettingsHcPath | Focus::SettingsAgentArgs
+    ) && !field_preedit.is_empty()
+}
+
 impl TincApp {
     /// 处理从 Finder 拖入的文件或目录路径：本地粘贴转义路径，SSH 终端自动上传远端并粘贴远端路径。
     pub fn on_dropped_file(&mut self, path: &Path) {
@@ -338,18 +347,19 @@ impl TincApp {
         }
     }
 
-    /// 用当前命中项的矩形中心复用鼠标点击管线，确保键盘与鼠标走同一套设置操作。
+    /// 用当前命中项复用鼠标点击后的效果分发，确保键盘与鼠标走同一套设置操作；
+    /// 键盘路径不伪造鼠标 Pressed，避免写入 `pointer.drag` / 点击计数。
     fn activate_settings_keyboard_focus(&mut self, hit: settings::Hit) -> bool {
-        let Some(&(rect, _)) = self
-            .settings
-            .hits
-            .iter()
-            .find(|(_, candidate)| *candidate == hit)
-        else {
+        if !self.settings.hits.iter().any(|(_, candidate)| *candidate == hit) {
             return false;
-        };
-        let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
-        self.on_mouse_settings(ElementState::Pressed, MouseButton::Left, x, y);
+        }
+        // 键盘激活与鼠标左键点击共用命中后的效果分发，但不伪造鼠标 Pressed：
+        // 不调用 `next_click_count`，也不进入 `click_field` 写入 `pointer.drag = Drag::Field`。
+        self.dismiss_tooltip();
+        if settings::is_keyboard_navigable(hit) {
+            self.settings.keyboard_hit = Some(hit);
+        }
+        self.apply_settings_hit_effect(hit, None);
         true
     }
 
@@ -1458,6 +1468,32 @@ fn handle_field_key(
             {
                 field.insert(text);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod settings_keyboard_ime_tests {
+    use super::settings_keyboard_nav_yields_to_ime;
+    use crate::app::Focus;
+
+    #[test]
+    fn settings_keyboard_nav_yields_to_ime_only_for_composing_text_fields() {
+        for focus in [
+            Focus::SettingsSearch,
+            Focus::SettingsHcPath,
+            Focus::SettingsAgentArgs,
+        ] {
+            assert!(settings_keyboard_nav_yields_to_ime(focus, "ni"));
+            assert!(!settings_keyboard_nav_yields_to_ime(focus, ""));
+        }
+        for focus in [
+            Focus::Terminal,
+            Focus::ShortcutRecord,
+            Focus::AgentPanel,
+            Focus::Find,
+        ] {
+            assert!(!settings_keyboard_nav_yields_to_ime(focus, "ni"));
         }
     }
 }

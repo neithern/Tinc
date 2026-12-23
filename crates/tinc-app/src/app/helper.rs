@@ -122,6 +122,24 @@ impl PtyTransport {
     }
 }
 
+/// 根据一次后台设置操作结果更新 Agent 探测缓存。
+///
+/// 只有成功的 `AgentInstalled` 才会真正刷新 `installed_agents`；仅此时标记
+/// Agent 探测完成、更新紧凑位掩码并通知外壳广播。prune/toggle/失败结果返回 `false`。
+pub(crate) fn apply_agents_action_update(
+    update: crate::app::settings::SettingsActionUpdate,
+    probes: &mut ProbeState,
+    installed_agents: &[(crate::agent::AgentKind, crate::agent::AgentStatus)],
+) -> bool {
+    if !update.changed || !update.agents_updated {
+        return false;
+    }
+    probes.agents_probed = true;
+    probes.agents_probe_started_at = None;
+    probes.installed_agents_mask = crate::agent::installed_agents_mask(installed_agents);
+    true
+}
+
 impl TincApp {
     /// 是否存在至少一个活跃的终端传输通道（主传输、副 `Pipe` 或副 `Daemon`）。
     pub(crate) fn has_any_transport(&self) -> bool {
@@ -858,12 +876,15 @@ impl TincApp {
             self.notify_settings_changed();
             changed = true;
         }
-        if self.settings.poll_action() {
-            self.runtime_caches.probes.agents_probed = true;
-            self.runtime_caches.probes.agents_probe_started_at = None;
-            self.runtime_caches.probes.installed_agents_mask =
-                crate::agent::installed_agents_mask(&self.settings.installed_agents);
-            self.notify_settings_changed();
+        let action_update = self.settings.poll_action();
+        if action_update.changed {
+            if apply_agents_action_update(
+                action_update,
+                &mut self.runtime_caches.probes,
+                &self.settings.installed_agents,
+            ) {
+                self.notify_settings_changed();
+            }
             changed = true;
         }
         let probe_gen = links::link_probe_gen();

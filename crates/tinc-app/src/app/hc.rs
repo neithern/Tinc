@@ -89,6 +89,7 @@ impl HcConfig {
     }
 
     /// 从完整 `config.json` 文本解析 `"tinc"."hc"` 子节；缺失或格式无效时返回默认值。
+    #[cfg(test)]
     pub(crate) fn from_config_json_str(text: &str) -> Self {
         let Some(json) = crate::app::settings::prefs::parse_jsonc(text) else {
             return Self::default();
@@ -177,21 +178,15 @@ impl HcConfig {
         }
     }
 
-    /// 同步将当前 `herdr-core` 配置合并写回指定 `config.json` 路径的 `"tinc"."hc"` 子节。
+    /// 仅测试/离线工具使用：将 `hc` 配置合并写回 `config.json` 的 `"tinc"."hc"` 子节。
+    #[cfg(test)]
     pub(crate) fn save_to_config(&self, path: &Path) -> std::io::Result<()> {
         crate::app::settings::prefs::save_hc_to_config(path, self)
     }
 
-    /// 将当前配置异步合并写回 `config.json` 的 `"tinc"."hc"` 子节（共用单写者队列）。
-    pub(crate) fn save(&self) {
-        let Some(path) = crate::paths::config_path() else {
-            return;
-        };
-        let cfg = self.clone();
-        crate::paths::enqueue_write_task(move || {
-            let _ = cfg.save_to_config(&path);
-        });
-    }
+    /// `hc` 配置持久化由外壳权威快照统一负责（见 `prefs::schedule_canonical_save`）。
+    /// 窗口本地不再直接写盘；保留该方法以兼容既有调用点（随后都会 `notify_settings_changed`）。
+    pub(crate) fn save(&self) {}
 }
 
 /// 窗格与 `herdr-core` 终端的归属关系。

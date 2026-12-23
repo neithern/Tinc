@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// 跨窗口移动标签时等待守护进程处理 Detach 的 ACK 上限。
+/// 必须同步等待 ACK 后才能返回 `saved_tab`：目标窗口同一 tick 会立刻发 Attach，
+/// 若 daemon 先处理 Attach，会因为会话仍归属旧客户端而拒绝（ownership 检查），导致回退新 Shell。
+const DAEMON_DETACH_ACK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 向守护进程发出 `Detach` 并同步等待匹配 `request_id` 的 `Ack`（best-effort：错误由调用方忽略）。
+fn detach_daemon_for_move(
+    dc: &tinc_pty::client::DaemonClient,
+    session_id: &str,
+) -> Result<(), String> {
+    dc.detach(session_id, DAEMON_DETACH_ACK_TIMEOUT)
+}
+
 impl TincApp {
     /// 标记会话状态已变更，延迟防抖后自动写回 `state.json`（防强杀/断电丢失工作区）。
     pub(crate) fn mark_state_dirty(&mut self) {
@@ -40,6 +53,17 @@ impl TincApp {
         let hp = self.transport_state.hc_runtime.panes.get(&pane.id);
         let hc_addr = hp.filter(|h| !h.addr.is_empty()).map(|h| h.addr.clone());
         let hc_attached = hp.is_some_and(|h| h.mode == hc::HcMode::Attached);
+        // 跨窗口移动与重启恢复共用同一快照：保留 SSH 复用会话与显式启动命令，
+        // 否则移动后的 SSH 标签会退化为本地路径粘贴/默认 Shell。
+        let ssh = if hc_addr.is_some() {
+            None
+        } else {
+            self.transport_state.paste_state.pane_ssh.get(&pane.id).map(|session| state::SavedSshSession {
+                ssh_args: session.ssh_args.clone(),
+                display_host: session.display_host.clone(),
+                control_path: session.control_path.clone(),
+            })
+        };
         let (daemon_session, daemon_socket) = if hc_addr.is_some() {
             (None, None)
         } else if let Some((sid, sock)) = self.transport_state.daemon_pool.pane_sessions.get(&pane.id) {
@@ -78,6 +102,9 @@ impl TincApp {
             output: pane.output.clone(),
             locked: self.tabs_state.pane_ui.locked_panes.contains(&pane.id),
             tag: self.tabs_state.pane_ui.pane_tags.get(&pane.id).cloned(),
+            shell: pane.shell.clone(),
+            remote_target: pane.remote_target.as_ref().map(|t| t.as_str().to_owned()),
+            ssh,
         }
     }
 
@@ -303,7 +330,20 @@ impl TincApp {
             let is_active_pane = is_active_tab && pane_idx == active_pane_idx;
             let cwd = resolve_local_cwd(saved_pane.cwd.as_bytes(), fallback_cwd);
             let cwd_str = String::from_utf8_lossy(&cwd).into_owned();
-            if let Some(addr) = saved_pane.hc
+            let (pane_program, pane_args) = match saved_pane.shell.as_deref() {
+                Some(label) => self.spawn_shell(terminal::command_words(label)),
+                None => (program.clone(), args.to_vec()),
+            };
+            let pane_shell = saved_pane.shell.clone();
+            let pane_remote_target = saved_pane.remote_target.clone();
+            let saved_ssh = saved_pane.ssh.clone();
+            let has_saved_hc = saved_pane.hc.is_some();
+            let mut pane = TermTab::new(id, size);
+            pane.cwd = cwd.clone();
+            pane.name = saved_tab.name.clone();
+            pane.shell = pane_shell;
+            pane.remote_target = pane_remote_target.as_deref().map(winc_backend::Target::new);
+            if let Some(addr) = saved_pane.hc.as_deref()
                 && hc_ready
             {
                 if allow_defer
@@ -319,13 +359,13 @@ impl TincApp {
                 };
                 let generation = self.next_hc_generation();
                 self.transport_state.hc_runtime.panes
-                    .insert(id, hc::HcPane::restoring(addr.clone(), mode, generation));
+                    .insert(id, hc::HcPane::restoring(addr.to_owned(), mode, generation));
                 if immediate {
                     hc::spawn_restore_check(
                         self.transport_state.hc_runtime.config.clone(),
                         id,
                         generation,
-                        addr,
+                        addr.to_owned(),
                         cwd_str,
                         self.transport_state.hc_runtime.tx.clone(),
                         Arc::clone(&self.window_host.wake),
@@ -334,14 +374,10 @@ impl TincApp {
                     tab_deferred.push(DeferredPaneSpawn::Hc {
                         pane_id: id,
                         generation,
-                        addr,
+                        addr: addr.to_owned(),
                         cwd_str,
                     });
                 }
-                let mut pane = TermTab::new(id, size);
-                pane.cwd = cwd;
-                pane.name = saved_tab.name.clone();
-                panes.push(pane);
             } else if immediate {
                 let output_name = self.restore_or_spawn_local_pane(
                     id,
@@ -349,24 +385,20 @@ impl TincApp {
                     saved_pane.daemon_session.as_deref(),
                     saved_pane.daemon_socket.as_deref(),
                     saved_pane.output.as_deref(),
-                    program.clone(),
-                    args.to_vec(),
-                    cwd.clone(),
+                    pane_program,
+                    pane_args,
+                    cwd,
                     scrollback,
                     integration.clone(),
                     is_active_pane,
                 );
-                let mut pane = TermTab::new(id, size);
-                pane.cwd = cwd;
-                pane.name = saved_tab.name.clone();
                 pane.output = output_name;
-                panes.push(pane);
             } else {
                 tab_deferred.push(DeferredPaneSpawn::Local {
                     pane_id: id,
-                    program: program.clone(),
-                    args: args.to_vec(),
-                    cwd: cwd.clone(),
+                    program: pane_program,
+                    args: pane_args,
+                    cwd,
                     scrollback,
                     integration: integration.clone(),
                     output_saved: saved_pane.output.clone(),
@@ -374,12 +406,20 @@ impl TincApp {
                     daemon_socket: saved_pane.daemon_socket.clone(),
                     is_active_pane,
                 });
-                let mut pane = TermTab::new(id, size);
-                pane.cwd = cwd;
-                pane.name = saved_tab.name.clone();
-                pane.output = saved_pane.output;
-                panes.push(pane);
+                pane.output = saved_pane.output.clone();
             }
+            // 仅对非 hc 窗格恢复 SSH 复用会话；旧版 `state.json` 无该字段时为 `None`。
+            if !has_saved_hc && let Some(ssh) = saved_ssh {
+                self.transport_state.paste_state.pane_ssh.insert(
+                    id,
+                    paste::SshSession {
+                        ssh_args: ssh.ssh_args,
+                        display_host: ssh.display_host,
+                        control_path: ssh.control_path,
+                    },
+                );
+            }
+            panes.push(pane);
         }
         let index = if respect_pin_order && layout.pinned {
             self.tabs_state.split_layouts.iter().take_while(|l| l.pinned).count()
@@ -437,10 +477,9 @@ impl TincApp {
             {
                 let sock = PathBuf::from(&sock_str);
                 if let Some(dc) = self.daemon_client_for_socket(&sock) {
-                    let _ = dc.send_ctrl(&tinc_pty::protocol::CtrlRequest::Detach {
-                        session_id,
-                        request_id: tinc_pty::client::next_ctrl_request_id(),
-                    });
+                    // 阻塞至 Detach ACK（最长 [`DAEMON_DETACH_ACK_TIMEOUT`]），确保目标窗口随后发出的
+                    // Attach 不会抢在 Detach 之前到达而被 daemon 拒绝；失败/超时仍按原样继续移动。
+                    let _ = detach_daemon_for_move(dc, &session_id);
                 }
                 true
             } else {
@@ -836,5 +875,129 @@ impl TincApp {
             self.set_focus(Focus::Terminal);
         }
         self.mark_state_dirty();
+    }
+}
+
+#[cfg(test)]
+mod move_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn saved_shell_label_roundtrips_ssh_launch_command() {
+        let args: Vec<String> = [
+            "-o",
+            "ControlMaster=auto",
+            "-o",
+            "ControlPath=/tmp/tinc-ssh-501/%C",
+            "-o",
+            "ControlPersist=no",
+            "-p",
+            "2222",
+            "-i",
+            "/Users/me/My Keys/id_ed25519",
+            "--",
+            "deploy@prod.example.com",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let label = terminal::format_command_words("ssh", &args);
+        let (program, parsed) = terminal::command_words(&label).expect("label must parse back");
+        assert_eq!(program, "ssh");
+        assert_eq!(parsed, args, "SSH command survives SavedPane.shell roundtrip");
+    }
+
+    #[test]
+    fn saved_shell_label_roundtrips_quoted_agent_command() {
+        let args: Vec<String> = ["--model", "claude-4 sonnet"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let label = terminal::format_command_words("/opt/bin/codex", &args);
+        let (program, parsed) = terminal::command_words(&label).expect("label must parse back");
+        assert_eq!(program, "/opt/bin/codex");
+        assert_eq!(parsed, args);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn daemon_detach_ack_is_awaited_before_move_returns() {
+        use std::io::{Read, Write};
+        use std::net::Shutdown;
+        use std::os::unix::net::UnixListener;
+        use std::sync::mpsc;
+        use tinc_pty::protocol::{
+            CtrlRequest, CtrlResponse, FrameDecoder, RawFrame, decode_ctrl_request,
+            encode_ctrl_response,
+        };
+
+        let dir = std::env::temp_dir().join(format!("tinc-detach-ack-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("daemon.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let (seen_tx, seen_rx) = mpsc::channel::<String>();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept test client");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut decoder = FrameDecoder::default();
+            let mut buf = [0u8; 4096];
+            let mut acked = false;
+            while !acked {
+                let n = match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                decoder.push(&buf[..n]);
+                while let Ok(Some(frame)) = decoder.next_frame() {
+                    let RawFrame::Ctrl(payload) = frame else {
+                        continue;
+                    };
+                    let Ok(CtrlRequest::Detach {
+                        session_id,
+                        request_id,
+                    }) = decode_ctrl_request(&payload)
+                    else {
+                        continue;
+                    };
+                    seen_tx.send(session_id).unwrap();
+                    // 模拟 daemon 处理 Detach 的延迟：ACK 只能在延迟之后到达客户端。
+                    std::thread::sleep(Duration::from_millis(80));
+                    let mut out = Vec::new();
+                    encode_ctrl_response(
+                        &CtrlResponse::Ack {
+                            request_id,
+                            ok: true,
+                            reason: None,
+                        },
+                        &mut out,
+                    )
+                    .unwrap();
+                    stream.write_all(&out).unwrap();
+                    stream.flush().unwrap();
+                    acked = true;
+                    break;
+                }
+            }
+            let _ = stream.shutdown(Shutdown::Both);
+        });
+
+        let dc = tinc_pty::client::DaemonClient::connect_socket(&sock).expect("connect fake daemon");
+        let started = Instant::now();
+        detach_daemon_for_move(&dc, "sess-move-1").expect("detach must be acknowledged");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(60),
+            "detach returned before delayed Ack: {elapsed:?}"
+        );
+        assert_eq!(
+            seen_rx.recv_timeout(Duration::from_secs(1)).expect("detach request seen"),
+            "sess-move-1"
+        );
+        drop(dc);
+        server.join().expect("fake daemon thread");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

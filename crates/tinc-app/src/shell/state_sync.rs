@@ -77,6 +77,27 @@ impl TincShell {
         }
     }
 
+    /// 在关窗/退出前把各窗口尚未送达外壳的本地设置变更同步进权威快照并落盘。
+    ///
+    /// 先为所有窗口快照当前本地 delta（构造 `SettingsChange`），再逐个交给权威合并：合并后的
+    /// 广播会把其他窗口的本地状态覆盖成当前权威值，若边读边合并就会丢掉后者尚未提交的改动。
+    pub(super) fn flush_settings_authority(&mut self) {
+        let keys: Vec<u32> = self.windows.iter().map(|slot| slot.key).collect();
+        let mut pending = Vec::new();
+        for key in keys {
+            if let Some(change) = self
+                .slot_mut(key)
+                .and_then(|slot| slot.app.pending_settings_change())
+            {
+                pending.push(*change);
+            }
+        }
+        for change in pending {
+            self.sync_settings_change(change);
+        }
+        crate::app::settings::prefs::flush_canonical_save();
+    }
+
     /// 外壳作为设置权威：合并窗口提交的基准→当前快照，递增版本并广播给所有窗口。
     ///
     /// 变更事件自带基准/当前快照，因此源窗口即使已经关闭也不会丢失待提交改动；
@@ -91,6 +112,14 @@ impl TincShell {
         if !settings_change_is_current(last_seq, change.change_seq, change.base_rev, self.settings_rev) {
             return;
         }
+        // 首次落盘的 Config 增量基线：优先用发起窗口记录的已读/已写配置快照，缺失时退回本次合并前
+        // 的外壳权威配置；后续落盘由权威协调器以最近一次成功写入的内容作为基线。
+        let base_config_hint = self
+            .windows
+            .iter()
+            .find(|slot| slot.key == from_key)
+            .map(|slot| (*slot.app.prefs_state.settings_sync.saved_config).clone())
+            .unwrap_or_else(|| self.config.clone());
         let (merged_config, merged_prefs, merged_hc, merged_shared) = merge_settings_into(
             &self.config,
             &self.prefs,
@@ -152,6 +181,18 @@ impl TincShell {
         let new_rev = self.settings_rev.saturating_add(1);
         self.settings_rev = new_rev;
         self.settings_change_seq.insert(from_key, change.change_seq);
+        // 外壳是唯一持久化权威：同一修订的 config+prefs+hc 作为一份快照投递到单写者线程，
+        // 最新快照覆盖待写旧快照（按修订号合并），窗口本地整节写入已停用。
+        if let Some(path) = crate::paths::config_path() {
+            crate::app::settings::prefs::schedule_canonical_save(
+                path,
+                self.config.clone(),
+                base_config_hint,
+                self.prefs.clone(),
+                self.hc_config.clone(),
+                new_rev,
+            );
+        }
         if language_changed {
             crate::i18n::apply_choice(merged_config.language.as_ref());
             #[cfg(target_os = "macos")]

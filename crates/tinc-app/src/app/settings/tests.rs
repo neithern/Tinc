@@ -634,3 +634,157 @@ fn hovered_setting_controls_map_to_their_setting_keys() {
     );
     assert_eq!(super::setting_key_for_hit(super::Hit::RefreshAgents), None);
 }
+
+#[test]
+fn unrelated_settings_action_results_do_not_report_or_mark_agents_probed() {
+    use super::SettingsActionResult;
+    use crate::agent::{AgentKind, AgentStatus};
+    use crate::app::ProbeState;
+    use crate::app::helper::apply_agents_action_update;
+
+    fn status() -> AgentStatus {
+        AgentStatus {
+            skill_installed: true,
+            hooks_installed: true,
+            supports_hooks: true,
+        }
+    }
+
+    let installed = vec![(AgentKind::Claude, status())];
+    let mut ui = SettingsUi::default();
+    ui.installed_agents = installed.clone();
+    let mut probes = ProbeState::default();
+
+    // 清理后台会话成功：只更新 prune 提示与重绘，不清空 Agent 列表、不标记探测完成。
+    ui.pty_daemon_pruning = true;
+    ui.action_tx
+        .send(SettingsActionResult::PtyDaemonPruned { result: Ok(None) })
+        .expect("send prune result");
+    let update = ui.poll_action();
+    assert!(update.changed);
+    assert!(!update.agents_updated);
+    assert!(!probes.agents_probed);
+    assert!(!apply_agents_action_update(
+        update,
+        &mut probes,
+        &ui.installed_agents,
+    ));
+    assert!(!probes.agents_probed);
+    assert_eq!(probes.installed_agents_mask, 0);
+    assert!(!ui.pty_daemon_pruning);
+    assert!(ui.pty_daemon_notice.is_some());
+    assert_eq!(ui.installed_agents, installed);
+
+    // 清理后台会话失败：同样只走错误提示，不能把已安装 Agent 视为已刷新。
+    ui.pty_daemon_pruning = true;
+    ui.action_tx
+        .send(SettingsActionResult::PtyDaemonPruned {
+            result: Err("daemon busy".to_owned()),
+        })
+        .expect("send prune error");
+    let update = ui.poll_action();
+    assert!(update.changed);
+    assert!(!update.agents_updated);
+    assert!(!apply_agents_action_update(
+        update,
+        &mut probes,
+        &ui.installed_agents,
+    ));
+    assert!(!probes.agents_probed);
+    assert!(!ui.pty_daemon_pruning);
+    assert!(ui.pty_daemon_notice.as_ref().is_some_and(|(_, err)| *err));
+    assert_eq!(ui.installed_agents, installed);
+
+    // macOS 切换默认终端：普通 UI 变化，不代表 Agent 探测完成。
+    #[cfg(target_os = "macos")]
+    {
+        ui.toggling_default_terminal = true;
+        ui.action_tx
+            .send(SettingsActionResult::DefaultTerminalToggled(true))
+            .expect("send default terminal result");
+        let update = ui.poll_action();
+        assert!(update.changed);
+        assert!(!update.agents_updated);
+        assert!(!apply_agents_action_update(
+            update,
+            &mut probes,
+            &ui.installed_agents,
+        ));
+        assert!(!probes.agents_probed);
+        assert!(!ui.toggling_default_terminal);
+        assert!(ui.default_terminal);
+        assert_eq!(ui.installed_agents, installed);
+    }
+
+    // Agent 安装失败：即使后台带回空快照，也不能清空现有列表或标记探测完成。
+    ui.installing_agents.insert(AgentKind::Codex);
+    ui.action_tx
+        .send(SettingsActionResult::AgentInstalled {
+            kind: AgentKind::Codex,
+            result: Err("hook write failed".to_owned()),
+            installed_agents: Vec::new(),
+        })
+        .expect("send failed agent install");
+    let update = ui.poll_action();
+    assert!(update.changed);
+    assert!(!update.agents_updated);
+    assert!(!apply_agents_action_update(
+        update,
+        &mut probes,
+        &ui.installed_agents,
+    ));
+    assert!(!probes.agents_probed);
+    assert_eq!(ui.installed_agents, installed);
+    assert!(!ui.installing_agents.contains(&AgentKind::Codex));
+    assert!(ui.agent_notice.as_ref().is_some_and(|(_, _, err)| *err));
+}
+
+#[test]
+fn successful_agent_install_reports_agents_updated_and_marks_probe_state() {
+    use super::SettingsActionResult;
+    use crate::agent::{AgentKind, AgentStatus};
+    use crate::app::ProbeState;
+    use crate::app::helper::apply_agents_action_update;
+
+    fn status() -> AgentStatus {
+        AgentStatus {
+            skill_installed: true,
+            hooks_installed: true,
+            supports_hooks: true,
+        }
+    }
+
+    let refreshed = vec![
+        (AgentKind::Claude, status()),
+        (AgentKind::Codex, AgentStatus::default()),
+    ];
+    let mut ui = SettingsUi::default();
+    ui.installing_agents.insert(AgentKind::Codex);
+    let mut probes = ProbeState::default();
+    probes.agents_probe_started_at = Some(Instant::now());
+
+    ui.action_tx
+        .send(SettingsActionResult::AgentInstalled {
+            kind: AgentKind::Codex,
+            result: Ok(()),
+            installed_agents: refreshed.clone(),
+        })
+        .expect("send successful agent install");
+    let update = ui.poll_action();
+    assert!(update.changed);
+    assert!(update.agents_updated);
+    assert_eq!(ui.installed_agents, refreshed);
+    assert!(!ui.installing_agents.contains(&AgentKind::Codex));
+    assert!(ui.agent_notice.as_ref().is_some_and(|(_, _, err)| !*err));
+    assert!(apply_agents_action_update(
+        update,
+        &mut probes,
+        &ui.installed_agents,
+    ));
+    assert!(probes.agents_probed);
+    assert!(probes.agents_probe_started_at.is_none());
+    assert_eq!(
+        probes.installed_agents_mask,
+        crate::agent::installed_agents_mask(&refreshed)
+    );
+}

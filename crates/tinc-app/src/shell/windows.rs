@@ -581,6 +581,9 @@ impl TincShell {
                     slot.app.discard_terminal_outputs();
                 }
             }
+            // 先让关窗路径提交设置页尚在编辑的输入框，再把所有窗口尚未送达外壳的本地设置 delta
+            // 补提交进权威快照并落盘（合并后的广播会覆盖窗口本地状态，必须一次性先捕获）。
+            self.flush_settings_authority();
             // 仍有其他普通窗口存活时，磁盘快照里保留的都是运行中窗口，应按 `Runtime` 保留其全部存活保活会话；
             // 若是最后一个普通窗口关闭（仅剩可见的下拉终端），则按 `Closing` 保存末窗并与下方 `force_kill = false` 一致。
             let mode = if has_open_normal {
@@ -753,6 +756,9 @@ impl TincShell {
             slot.app.flush_pending_config_saves();
             slot.app.discard_terminal_outputs();
         }
+        // 先提交设置页尚在编辑的输入框，再补提交所有窗口尚未送达外壳的本地 delta 并排空权威
+        // 配置写队列（含多窗口并发修改的合并结果），避免销毁窗口后丢失改动。
+        self.flush_settings_authority();
         for slot in &mut self.windows {
             slot.app
                 .await_pending_daemon_sessions(std::time::Duration::from_millis(250));

@@ -110,7 +110,11 @@ impl TincApp {
             }
             // 设置页完整键盘导航：Tab/↑↓ 在可见命中项间循环，Enter/Space 复用鼠标激活路径，
             // PageUp/PageDown 滚动正文；搜索框内 Tab/↓/Enter 可直接进入搜索结果。
-            if self.settings.recorder.is_none() {
+            // 文本输入框正在 IME 组字时整体让位给字段/输入法，避免抢走 Tab、方向键或 Enter
+            // 并让 `set_focus` 清空尚未提交的 `field_preedit`。
+            if self.settings.recorder.is_none()
+                && !settings_keyboard_nav_yields_to_ime(self.focus, &self.ime.field_preedit)
+            {
                 let is_tab = event.logical_key == Key::Named(NamedKey::Tab) && !cmd;
                 let is_page_down = event.logical_key == Key::Named(NamedKey::PageDown);
                 let is_page_up = event.logical_key == Key::Named(NamedKey::PageUp);

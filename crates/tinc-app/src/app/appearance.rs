@@ -301,7 +301,6 @@ impl TincApp {
             .set_text(next.as_deref().unwrap_or(""));
         if self.transport_state.hc_runtime.config.hc_path != next {
             self.transport_state.hc_runtime.config.hc_path = next;
-            self.transport_state.hc_runtime.config.save();
             self.spawn_settings_probe(true, true);
             self.notify_settings_changed();
             self.request_redraw();
@@ -485,7 +484,7 @@ impl TincApp {
             .set_text(&self.prefs_state.prefs.inline_agent_extra_args);
     }
 
-    /// 应用本窗口的配置变更并广播给其他窗口，同时防抖写回 Tinc 独立的 `config.json`。
+    /// 应用本窗口的配置变更并广播给其他窗口；`config.json` 由外壳权威快照合并后统一原子写回。
     pub(super) fn save_config(&mut self) {
         let cfg = (*self.config).clone();
         self.adopt_config(cfg);
@@ -493,11 +492,11 @@ impl TincApp {
         self.notify_settings_changed();
     }
 
-    /// 捕获当前设置及上次同步基线，生成自包含的设置变更提交给外壳权威快照。
-    pub(crate) fn notify_settings_changed(&mut self) {
+    /// 捕获当前设置及上次同步基线，生成一份自包含的设置变更快照（并递增本窗口变更序号）。
+    fn build_settings_change(&mut self) -> crate::app::SettingsChange {
         let seq = self.prefs_state.settings_sync.change_seq.wrapping_add(1);
         self.prefs_state.settings_sync.change_seq = seq;
-        let change = crate::app::SettingsChange {
+        crate::app::SettingsChange {
             window_key: self.window_host.window_key,
             change_seq: seq,
             base_rev: self.prefs_state.settings_sync.base_rev,
@@ -518,8 +517,30 @@ impl TincApp {
             agents_ready: self.runtime_caches.probes.agents_probed
                 && self.runtime_caches.probes.agents_probe_started_at.is_none(),
             source_has_renderer: self.window_host.renderer.is_some(),
-        };
+        }
+    }
+
+    /// 捕获当前设置及上次同步基线，生成自包含的设置变更提交给外壳权威快照。
+    pub(crate) fn notify_settings_changed(&mut self) {
+        let change = self.build_settings_change();
         self.window_host.shell.notify_settings(Box::new(change));
+    }
+
+    /// 若本窗口存在尚未送达外壳的本地设置 delta，则构造一份新的自包含变更快照（含新序号）。
+    ///
+    /// 供关窗/退出前的权威补提交使用：外壳广播会以权威快照覆盖窗口本地状态，必须先把
+    /// 所有窗口的待提交 delta 捕获下来，再逐个交给外壳合并。
+    pub(crate) fn pending_settings_change(&mut self) -> Option<Box<crate::app::SettingsChange>> {
+        let dirty = {
+            let sync = &self.prefs_state.settings_sync;
+            let shared = &self.tabs_state.search_state.shared_history;
+            self.config.as_ref() != sync.base_config.as_ref()
+                || self.prefs_state.prefs != sync.base_prefs
+                || self.transport_state.hc_runtime.config != sync.base_hc_config
+                || shared.search_history != sync.base_shared_history.search_history
+                || shared.recent_remotes != sync.base_shared_history.recent_remotes
+        };
+        dirty.then(|| Box::new(self.build_settings_change()))
     }
 
     /// 外壳提交权威设置后，记录本窗口已同步到的版本与基准快照。
@@ -538,44 +559,42 @@ impl TincApp {
         self.prefs_state.settings_sync.base_shared_history = shared_history.clone();
     }
 
-    /// 标记 Tinc 独立偏好已变更，延迟防抖写回 `config.json`。
+    /// 标记 Tinc 独立偏好已变更（保留防抖计时器字段；实际落盘由外壳权威快照统一完成）。
     pub(super) fn schedule_prefs_save(&mut self) {
         self.runtime_caches.timers.prefs_save_due = Some(Instant::now() + CONFIG_SAVE_DELAY);
     }
 
-    /// 立即将挂起的防抖配置与 Tinc 偏好写回 `config.json`，并排空异步写盘队列。
+    /// 提交当前设置输入框，并排空外壳权威配置的待写快照与异步写盘队列。
+    ///
+    /// 窗口不再从自身本地快照写 `config.json`：权威合并后的快照由 `sync_settings_change`
+    /// 统一投递，关闭/退出前由 `flush_settings_authority` 先补提交窗口尚未送达的本地 delta。
     pub(crate) fn flush_pending_config_saves(&mut self) {
         self.commit_active_settings_field();
-        crate::paths::flush_async_writes();
-        if self.runtime_caches.timers.config_save_due.take().is_some()
-            && let Some(path) = crate::paths::config_path()
-            && let Ok(saved) = self.config.save_to(&path, &self.prefs_state.settings_sync.saved_config)
-        {
-            *self.prefs_state.settings_sync.saved_config = saved.config;
-        }
-        if self.runtime_caches.timers.prefs_save_due.take().is_some()
-            && let Some(path) = crate::paths::config_path()
-        {
-            let _ = self.prefs_state.prefs.save_to_config(&path);
-        }
+        self.runtime_caches.timers.config_save_due = None;
+        self.runtime_caches.timers.prefs_save_due = None;
+        crate::app::settings::prefs::flush_canonical_save();
     }
 
-    /// 打开全局配置文件（`config.json`）；文件尚未创建时先写入当前配置再交由系统默认编辑器打开。
+    /// 打开全局配置文件（`config.json`）；文件尚未创建时按当前权威快照创建后再交由系统默认编辑器打开。
     pub(super) fn open_config_file(&mut self) {
         self.flush_pending_config_saves();
         let Some(path) = crate::paths::config_path() else {
             return;
         };
-        if !path.exists() {
-            if let Ok(saved) = self.config.save_to(&path, &self.prefs_state.settings_sync.saved_config) {
-                *self.prefs_state.settings_sync.saved_config = saved.config;
+        if !path.exists()
+            && crate::app::settings::prefs::write_canonical_config(
+                &path,
+                &self.config,
+                &winc_config::Config::default(),
+                &self.prefs_state.prefs,
+                &self.transport_state.hc_runtime.config,
+            )
+            .is_err()
+        {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
             }
-            if !path.exists() {
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = crate::paths::write_atomic(&path, "{}\n", false);
-            }
+            let _ = crate::paths::write_atomic(&path, "{}\n", false);
         }
         links::open_paths_with_system(&[path]);
     }

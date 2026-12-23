@@ -44,6 +44,24 @@ pub(crate) struct SavedPane {
     pub locked: bool,
     /// 窗格语义标签（`tinc tag`）。
     pub tag: Option<String>,
+    /// 显式启动命令字符串（`TermTab.shell`，如 ssh / Agent TUI 命令）；为空表示使用默认 Shell。
+    /// 会话恢复与跨窗口移动时通过 `terminal::command_words` 还原为程序与参数后重新启动。
+    pub shell: Option<String>,
+    /// 远端连接目标主机（恢复 `TermTab.remote_target`，用于远程上传/Agent 识别）。
+    pub remote_target: Option<String>,
+    /// 关联的 SSH 会话元数据（`ControlMaster` 复用参数、展示主机名与 `ControlPath`）。
+    pub ssh: Option<SavedSshSession>,
+}
+
+/// 单个窗格关联的 SSH 会话持久化信息（与 `paste::SshSession` 一一对应）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SavedSshSession {
+    /// 传给 `ssh` 的连接参数（不含程序名与 `ControlMaster` 选项）。
+    pub ssh_args: Vec<String>,
+    /// 界面提示用的简短主机名。
+    pub display_host: String,
+    /// OpenSSH `ControlPath` 复用路径模板。
+    pub control_path: Option<String>,
 }
 
 /// 单个标签的持久化信息。
@@ -393,7 +411,8 @@ impl TincState {
             }
         }
         *last.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), out.clone()));
-        crate::paths::enqueue_write_atomic(path, out, false);
+        // `state.json` 现在保存显式启动命令与 SSH 会话参数，按私有文件（0600）原子写入。
+        crate::paths::enqueue_write_atomic(path, out, true);
     }
 }
 
@@ -498,6 +517,19 @@ fn parse_saved_window(obj: &BTreeMap<String, Json>) -> SavedWindow {
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned);
+                    let shell = p_obj
+                        .get("shell")
+                        .and_then(Json::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let remote_target = p_obj
+                        .get("remoteTarget")
+                        .and_then(Json::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let ssh = parse_saved_ssh_session(p_obj.get("ssh"));
                     panes.push(SavedPane {
                         cwd,
                         share,
@@ -508,6 +540,9 @@ fn parse_saved_window(obj: &BTreeMap<String, Json>) -> SavedWindow {
                         output,
                         locked,
                         tag,
+                        shell,
+                        remote_target,
+                        ssh,
                     });
                 }
             }
@@ -535,6 +570,38 @@ fn parse_saved_window(obj: &BTreeMap<String, Json>) -> SavedWindow {
         agent_sidebar_width,
         tabs,
     }
+}
+
+/// 解析持久化的 SSH 会话元数据；字段缺失或非法时丢弃（保持旧版 `state.json` 兼容）。
+fn parse_saved_ssh_session(val: Option<&Json>) -> Option<SavedSshSession> {
+    let obj = val?.as_object()?;
+    let display_host = obj
+        .get("displayHost")
+        .and_then(Json::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let ssh_args = obj
+        .get("sshArgs")
+        .and_then(Json::as_array)
+        .map(|args| {
+            args.iter()
+                .filter_map(Json::as_str)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let control_path = obj
+        .get("controlPath")
+        .and_then(Json::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Some(SavedSshSession {
+        ssh_args,
+        display_host,
+        control_path,
+    })
 }
 
 fn parse_window_frame(obj: &BTreeMap<String, Json>) -> Option<WindowFrame> {
@@ -661,6 +728,30 @@ fn write_saved_window_json(out: &mut String, win: &SavedWindow, indent: &str, tr
             if let Some(tag) = pane.tag.as_deref().filter(|s| !s.is_empty()) {
                 extra.push_str(&format!(", \"tag\": {}", json_string(tag)));
             }
+            if let Some(shell) = pane.shell.as_deref().filter(|s| !s.is_empty()) {
+                extra.push_str(&format!(", \"shell\": {}", json_string(shell)));
+            }
+            if let Some(target) = pane.remote_target.as_deref().filter(|s| !s.is_empty()) {
+                extra.push_str(&format!(", \"remoteTarget\": {}", json_string(target)));
+            }
+            if let Some(ssh) = &pane.ssh {
+                let mut args = String::new();
+                for (i, arg) in ssh.ssh_args.iter().enumerate() {
+                    if i > 0 {
+                        args.push_str(", ");
+                    }
+                    args.push_str(&json_string(arg));
+                }
+                extra.push_str(&format!(
+                    ", \"ssh\": {{ \"sshArgs\": [{}], \"displayHost\": {}",
+                    args,
+                    json_string(&ssh.display_host)
+                ));
+                if let Some(cp) = ssh.control_path.as_deref().filter(|s| !s.is_empty()) {
+                    extra.push_str(&format!(", \"controlPath\": {}", json_string(cp)));
+                }
+                extra.push_str(" }");
+            }
             out.push_str(&format!(
                 "{i4}{{ \"cwd\": {}, \"share\": {:.3}{extra} }}{comma}\n",
                 json_string(&pane.cwd),
@@ -717,6 +808,9 @@ mod tests {
                                 output: Some("abc-1-0".to_owned()),
                                 locked: true,
                                 tag: Some("claude-main".to_owned()),
+                                shell: None,
+                                remote_target: None,
+                                ssh: None,
                             },
                             SavedPane {
                                 cwd: "/var".to_owned(),
@@ -728,6 +822,9 @@ mod tests {
                                 output: None,
                                 locked: false,
                                 tag: None,
+                                shell: None,
+                                remote_target: None,
+                                ssh: None,
                             },
                         ],
                     }],
@@ -754,6 +851,9 @@ mod tests {
                             output: None,
                             locked: false,
                             tag: None,
+                            shell: None,
+                            remote_target: None,
+                            ssh: None,
                         }],
                     }],
                 },
@@ -807,6 +907,9 @@ mod tests {
         assert!(!parsed.windows[0].tabs[0].pinned);
         assert!(parsed.windows[0].tabs[0].panes[0].daemon_session.is_none());
         assert!(parsed.windows[0].tabs[0].panes[0].daemon_socket.is_none());
+        assert!(parsed.windows[0].tabs[0].panes[0].shell.is_none());
+        assert!(parsed.windows[0].tabs[0].panes[0].remote_target.is_none());
+        assert!(parsed.windows[0].tabs[0].panes[0].ssh.is_none());
         assert!(parsed.search_history.is_empty());
 
         // `hc` 与 `daemonSession`/`daemonSocket` 严格互斥：同时存在时丢弃 daemon 字段。
@@ -831,6 +934,74 @@ mod tests {
         assert_eq!(p.hc.as_deref(), Some("t1"));
         assert!(p.daemon_session.is_none());
         assert!(p.daemon_socket.is_none());
+    }
+
+    #[test]
+    fn pane_shell_remote_target_and_ssh_metadata_roundtrip() {
+        let state = TincState {
+            focused: 0,
+            windows: vec![SavedWindow {
+                active: 0,
+                tabs: vec![SavedTab {
+                    name: "prod".to_owned(),
+                    pinned: false,
+                    broadcast: false,
+                    zoomed: None,
+                    pane_at: 0,
+                    layout: None,
+                    panes: vec![SavedPane {
+                        cwd: "/srv/app".to_owned(),
+                        share: 1.0,
+                        hc: None,
+                        hc_attached: false,
+                        daemon_session: None,
+                        daemon_socket: None,
+                        output: None,
+                        locked: false,
+                        tag: None,
+                        shell: Some("ssh -p 2222 deploy@prod".to_owned()),
+                        remote_target: Some("deploy@prod".to_owned()),
+                        ssh: Some(SavedSshSession {
+                            ssh_args: vec![
+                                "-p".to_owned(),
+                                "2222".to_owned(),
+                                "--".to_owned(),
+                                "deploy@prod".to_owned(),
+                            ],
+                            display_host: "prod".to_owned(),
+                            control_path: Some("/tmp/tinc-ssh-501/%C".to_owned()),
+                        }),
+                    }],
+                }],
+                ..SavedWindow::default()
+            }],
+            ..TincState::default()
+        };
+        let json = state.to_json_string();
+        assert!(json.contains("\"shell\": \"ssh -p 2222 deploy@prod\""));
+        assert!(json.contains("\"remoteTarget\": \"deploy@prod\""));
+        let parsed = TincState::parse_str(&json);
+        let pane = &parsed.windows[0].tabs[0].panes[0];
+        assert_eq!(pane.shell.as_deref(), Some("ssh -p 2222 deploy@prod"));
+        assert_eq!(pane.remote_target.as_deref(), Some("deploy@prod"));
+        let ssh = pane.ssh.as_ref().expect("ssh metadata should roundtrip");
+        assert_eq!(
+            ssh.ssh_args,
+            vec!["-p", "2222", "--", "deploy@prod"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(ssh.display_host, "prod");
+        assert_eq!(ssh.control_path.as_deref(), Some("/tmp/tinc-ssh-501/%C"));
+
+        // 缺失 ssh 必需字段或字段类型错误时静默丢弃，不影响其余持久化信息。
+        let broken = r#"{ "windows": [{ "active": 0, "tabs": [{ "name": "x", "paneAt": 0, "panes": [{ "cwd": "/tmp", "share": 1.0, "shell": 42, "remoteTarget": "", "ssh": { "sshArgs": ["host"] } }] }] }] }"#;
+        let parsed = TincState::parse_str(broken);
+        let pane = &parsed.windows[0].tabs[0].panes[0];
+        assert!(pane.shell.is_none());
+        assert!(pane.remote_target.is_none());
+        assert!(pane.ssh.is_none());
     }
 
     #[test]
@@ -896,6 +1067,9 @@ mod tests {
                         output: None,
                         locked: false,
                         tag: None,
+                        shell: None,
+                        remote_target: None,
+                        ssh: None,
                     }],
                 }],
             }],
@@ -922,6 +1096,9 @@ mod tests {
                             output: Some("qt-out".to_owned()),
                             locked: false,
                             tag: None,
+                            shell: None,
+                            remote_target: None,
+                            ssh: None,
                         }],
                     },
                     SavedTab {
@@ -941,6 +1118,9 @@ mod tests {
                             output: None,
                             locked: false,
                             tag: None,
+                            shell: None,
+                            remote_target: None,
+                            ssh: None,
                         }],
                     },
                 ],

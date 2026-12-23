@@ -893,6 +893,18 @@ pub(crate) enum SettingsActionResult {
     DefaultTerminalToggled(bool),
 }
 
+/// 一次 `poll_action()` 消费结果后的 UI 更新摘要。
+///
+/// `changed` 驱动通知/重绘；`agents_updated` 仅在 `AgentInstalled` 成功刷新
+/// `installed_agents` 时为 `true`，调用方据此决定是否标记 Agent 探测完成并广播。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct SettingsActionUpdate {
+    /// 是否有后台设置操作结果被处理（需要刷新提示与重绘）。
+    pub(crate) changed: bool,
+    /// 是否由成功的 Agent 安装刷新了 `installed_agents`。
+    pub(crate) agents_updated: bool,
+}
+
 /// 「关于」页图标首次入场时长（毫秒）。
 pub(crate) const ABOUT_LOGO_INTRO_MS: f32 = 550.0;
 /// 「关于」页图标主循环周期（毫秒）。
@@ -1264,13 +1276,16 @@ impl SettingsUi {
             });
     }
 
-    /// 非阻塞消费后台设置操作结果，若有更新返回 `true`。
-    pub(crate) fn poll_action(&mut self) -> bool {
+    /// 非阻塞消费后台设置操作结果，返回本次的 UI 更新摘要。
+    pub(crate) fn poll_action(&mut self) -> SettingsActionUpdate {
         let mut items = Vec::new();
         while let Ok(item) = self.action_rx.try_recv() {
             items.push(item);
         }
-        let changed = !items.is_empty();
+        let mut update = SettingsActionUpdate {
+            changed: !items.is_empty(),
+            agents_updated: false,
+        };
         for item in items {
             match item {
                 SettingsActionResult::AgentInstalled {
@@ -1282,6 +1297,7 @@ impl SettingsUi {
                     match result {
                         Ok(()) => {
                             self.installed_agents = installed_agents;
+                            update.agents_updated = true;
                             let status = self
                                 .installed_agents
                                 .iter()
@@ -1325,7 +1341,7 @@ impl SettingsUi {
                 }
             }
         }
-        changed
+        update
     }
 
     /// 刷新 `herdr-core` 本地探测路径。

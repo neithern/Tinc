@@ -76,6 +76,18 @@ impl TincApp {
         {
             self.cancel_shortcut_recording();
         }
+        self.apply_settings_hit_effect(hit, Some((x, y, count)));
+    }
+
+    /// 将设置页命中项应用到状态并分发其效果。
+    /// - `pointer_click = Some((x, y, count))`：鼠标左键点击，保留原有文本域定位/双击语义；
+    /// - `pointer_click = None`：键盘激活，只聚焦文本域并把光标移到末尾，不写
+    ///   `pointer.drag` / 点击计数，避免后续普通鼠标移动被当成拖选。
+    pub(in crate::app) fn apply_settings_hit_effect(
+        &mut self,
+        hit: settings::Hit,
+        pointer_click: Option<(f32, f32, u8)>,
+    ) {
         let effect = settings::apply_hit(
             &mut self.settings,
             hit,
@@ -130,21 +142,18 @@ impl TincApp {
                 self.apply_prefs_change(true);
             }
             settings::HitEffect::FocusSearch => {
-                self.set_focus(Focus::SettingsSearch);
-                self.click_field(x, y, count);
+                self.focus_settings_text_field(Focus::SettingsSearch, pointer_click);
             }
             settings::HitEffect::OpenUiFontMenu => self.show_ui_font_menu(),
             settings::HitEffect::OpenTermFontMenu => self.show_term_font_menu(),
             settings::HitEffect::OpenDefaultShellMenu => self.show_default_shell_menu(),
             settings::HitEffect::OpenStartFolderMenu => self.show_start_folder_menu(),
             settings::HitEffect::FocusHcPath => {
-                self.set_focus(Focus::SettingsHcPath);
-                self.click_field(x, y, count);
+                self.focus_settings_text_field(Focus::SettingsHcPath, pointer_click);
             }
             settings::HitEffect::OpenDefaultAgentMenu => self.show_default_agent_menu(),
             settings::HitEffect::FocusAgentExtraArgs => {
-                self.set_focus(Focus::SettingsAgentArgs);
-                self.click_field(x, y, count);
+                self.focus_settings_text_field(Focus::SettingsAgentArgs, pointer_click);
             }
             settings::HitEffect::OpenSettingMenu(key) => self.show_setting_menu(key),
             #[cfg(target_os = "macos")]
@@ -252,6 +261,20 @@ impl TincApp {
                 self.confirm_agent_allow_all();
             }
             settings::HitEffect::None => self.request_redraw(),
+        }
+    }
+
+    /// 聚焦设置页文本输入框：鼠标点击沿用 `click_field` 的定位/选词语义；
+    /// 键盘激活不伪造鼠标拖选，只把光标移到末尾并重置闪烁。
+    fn focus_settings_text_field(&mut self, focus: Focus, pointer_click: Option<(f32, f32, u8)>) {
+        self.set_focus(focus);
+        if let Some((x, y, count)) = pointer_click {
+            self.click_field(x, y, count);
+        } else {
+            if let Some(field) = self.focused_field_mut() {
+                field.move_to_edge(true, false);
+            }
+            self.reset_blink();
         }
     }
 

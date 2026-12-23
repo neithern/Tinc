@@ -471,12 +471,22 @@ pub(crate) fn safe_name(name: &str) -> String {
 
 /// 将剪贴板 PNG 图片保存到本地粘贴缓存目录（`0700`，自动清理 7 天前旧截图），返回文件路径。
 pub(crate) fn save_local_png(dir: &Path, png: &[u8]) -> io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
-    }
+    let dir = tinc_pty::secure_private_dir(dir).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            crate::i18n::tr(
+                "粘贴缓存目录不安全（符号链接、属主不符或权限过宽）",
+                "Paste cache directory is not private (symlink, wrong owner or insecure mode)",
+            ),
+        )
+    })?;
+    #[cfg(not(unix))]
+    let dir = {
+        std::fs::create_dir_all(dir)?;
+        dir.to_path_buf()
+    };
+    let dir = dir.as_path();
     let now = SystemTime::now();
     if let Some(cutoff) = now.checked_sub(KEEP_DURATION) {
         remove_old_local_pngs(dir, cutoff);
@@ -517,8 +527,9 @@ fn remove_old_local_pngs(dir: &Path, cutoff: SystemTime) {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "png")
+            && let Ok(file_type) = entry.file_type()
+            && file_type.is_file()
             && let Ok(meta) = entry.metadata()
-            && meta.is_file()
             && meta.modified().is_ok_and(|t| t < cutoff)
         {
             let _ = std::fs::remove_file(path);
@@ -591,7 +602,7 @@ fn build_upload_items(payload: UploadPayload) -> Result<(Vec<UploadItem>, u64), 
 fn upload_to_remote(
     target: SshTarget,
     payload: UploadPayload,
-    local_png_dir: PathBuf,
+    local_png_dir: Option<PathBuf>,
     pane_id: u16,
     ctx: UploadCtx,
 ) -> (String, Option<UploadOutcome>) {
@@ -619,9 +630,16 @@ fn upload_to_remote(
                     return ("SSH".to_owned(), Some(UploadOutcome::FallbackLocalFiles(files)));
                 }
                 UploadPayload::Image(img) => {
-                    let result = img
-                        .into_png()
-                        .and_then(|png| save_local_png(&local_png_dir, &png).map_err(|e| e.to_string()));
+                    let result = match local_png_dir.as_deref() {
+                        Some(dir) => img
+                            .into_png()
+                            .and_then(|png| save_local_png(dir, &png).map_err(|e| e.to_string())),
+                        None => Err(crate::i18n::tr(
+                            "无法创建私有的粘贴缓存目录",
+                            "Could not create a private paste cache directory",
+                        )
+                        .to_owned()),
+                    };
                     let _ = ctx.tx.send(PasteEvent::LocalImageSaved {
                         upload_id: Some(ctx.id),
                         pane: pane_id,
@@ -1157,9 +1175,16 @@ impl TincApp {
             let _ = std::thread::Builder::new()
                 .name(format!("tinc-paste-img-{pane_id}"))
                 .spawn(move || {
-                    let result = img
-                        .into_png()
-                        .and_then(|png| save_local_png(&dir, &png).map_err(|e| e.to_string()));
+                    let result = match dir {
+                        Some(dir) => img
+                            .into_png()
+                            .and_then(|png| save_local_png(&dir, &png).map_err(|e| e.to_string())),
+                        None => Err(crate::i18n::tr(
+                            "无法创建私有的粘贴缓存目录",
+                            "Could not create a private paste cache directory",
+                        )
+                        .to_owned()),
+                    };
                     let _ = tx.send(PasteEvent::LocalImageSaved {
                         upload_id: None,
                         pane: pane_id,
@@ -1428,3 +1453,58 @@ impl TincApp {
 #[cfg(test)]
 #[path = "paste_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod paste_cache_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn save_local_png_requires_private_real_dir_and_writes_0600_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("tinc-paste-save-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = base.join("private");
+        let path = save_local_png(&dir, b"png-bytes").expect("should save into new private dir");
+        assert_eq!(std::fs::read(&path).unwrap(), b"png-bytes");
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // 符号链接目录必须被拒绝，且不得通过 set_permissions 跟随链接改动受害者目录权限。
+        let victim = base.join("victim");
+        std::fs::create_dir_all(&victim).unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        assert!(save_local_png(&link, b"x").is_err());
+        assert_eq!(
+            std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_local_png_refuses_insecure_existing_dir_without_chmod() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("tinc-paste-insecure-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("insecure");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(save_local_png(&dir, b"x").is_err());
+        assert_eq!(
+            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o777
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}
