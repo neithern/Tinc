@@ -198,10 +198,10 @@ pub(crate) fn setting_description(key: crate::app::settings::SettingKey) -> Opti
 
 /// 绘制一帧 Tinc 窗口：独立设置窗口只绘制设置界面；主窗口绘制左侧 Agent 边栏、顶栏标签、终端窗格、查找条及统一悬停工具提示。
 pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
-    let full = Rect::new(0.0, 0.0, app.window_geometry.window_size.0, app.window_geometry.window_size.1);
+    let full = Rect::new(0.0, 0.0, app.window_host.window_geometry.window_size.0, app.window_host.window_geometry.window_size.1);
     app.ime.cursor = None;
-    app.render_cache.scrollbars.begin_frame();
-    if app.flags.is_settings_window {
+    app.runtime_caches.render_cache.scrollbars.begin_frame();
+    if app.window_host.flags.is_settings_window {
         app.settings.backdrop = None;
         settings::draw(app, frame, false);
         if app.window_host.confirm.is_some() {
@@ -211,10 +211,10 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         }
         return;
     }
-    let bg_animating = app.agent_panel.motion.is_some()
-        || !app.pane_ui.external_writes.is_empty()
-        || !app.pane_ui.bell_flashes.is_empty()
-        || app.paste_state.upload_progress.is_some();
+    let bg_animating = app.tabs_state.agent_panel.motion.is_some()
+        || !app.tabs_state.pane_ui.external_writes.is_empty()
+        || !app.tabs_state.pane_ui.bell_flashes.is_empty()
+        || app.transport_state.paste_state.upload_progress.is_some();
     if app.settings.open && app.window_host.confirm.is_none() {
         if !bg_animating
             && let Some(base) = app.settings.backdrop.take()
@@ -599,7 +599,7 @@ pub(in crate::view) fn draw_scrollbar_thumb(
         winc_theme::SCROLLBAR_HIT,
         track.h,
     );
-    app.render_cache.scrollbars.record(crate::app::geometry::ScrollbarTrack {
+    app.runtime_caches.render_cache.scrollbars.record(crate::app::geometry::ScrollbarTrack {
         target,
         track,
         hit,
@@ -1097,7 +1097,7 @@ pub(in crate::view) fn measure_cached(
     size: f32,
     text: &str,
 ) -> f32 {
-    app.render_cache.text_cache
+    app.runtime_caches.render_cache.text_cache
         .borrow_mut()
         .measure_with(size, text, || frame.measure(Font::ui(size), text))
 }
@@ -1110,7 +1110,7 @@ pub(in crate::view) fn truncate_end_cached<'a>(
     size: f32,
     max: f32,
 ) -> Cow<'a, str> {
-    app.render_cache.text_cache
+    app.runtime_caches.render_cache.text_cache
         .borrow_mut()
         .fit_with(size, max, false, text, || truncate_end(frame, text, size, max))
 }
@@ -1123,7 +1123,7 @@ pub(in crate::view) fn ellipsize_cached<'a>(
     size: f32,
     max: f32,
 ) -> Cow<'a, str> {
-    app.render_cache.text_cache
+    app.runtime_caches.render_cache.text_cache
         .borrow_mut()
         .fit_with(size, max, true, text, || ellipsize(frame, text, size, max))
 }

@@ -156,7 +156,7 @@ impl TincApp {
 
     /// 启动主终端传输层：本地启用保活（`BusyOnly` / `All`）时优先连接或拉起 `tinc-pty --daemon`（失败时平滑回退直连管道）。
     pub fn start_helper(&mut self) {
-        if self.transport_state.client.is_some() || self.flags.prewarm_pending {
+        if self.transport_state.client.is_some() || self.window_host.flags.prewarm_pending {
             return;
         }
         let Some(path) = helper_path() else {
@@ -170,8 +170,8 @@ impl TincApp {
             );
             return;
         };
-        if self.hc_runtime.config.backend == hc::TerminalBackend::Local
-            && self.hc_runtime.config.local_keep_alive != hc::LocalKeepAlive::Off
+        if self.transport_state.hc_runtime.config.backend == hc::TerminalBackend::Local
+            && self.transport_state.hc_runtime.config.local_keep_alive != hc::LocalKeepAlive::Off
             && let Ok(dc) =
                 DaemonClient::connect_or_spawn_with_wake(&path, Some(Arc::clone(&self.window_host.wake)))
             && dc.hello(Duration::from_secs(2)).is_ok()
@@ -179,7 +179,7 @@ impl TincApp {
             let transport = PtyTransport::Daemon(Box::new(dc));
             transport.send(&ToHelper::Theme(pty_theme(&self.theme_state.terminal_palette)));
             self.transport_state.client = Some(transport);
-            self.flags.crashed = false;
+            self.window_host.flags.crashed = false;
             self.dismiss_notice();
             return;
         }
@@ -189,7 +189,7 @@ impl TincApp {
                 let transport = PtyTransport::Pipe(client);
                 transport.send(&ToHelper::Theme(pty_theme(&self.theme_state.terminal_palette)));
                 self.transport_state.client = Some(transport);
-                self.flags.crashed = false;
+                self.window_host.flags.crashed = false;
                 self.dismiss_notice();
             }
             Err(err) => {
@@ -203,16 +203,16 @@ impl TincApp {
 
     /// 接收后台 `tinc-pty` 预热结果并完成非阻塞挂接；若后台预热失败则回退到常规 `start_helper()`。
     pub(crate) fn finish_prewarm(&mut self, transport: Option<PtyTransport>) {
-        if !self.flags.prewarm_pending {
+        if !self.window_host.flags.prewarm_pending {
             return;
         }
-        self.flags.prewarm_pending = false;
-        if self.transport_state.client.is_some() || self.flags.is_settings_window || self.flags.should_close {
+        self.window_host.flags.prewarm_pending = false;
+        if self.transport_state.client.is_some() || self.window_host.flags.is_settings_window || self.window_host.flags.should_close {
             return;
         }
         if let Some(transport) = transport {
             self.transport_state.client = Some(transport);
-            self.flags.crashed = false;
+            self.window_host.flags.crashed = false;
             self.broadcast_theme();
             self.poll_terminal();
         } else {
@@ -345,11 +345,11 @@ impl TincApp {
         } else {
             *invalidate_panel = true;
         }
-        if self.render_cache.perf.is_some()
+        if self.runtime_caches.render_cache.perf.is_some()
             && let Some((tab_id, is_frame_meta)) = pty_msg_meta(&msg)
         {
             let is_active = self.is_pane_in_active_tab(tab_id);
-            if let Some(perf) = &mut self.render_cache.perf {
+            if let Some(perf) = &mut self.runtime_caches.render_cache.perf {
                 perf.record_pty_msg(is_frame_meta, is_active);
             }
         }
@@ -388,8 +388,8 @@ impl TincApp {
     /// 按路由决定将本地窗格 `Spawn` 发送到 `Daemon` 或 `Pipe`（`Daemon` 连接失败时自动回退 `Pipe`）。
     pub(super) fn spawn_local_on_routed_transport(&mut self, pane_id: u16, msg: &ToHelper) {
         let route = resolve_pane_route(
-            self.hc_runtime.config.backend,
-            self.hc_runtime.config.local_keep_alive,
+            self.transport_state.hc_runtime.config.backend,
+            self.transport_state.hc_runtime.config.local_keep_alive,
             false,
             None,
             None,
@@ -414,7 +414,7 @@ impl TincApp {
         let is_busy = self.busy_pane_confirm_title(pane).is_some()
             || ipc_ops::detect_agent_name(pane).is_some();
         should_keep_daemon_session(
-            self.hc_runtime.config.local_keep_alive,
+            self.transport_state.hc_runtime.config.local_keep_alive,
             is_busy,
             pane.ended.is_some(),
         )
@@ -426,7 +426,7 @@ impl TincApp {
         let deadline = Instant::now() + timeout;
         loop {
             self.drain_daemon_ctrl_events();
-            let pending = self.tabs.iter().flat_map(|tab| tab.panes()).any(|pane| {
+            let pending = self.tabs_state.tabs.iter().flat_map(|tab| tab.panes()).any(|pane| {
                 pane.ended.is_none()
                     && !self.transport_state.daemon_pool.pane_sessions.contains_key(&pane.id)
                     && matches!(self.transport_state.daemon_pool.pane_routes.get(&pane.id), Some(Some(_)))
@@ -469,7 +469,7 @@ impl TincApp {
         if !force_kill_all {
             if matches!(self.transport_state.client, Some(PtyTransport::Daemon(_))) {
                 self.transport_state.client = None;
-                self.flags.ready = false;
+                self.window_host.flags.ready = false;
             }
             self.transport_state.daemon_pool.aux_daemons.clear();
         }
@@ -478,7 +478,7 @@ impl TincApp {
     /// 释放已不再持有任何保活会话或待创建路由的空闲 daemon 连接；连接断开后无会话的 `tinc-pty --daemon` 将自动退出。
     pub(crate) fn release_idle_daemon_transports(&mut self) {
         // 仍有窗格的崩溃回放在后台等待发送 Spawn 时，保留路由和守护进程连接。
-        if !self.session_lifecycle.pending_replays.is_empty() {
+        if !self.tabs_state.session_lifecycle.pending_replays.is_empty() {
             return;
         }
         self.drain_daemon_ctrl_events();
@@ -489,7 +489,7 @@ impl TincApp {
             .map(|(_, sock)| sock.as_str())
             .collect();
         let has_deferred_on = |sock: Option<&Path>| {
-            self.session_lifecycle.deferred_tab_spawns.iter().any(|batch| {
+            self.tabs_state.session_lifecycle.deferred_tab_spawns.iter().any(|batch| {
                 batch.panes.iter().any(|item| {
                     let tabs::DeferredPaneSpawn::Local {
                         pane_id,
@@ -501,7 +501,7 @@ impl TincApp {
                         return false;
                     };
                     let exists = self
-                        .tabs
+                        .tabs_state.tabs
                         .iter()
                         .flat_map(|t| t.panes())
                         .any(|p| p.id == *pane_id);
@@ -514,17 +514,17 @@ impl TincApp {
                             .is_some_and(|s| Path::new(s) == target),
                         None => {
                             daemon_session.is_some()
-                                || (self.hc_runtime.config.backend == hc::TerminalBackend::Local
-                                    && self.hc_runtime.config.local_keep_alive != hc::LocalKeepAlive::Off)
+                                || (self.transport_state.hc_runtime.config.backend == hc::TerminalBackend::Local
+                                    && self.transport_state.hc_runtime.config.local_keep_alive != hc::LocalKeepAlive::Off)
                         }
                     }
                 })
             })
         };
         let has_route_on = |sock: Option<&Path>| {
-            self.tabs.iter().flat_map(|t| t.panes()).any(|p| {
+            self.tabs_state.tabs.iter().flat_map(|t| t.panes()).any(|p| {
                 p.ended.is_none()
-                    && !self.hc_runtime.panes.contains_key(&p.id)
+                    && !self.transport_state.hc_runtime.panes.contains_key(&p.id)
                     && match (sock, self.transport_state.daemon_pool.pane_routes.get(&p.id)) {
                         (Some(target), Some(Some(r))) => r.as_path() == target,
                         (None, Some(Some(_))) => true,
@@ -543,11 +543,11 @@ impl TincApp {
             && matches!(self.transport_state.client, Some(PtyTransport::Daemon(_)))
         {
             if let Some(pipe) = self.transport_state.daemon_pool.aux_pipe.take() {
-                // 同窗仍有存活的 Pipe/Herdr 窗格时将其提升为主传输，保持 `self.flags.ready = true`（避免阻塞缩放/新建）。
+                // 同窗仍有存活的 Pipe/Herdr 窗格时将其提升为主传输，保持 `self.window_host.flags.ready = true`（避免阻塞缩放/新建）。
                 self.transport_state.client = Some(PtyTransport::Pipe(pipe));
             } else {
                 self.transport_state.client = None;
-                self.flags.ready = false;
+                self.window_host.flags.ready = false;
             }
         }
     }
@@ -636,7 +636,7 @@ impl TincApp {
                     });
                         }
                     }
-                    Some(pane) if pane.ended.is_none() && !self.hc_runtime.panes.contains_key(&tab) => {
+                    Some(pane) if pane.ended.is_none() && !self.transport_state.hc_runtime.panes.contains_key(&tab) => {
                         self.transport_state.daemon_pool
                             .pane_sessions
                             .insert(tab, (session_id, sock));
@@ -652,7 +652,7 @@ impl TincApp {
     }
 
     /// 统一处理主/副传输通道异常关闭：标记受影响本地窗格为 `Disconnected`、对 `Pipe` 上托管的 `herdr-core` 窗格触发重连复查，
-    /// 并仅在所有传输通道均不可用时置 `self.flags.crashed = true`（避免同窗混排时锁死仍存活的其他传输窗格）。
+    /// 并仅在所有传输通道均不可用时置 `self.window_host.flags.crashed = true`（避免同窗混排时锁死仍存活的其他传输窗格）。
     fn handle_transport_closed(
         &mut self,
         was_pipe: bool,
@@ -661,7 +661,7 @@ impl TincApp {
     ) -> bool {
         let mut affected_local = Vec::new();
         let mut affected_hc = Vec::new();
-        for tab in &self.tabs {
+        for tab in &self.tabs_state.tabs {
             for pane in tab.panes() {
                 if pane.ended.is_some() {
                     continue;
@@ -674,7 +674,7 @@ impl TincApp {
                 if !belongs {
                     continue;
                 }
-                if self.hc_runtime.panes.contains_key(&pane.id) {
+                if self.transport_state.hc_runtime.panes.contains_key(&pane.id) {
                     if was_pipe {
                         affected_hc.push(pane.id);
                     }
@@ -700,7 +700,7 @@ impl TincApp {
             changed = true;
         }
         if !self.has_any_transport() {
-            self.flags.crashed = true;
+            self.window_host.flags.crashed = true;
             self.clear_all_inline_agents();
         }
         changed
@@ -743,7 +743,7 @@ impl TincApp {
                         .map(Path::to_path_buf);
                     let was_pipe = matches!(self.transport_state.client, Some(PtyTransport::Pipe(_)));
                     self.transport_state.client = None;
-                    self.flags.ready = false;
+                    self.window_host.flags.ready = false;
                     self.handle_transport_closed(was_pipe, closed_sock.as_deref(), true);
                     changed = true;
                     break;
@@ -835,7 +835,7 @@ impl TincApp {
                 if !changed {
                     let outcome = self.sync_agent_snapshots();
                     if outcome.needs_redraw(
-                        self.agent_panel.open || self.agent_panel.popover_anchor.is_some(),
+                        self.tabs_state.agent_panel.open || self.tabs_state.agent_panel.popover_anchor.is_some(),
                     ) {
                         changed = true;
                     }
@@ -854,16 +854,16 @@ impl TincApp {
             changed = true;
         }
         if self.settings.poll_probe() {
-            self.hc_runtime.available = self.settings.hc_bin_path.is_some();
-            self.window_host.shell.notify_config();
+            self.transport_state.hc_runtime.available = self.settings.hc_bin_path.is_some();
+            self.notify_settings_changed();
             changed = true;
         }
         if self.settings.poll_action() {
-            self.probes.agents_probed = true;
-            self.probes.agents_probe_started_at = None;
-            self.probes.installed_agents_mask =
+            self.runtime_caches.probes.agents_probed = true;
+            self.runtime_caches.probes.agents_probe_started_at = None;
+            self.runtime_caches.probes.installed_agents_mask =
                 crate::agent::installed_agents_mask(&self.settings.installed_agents);
-            self.window_host.shell.notify_config();
+            self.notify_settings_changed();
             changed = true;
         }
         let probe_gen = links::link_probe_gen();
@@ -892,9 +892,9 @@ impl TincApp {
         match msg {
             FromHelper::Hello { magic, version, .. } => {
                 if magic == MAGIC && version == VERSION {
-                    self.flags.ready = true;
-                    self.flags.crashed = false;
-                    self.pane_ui.dsh_seen_tool_blocks.clear();
+                    self.window_host.flags.ready = true;
+                    self.window_host.flags.crashed = false;
+                    self.tabs_state.pane_ui.dsh_seen_tool_blocks.clear();
                     self.restore_session_tabs();
                     self.flush_spawns();
                     self.maybe_show_hc_guide_notice();
@@ -909,8 +909,8 @@ impl TincApp {
             }
             FromHelper::Frame { tab: id, frame } => {
                 let active = self.is_pane_in_active_tab(id);
-                if self.hover_state.hover_link_key.is_some_and(|(pane, _, _, _)| pane == id) {
-                    self.hover_state.hover_link_key = None;
+                if self.tabs_state.header_state.hover_state.hover_link_key.is_some_and(|(pane, _, _, _)| pane == id) {
+                    self.tabs_state.header_state.hover_state.hover_link_key = None;
                 }
                 if let Some(tab) = self.pane_by_id_mut(id) {
                     tab.apply(frame);
@@ -920,7 +920,7 @@ impl TincApp {
                     tab.credit_due = true;
                 }
                 self.auto_fold_dsh_tool_blocks(id);
-                if let Some(find) = &mut self.search_state.find
+                if let Some(find) = &mut self.tabs_state.search_state.find
                     && find.tab == id
                     && find.matcher.is_some()
                 {
@@ -940,14 +940,14 @@ impl TincApp {
                 more,
             } => {
                 let kind = if more {
-                    self.request_state.requests.get(&req_id).map(|&(_, k)| k)
+                    self.runtime_caches.request_state.requests.get(&req_id).map(|&(_, k)| k)
                 } else {
-                    self.request_state.requests.remove(&req_id).map(|(_, k)| k)
+                    self.runtime_caches.request_state.requests.remove(&req_id).map(|(_, k)| k)
                 };
                 match kind {
                     None => false,
                     Some(ReqKind::Find) => {
-                        if let Some(find) = self.search_state.find.as_mut().filter(|f| f.tab == id) {
+                        if let Some(find) = self.tabs_state.search_state.find.as_mut().filter(|f| f.tab == id) {
                             let chunk: Vec<(String, bool)> = lines
                                 .iter()
                                 .map(|l| (logical_text(l).to_owned(), l.wrapped))
@@ -973,7 +973,7 @@ impl TincApp {
                             tab.store_history(start, lines);
                         }
                         let still_waiting = self
-                            .request_state.requests
+                            .runtime_caches.request_state.requests
                             .values()
                             .any(|&(t, k)| t == id && k == ReqKind::Copy);
                         let mut cleared = false;
@@ -1002,7 +1002,7 @@ impl TincApp {
                         if let Some(tab) = self.pane_by_id_mut(id) {
                             tab.store_history(start, lines);
                         }
-                        let still_waiting = self.request_state.requests.values().any(|&(t, k)| {
+                        let still_waiting = self.runtime_caches.request_state.requests.values().any(|&(t, k)| {
                             t == id && k == ReqKind::CopyBlockOutput(block_id)
                         });
                         if !still_waiting {
@@ -1036,11 +1036,11 @@ impl TincApp {
                     }
                     match is_idle {
                         Some(true) => {
-                            self.pane_ui.pane_shell_titles.insert(id, title);
-                            self.pane_ui.pane_command_titles.remove(&id);
+                            self.tabs_state.pane_ui.pane_shell_titles.insert(id, title);
+                            self.tabs_state.pane_ui.pane_command_titles.remove(&id);
                         }
                         Some(false) => {
-                            self.pane_ui.pane_command_titles.insert(id, title);
+                            self.tabs_state.pane_ui.pane_command_titles.insert(id, title);
                         }
                         None => {}
                     }
@@ -1064,7 +1064,7 @@ impl TincApp {
                 // 按 OSC 52 权限策略处理可见窗格的剪贴板写入请求，后台标签始终忽略。
                 Event::Clipboard(text) => {
                     if self.is_pane_viewed(id) {
-                        match self.prefs.osc52_write {
+                        match self.prefs_state.prefs.osc52_write {
                             settings::Osc52Policy::Allow => {
                                 if let Some(cb) = self.clipboard_mut() {
                                     let _ = cb.set_text(text);
@@ -1115,19 +1115,19 @@ impl TincApp {
                             tab.status_seen = false;
                         }
                     }
-                    if notify && !self.focused {
+                    if notify && !self.window_host.flags.focused {
                         self.request_attention();
                     }
                     #[cfg(target_os = "macos")]
                     if notify
                         && changed
-                        && (!self.focused || !is_viewed)
+                        && (!self.window_host.flags.focused || !is_viewed)
                         && let Some(s) = status.as_ref()
                     {
-                        match self.prefs.agent_notify {
+                        match self.prefs_state.prefs.agent_notify {
                             settings::AgentNotifyMode::Off => {}
                             settings::AgentNotifyMode::Sound => {
-                                crate::macos::play_notification_sound(&self.prefs.agent_notify_sound);
+                                crate::macos::play_notification_sound(&self.prefs_state.prefs.agent_notify_sound);
                             }
                             settings::AgentNotifyMode::System => {
                                 let title = s
@@ -1158,37 +1158,37 @@ impl TincApp {
                     changed
                 }
                 Event::Bell => {
-                    if !self.focused {
+                    if !self.window_host.flags.focused {
                         self.request_attention();
                     }
                     let mut redraw_bell = false;
                     if matches!(
-                        self.prefs.bell_mode,
+                        self.prefs_state.prefs.bell_mode,
                         settings::BellMode::Visual | settings::BellMode::Both
                     ) && self.is_pane_viewed(id)
                     {
-                        self.pane_ui.bell_flashes.insert(id, Instant::now());
+                        self.tabs_state.pane_ui.bell_flashes.insert(id, Instant::now());
                         redraw_bell = true;
                     }
                     #[cfg(target_os = "macos")]
                     if matches!(
-                        self.prefs.bell_mode,
+                        self.prefs_state.prefs.bell_mode,
                         settings::BellMode::Sound | settings::BellMode::Both
                     ) {
-                        crate::macos::play_notification_sound(&self.prefs.bell_sound);
+                        crate::macos::play_notification_sound(&self.prefs_state.prefs.bell_sound);
                     }
                     redraw_bell
                 }
                 Event::Notify { title, body } => {
-                    if !self.focused {
+                    if !self.window_host.flags.focused {
                         self.request_attention();
                     }
                     #[cfg(target_os = "macos")]
-                    if !self.focused || !self.is_pane_viewed(id) {
-                        match self.prefs.agent_notify {
+                    if !self.window_host.flags.focused || !self.is_pane_viewed(id) {
+                        match self.prefs_state.prefs.agent_notify {
                             settings::AgentNotifyMode::Off => {}
                             settings::AgentNotifyMode::Sound => {
-                                crate::macos::play_notification_sound(&self.prefs.agent_notify_sound);
+                                crate::macos::play_notification_sound(&self.prefs_state.prefs.agent_notify_sound);
                             }
                             settings::AgentNotifyMode::System => {
                                 let fallback = self
@@ -1257,7 +1257,7 @@ impl TincApp {
                             tab.unseen = Some(failed);
                             unseen_changed = true;
                         }
-                        if !self.focused {
+                        if !self.window_host.flags.focused {
                             notify_attention = true;
                         }
                     }
@@ -1288,7 +1288,7 @@ impl TincApp {
             }
             FromHelper::Exited { tab: id, code } => {
                 if self
-                    .hc_runtime.panes
+                    .transport_state.hc_runtime.panes
                     .get(&id)
                     .is_some_and(|hp| !hp.starting && !hp.addr.is_empty())
                 {
@@ -1307,7 +1307,7 @@ impl TincApp {
                 self.notify_ipc_waiters(id, WaitEvent::Exited);
                 // 同步上游 Winc `3f2c0b06c`：POSIX Shell 无参 `exit`/⌃D 会沿用上条命令退出码，
                 // 用户已交互过的窗格无论退出码如何均按偏好自动关闭；未输入即非零退出的仍保留便于排错。
-                if self.prefs.close_on_clean_exit && (code == 0 || typed) {
+                if self.prefs_state.prefs.close_on_clean_exit && (code == 0 || typed) {
                     self.close_pane_by_id(id);
                 }
                 true
@@ -1348,8 +1348,8 @@ impl TincApp {
         if !now_idle {
             return false;
         }
-        let cmd_title = self.pane_ui.pane_command_titles.remove(&id);
-        let fallback_title = self.pane_ui.pane_shell_titles.get(&id).cloned().unwrap_or_default();
+        let cmd_title = self.tabs_state.pane_ui.pane_command_titles.remove(&id);
+        let fallback_title = self.tabs_state.pane_ui.pane_shell_titles.get(&id).cloned().unwrap_or_default();
         let mut changed = false;
         if let Some(tab) = self.pane_by_id_mut(id) {
             if cmd_title.as_deref() == Some(tab.title.as_str()) && tab.title != fallback_title {
@@ -1369,15 +1369,15 @@ impl TincApp {
     }
 
     pub(super) fn is_pane_viewed(&self, id: u16) -> bool {
-        self.focused
+        self.window_host.flags.focused
             && self
-                .tabs
-                .get(self.active)
+                .tabs_state.tabs
+                .get(self.tabs_state.active)
                 .is_some_and(|t| t.panes().any(|p| p.id == id))
     }
 
     pub(super) fn request_attention(&self) {
-        if !self.focused
+        if !self.window_host.flags.focused
             && let Some(window) = &self.window_host.window
         {
             window.request_user_attention(Some(UserAttentionType::Informational));
@@ -1420,7 +1420,7 @@ impl TincApp {
             if !is_agent {
                 return None;
             }
-            let live: HashSet<u32> = if self.pane_ui.dsh_seen_tool_blocks.is_empty() {
+            let live: HashSet<u32> = if self.tabs_state.pane_ui.dsh_seen_tool_blocks.is_empty() {
                 HashSet::new()
             } else {
                 tab.blocks.iter().map(|b| b.id).collect()
@@ -1430,7 +1430,7 @@ impl TincApp {
                 .iter()
                 .filter(|b| {
                     b.exit == Some(0)
-                        && !self.pane_ui.dsh_seen_tool_blocks.contains(&(id, b.id))
+                        && !self.tabs_state.pane_ui.dsh_seen_tool_blocks.contains(&(id, b.id))
                         && b.output
                             .zip(b.end)
                             .is_some_and(|(out, end)| end > out.saturating_add(1))
@@ -1445,13 +1445,13 @@ impl TincApp {
             return false;
         };
 
-        if !self.pane_ui.dsh_seen_tool_blocks.is_empty() {
-            self.pane_ui.dsh_seen_tool_blocks
+        if !self.tabs_state.pane_ui.dsh_seen_tool_blocks.is_empty() {
+            self.tabs_state.pane_ui.dsh_seen_tool_blocks
                 .retain(|&(pane, bid)| pane != id || live_ids.contains(&bid));
         }
         let mut to_fold = Vec::new();
         for bid in candidates {
-            if self.pane_ui.dsh_seen_tool_blocks.insert((id, bid)) {
+            if self.tabs_state.pane_ui.dsh_seen_tool_blocks.insert((id, bid)) {
                 to_fold.push(bid);
             }
         }

@@ -12,7 +12,7 @@ mod on_key;
 impl TincApp {
     /// 处理从 Finder 拖入的文件或目录路径：本地粘贴转义路径，SSH 终端自动上传远端并粘贴远端路径。
     pub fn on_dropped_file(&mut self, path: &Path) {
-        if self.flags.is_settings_window {
+        if self.window_host.flags.is_settings_window {
             return;
         }
         self.handle_dropped_file(path);
@@ -20,9 +20,9 @@ impl TincApp {
 
     /// 处理修饰键状态变化：更新 `hover_link` 与 `option_side`；录制快捷键时刷新实时修饰键预览。
     pub fn on_modifiers_changed(&mut self, state: ModifiersState) {
-        self.input_state.modifiers = state;
+        self.pointer.input_state.modifiers = state;
         if !state.alt_key() {
-            self.input_state.option_side = (false, false);
+            self.pointer.input_state.option_side = (false, false);
         }
         if self.focus == Focus::ShortcutRecord {
             self.request_redraw();
@@ -31,19 +31,19 @@ impl TincApp {
         if !self.settings.open
             && self.window_host.confirm.is_none()
             && matches!(self.pointer.drag, Drag::None)
-            && !self.in_agent_sidebar(self.input_state.mouse.0, self.input_state.mouse.1)
+            && !self.in_agent_sidebar(self.pointer.input_state.mouse.0, self.pointer.input_state.mouse.1)
         {
-            let link = if self.hover.is_none()
-                && self.hover_state.hover_split.is_none()
-                && !self.hover_state.hover_sticky
-                && self.hover_state.hover_band.is_none()
+            let link = if self.tabs_state.header_state.hover_state.hover.is_none()
+                && self.tabs_state.header_state.hover_state.hover_split.is_none()
+                && !self.tabs_state.header_state.hover_state.hover_sticky
+                && self.tabs_state.header_state.hover_state.hover_band.is_none()
             {
-                self.link_at(self.input_state.mouse.0, self.input_state.mouse.1)
+                self.link_at(self.pointer.input_state.mouse.0, self.pointer.input_state.mouse.1)
             } else {
                 None
             };
-            if link != self.hover_state.hover_link {
-                self.hover_state.hover_link = link;
+            if link != self.tabs_state.header_state.hover_state.hover_link {
+                self.tabs_state.header_state.hover_state.hover_link = link;
                 self.update_cursor_icon();
                 self.request_redraw();
             }
@@ -54,8 +54,8 @@ impl TincApp {
     pub fn track_option_side(&mut self, event: &KeyEvent) {
         let pressed = event.state == ElementState::Pressed;
         match event.physical_key {
-            PhysicalKey::Code(KeyCode::AltLeft) => self.input_state.option_side.0 = pressed,
-            PhysicalKey::Code(KeyCode::AltRight) => self.input_state.option_side.1 = pressed,
+            PhysicalKey::Code(KeyCode::AltLeft) => self.pointer.input_state.option_side.0 = pressed,
+            PhysicalKey::Code(KeyCode::AltRight) => self.pointer.input_state.option_side.1 = pressed,
             _ => {}
         }
     }
@@ -66,8 +66,8 @@ impl TincApp {
             return true;
         }
         match self.config.option_as_meta.unwrap_or(OptionAsMeta::Left) {
-            OptionAsMeta::Left => self.input_state.option_side.0,
-            OptionAsMeta::Right => self.input_state.option_side.1,
+            OptionAsMeta::Left => self.pointer.input_state.option_side.0,
+            OptionAsMeta::Right => self.pointer.input_state.option_side.1,
             OptionAsMeta::Both => true,
             OptionAsMeta::None => false,
         }
@@ -75,7 +75,7 @@ impl TincApp {
 
     /// 折叠或展开当前命令块（优先选区/跳转定位所在块，否则取最后一个带输出的块）。
     pub(super) fn fold_active_block(&mut self, folded: bool) {
-        let Some(tab) = self.tabs.get_mut(self.active) else {
+        let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) else {
             return;
         };
         let target_id = tab
@@ -101,7 +101,7 @@ impl TincApp {
 
     /// 复制指定命令块的命令行文本。
     pub(super) fn copy_block_command(&mut self, block_id: u32) {
-        let Some(text) = self.tabs.get(self.active).and_then(|tab| {
+        let Some(text) = self.tabs_state.tabs.get(self.tabs_state.active).and_then(|tab| {
             let b = tab.blocks.iter().find(|b| b.id == block_id)?;
             let trimmed = b.text.trim();
             if !trimmed.is_empty() {
@@ -118,7 +118,7 @@ impl TincApp {
 
     /// 复制指定命令块的输出内容（如历史行未缓存则先向辅助进程请求）。
     pub(super) fn copy_block_output(&mut self, block_id: u32) {
-        let Some((tab_id, missing)) = self.tabs.get(self.active).and_then(|tab| {
+        let Some((tab_id, missing)) = self.tabs_state.tabs.get(self.tabs_state.active).and_then(|tab| {
             let b = tab.blocks.iter().find(|b| b.id == block_id)?;
             let start = b.output?.max(tab.history.0);
             let end = tab.block_end(b);
@@ -172,7 +172,7 @@ impl TincApp {
 
     /// 重新运行指定命令块中的命令。
     pub(super) fn rerun_block_command(&mut self, block_id: u32) {
-        let Some(cmd) = self.tabs.get(self.active).and_then(|tab| {
+        let Some(cmd) = self.tabs_state.tabs.get(self.tabs_state.active).and_then(|tab| {
             let b = tab.blocks.iter().find(|b| b.id == block_id)?;
             let trimmed = b.text.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_owned())
@@ -185,7 +185,7 @@ impl TincApp {
     }
 
     pub(super) fn report_mouse(&mut self, button: TermButton, action: MouseAction, cell: (u16, u16)) -> bool {
-        let Some(pane_id) = self.tabs.get(self.active).map(|t| t.id) else {
+        let Some(pane_id) = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id) else {
             return false;
         };
         self.report_mouse_to(pane_id, button, action, cell)
@@ -202,9 +202,9 @@ impl TincApp {
             return false;
         };
         let mods = Mods {
-            shift: self.input_state.modifiers.shift_key(),
-            alt: self.input_state.modifiers.alt_key(),
-            ctrl: self.input_state.modifiers.control_key(),
+            shift: self.pointer.input_state.modifiers.shift_key(),
+            alt: self.pointer.input_state.modifiers.alt_key(),
+            ctrl: self.pointer.input_state.modifiers.control_key(),
         };
         let mut bytes = Vec::new();
         if input::mouse(button, action, cell, mods, modes, &mut bytes) {
@@ -220,7 +220,7 @@ impl TincApp {
     ///
     /// 在替代屏幕、进程已退出、程序已开启鼠标上报，或 OSC 133 显示命令正在运行/点击在命令行之前时跳过。
     pub(super) fn move_shell_cursor_to(&mut self, point: Point) -> bool {
-        let bytes = self.tabs.get(self.active).and_then(|tab| {
+        let bytes = self.tabs_state.tabs.get(self.tabs_state.active).and_then(|tab| {
             if tab.modes.has(Modes::ALT_SCREEN)
                 || tab.ended.is_some()
                 || input::wants_mouse(tab.modes)
@@ -357,7 +357,7 @@ impl TincApp {
     pub(super) fn execute_shortcut_action(&mut self, action: ShortcutAction) -> bool {
         match action {
             ShortcutAction::OpenSettings => {
-                if self.flags.is_settings_window || self.settings.open {
+                if self.window_host.flags.is_settings_window || self.settings.open {
                     self.close_settings();
                 } else {
                     self.window_host.shell.open_settings(None);
@@ -375,9 +375,9 @@ impl TincApp {
             ShortcutAction::EqualizeSplits => self.equalize_splits(),
             ShortcutAction::SwapPaneNext => self.swap_pane_next(),
             ShortcutAction::DetachPane => {
-                if let Some(tab) = self.tabs.get(self.active) {
+                if let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) {
                     let pane_id = tab.id;
-                    self.detach_pane_to_tab(self.active, pane_id);
+                    self.detach_pane_to_tab(self.tabs_state.active, pane_id);
                 }
             }
             ShortcutAction::PrevTab => self.cycle_tab(false),
@@ -405,7 +405,7 @@ impl TincApp {
             ShortcutAction::ToggleAgentPanel => {
                 self.toggle_agent_panel();
                 // 快捷键展开时交给边栏键盘焦点（↑↓/Enter 直接可用），鼠标点开则不抢终端输入焦点。
-                if self.agent_panel.open && self.agent_panel.pending_payload.is_none() {
+                if self.tabs_state.agent_panel.open && self.tabs_state.agent_panel.pending_payload.is_none() {
                     self.set_focus(Focus::AgentPanel);
                     self.reset_blink();
                     self.request_redraw();
@@ -426,13 +426,13 @@ impl TincApp {
             ShortcutAction::Paste => self.paste_clipboard(),
             ShortcutAction::SelectAll => {
                 self.pointer.rect_select = None;
-                if let Some(tab) = self.tabs.get_mut(self.active) {
+                if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
                     tab.select_all();
                     self.request_redraw();
                 }
             }
             ShortcutAction::Clear => {
-                if let Some(tab_id) = self.tabs.get(self.active).map(|t| t.id) {
+                if let Some(tab_id) = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id) {
                     self.send_to_pane_transport(tab_id, &ToHelper::Clear { tab: tab_id });
                 }
             }
@@ -444,7 +444,7 @@ impl TincApp {
             ShortcutAction::FoldOutput => self.fold_active_block(true),
             ShortcutAction::UnfoldOutput => self.fold_active_block(false),
             ShortcutAction::ScrollPageUp | ShortcutAction::ScrollPageDown => {
-                let Some(tab) = self.tabs.get_mut(self.active) else {
+                let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) else {
                     return false;
                 };
                 let (pos, _) = tab.scroll_position();
@@ -459,7 +459,7 @@ impl TincApp {
                 self.request_redraw();
             }
             ShortcutAction::ScrollHalfPageUp | ShortcutAction::ScrollHalfPageDown => {
-                let Some(tab) = self.tabs.get_mut(self.active) else {
+                let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) else {
                     return false;
                 };
                 let (pos, limit) = tab.scroll_position();
@@ -477,7 +477,7 @@ impl TincApp {
                 self.request_redraw();
             }
             ShortcutAction::ScrollToTop | ShortcutAction::ScrollToBottom => {
-                let Some(tab) = self.tabs.get_mut(self.active) else {
+                let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) else {
                     return false;
                 };
                 let (_, limit) = tab.scroll_position();
@@ -503,7 +503,7 @@ impl TincApp {
 
     /// 打开设置界面：主窗口委托外壳聚焦单例设置窗口，独立设置窗口则直接激活并按需探测「集成」页。
     pub(super) fn open_settings(&mut self) {
-        if !self.flags.is_settings_window {
+        if !self.window_host.flags.is_settings_window {
             self.window_host.shell.open_settings(None);
             return;
         }
@@ -512,10 +512,10 @@ impl TincApp {
         self.settings.open();
         self.settings
             .hc_path
-            .set_text(self.hc_runtime.config.hc_path.as_deref().unwrap_or(""));
+            .set_text(self.transport_state.hc_runtime.config.hc_path.as_deref().unwrap_or(""));
         self.settings
             .agent_extra_args
-            .set_text(&self.prefs.inline_agent_extra_args);
+            .set_text(&self.prefs_state.prefs.inline_agent_extra_args);
         match self.settings.page {
             settings::Page::Agent => self.ensure_installed_agents_probed(),
             settings::Page::Integration => self.spawn_settings_probe(true, false),
@@ -545,7 +545,7 @@ impl TincApp {
     /// 在后台线程异步刷新设置「集成」页所需的 `herdr-core`、系统集成与 AI Agent 状态。
     pub(super) fn spawn_settings_probe(&mut self, clear_notices: bool, force: bool) {
         self.settings.spawn_integration_probe(
-            self.hc_runtime.config.clone(),
+            self.transport_state.hc_runtime.config.clone(),
             Arc::clone(&self.window_host.wake),
             clear_notices,
             force,
@@ -610,7 +610,7 @@ impl TincApp {
             self.cancel_shortcut_recording();
             return;
         };
-        let m = self.input_state.modifiers;
+        let m = self.pointer.input_state.modifiers;
         let no_mods = !m.control_key() && !m.alt_key() && !m.shift_key() && !m.super_key();
         if no_mods && event.logical_key == Key::Named(NamedKey::Escape) {
             self.cancel_shortcut_recording();
@@ -643,7 +643,7 @@ impl TincApp {
             _ => {}
         }
         let opt_meta = self.config.option_as_meta.unwrap_or(OptionAsMeta::Left);
-        match validate_binding(&self.shortcuts, recorder.action, chord, opt_meta) {
+        match validate_binding(&self.prefs_state.shortcuts, recorder.action, chord, opt_meta) {
             BindingCheck::Ok => {
                 self.commit_shortcut_binding(recorder.action, Some(chord), None);
             }
@@ -688,25 +688,25 @@ impl TincApp {
     ) {
         let is_macos = cfg!(target_os = "macos");
         if let Some(other) = clear_conflict {
-            apply_shortcut_override(&mut self.prefs, other, None, is_macos);
+            apply_shortcut_override(&mut self.prefs_state.prefs, other, None, is_macos);
         }
-        apply_shortcut_override(&mut self.prefs, action, chord, is_macos);
-        self.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs));
+        apply_shortcut_override(&mut self.prefs_state.prefs, action, chord, is_macos);
+        self.prefs_state.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs_state.prefs));
         #[cfg(target_os = "macos")]
         {
             // 先刷新暂停态下的菜单与 Carbon 热键缓存，确保解除暂停时一步切到新绑定，不闪回旧值。
-            crate::macos::update_menu_shortcuts(Arc::clone(&self.shortcuts));
+            crate::macos::update_menu_shortcuts(Arc::clone(&self.prefs_state.shortcuts));
             if action == ShortcutAction::ToggleQuickTerminal
                 || clear_conflict == Some(ShortcutAction::ToggleQuickTerminal)
             {
                 let _ = crate::macos::update_quick_hotkey(
-                    self.shortcuts.chord(ShortcutAction::ToggleQuickTerminal),
+                    self.prefs_state.shortcuts.chord(ShortcutAction::ToggleQuickTerminal),
                 );
             }
         }
         self.cancel_shortcut_recording();
         self.schedule_prefs_save();
-        self.window_host.shell.notify_config();
+        self.notify_settings_changed();
         self.request_redraw();
     }
 
@@ -714,23 +714,23 @@ impl TincApp {
         self.cancel_shortcut_recording();
         let is_macos = cfg!(target_os = "macos");
         apply_shortcut_override(
-            &mut self.prefs,
+            &mut self.prefs_state.prefs,
             action,
             action.default_chord_for(is_macos),
             is_macos,
         );
-        self.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs));
+        self.prefs_state.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs_state.prefs));
         self.schedule_prefs_save();
-        self.window_host.shell.notify_config();
+        self.notify_settings_changed();
         self.request_redraw();
     }
 
     pub(super) fn reset_all_shortcuts_action(&mut self) {
         self.cancel_shortcut_recording();
-        reset_all_shortcuts(&mut self.prefs);
-        self.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs));
+        reset_all_shortcuts(&mut self.prefs_state.prefs);
+        self.prefs_state.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs_state.prefs));
         self.schedule_prefs_save();
-        self.window_host.shell.notify_config();
+        self.notify_settings_changed();
         self.request_redraw();
     }
 
@@ -738,8 +738,8 @@ impl TincApp {
         self.commit_active_settings_field();
         self.cancel_shortcut_recording();
         self.flush_pending_config_saves();
-        if self.flags.is_settings_window {
-            self.flags.should_close = true;
+        if self.window_host.flags.is_settings_window {
+            self.window_host.flags.should_close = true;
             return;
         }
         self.settings.close();
@@ -834,32 +834,32 @@ impl TincApp {
         }
         self.settings.hc_installing = true;
         self.settings.hc_install_notice = None;
-        hc::spawn_install(self.hc_runtime.config.clone(), self.hc_runtime.tx.clone(), Arc::clone(&self.window_host.wake));
+        hc::spawn_install(self.transport_state.hc_runtime.config.clone(), self.transport_state.hc_runtime.tx.clone(), Arc::clone(&self.window_host.wake));
         self.request_redraw();
     }
 
 
     fn on_key_link_hints(&mut self, event: &KeyEvent, cmd: bool) -> bool {
-        let Some(active_id) = self.tabs.get(self.active).map(|t| t.id) else {
-            self.hover_state.link_hints = None;
+        let Some(active_id) = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id) else {
+            self.tabs_state.header_state.hover_state.link_hints = None;
             return false;
         };
         if self
-            .hover_state.link_hints
+            .tabs_state.header_state.hover_state.link_hints
             .as_ref()
             .is_some_and(|s| s.pane_id != active_id)
         {
-            self.hover_state.link_hints = None;
+            self.tabs_state.header_state.hover_state.link_hints = None;
             return false;
         }
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
-                self.hover_state.link_hints = None;
+                self.tabs_state.header_state.hover_state.link_hints = None;
                 self.request_redraw();
                 return true;
             }
             Key::Named(NamedKey::Backspace) => {
-                if let Some(state) = &mut self.hover_state.link_hints {
+                if let Some(state) = &mut self.tabs_state.header_state.hover_state.link_hints {
                     state.input.pop();
                     self.request_redraw();
                 }
@@ -868,9 +868,9 @@ impl TincApp {
             _ => {}
         }
         if !cmd
-            && !self.input_state.modifiers.control_key()
-            && !self.input_state.modifiers.alt_key()
-            && let Some(ch) = key_base_char(event, self.input_state.modifiers)
+            && !self.pointer.input_state.modifiers.control_key()
+            && !self.pointer.input_state.modifiers.alt_key()
+            && let Some(ch) = key_base_char(event, self.pointer.input_state.modifiers)
             && ch.is_ascii_alphabetic()
         {
             let lower = ch.to_ascii_lowercase();
@@ -879,7 +879,7 @@ impl TincApp {
                 Prefix,
                 Miss,
             }
-            let outcome = if let Some(state) = &mut self.hover_state.link_hints {
+            let outcome = if let Some(state) = &mut self.tabs_state.header_state.hover_state.link_hints {
                 state.input.push(lower);
                 if let Some(hit) = state.hints.iter().find(|h| h.label == state.input) {
                     HintOutcome::Match(hit.target.clone(), hit.raw.clone())
@@ -893,8 +893,8 @@ impl TincApp {
             };
             match outcome {
                 HintOutcome::Match(target, raw) => {
-                    self.hover_state.link_hints = None;
-                    if self.input_state.modifiers.shift_key() {
+                    self.tabs_state.header_state.hover_state.link_hints = None;
+                    if self.pointer.input_state.modifiers.shift_key() {
                         if let Some(cb) = self.clipboard_mut() {
                             let _ = cb.set_text(raw);
                         }
@@ -912,13 +912,13 @@ impl TincApp {
                     self.request_redraw();
                 }
                 HintOutcome::Miss => {
-                    self.hover_state.link_hints = None;
+                    self.tabs_state.header_state.hover_state.link_hints = None;
                     self.request_redraw();
                 }
             }
             return true;
         }
-        self.hover_state.link_hints = None;
+        self.tabs_state.header_state.hover_state.link_hints = None;
         self.request_redraw();
         true
     }
@@ -937,9 +937,9 @@ impl TincApp {
             Key::Named(NamedKey::Escape) => self.finish_rename(false),
             _ => {
                 let _ = self.clipboard_mut();
-                if let Some((_, field)) = self.search_state.rename.as_deref_mut() {
+                if let Some((_, field)) = self.tabs_state.search_state.rename.as_deref_mut() {
                     let clip = self.window_host.clipboard.as_mut();
-                    handle_field_key(field, event, self.input_state.modifiers, cmd, clip);
+                    handle_field_key(field, event, self.pointer.input_state.modifiers, cmd, clip);
                     self.reset_blink();
                     self.request_redraw();
                 }
@@ -964,12 +964,12 @@ impl TincApp {
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => self.close_find(),
             Key::Named(NamedKey::Enter) => {
-                self.step_find(!self.input_state.modifiers.shift_key());
+                self.step_find(!self.pointer.input_state.modifiers.shift_key());
             }
             Key::Named(NamedKey::ArrowUp) | Key::Named(NamedKey::ArrowDown) => {
                 let back = event.logical_key == Key::Named(NamedKey::ArrowUp);
                 let changed = self
-                    .search_state.find
+                    .tabs_state.search_state.find
                     .as_mut()
                     .is_some_and(|find| find.field.recall(back));
                 if changed {
@@ -981,10 +981,10 @@ impl TincApp {
             _ => {
                 let mut changed = false;
                 let _ = self.clipboard_mut();
-                if let Some(find) = &mut self.search_state.find {
+                if let Some(find) = &mut self.tabs_state.search_state.find {
                     let before = find.field.text().to_owned();
                     let clip = self.window_host.clipboard.as_mut();
-                    handle_field_key(&mut find.field, event, self.input_state.modifiers, cmd, clip);
+                    handle_field_key(&mut find.field, event, self.pointer.input_state.modifiers, cmd, clip);
                     changed = find.field.text() != before;
                 }
                 if changed {
@@ -1010,8 +1010,8 @@ impl TincApp {
         {
             return;
         }
-        if KeyChord::from_winit(event, self.input_state.modifiers)
-            .is_some_and(|c| self.shortcuts.matches(ShortcutAction::GlobalFind, c))
+        if KeyChord::from_winit(event, self.pointer.input_state.modifiers)
+            .is_some_and(|c| self.prefs_state.shortcuts.matches(ShortcutAction::GlobalFind, c))
         {
             self.close_global_find();
             return;
@@ -1020,7 +1020,7 @@ impl TincApp {
             Key::Named(NamedKey::Escape) => self.close_global_find(),
             Key::Named(NamedKey::Enter) => {
                 if let Some(idx) = self
-                    .search_state.global_find
+                    .tabs_state.search_state.global_find
                     .as_ref()
                     .filter(|g| !g.hits.is_empty())
                     .map(|g| g.selected.min(g.hits.len() - 1))
@@ -1029,7 +1029,7 @@ impl TincApp {
                 }
             }
             Key::Named(NamedKey::ArrowUp) | Key::Named(NamedKey::ArrowDown) => {
-                if let Some(gf) = &mut self.search_state.global_find
+                if let Some(gf) = &mut self.tabs_state.search_state.global_find
                     && !gf.hits.is_empty()
                 {
                     let n = gf.hits.len();
@@ -1050,10 +1050,10 @@ impl TincApp {
             _ => {
                 let mut changed = false;
                 let _ = self.clipboard_mut();
-                if let Some(gf) = &mut self.search_state.global_find {
+                if let Some(gf) = &mut self.tabs_state.search_state.global_find {
                     let before = gf.field.text().to_owned();
                     let clip = self.window_host.clipboard.as_mut();
-                    handle_field_key(&mut gf.field, event, self.input_state.modifiers, cmd, clip);
+                    handle_field_key(&mut gf.field, event, self.pointer.input_state.modifiers, cmd, clip);
                     changed = gf.field.text() != before;
                 }
                 if changed {
@@ -1067,13 +1067,13 @@ impl TincApp {
 
     pub(super) fn paste_clipboard(&mut self) {
         let Some((pane, modes, ended)) = self
-            .tabs
-            .get(self.active)
+            .tabs_state.tabs
+            .get(self.tabs_state.active)
             .map(|t| (t.id, t.modes, t.ended.is_some()))
         else {
             return;
         };
-        if self.flags.crashed || ended {
+        if self.window_host.flags.crashed || ended {
             return;
         }
         let Some(cb) = self.clipboard_mut() else {
@@ -1087,8 +1087,8 @@ impl TincApp {
             return;
         }
         let needs_confirm = if self.active_tab_broadcast().is_some() {
-            self.tabs
-                .get(self.active)
+            self.tabs_state.tabs
+                .get(self.tabs_state.active)
                 .is_some_and(|t| t.panes().any(|p| input::paste_needs_confirm(&text, p.modes)))
         } else {
             input::paste_needs_confirm(&text, modes)
@@ -1108,7 +1108,7 @@ impl TincApp {
     }
 
     pub(super) fn copy_selection(&mut self, clear: bool) {
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return;
         };
         let tab_id = tab.id;
@@ -1121,7 +1121,7 @@ impl TincApp {
                     if self.pointer.rect_select == Some(tab_id) {
                         self.pointer.rect_select = None;
                     }
-                    if let Some(tab) = self.tabs.get_mut(self.active) {
+                    if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
                         tab.selection = None;
                         tab.clear_after_copy = false;
                     }
@@ -1130,7 +1130,7 @@ impl TincApp {
             }
             Ok(None) => {}
             Err(range) => {
-                if clear && let Some(tab) = self.tabs.get_mut(self.active) {
+                if clear && let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
                     tab.clear_after_copy = true;
                 }
                 self.request_history(tab_id, range, ReqKind::Copy);
@@ -1194,14 +1194,14 @@ impl TincApp {
                 self.request_redraw();
             }
             Focus::Rename => {
-                if let Some((_, field)) = self.search_state.rename.as_deref_mut() {
+                if let Some((_, field)) = self.tabs_state.search_state.rename.as_deref_mut() {
                     field.insert(text);
                     self.reset_blink();
                     self.request_redraw();
                 }
             }
             Focus::Find => {
-                if let Some(find) = &mut self.search_state.find {
+                if let Some(find) = &mut self.tabs_state.search_state.find {
                     find.field.insert(text);
                     self.recompute_find();
                     self.reset_blink();
@@ -1209,7 +1209,7 @@ impl TincApp {
                 }
             }
             Focus::GlobalFind => {
-                if let Some(gf) = &mut self.search_state.global_find {
+                if let Some(gf) = &mut self.tabs_state.search_state.global_find {
                     gf.field.insert(text);
                     self.recompute_global_find();
                     self.reset_blink();
@@ -1219,7 +1219,7 @@ impl TincApp {
             Focus::AgentPanel | Focus::ShortcutRecord => {}
             Focus::InlineAgent => {
                 let empty = self
-                    .inline_agent
+                    .tabs_state.agent_panel.inline_agent
                     .active
                     .as_ref()
                     .is_some_and(|p| p.field.text().is_empty());
@@ -1227,7 +1227,7 @@ impl TincApp {
                     && super::inline_agent::should_escape_with_question(empty, true, text)
                 {
                     self.escape_inline_agent_with_question();
-                } else if let Some(prompt) = self.inline_agent.active.as_mut() {
+                } else if let Some(prompt) = self.tabs_state.agent_panel.inline_agent.active.as_mut() {
                     prompt.field.insert(text);
                     self.reset_blink();
                     self.request_redraw();
@@ -1243,13 +1243,13 @@ impl TincApp {
                     }
                     if self.window_host.confirm.is_none()
                         && super::inline_agent::is_vi_insert_trigger_text(text)
-                        && let Some(tab) = self.tabs.get(self.active)
+                        && let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active)
                         && !tab.modes.has(Modes::ALT_SCREEN)
                     {
-                        self.inline_agent.clear_vi_esc(tab.id);
+                        self.tabs_state.agent_panel.inline_agent.clear_vi_esc(tab.id);
                     }
                     self.pointer.rect_select = None;
-                    if let Some(tab) = self.tabs.get_mut(self.active) {
+                    if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
                         tab.selection = None;
                     }
                     self.send_input(text.as_bytes().to_vec());
@@ -1260,7 +1260,7 @@ impl TincApp {
 
     /// 处理终端行内 `?` / `？` Agent 快捷指令输入框的键盘输入。
     fn on_key_inline_agent(&mut self, event: &KeyEvent, cmd: bool) {
-        let m = self.input_state.modifiers;
+        let m = self.pointer.input_state.modifiers;
         if !self.ime.field_preedit.is_empty()
             && matches!(
                 event.logical_key,
@@ -1278,7 +1278,7 @@ impl TincApp {
         // `Esc`（无修饰）、`Ctrl+C` 或再次按下自定义呼出快捷键，取消行内指令模式。
         let matches_custom_toggle = self.ime.field_preedit.is_empty()
             && shortcuts::KeyChord::from_winit(event, m)
-                .is_some_and(|c| self.shortcuts.matches(ShortcutAction::OpenInlineAgent, c));
+                .is_some_and(|c| self.prefs_state.shortcuts.matches(ShortcutAction::OpenInlineAgent, c));
         if matches_custom_toggle
             || (event.logical_key == Key::Named(NamedKey::Escape)
                 && !m.control_key()
@@ -1294,7 +1294,7 @@ impl TincApp {
             return;
         }
         let is_empty = self
-            .inline_agent
+            .tabs_state.agent_panel.inline_agent
             .active
             .as_ref()
             .is_some_and(|p| p.field.text().is_empty());
@@ -1337,7 +1337,7 @@ impl TincApp {
             && !m.super_key()
         {
             if m.shift_key() {
-                if let Some(prompt) = self.inline_agent.active.as_mut() {
+                if let Some(prompt) = self.tabs_state.agent_panel.inline_agent.active.as_mut() {
                     prompt.field.insert(" ");
                     self.reset_blink();
                     self.request_redraw();
@@ -1357,7 +1357,7 @@ impl TincApp {
             && !m.shift_key()
         {
             let back = event.logical_key == Key::Named(NamedKey::ArrowUp);
-            if let Some(prompt) = self.inline_agent.active.as_mut()
+            if let Some(prompt) = self.tabs_state.agent_panel.inline_agent.active.as_mut()
                 && !prompt.field.text().contains('\n')
                 && prompt.field.recall(back)
             {
@@ -1368,8 +1368,8 @@ impl TincApp {
         }
         let _ = self.clipboard_mut();
         let clip = self.window_host.clipboard.as_mut();
-        if let Some(prompt) = self.inline_agent.active.as_mut() {
-            handle_field_key(&mut prompt.field, event, self.input_state.modifiers, cmd, clip);
+        if let Some(prompt) = self.tabs_state.agent_panel.inline_agent.active.as_mut() {
+            handle_field_key(&mut prompt.field, event, self.pointer.input_state.modifiers, cmd, clip);
             self.reset_blink();
             self.request_redraw();
         }

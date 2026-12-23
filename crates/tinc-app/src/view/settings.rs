@@ -48,8 +48,8 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     app.settings.hits.clear();
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let standalone = app.flags.is_settings_window;
-    let full = Rect::new(0.0, 0.0, app.window_geometry.window_size.0, app.window_geometry.window_size.1);
+    let standalone = app.window_host.flags.is_settings_window;
+    let full = Rect::new(0.0, 0.0, app.window_host.window_geometry.window_size.0, app.window_host.window_geometry.window_size.1);
     if !standalone && draw_scrim {
         frame.rect(full, p.scrim_strong);
     }
@@ -57,11 +57,11 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     let card = if standalone {
         full
     } else {
-        let card_w = SETTINGS_W.min((app.window_geometry.window_size.0 - SETTINGS_MARGIN * 2.0).max(500.0));
-        let card_h = SETTINGS_H.min((app.window_geometry.window_size.1 - SETTINGS_MARGIN * 2.0).max(360.0));
+        let card_w = SETTINGS_W.min((app.window_host.window_geometry.window_size.0 - SETTINGS_MARGIN * 2.0).max(500.0));
+        let card_h = SETTINGS_H.min((app.window_host.window_geometry.window_size.1 - SETTINGS_MARGIN * 2.0).max(360.0));
         Rect::new(
-            ((app.window_geometry.window_size.0 - card_w) / 2.0).round(),
-            ((app.window_geometry.window_size.1 - card_h) / 2.0).round(),
+            ((app.window_host.window_geometry.window_size.0 - card_w) / 2.0).round(),
+            ((app.window_host.window_geometry.window_size.1 - card_h) / 2.0).round(),
             card_w,
             card_h,
         )
@@ -309,7 +309,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
 /// 左侧搜索框（对齐 Winc `46fedcf85` `draw_search_box`，复用 `field_box`）。
 fn draw_search(app: &mut App, frame: &mut Frame<'_>, search: Rect) -> Option<Rect> {
     let p = &*app.theme_state.palette;
-    let focused = app.focused && app.focus == Focus::SettingsSearch;
+    let focused = app.window_host.flags.focused && app.focus == Focus::SettingsSearch;
     field_box(app, frame, search, p.group_bg, focused, false);
     let cy = search.y + search.h / 2.0;
     icons::magnifier(frame, (search.x + 14.0, cy), p.text_dim, search);
@@ -353,7 +353,7 @@ fn setting_desc_for(app: &App, key: SettingKey) -> Option<std::borrow::Cow<'stat
         },
         SettingKey::InlineAgentEnabled => {
             if let Some(chord) = app
-                .shortcuts
+                .prefs_state.shortcuts
                 .chord(crate::app::shortcuts::ShortcutAction::OpenInlineAgent)
             {
                 let key_str = chord.format_display(cfg!(target_os = "macos"));
@@ -367,7 +367,7 @@ fn setting_desc_for(app: &App, key: SettingKey) -> Option<std::borrow::Cow<'stat
                 setting_desc(key).map(Cow::Borrowed)
             }
         }
-        SettingKey::LocalKeepAlive => match app.hc_runtime.config.local_keep_alive {
+        SettingKey::LocalKeepAlive => match app.transport_state.hc_runtime.config.local_keep_alive {
             LocalKeepAlive::Off => Some(Cow::Borrowed(tr(
                 "终端随窗口或应用退出",
                 "Terminals exit with the window",
@@ -508,10 +508,10 @@ fn draw_label_with_reset(
     control_x: f32,
 ) {
     let desc = meta.key.and_then(|k| setting_desc_for(app, k));
-    let enabled = meta.key.is_none_or(|k| crate::app::settings::is_setting_enabled(k, &app.prefs));
+    let enabled = meta.key.is_none_or(|k| crate::app::settings::is_setting_enabled(k, &app.prefs_state.prefs));
     let reset_hit = meta
         .key
-        .filter(|&k| enabled && is_changed(&app.config, &app.hc_runtime.config, &app.prefs, k))
+        .filter(|&k| enabled && is_changed(&app.config, &app.transport_state.hc_runtime.config, &app.prefs_state.prefs, k))
         .map(Hit::Reset);
     draw_row_label(
         app,
@@ -575,7 +575,7 @@ fn draw_setting_row(
         | SettingKey::BellMode
         | SettingKey::BellSound
         | SettingKey::AgentNotifySound => {
-            let current = crate::app::settings::setting_choice_label(key, &app.config, &app.prefs);
+            let current = crate::app::settings::setting_choice_label(key, &app.config, &app.prefs_state.prefs);
             draw_popup_row(app, frame, meta, &current, "", Hit::SettingMenu(key));
         }
         SettingKey::ThemeMode => {
@@ -619,7 +619,7 @@ fn draw_setting_row(
                 app,
                 frame,
                 meta,
-                app.prefs.osc52_write,
+                app.prefs_state.prefs.osc52_write,
                 &choices,
                 Hit::Osc52Write,
             );
@@ -635,7 +635,7 @@ fn draw_setting_row(
                 app,
                 frame,
                 meta,
-                app.prefs.inline_agent_permission,
+                app.prefs_state.prefs.inline_agent_permission,
                 &choices,
                 Hit::InlineAgentPermissionMode,
             );
@@ -651,7 +651,7 @@ fn draw_setting_row(
                 app,
                 frame,
                 meta,
-                app.prefs.agent_notify,
+                app.prefs_state.prefs.agent_notify,
                 &choices,
                 Hit::AgentNotify,
             );
@@ -672,7 +672,7 @@ fn draw_setting_row(
             );
         }
         SettingKey::WindowOpacity => {
-            let cur = app.prefs.window_opacity;
+            let cur = app.prefs_state.prefs.window_opacity;
             draw_stepper_row(
                 app,
                 frame,
@@ -697,7 +697,7 @@ fn draw_setting_row(
                 app,
                 frame,
                 meta,
-                app.prefs.window_vibrancy,
+                app.prefs_state.prefs.window_vibrancy,
                 &choices,
                 Hit::WindowVibrancy,
             );
@@ -779,7 +779,7 @@ fn draw_setting_row(
             Hit::CursorBlinking,
         ),
         SettingKey::TermLineHeight => {
-            let cur = app.prefs.terminal_line_height;
+            let cur = app.prefs_state.prefs.terminal_line_height;
             draw_stepper_row(
                 app,
                 frame,
@@ -794,7 +794,7 @@ fn draw_setting_row(
             );
         }
         SettingKey::TermPadding => {
-            let cur = app.prefs.terminal_padding;
+            let cur = app.prefs_state.prefs.terminal_padding;
             draw_stepper_row(
                 app,
                 frame,
@@ -877,14 +877,14 @@ fn draw_setting_row(
             app,
             frame,
             meta,
-            app.prefs.click_to_move_cursor,
+            app.prefs_state.prefs.click_to_move_cursor,
             Hit::ClickToMoveCursor,
         ),
         SettingKey::ShiftEnterNewline => draw_switch_row(
             app,
             frame,
             meta,
-            app.prefs.shift_enter_newline,
+            app.prefs_state.prefs.shift_enter_newline,
             Hit::ShiftEnterNewline,
         ),
         SettingKey::WheelZoom => draw_switch_row(
@@ -933,11 +933,11 @@ fn draw_setting_row(
             app,
             frame,
             meta,
-            app.prefs.close_on_clean_exit,
+            app.prefs_state.prefs.close_on_clean_exit,
             Hit::CloseOnCleanExit,
         ),
         SettingKey::QuickTerminalWidth => {
-            let cur = app.prefs.quick_terminal_width;
+            let cur = app.prefs_state.prefs.quick_terminal_width;
             draw_stepper_row(
                 app,
                 frame,
@@ -952,7 +952,7 @@ fn draw_setting_row(
             );
         }
         SettingKey::QuickTerminalHeight => {
-            let cur = app.prefs.quick_terminal_height;
+            let cur = app.prefs_state.prefs.quick_terminal_height;
             draw_stepper_row(
                 app,
                 frame,
@@ -970,14 +970,14 @@ fn draw_setting_row(
             app,
             frame,
             meta,
-            app.prefs.quick_terminal_animate,
+            app.prefs_state.prefs.quick_terminal_animate,
             Hit::QuickTerminalAnimate,
         ),
         SettingKey::QuickTerminalHideOnBlur => draw_switch_row(
             app,
             frame,
             meta,
-            app.prefs.quick_terminal_hide_on_blur,
+            app.prefs_state.prefs.quick_terminal_hide_on_blur,
             Hit::QuickTerminalHideOnBlur,
         ),
         SettingKey::LocalKeepAlive => {
@@ -987,7 +987,7 @@ fn draw_setting_row(
             app,
             frame,
             meta,
-            app.hc_runtime.config.backend == TerminalBackend::HerdrCore,
+            app.transport_state.hc_runtime.config.backend == TerminalBackend::HerdrCore,
             Hit::TerminalBackend,
         ),
         SettingKey::HcPath => draw_hc_path_row(app, frame, row, clip),
@@ -995,14 +995,14 @@ fn draw_setting_row(
             app,
             frame,
             meta,
-            app.prefs.inline_agent_enabled,
+            app.prefs_state.prefs.inline_agent_enabled,
             Hit::InlineAgentEnabled,
         ),
         SettingKey::RemoteMdRender => draw_switch_row(
             app,
             frame,
             meta,
-            app.prefs.remote_md_render,
+            app.prefs_state.prefs.remote_md_render,
             Hit::RemoteMdRender,
         ),
         SettingKey::DefaultAgent => draw_default_agent_row(app, frame, row, clip),
@@ -1011,14 +1011,14 @@ fn draw_setting_row(
             app,
             frame,
             meta,
-            app.prefs.inline_agent_continue,
+            app.prefs_state.prefs.inline_agent_continue,
             Hit::InlineAgentContinue,
         ),
         SettingKey::InlineAgentAttachErrorContext => draw_switch_row(
             app,
             frame,
             meta,
-            app.prefs.inline_agent_attach_error_context,
+            app.prefs_state.prefs.inline_agent_attach_error_context,
             Hit::InlineAgentAttachErrorContext,
         ),
     }

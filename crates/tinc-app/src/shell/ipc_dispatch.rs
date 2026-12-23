@@ -92,7 +92,7 @@ impl TincShell {
                     w.field_bool("ok", true);
                     w.field_array("panes", |w| {
                         for slot in &self.windows {
-                            if slot.app.flags.is_settings_window {
+                            if slot.app.window_host.flags.is_settings_window {
                                 continue;
                             }
                             let focused = self.focused_key == Some(slot.key);

@@ -18,7 +18,7 @@ impl TincShell {
                 if let Some(skey) = self.settings_key
                     && self.focused_key == Some(skey)
                     && let Some(slot) = self.slot_mut(skey)
-                    && !slot.app.flags.should_close
+                    && !slot.app.window_host.flags.should_close
                 {
                     slot.app.close_settings();
                 } else {
@@ -172,7 +172,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 bytes,
             } => {
                 if let Some(slot) = self.slot_mut(window_key)
-                    && !slot.app.flags.should_close
+                    && !slot.app.window_host.flags.should_close
                 {
                     slot.app.complete_deferred_replay(pane_id, bytes);
                 }
@@ -182,11 +182,8 @@ impl ApplicationHandler<TincEvent> for TincShell {
             TincEvent::OpenSettings(page) => {
                 self.open_settings_window(event_loop, page);
             }
-            TincEvent::ConfigChanged(key) => {
-                self.sync_config_from(key);
-            }
-            TincEvent::SearchHistoryChanged(key) => {
-                self.sync_search_history_from(key);
+            TincEvent::SettingsChanged(change) => {
+                self.sync_settings_change(*change);
             }
             TincEvent::SaveState => {
                 self.save_all_windows();
@@ -274,9 +271,9 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 self.shells_probing = false;
                 self.shells = Some(shells.clone());
                 for slot in &mut self.windows {
-                    slot.app.shells = shells.clone();
-                    slot.app.probes.shells_probed = true;
-                    if slot.app.flags.is_settings_window || slot.app.settings.open {
+                    slot.app.runtime_caches.probes.shells = shells.clone();
+                    slot.app.runtime_caches.probes.shells_probed = true;
+                    if slot.app.window_host.flags.is_settings_window || slot.app.settings.open {
                         slot.app.request_redraw();
                     }
                 }
@@ -310,7 +307,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 self.themes = Arc::clone(&themes);
                 for slot in &mut self.windows {
                     slot.app.theme_state.themes = Arc::clone(&themes);
-                    if slot.app.flags.is_settings_window || slot.app.settings.open {
+                    if slot.app.window_host.flags.is_settings_window || slot.app.settings.open {
                         slot.app.request_redraw();
                     }
                 }
@@ -324,7 +321,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                         && self
                             .windows
                             .iter()
-                            .any(|s| s.key == fkey && !s.app.flags.should_close)
+                            .any(|s| s.key == fkey && !s.app.window_host.flags.should_close)
                     {
                         self.focused_key = Some(fkey);
                         #[cfg(not(target_os = "macos"))]
@@ -354,7 +351,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
         }
         let mut check_all_hidden = false;
         let app = &mut self.windows[pos].app;
-        if app.flags.should_close {
+        if app.window_host.flags.should_close {
             return;
         }
         match event {
@@ -449,7 +446,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
             && self
                 .windows
                 .iter()
-                .all(|s| s.app.flags.should_close || s.app.is_hidden())
+                .all(|s| s.app.window_host.flags.should_close || s.app.is_hidden())
         {
             crate::view::agent_icons::clear_rgba_cache();
             crate::view::clear_about_logo_caches();
@@ -460,8 +457,8 @@ impl ApplicationHandler<TincEvent> for TincShell {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         // 在 window_event 完全返回 AppKit 后再真正释放已关闭窗口，避免在
         // `windowShouldClose:` 回调栈内析构 NSWindow / NSThemeFrame。
-        if self.windows.iter().any(|slot| slot.app.flags.should_close) {
-            self.windows.retain(|slot| !slot.app.flags.should_close);
+        if self.windows.iter().any(|slot| slot.app.window_host.flags.should_close) {
+            self.windows.retain(|slot| !slot.app.window_host.flags.should_close);
             if let Some(skey) = self.settings_key
                 && !self.windows.iter().any(|slot| slot.key == skey)
             {

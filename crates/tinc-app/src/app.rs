@@ -660,22 +660,6 @@ pub struct TincApp {
     pub(crate) window_host: Box<WindowHost>,
     /// Tinc 独立用户配置（`config.json`）。
     pub config: Box<Config>,
-    /// 配置文件读写基线与已应用配置快照（装箱收敛字段并缩小 `TincApp` 体积）。
-    config_snapshots: Box<ConfigSnapshots>,
-    /// 重绘/就绪/崩溃/窗口类型/关闭与预热等窗口生命周期标志（装箱收敛字段并缩小 `TincApp` 体积）。
-    pub(crate) flags: Box<WindowFlags>,
-    /// 窗口逻辑尺寸、稳定化的窗口框架与圆角半径（装箱收敛字段并缩小 `TincApp` 体积）。
-    pub(crate) window_geometry: Box<WindowGeometry>,
-    /// 窗口是否持有焦点。
-    pub focused: bool,
-    /// 渲染、防抖保存与输入滚动等运行时定时状态（装箱收敛字段并缩小 `TincApp` 体积）。
-    pub(crate) timers: Box<RuntimeTimers>,
-    /// 鼠标位置、键盘修饰键与 Option 键按下状态（装箱收敛字段并缩小 `TincApp` 体积）。
-    pub(crate) input_state: Box<InputState>,
-    /// 本机探测到的可用 Shell 列表。
-    pub(crate) shells: Vec<ShellChoice>,
-    /// 本机探测结果与待弹出菜单（装箱收敛字段并缩小 `TincApp` 常驻体积）。
-    pub(crate) probes: Box<ProbeState>,
     /// 当前键盘焦点。
     pub(crate) focus: Focus,
     /// 光标闪烁可见状态与翻转时刻（装箱收敛字段并缩小 `TincApp` 体积）。
@@ -684,63 +668,25 @@ pub struct TincApp {
     pub(crate) ime: Box<ImeState>,
     /// 设置浮层状态（仅设置窗口或打开设置时活跃，装箱以减小普通终端窗口常驻内存）。
     pub(crate) settings: Box<settings::SettingsUi>,
-    /// 顶栏命中缓存、标签条滚动/布局与窗格工具栏动画状态（装箱收敛字段并缩小 `TincApp` 体积）。
-    pub(crate) header_state: Box<HeaderState>,
 
-    /// 当前鼠标悬停的顶栏按钮/标签。
-    pub(crate) hover: Option<HeaderHit>,
-    /// 悬停工具提示、链接检测、窗口控件与 Hint 模式状态（装箱收敛字段并缩小 `TincApp` 体积）。
-    pub(crate) hover_state: Box<HoverState>,
     /// `tinc-pty` 传输客户端与同窗混排守护进程连接池（装箱收敛字段并缩小 `TincApp` 体积）。
     pub(crate) transport_state: Box<TransportState>,
     /// 鼠标指针/拖动/连击/缩放蓄力等输入交互状态（装箱收敛字段并缩小 `TincApp` 体积）。
     pub(crate) pointer: Box<PointerState>,
 
-    /// 已打开的终端标签。
-    pub(crate) tabs: Vec<TermTab>,
-    /// 与 `tabs` 平行维护的嵌套分屏布局树与单窗格最大化状态。
-    pub(crate) split_layouts: Vec<TabLayout>,
-    /// 标签恢复、待新建/待错峰拉起队列与崩溃回放会话生命周期状态（装箱收敛字段并缩小 `TincApp` 体积）。
-    session_lifecycle: Box<SessionLifecycle>,
+    /// 终端标签、嵌套分屏布局树与当前活动标签（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) tabs_state: Box<TabsState>,
 
-    /// 当前活动标签下标。
-    pub active: usize,
-    /// 标签重命名、查找条与全局查找浮层状态（装箱收敛字段并缩小 `TincApp` 体积）。
-    pub(crate) search_state: Box<SearchState>,
 
-    /// 终端行内 `?` / `？` 无交互 Agent 快捷指令状态、跨窗格草稿与历史（整体装箱仅占 8 B）。
-    pub(crate) inline_agent: Box<inline_agent::InlineAgentState>,
-    /// 跨窗口共享的最近搜索词与最近远程连接主机历史（装箱收敛字段并缩小 `TincApp` 体积）。
-    pub(crate) shared_history: Box<SharedHistory>,
-    /// 终端/历史请求与事件驱动 IPC 等待者簿记（装箱收敛字段并缩小 `TincApp` 体积）。
-    request_state: Box<RequestState>,
 
-    /// 窗格语义标签、标题缓存、锁定/写入/响铃等窗格运行时状态（装箱收敛字段并缩小 `TincApp` 体积）。
-    pub(crate) pane_ui: Box<PaneUiState>,
 
-    /// Agent 状态总览面板状态。
-    pub(crate) agent_panel: agent_panel::AgentPanelUi,
-    /// Tinc 独立交互偏好（`config.json` 的 `"tinc"` 节）。
-    pub(crate) prefs: settings::TincPrefs,
-    /// 当前生效的快捷键查找表（`Arc` 共享，仅占 8 字节内联空间）。
-    pub(crate) shortcuts: Arc<shortcuts::ShortcutMap>,
-    /// `herdr-core` 托管窗格、异步任务通道与菜单缓存（装箱收敛字段并缩小 `TincApp` 体积）。
-    pub(crate) hc_runtime: Box<HcRuntime>,
+    /// Tinc 独立交互偏好与当前生效快捷键查找表（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) prefs_state: Box<PreferenceState>,
 
     /// Agent 面板节流、批准冷却、SSH 拖入批次与跨窗口/主机菜单缓存等辅助运行时状态（装箱收敛字段并缩小 `TincApp` 体积）。
     pub(crate) runtime_caches: Box<RuntimeCaches>,
 
-    /// 远端 SSH 上传会话、通道与当前进度（装箱收敛字段并缩小 `TincApp` 体积）。
-    pub(crate) paste_state: Box<PasteState>,
 
-    /// 右上角 Toast 的完整状态（装箱收敛字段、同时减少 `TincApp` 常驻体积）。
-    pub(crate) toast: Box<ToastState>,
-    /// 文本/滚动条缓存、临时缓冲、窗口刷新缓存与性能采样等渲染辅助状态（装箱收敛字段并缩小 `TincApp` 体积）。
-    pub(crate) render_cache: Box<RenderCache>,
-    /// 显示器刷新链接、窗口红绿灯与辅助功能公开选区等 mac 平台状态（装箱收敛字段并缩小 `TincApp` 体积）。
-    platform_state: Box<PlatformState>,
-    /// 后台检查更新、下载安装与更新日志的异步结果通道（装箱收敛字段并缩小 `TincApp` 体积）。
-    update_channels: Box<UpdateChannels>,
 }
 
 /// 独立设置窗口在指定缩放倍数下的最小尺寸（逻辑像素，对齐 Winc `647ecbb58`）。
@@ -761,6 +707,8 @@ pub(crate) enum PublishedSelection {
 /// 创建 [`TincApp`] 窗口实例所需的初始化参数包。
 pub(crate) struct TincAppInit {
     pub(crate) window_key: u32,
+    /// 创建时外壳当前的设置版本号。
+    pub(crate) settings_rev: u64,
     pub(crate) config: Config,
     pub(crate) themes: Arc<Themes>,
     pub(crate) font_system: FontSystem,
@@ -805,7 +753,7 @@ impl TincApp {
 
     /// 同步系统窗口四角圆角半径（全屏时为 `0`），供岛屿卡片计算同心圆角。
     pub(crate) fn sync_window_corners(&mut self) {
-        self.window_geometry.corner_radii = match &self.window_host.window {
+        self.window_host.window_geometry.corner_radii = match &self.window_host.window {
             Some(window) if window.fullscreen().is_some() => [0.0; 4],
             #[cfg(target_os = "macos")]
             Some(window) => crate::macos::window_corner_radii(window),
@@ -820,7 +768,7 @@ impl TincApp {
             self.note_window_frame();
             self.mark_state_dirty();
         } else {
-            self.timers.frame_due = Some(Instant::now() + FRAME_SETTLE);
+            self.runtime_caches.timers.frame_due = Some(Instant::now() + FRAME_SETTLE);
         }
     }
 
@@ -852,7 +800,7 @@ impl TincApp {
         }
         let size = inner.to_logical::<f64>(scale);
         let at = window.outer_position().ok();
-        self.window_geometry.window_frame = Some(WindowFrame {
+        self.window_host.window_geometry.window_frame = Some(WindowFrame {
             position: at.map(|p| (f64::from(p.x), f64::from(p.y))),
             width: size.width,
             height: size.height,
@@ -866,12 +814,12 @@ impl TincApp {
         if self.config.restore_window == Some(false) {
             return None;
         }
-        if self.timers.frame_due.take().is_some() || self.window_geometry.window_frame.is_none() {
+        if self.runtime_caches.timers.frame_due.take().is_some() || self.window_host.window_geometry.window_frame.is_none() {
             self.note_window_frame();
         }
         let window = self.window_host.window.as_ref()?;
         let maximized = window.is_maximized();
-        let frame = match self.window_geometry.window_frame {
+        let frame = match self.window_host.window_geometry.window_frame {
             Some(frame) => frame,
             // 窗口初始即为最大化且尚未记录正常大小时，仍需保存最大化状态。
             None if maximized => WindowFrame {
@@ -926,30 +874,30 @@ impl TincApp {
 
     /// 核对焦点与输入框的一致性：焦点移走时收尾标签改名框与快捷键录制态，输入框已关闭时把焦点交还终端。
     pub(crate) fn settle_focus(&mut self) {
-        if self.search_state.rename.is_some() && self.focus != Focus::Rename {
+        if self.tabs_state.search_state.rename.is_some() && self.focus != Focus::Rename {
             self.finish_rename(true);
         }
         if self.settings.recorder.is_some() && self.focus != Focus::ShortcutRecord {
             self.cancel_shortcut_recording();
         }
-        if let Some(pane_id) = self.inline_agent.active.as_ref().map(|p| p.pane_id) {
+        if let Some(pane_id) = self.tabs_state.agent_panel.inline_agent.active.as_ref().map(|p| p.pane_id) {
             if self.pane_by_id(pane_id).is_none() {
-                self.inline_agent.active = None;
-            } else if self.tabs.get(self.active).is_none_or(|t| t.id != pane_id) {
+                self.tabs_state.agent_panel.inline_agent.active = None;
+            } else if self.tabs_state.tabs.get(self.tabs_state.active).is_none_or(|t| t.id != pane_id) {
                 self.stash_inline_agent_for_switch();
             }
         }
         let stale = match self.focus {
             Focus::Terminal => false,
-            Focus::Rename => self.search_state.rename.is_none(),
-            Focus::Find => self.search_state.find.is_none(),
-            Focus::GlobalFind => self.search_state.global_find.is_none(),
+            Focus::Rename => self.tabs_state.search_state.rename.is_none(),
+            Focus::Find => self.tabs_state.search_state.find.is_none(),
+            Focus::GlobalFind => self.tabs_state.search_state.global_find.is_none(),
             Focus::SettingsSearch | Focus::SettingsHcPath | Focus::SettingsAgentArgs => {
                 !self.settings.open
             }
             Focus::ShortcutRecord => !self.settings.open || self.settings.recorder.is_none(),
-            Focus::AgentPanel => !self.agent_panel.open,
-            Focus::InlineAgent => self.inline_agent.active.is_none(),
+            Focus::AgentPanel => !self.tabs_state.agent_panel.open,
+            Focus::InlineAgent => self.tabs_state.agent_panel.inline_agent.active.is_none(),
         };
         if stale {
             self.focus = Focus::Terminal;
@@ -977,29 +925,29 @@ impl TincApp {
             );
         }
         match self.focus {
-            Focus::Find => self.search_state.find.is_some(),
-            Focus::GlobalFind => self.search_state.global_find.is_some(),
-            Focus::Rename => self.search_state.rename.is_some(),
-            Focus::InlineAgent => self.inline_agent.active.is_some(),
+            Focus::Find => self.tabs_state.search_state.find.is_some(),
+            Focus::GlobalFind => self.tabs_state.search_state.global_find.is_some(),
+            Focus::Rename => self.tabs_state.search_state.rename.is_some(),
+            Focus::InlineAgent => self.tabs_state.agent_panel.inline_agent.active.is_some(),
             Focus::SettingsSearch
             | Focus::SettingsHcPath
             | Focus::SettingsAgentArgs
             | Focus::ShortcutRecord
             | Focus::AgentPanel => false,
             Focus::Terminal => self
-                .tabs
-                .get(self.active)
-                .is_some_and(|t| t.ended.is_none() && !self.flags.crashed),
+                .tabs_state.tabs
+                .get(self.tabs_state.active)
+                .is_some_and(|t| t.ended.is_none() && !self.window_host.flags.crashed),
         }
     }
 
     /// 返回当前持有焦点的单行输入框可变引用（查找、标签重命名、设置搜索）。
     pub(super) fn focused_field_mut(&mut self) -> Option<&mut TextField> {
         match self.focus {
-            Focus::Find => self.search_state.find.as_mut().map(|f| &mut f.field),
-            Focus::GlobalFind => self.search_state.global_find.as_mut().map(|g| &mut g.field),
-            Focus::Rename => self.search_state.rename.as_deref_mut().map(|(_, f)| f),
-            Focus::InlineAgent => self.inline_agent.active.as_mut().map(|p| &mut p.field),
+            Focus::Find => self.tabs_state.search_state.find.as_mut().map(|f| &mut f.field),
+            Focus::GlobalFind => self.tabs_state.search_state.global_find.as_mut().map(|g| &mut g.field),
+            Focus::Rename => self.tabs_state.search_state.rename.as_deref_mut().map(|(_, f)| f),
+            Focus::InlineAgent => self.tabs_state.agent_panel.inline_agent.active.as_mut().map(|p| &mut p.field),
             Focus::SettingsSearch => self.settings.open.then_some(&mut self.settings.search),
             Focus::SettingsHcPath => self.settings.open.then_some(&mut self.settings.hc_path),
             Focus::SettingsAgentArgs => {
@@ -1012,18 +960,18 @@ impl TincApp {
     /// 设置新版本首次启动时待写入活动终端窗格的帮助输出。
     pub(crate) fn set_welcome_help_replay(&mut self, bytes: Vec<u8>) {
         if !bytes.is_empty() {
-            self.session_lifecycle.welcome_replay = Some((None, bytes));
+            self.tabs_state.session_lifecycle.welcome_replay = Some((None, bytes));
         }
     }
 
     /// 取出待写入指定窗格的新版本欢迎帮助输出（若绑定了其他窗格则保留不消费）。
     pub(super) fn take_welcome_replay_for(&mut self, pane_id: u16) -> Vec<u8> {
         let matches = self
-            .session_lifecycle.welcome_replay
+            .tabs_state.session_lifecycle.welcome_replay
             .as_ref()
             .is_some_and(|(target, _)| target.is_none_or(|id| id == pane_id));
         if matches {
-            self.session_lifecycle.welcome_replay
+            self.tabs_state.session_lifecycle.welcome_replay
                 .take()
                 .map_or_else(Vec::new, |(_, bytes)| bytes)
         } else {
@@ -1035,7 +983,7 @@ impl TincApp {
     fn measure_fonts(&mut self) {
         let scale = self.window_host.renderer.as_ref().map_or(1.0, |renderer| renderer.scale());
         self.theme_state.metrics = TextMetrics::of(&self.window_host.font_system, &self.theme_state.fonts, scale);
-        self.render_cache.text_cache.borrow_mut().clear();
+        self.runtime_caches.render_cache.text_cache.borrow_mut().clear();
     }
 
     /// 窗口尺寸变化处理。
@@ -1050,7 +998,7 @@ impl TincApp {
         let rescaled = self.window_host.renderer.as_mut().is_some_and(|renderer| {
             let before = renderer.scale();
             renderer.resize();
-            self.window_geometry.window_size = renderer.logical_size();
+            self.window_host.window_geometry.window_size = renderer.logical_size();
             renderer.scale() != before
         });
         if rescaled {
@@ -1103,16 +1051,16 @@ impl TincApp {
 
     /// 处理窗口焦点变化。
     pub fn on_focus(&mut self, focused: bool) {
-        self.focused = focused;
+        self.window_host.flags.focused = focused;
         self.refresh_minimized();
         self.settings.invalidate_backdrop();
         if !focused {
             self.cancel_shortcut_recording();
             self.ime.field_preedit.clear();
-            self.input_state.option_side = (false, false);
-            self.input_state.modifiers = ModifiersState::empty();
+            self.pointer.input_state.option_side = (false, false);
+            self.pointer.input_state.modifiers = ModifiersState::empty();
             self.pointer.drag = Drag::None;
-            self.timers.auto_scroll_at = None;
+            self.runtime_caches.timers.auto_scroll_at = None;
             self.pointer.deferred_header_hit = None;
             self.pointer.deferred_confirm_hit = None;
             self.pointer.wheel_zoom_acc = 0.0;
@@ -1121,16 +1069,16 @@ impl TincApp {
             self.dismiss_tooltip();
             self.clear_main_hover();
             self.dismiss_popover(false);
-            self.agent_panel.hover = None;
-            self.hover_state.hover_link_key = None;
+            self.tabs_state.agent_panel.hover = None;
+            self.tabs_state.header_state.hover_state.hover_link_key = None;
             self.update_cursor_icon();
             #[cfg(target_os = "macos")]
             self.withdraw_selection();
         }
         self.reset_blink();
         if focused {
-            self.inline_agent.last_window_focus_at = Some(Instant::now());
-            if let Some(pane_id) = self.tabs.get(self.active).map(|t| t.id) {
+            self.tabs_state.agent_panel.inline_agent.last_window_focus_at = Some(Instant::now());
+            if let Some(pane_id) = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id) {
                 self.mark_pane_seen(pane_id);
             }
             if matches!(self.focus, Focus::Terminal | Focus::InlineAgent) {
@@ -1138,9 +1086,9 @@ impl TincApp {
             }
             self.mark_state_dirty();
         } else {
-            self.inline_agent.last_window_focus_at = None;
+            self.tabs_state.agent_panel.inline_agent.last_window_focus_at = None;
         }
-        if let Some(tab) = self.tabs.get(self.active) {
+        if let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) {
             let tab_id = tab.id;
             let modes = tab.modes;
             let mut bytes = Vec::new();
@@ -1162,14 +1110,14 @@ impl TincApp {
     /// 选区变化后把选中的内容公开给 macOS 辅助功能接口（查词、朗读、翻译等系统服务）。
     #[cfg(target_os = "macos")]
     pub(super) fn publish_selection(&mut self) {
-        if !self.focused {
+        if !self.window_host.flags.focused {
             return;
         }
         let picked = self.picked_selection();
-        if self.platform_state.published_selection == Some(picked) {
+        if self.window_host.platform_state.published_selection == Some(picked) {
             return;
         }
-        self.platform_state.published_selection = Some(picked);
+        self.window_host.platform_state.published_selection = Some(picked);
         let selected = self.selected_for_accessibility(picked).map(|(range, text)| {
             let getter: crate::macos::SelectedText = Box::new(move || text.clone());
             (range, getter)
@@ -1182,7 +1130,7 @@ impl TincApp {
     /// 窗口失去焦点时撤下已公开的辅助功能选区。
     #[cfg(target_os = "macos")]
     fn withdraw_selection(&mut self) {
-        if self.platform_state.published_selection.take().is_some()
+        if self.window_host.platform_state.published_selection.take().is_some()
             && let Some(window) = &self.window_host.window
         {
             crate::macos::publish_selection(window, None);
@@ -1192,10 +1140,10 @@ impl TincApp {
     #[cfg(target_os = "macos")]
     fn active_text_field(&self) -> Option<&TextField> {
         match self.focus {
-            Focus::Find => self.search_state.find.as_ref().map(|f| &f.field),
-            Focus::GlobalFind => self.search_state.global_find.as_ref().map(|g| &g.field),
-            Focus::Rename => self.search_state.rename.as_deref().map(|(_, f)| f),
-            Focus::InlineAgent => self.inline_agent.active.as_ref().map(|p| &p.field),
+            Focus::Find => self.tabs_state.search_state.find.as_ref().map(|f| &f.field),
+            Focus::GlobalFind => self.tabs_state.search_state.global_find.as_ref().map(|g| &g.field),
+            Focus::Rename => self.tabs_state.search_state.rename.as_deref().map(|(_, f)| f),
+            Focus::InlineAgent => self.tabs_state.agent_panel.inline_agent.active.as_ref().map(|p| &p.field),
             Focus::SettingsSearch => self.settings.open.then_some(&self.settings.search),
             Focus::SettingsHcPath => self.settings.open.then_some(&self.settings.hc_path),
             Focus::SettingsAgentArgs => {
@@ -1209,7 +1157,7 @@ impl TincApp {
     fn picked_selection(&self) -> PublishedSelection {
         match self.focus {
             Focus::Terminal => {
-                let tab = self.tabs.get(self.active);
+                let tab = self.tabs_state.tabs.get(self.tabs_state.active);
                 match tab.and_then(|t| Some((t.id, t.selection_range()?))) {
                     Some((id, (from, to))) => PublishedSelection::Terminal { id, from, to },
                     None => PublishedSelection::Nothing,
@@ -1246,7 +1194,7 @@ impl TincApp {
         match picked {
             PublishedSelection::Nothing => None,
             PublishedSelection::Terminal { .. } => {
-                let text = self.tabs.get(self.active)?.selected_text_lossy()?;
+                let text = self.tabs_state.tabs.get(self.tabs_state.active)?.selected_text_lossy()?;
                 let len = text.encode_utf16().count();
                 Some(((0, len), text))
             }

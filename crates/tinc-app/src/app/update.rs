@@ -379,11 +379,11 @@ impl TincApp {
 
     /// 启动后台检查更新任务，`suppress_toast` 为 true 时仅同步设置内联状态不弹 Toast。
     pub(crate) fn start_update_check_with(&mut self, manual: bool, suppress_toast: bool) {
-        if self.update_channels.check_rx.is_some() || self.update_channels.download_rx.is_some() {
+        if self.runtime_caches.update_channels.check_rx.is_some() || self.runtime_caches.update_channels.download_rx.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        self.update_channels.check_rx = Some(rx);
+        self.runtime_caches.update_channels.check_rx = Some(rx);
         self.emit_update_state(UpdateUiState::Checking);
         let wake = self.window_host.wake.clone();
         if std::thread::Builder::new()
@@ -399,24 +399,24 @@ impl TincApp {
             })
             .is_err()
         {
-            self.update_channels.check_rx = None;
+            self.runtime_caches.update_channels.check_rx = None;
             self.handle_update_outcome(manual, suppress_toast, UpdateCheckOutcome::Failed);
         }
     }
 
     /// 轮询后台检查更新结果；有状态变化时返回 `true`。
     pub(super) fn poll_update_check(&mut self) -> bool {
-        let Some(rx) = self.update_channels.check_rx.as_ref() else {
+        let Some(rx) = self.runtime_caches.update_channels.check_rx.as_ref() else {
             return false;
         };
         match rx.try_recv() {
             Ok(result) => {
-                self.update_channels.check_rx = None;
+                self.runtime_caches.update_channels.check_rx = None;
                 self.handle_update_outcome(result.manual, result.suppress_toast, result.outcome);
                 true
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                self.update_channels.check_rx = None;
+                self.runtime_caches.update_channels.check_rx = None;
                 self.handle_update_outcome(false, false, UpdateCheckOutcome::Failed);
                 true
             }
@@ -433,9 +433,9 @@ impl TincApp {
     ) {
         match outcome {
             UpdateCheckOutcome::Available { latest, url, notes } => {
-                self.prefs.last_update_check_secs = now_unix_secs();
+                self.prefs_state.prefs.last_update_check_secs = now_unix_secs();
                 self.schedule_prefs_save();
-                self.window_host.shell.notify_config();
+                self.notify_settings_changed();
                 self.emit_update_state(UpdateUiState::Available {
                     latest: latest.clone(),
                     release_url: url.clone(),
@@ -460,9 +460,9 @@ impl TincApp {
                 }
             }
             UpdateCheckOutcome::UpToDate { current } => {
-                self.prefs.last_update_check_secs = now_unix_secs();
+                self.prefs_state.prefs.last_update_check_secs = now_unix_secs();
                 self.schedule_prefs_save();
-                self.window_host.shell.notify_config();
+                self.notify_settings_changed();
                 self.emit_update_state(UpdateUiState::UpToDate {
                     current: current.clone(),
                 });
@@ -564,17 +564,17 @@ impl TincApp {
             self.show_current_release_notes_dialog(&cached.version, &cached.notes, cached.url.clone());
             return;
         }
-        if self.update_channels.notes_rx.is_some() {
+        if self.runtime_caches.update_channels.notes_rx.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        self.update_channels.notes_rx = Some(rx);
-        if !self.flags.is_settings_window && self.toast.tag != NoticeTag::UpdateDownload {
+        self.runtime_caches.update_channels.notes_rx = Some(rx);
+        if !self.window_host.flags.is_settings_window && self.tabs_state.header_state.toast.tag != NoticeTag::UpdateDownload {
             self.show_notice_level(
                 NoticeLevel::Info,
                 crate::i18n::tr_fmt!("正在获取 v{current} 更新日志…", "Loading v{current} release notes…"),
             );
-            self.toast.tag = NoticeTag::LoadingReleaseNotes;
+            self.tabs_state.header_state.toast.tag = NoticeTag::LoadingReleaseNotes;
         }
         let wake = self.window_host.wake.clone();
         let fallback_cached = cached;
@@ -607,20 +607,20 @@ impl TincApp {
             })
             .is_err()
         {
-            self.update_channels.notes_rx = None;
+            self.runtime_caches.update_channels.notes_rx = None;
             super::links::open_url(&release_tag_url(winc_version::VERSION));
         }
     }
 
     /// 轮询后台更新日志拉取结果；有状态变化时返回 `true`。
     pub(super) fn poll_release_notes(&mut self) -> bool {
-        let Some(rx) = self.update_channels.notes_rx.as_ref() else {
+        let Some(rx) = self.runtime_caches.update_channels.notes_rx.as_ref() else {
             return false;
         };
         match rx.try_recv() {
             Ok(result) => {
-                self.update_channels.notes_rx = None;
-                if self.toast.tag == NoticeTag::LoadingReleaseNotes {
+                self.runtime_caches.update_channels.notes_rx = None;
+                if self.tabs_state.header_state.toast.tag == NoticeTag::LoadingReleaseNotes {
                     self.dismiss_notice();
                 }
                 if let Some(notes) = result.notes {
@@ -631,8 +631,8 @@ impl TincApp {
                 true
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                self.update_channels.notes_rx = None;
-                if self.toast.tag == NoticeTag::LoadingReleaseNotes {
+                self.runtime_caches.update_channels.notes_rx = None;
+                if self.tabs_state.header_state.toast.tag == NoticeTag::LoadingReleaseNotes {
                     self.dismiss_notice();
                 }
                 true
@@ -648,7 +648,7 @@ impl TincApp {
         release_url: String,
         suppress_toast: bool,
     ) {
-        if self.update_channels.download_rx.is_some() {
+        if self.runtime_caches.update_channels.download_rx.is_some() {
             return;
         }
         if let UpdateUiState::Available {
@@ -661,7 +661,7 @@ impl TincApp {
             save_cached_release_notes(&version, notes, &release_url, false);
         }
         let (tx, rx) = mpsc::channel();
-        self.update_channels.download_rx = Some(rx);
+        self.runtime_caches.update_channels.download_rx = Some(rx);
         self.emit_update_state(UpdateUiState::Downloading {
             version: version.clone(),
             downloaded: 0,
@@ -673,8 +673,8 @@ impl TincApp {
                 NoticeLevel::Info,
                 format_download_status(&version, 0, None, false),
             );
-            self.toast.tag = NoticeTag::UpdateDownload;
-            self.toast.until = Some(std::time::Instant::now() + Duration::from_secs(180));
+            self.tabs_state.header_state.toast.tag = NoticeTag::UpdateDownload;
+            self.tabs_state.header_state.toast.until = Some(std::time::Instant::now() + Duration::from_secs(180));
         }
         let wake = self.window_host.wake.clone();
         let bg_release_url = release_url.clone();
@@ -702,7 +702,7 @@ impl TincApp {
             })
             .is_err()
         {
-            self.update_channels.download_rx = None;
+            self.runtime_caches.update_channels.download_rx = None;
             let reason =
                 tr("启动更新下载线程失败", "Failed to start update download").to_owned();
             self.fail_update_download(reason, release_url, suppress_toast);
@@ -713,7 +713,7 @@ impl TincApp {
     pub(super) fn poll_update_download(&mut self) -> bool {
         let mut changed = false;
         let mut final_msg: Option<(bool, UpdateDownloadResult)> = None;
-        while let Some(rx) = self.update_channels.download_rx.as_ref() {
+        while let Some(rx) = self.runtime_caches.update_channels.download_rx.as_ref() {
             match rx.try_recv() {
                 Ok(msg) => {
                     changed = true;
@@ -733,23 +733,23 @@ impl TincApp {
                                 installing,
                             });
                             if !msg.suppress_toast
-                                && self.toast.error.is_some()
-                                && self.toast.tag == NoticeTag::UpdateDownload
+                                && self.tabs_state.header_state.toast.error.is_some()
+                                && self.tabs_state.header_state.toast.tag == NoticeTag::UpdateDownload
                             {
-                                self.toast.error = Some(status_text);
-                                self.toast.until =
+                                self.tabs_state.header_state.toast.error = Some(status_text);
+                                self.tabs_state.header_state.toast.until =
                                     Some(std::time::Instant::now() + Duration::from_secs(180));
                             }
                         }
                         UpdateDownloadEvent::Done(result) => {
-                            self.update_channels.download_rx = None;
+                            self.runtime_caches.update_channels.download_rx = None;
                             final_msg = Some((msg.suppress_toast, result));
                             break;
                         }
                     }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.update_channels.download_rx = None;
+                    self.runtime_caches.update_channels.download_rx = None;
                     changed = true;
                     final_msg = Some((
                         false,

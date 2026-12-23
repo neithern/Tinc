@@ -31,7 +31,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     };
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let full = Rect::new(0.0, 0.0, app.window_geometry.window_size.0, app.window_geometry.window_size.1);
+    let full = Rect::new(0.0, 0.0, app.window_host.window_geometry.window_size.0, app.window_host.window_geometry.window_size.1);
     frame.rect(full, p.scrim_strong);
 
     let title_size = app.theme_state.fonts.ui;

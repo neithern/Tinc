@@ -6,18 +6,18 @@ impl TincApp {
     /// 打开查找条（`⌘F`）。
     pub(super) fn open_find(&mut self) {
         self.stash_inline_agent_for_switch();
-        if self.agent_panel.pending_payload.is_some() {
+        if self.tabs_state.agent_panel.pending_payload.is_some() {
             self.cancel_agent_pick();
         }
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return;
         };
         let (id, history) = (tab.id, tab.history);
-        if self.search_state.find.as_ref().is_none_or(|f| f.tab != id) {
+        if self.tabs_state.search_state.find.as_ref().is_none_or(|f| f.tab != id) {
             let loaded = history.0 >= history.1;
             let mut field = TextField::default();
-            field.set_history(self.shared_history.search_history.iter().rev().cloned());
-            self.search_state.find = Some(Box::new(TermFind {
+            field.set_history(self.tabs_state.search_state.shared_history.search_history.iter().rev().cloned());
+            self.tabs_state.search_state.find = Some(Box::new(TermFind {
                 tab: id,
                 field,
                 chunks: Vec::new(),
@@ -40,8 +40,8 @@ impl TincApp {
             }
         }
         if self.find_bar_rect().is_none() {
-            self.search_state.find = None;
-            self.request_state.requests.retain(|_, &mut (_, k)| k != ReqKind::Find);
+            self.tabs_state.search_state.find = None;
+            self.runtime_caches.request_state.requests.retain(|_, &mut (_, k)| k != ReqKind::Find);
             self.settle_focus();
             self.show_notice_level(
                 NoticeLevel::Info,
@@ -50,10 +50,10 @@ impl TincApp {
             );
             return;
         }
-        if let Some(find) = &mut self.search_state.find {
+        if let Some(find) = &mut self.tabs_state.search_state.find {
             if !find.field.recalling() {
                 find.field
-                    .set_history(self.shared_history.search_history.iter().rev().cloned());
+                    .set_history(self.tabs_state.search_state.shared_history.search_history.iter().rev().cloned());
             }
             find.field.select_all();
         }
@@ -69,9 +69,9 @@ impl TincApp {
     /// 关闭查找条。
     pub(super) fn close_find(&mut self) {
         self.remember_current_find();
-        self.search_state.find = None;
+        self.tabs_state.search_state.find = None;
         self.ime.field_preedit.clear();
-        self.request_state.requests.retain(|_, &mut (_, k)| k != ReqKind::Find);
+        self.runtime_caches.request_state.requests.retain(|_, &mut (_, k)| k != ReqKind::Find);
         self.settle_focus();
         self.restore_inline_agent_for_active_pane();
         self.request_redraw();
@@ -79,7 +79,7 @@ impl TincApp {
 
     /// 把当前查找框中的非空搜索词记入历史并同步持久化。
     pub(super) fn remember_current_find(&mut self) {
-        let Some(query) = self.search_state.find.as_mut().map(|f| {
+        let Some(query) = self.tabs_state.search_state.find.as_mut().map(|f| {
             f.field.remember();
             f.field.text().to_owned()
         }) else {
@@ -90,19 +90,19 @@ impl TincApp {
 
     /// 记录非空搜索词到共享历史，同步到查找框并通知外壳持久化。
     pub(super) fn record_search_history(&mut self, query: &str) {
-        if !state::remember_search_in(&mut self.shared_history.search_history, query) {
+        if !state::remember_search_in(&mut self.tabs_state.search_state.shared_history.search_history, query) {
             return;
         }
         self.sync_find_field_history();
-        self.window_host.shell.notify_shared_state();
+        self.notify_settings_changed();
     }
 
     /// 以指定关键字打开或更新查找条并立即刷新匹配结果。
     fn apply_find_query(&mut self, query: &str, select_all: bool) {
-        if self.search_state.find.is_none() {
+        if self.tabs_state.search_state.find.is_none() {
             self.open_find();
         }
-        if let Some(find) = &mut self.search_state.find {
+        if let Some(find) = &mut self.tabs_state.search_state.find {
             find.field.set_text(query);
             if select_all {
                 find.field.select_all();
@@ -121,7 +121,7 @@ impl TincApp {
 
     /// 以当前选区内容作为关键字打开查找条并搜索（`⌘E`）。
     pub(super) fn open_find_with_selection(&mut self) {
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return;
         };
         let Ok(Some(selected)) = self.selected_text_for(tab, false) else {
@@ -136,7 +136,7 @@ impl TincApp {
 
     /// 从搜索历史下拉菜单选择第 `index` 条历史词并立即执行查找。
     pub(super) fn pick_search_history(&mut self, index: usize) {
-        let Some(query) = self.shared_history.search_history.get(index).cloned() else {
+        let Some(query) = self.tabs_state.search_state.shared_history.search_history.get(index).cloned() else {
             return;
         };
         self.apply_find_query(&query, false);
@@ -144,41 +144,41 @@ impl TincApp {
 
     /// 清空全部终端搜索历史并同步到所有窗口与 `state.json`。
     pub(super) fn clear_search_history(&mut self) {
-        if self.shared_history.search_history.is_empty() {
+        if self.tabs_state.search_state.shared_history.search_history.is_empty() {
             return;
         }
-        self.shared_history.search_history.clear();
-        if let Some(find) = &mut self.search_state.find {
+        self.tabs_state.search_state.shared_history.search_history.clear();
+        if let Some(find) = &mut self.tabs_state.search_state.find {
             find.field.set_history(std::iter::empty());
         }
-        self.window_host.shell.notify_shared_state();
+        self.notify_settings_changed();
         self.request_redraw();
     }
 
     /// 采用其他窗口广播过来的搜索历史。
     pub(crate) fn adopt_search_history(&mut self, history: Vec<String>) {
-        self.shared_history.search_history = history;
+        self.tabs_state.search_state.shared_history.search_history = history;
         self.sync_find_field_history();
         self.request_redraw();
     }
 
     fn sync_find_field_history(&mut self) {
-        if let Some(find) = &mut self.search_state.find
+        if let Some(find) = &mut self.tabs_state.search_state.find
             && !find.field.recalling()
         {
             find.field
-                .set_history(self.shared_history.search_history.iter().rev().cloned());
+                .set_history(self.tabs_state.search_state.shared_history.search_history.iter().rev().cloned());
         }
     }
 
     /// 重新计算查找条的全部匹配，但尽量保留当前高亮命中的绝对坐标（用于异步历史回传完毕）。
     pub(super) fn recompute_find_preserve_current(&mut self) {
         let prev = self
-            .search_state.find
+            .tabs_state.search_state.find
             .as_ref()
             .and_then(|f| f.current.and_then(|i| f.matches.get(i)).copied());
         self.restart_find();
-        if let Some(find) = &mut self.search_state.find {
+        if let Some(find) = &mut self.tabs_state.search_state.find {
             find.restore_match = prev;
         }
         let _ = self.continue_find(FIRST_FIND_SLICE);
@@ -193,7 +193,7 @@ impl TincApp {
     }
 
     pub(super) fn restart_find(&mut self) {
-        let Some(find) = &mut self.search_state.find else {
+        let Some(find) = &mut self.tabs_state.search_state.find else {
             return;
         };
         let query = find.field.text();
@@ -217,7 +217,7 @@ impl TincApp {
             Ok(m) => {
                 find.matcher = Some(m);
                 let bounds = self
-                    .tabs
+                    .tabs_state.tabs
                     .iter()
                     .flat_map(|t| t.panes())
                     .find(|p| p.id == find.tab)
@@ -236,14 +236,14 @@ impl TincApp {
 
     /// 终端持续输出后的增量刷新：保留尚未滚出的历史匹配，仅重扫尾部可变化行。
     fn refresh_find_tail(&mut self) -> bool {
-        let Some(find) = &mut self.search_state.find else {
+        let Some(find) = &mut self.tabs_state.search_state.find else {
             return false;
         };
         if find.matcher.is_none() {
             return false;
         }
         let Some((hist_start, hist_end)) = self
-            .tabs
+            .tabs_state.tabs
             .iter()
             .flat_map(|t| t.panes())
             .find(|p| p.id == find.tab)
@@ -282,7 +282,7 @@ impl TincApp {
     }
 
     pub(super) fn continue_find(&mut self, budget: Duration) -> (bool, bool) {
-        let Some(find) = self.search_state.find.as_mut() else {
+        let Some(find) = self.tabs_state.search_state.find.as_mut() else {
             return (false, false);
         };
         if find.scan.is_none() || find.matcher.is_none() {
@@ -290,7 +290,7 @@ impl TincApp {
         }
         let tab_id = find.tab;
         let Some(tab) = self
-            .tabs
+            .tabs_state.tabs
             .iter()
             .flat_map(|t| t.panes())
             .find(|p| p.id == tab_id)
@@ -399,7 +399,7 @@ impl TincApp {
 
     /// 推进一次增量查找切片；返回 `(界面是否需要重绘, 是否仍有待继续扫描的切片)`。
     pub(super) fn find_tick(&mut self) -> (bool, bool) {
-        let Some(find) = &mut self.search_state.find else {
+        let Some(find) = &mut self.tabs_state.search_state.find else {
             return (false, false);
         };
         if find.scan.is_some() {
@@ -418,7 +418,7 @@ impl TincApp {
     /// 切换上一处（`older`）或下一处匹配。
     pub(super) fn step_find(&mut self, older: bool) {
         self.remember_current_find();
-        let Some(find) = &mut self.search_state.find else {
+        let Some(find) = &mut self.tabs_state.search_state.find else {
             return;
         };
         let n = find.matches.len();
@@ -434,7 +434,7 @@ impl TincApp {
     }
 
     pub(super) fn reveal_find_match(&mut self) {
-        let Some((tab_id, start, end)) = self.search_state.find.as_ref().and_then(|f| {
+        let Some((tab_id, start, end)) = self.tabs_state.search_state.find.as_ref().and_then(|f| {
             let (s, e) = f.current.and_then(|i| f.matches.get(i)).copied()?;
             Some((f.tab, s, e))
         }) else {
@@ -496,28 +496,28 @@ impl TincApp {
     /// 打开跨标签 / 跨窗格全局查找浮层（`⇧⌘F`）。
     pub(super) fn open_global_find(&mut self) {
         self.stash_inline_agent_for_switch();
-        if self.agent_panel.pending_payload.is_some() {
+        if self.tabs_state.agent_panel.pending_payload.is_some() {
             self.cancel_agent_pick();
         }
         let selected_query = self
-            .tabs
-            .get(self.active)
+            .tabs_state.tabs
+            .get(self.tabs_state.active)
             .and_then(|tab| self.selected_text_for(tab, false).ok().flatten())
             .map(|s| s.trim_matches(['\r', '\n']).to_owned())
             .filter(|s| !s.is_empty() && !s.contains('\n'));
 
-        if self.search_state.global_find.is_none() {
+        if self.tabs_state.search_state.global_find.is_none() {
             let mut field = TextField::default();
-            field.set_history(self.shared_history.search_history.iter().rev().cloned());
+            field.set_history(self.tabs_state.search_state.shared_history.search_history.iter().rev().cloned());
             if let Some(q) = &selected_query {
                 field.set_text(q);
                 field.select_all();
                 self.record_search_history(q);
             }
             let animations = self.animations_enabled();
-            self.render_cache.scrollbars
+            self.runtime_caches.render_cache.scrollbars
                 .reset_target(geometry::ScrollbarTarget::GlobalFind, false, animations);
-            self.search_state.global_find = Some(Box::new(GlobalFindState {
+            self.tabs_state.search_state.global_find = Some(Box::new(GlobalFindState {
                 field,
                 case_sensitive: false,
                 whole_word: false,
@@ -530,7 +530,7 @@ impl TincApp {
                 entered: Instant::now(),
             }));
         } else {
-            if let Some(gf) = &mut self.search_state.global_find {
+            if let Some(gf) = &mut self.tabs_state.search_state.global_find {
                 if let Some(q) = &selected_query {
                     gf.field.set_text(q);
                 }
@@ -551,12 +551,12 @@ impl TincApp {
 
     /// 关闭跨标签 / 跨窗格全局查找浮层并记忆非空搜索词。
     pub(super) fn close_global_find(&mut self) {
-        if let Some(gf) = &mut self.search_state.global_find {
+        if let Some(gf) = &mut self.tabs_state.search_state.global_find {
             gf.field.remember();
             let query = gf.field.text().to_owned();
             self.record_search_history(&query);
         }
-        self.search_state.global_find = None;
+        self.tabs_state.search_state.global_find = None;
         self.ime.field_preedit.clear();
         self.settle_focus();
         self.restore_inline_agent_for_active_pane();
@@ -566,14 +566,14 @@ impl TincApp {
     /// 重新扫描当前窗口全部标签页与全部窗格的已缓存行，刷新全局查找命中列表。
     pub(super) fn recompute_global_find(&mut self) {
         let Some((query, case_sensitive, whole_word, regex)) = self
-            .search_state.global_find
+            .tabs_state.search_state.global_find
             .as_ref()
             .map(|gf| (gf.field.text().to_owned(), gf.case_sensitive, gf.whole_word, gf.regex))
         else {
             return;
         };
         let result = collect_global_find_hits(
-            &self.tabs,
+            &self.tabs_state.tabs,
             &query,
             case_sensitive,
             whole_word,
@@ -581,7 +581,7 @@ impl TincApp {
             GLOBAL_FIND_MAX_PER_PANE,
             GLOBAL_FIND_MAX_TOTAL,
         );
-        if let Some(gf) = &mut self.search_state.global_find {
+        if let Some(gf) = &mut self.tabs_state.search_state.global_find {
             gf.selected = 0;
             gf.scroll = 0;
             gf.scroll_acc = 0.0;
@@ -602,7 +602,7 @@ impl TincApp {
     /// 跳转到第 `idx` 条全局查找命中结果：激活标签、聚焦窗格、定位行、同步单窗格查找条并关闭浮层。
     pub(super) fn jump_to_global_find_hit(&mut self, idx: usize) {
         let Some((hit, query, case_sensitive, whole_word, regex)) =
-            self.search_state.global_find.as_ref().and_then(|gf| {
+            self.tabs_state.search_state.global_find.as_ref().and_then(|gf| {
                 let hit = gf.hits.get(idx)?.clone();
                 Some((
                     hit,
@@ -620,7 +620,7 @@ impl TincApp {
             return;
         };
         self.activate_tab(tab_idx);
-        if let Some(at) = self.tabs.get(tab_idx).and_then(|t| t.pane_index(hit.pane_id)) {
+        if let Some(at) = self.tabs_state.tabs.get(tab_idx).and_then(|t| t.pane_index(hit.pane_id)) {
             self.focus_pane(at);
         }
         let start = Point {
@@ -643,7 +643,7 @@ impl TincApp {
         }
         if !query.is_empty() {
             self.open_find();
-            if let Some(find) = &mut self.search_state.find {
+            if let Some(find) = &mut self.tabs_state.search_state.find {
                 find.case_sensitive = case_sensitive;
                 find.whole_word = whole_word;
                 find.regex = regex;
@@ -652,7 +652,7 @@ impl TincApp {
                 find.field.remember();
             }
             self.restart_find();
-            if let Some(find) = &mut self.search_state.find {
+            if let Some(find) = &mut self.tabs_state.search_state.find {
                 find.restore_match = Some((start, end));
             }
             let _ = self.continue_find(FIRST_FIND_SLICE);

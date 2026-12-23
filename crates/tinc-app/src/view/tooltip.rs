@@ -20,14 +20,14 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 
     // 主窗口下的即时提示：`⌘+悬停` 链接地址卡。
     if !app.settings.open
-        && let Some(link) = app.hover_state.hover_link.clone()
+        && let Some(link) = app.tabs_state.header_state.hover_state.hover_link.clone()
         && app
-            .tabs
-            .get(app.active)
+            .tabs_state.tabs
+            .get(app.tabs_state.active)
             .is_some_and(|tab| tab.id == link.tab)
     {
         let lh = app.theme_state.fonts.terminal_line_height;
-        let anchor = Rect::new(app.input_state.mouse.0 - 8.0, app.input_state.mouse.1 - lh * 0.5, 16.0, lh);
+        let anchor = Rect::new(app.pointer.input_state.mouse.0 - 8.0, app.pointer.input_state.mouse.1 - lh * 0.5, 16.0, lh);
         let hint = if cfg!(target_os = "macos") {
             tr("⌘ 点击打开", "⌘+Click to open")
         } else {
@@ -38,7 +38,7 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     }
 
     // 鼠标离开目标后在原位置平滑淡出。
-    if let Some((rect, label, shortcut, at)) = &app.hover_state.tooltip.leaving {
+    if let Some((rect, label, shortcut, at)) = &app.tabs_state.header_state.hover_state.tooltip.leaving {
         let opacity = app.tooltip_fade_out(*at);
         if opacity > 0.01 {
             draw_card(app, frame, *rect, label, shortcut.as_deref(), opacity);
@@ -53,9 +53,9 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let Some((rect, label, shortcut)) = app.active_tooltip() else {
         return;
     };
-    app.hover_state.tooltip.shown = true;
+    app.tabs_state.header_state.hover_state.tooltip.shown = true;
     draw_card(app, frame, rect, &label, shortcut.as_deref(), opacity);
-    app.hover_state.tooltip.last = Some((rect, label, shortcut));
+    app.tabs_state.header_state.hover_state.tooltip.last = Some((rect, label, shortcut));
 }
 
 /// 绘制单个工具提示卡片：单行高 26px、左右留白 10px、快捷键右对齐间距 16px，居中贴在锚点下方 6px
@@ -70,7 +70,7 @@ pub(in crate::view) fn draw_card(
 ) {
     let p = &*app.theme_state.palette;
     let font = Font::ui(app.theme_state.fonts.ui_small);
-    let (win_w, win_h) = app.window_geometry.window_size;
+    let (win_w, win_h) = app.window_host.window_geometry.window_size;
     let shortcut_w = shortcut.map_or(0.0, |s| frame.measure(font, s));
     let extra = if shortcut.is_some() { 16.0 + shortcut_w } else { 0.0 };
     let max_label_w = (win_w - 36.0 - extra).clamp(80.0, 420.0);

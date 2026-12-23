@@ -90,7 +90,7 @@ pub(super) fn draw_agent_page(
         btn_size,
         btn_size,
     );
-    let refreshing = app.probes.agents_probe_started_at.is_some();
+    let refreshing = app.runtime_caches.probes.agents_probe_started_at.is_some();
     let refresh_hovered = !refreshing && app.settings.hover == Some(Hit::RefreshAgents);
     draw_button(frame, p, refresh_btn, clip, refresh_hovered, false);
     let refresh_color = if refresh_hovered { p.text } else { p.text_dim };
@@ -118,7 +118,7 @@ pub(super) fn draw_agent_page(
     let mut ry = y;
     if installed.is_empty() {
         let empty_row = Rect::new(x, ry, w, SETTINGS_ROW);
-        let empty_text = if app.probes.agents_probe_started_at.is_some() {
+        let empty_text = if app.runtime_caches.probes.agents_probe_started_at.is_some() {
             tr("正在检测已安装的 AI Agent…", "Detecting installed AI Agents…")
         } else {
             tr("未检测到已安装的 AI Agent", "No installed AI Agents detected")
@@ -156,12 +156,12 @@ pub(super) fn draw_default_agent_row(
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let size = app.theme_state.fonts.ui;
-    let (selected_kind, main, more): (Option<AgentKind>, &str, &str) = match app.prefs.default_agent {
+    let (selected_kind, main, more): (Option<AgentKind>, &str, &str) = match app.prefs_state.prefs.default_agent {
         None => (None, tr("自动选择（首个已安装）", "Auto (First Installed)"), ""),
         Some(kind) => {
-            let probing_initial = (!app.probes.agents_probed || app.probes.agents_probe_started_at.is_some())
+            let probing_initial = (!app.runtime_caches.probes.agents_probed || app.runtime_caches.probes.agents_probe_started_at.is_some())
                 && app.settings.installed_agents.is_empty()
-                && app.probes.installed_agents_mask == 0;
+                && app.runtime_caches.probes.installed_agents_mask == 0;
             let installed = probing_initial || app.is_agent_locally_installed(kind);
             if installed {
                 (Some(kind), kind.display_name(), "")
@@ -261,7 +261,7 @@ pub(super) fn draw_agent_extra_args_row(
         ),
         rect.x,
     );
-    let focused = app.focused && app.focus == Focus::SettingsAgentArgs;
+    let focused = app.window_host.flags.focused && app.focus == Focus::SettingsAgentArgs;
     field_box(app, frame, rect, p.editor_bg, focused, false);
     let area = Rect::new(
         rect.x + 8.0,

@@ -18,7 +18,7 @@ pub(super) fn draw_about_page(
     // 居中产品头部。
     let logo_x = (x + (w - SETTINGS_LOGO) / 2.0).round();
     let logo = Rect::new(logo_x, y + 12.0, SETTINGS_LOGO, SETTINGS_LOGO);
-    let logo_ms = (app.focused && app.animations_enabled())
+    let logo_ms = (app.window_host.flags.focused && app.animations_enabled())
         .then(|| app.settings.about_logo_build())
         .flatten();
     draw_tinc_logo(frame, logo, clip, logo_ms);
@@ -116,13 +116,13 @@ pub(super) fn draw_about_page(
             tr("每日自动检查更新", "Check for Updates Daily"),
             None,
         ),
-        app.prefs.auto_check_updates,
+        app.prefs_state.prefs.auto_check_updates,
         Hit::AutoCheckUpdates,
     );
     let ai_y = info.bottom() + SETTINGS_GROUP_GAP;
     let ai_y = draw_heading(app, frame, x, ai_y, w, tr("Agent 支持", "Agent Support"), clip);
     let inline_cmd_desc: std::borrow::Cow<'static, str> = if let Some(chord) = app
-        .shortcuts
+        .prefs_state.shortcuts
         .chord(crate::app::shortcuts::ShortcutAction::OpenInlineAgent)
     {
         let key_str = chord.format_display(cfg!(target_os = "macos"));

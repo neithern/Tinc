@@ -20,8 +20,8 @@ impl TincApp {
         let had_sb = self.update_scrollbar_hover(None);
         let had_overlay = self.window_host.confirm.as_mut().and_then(|c| c.hover.take()).is_some()
             || self.settings.hover.take().is_some()
-            || self.agent_panel.hover.take().is_some()
-            || self.hover_state.tooltip.since.is_some();
+            || self.tabs_state.agent_panel.hover.take().is_some()
+            || self.tabs_state.header_state.hover_state.tooltip.since.is_some();
         if had_main || had_sb || had_overlay {
             self.refresh_tooltip_target();
             self.update_cursor_icon();
@@ -34,7 +34,7 @@ impl TincApp {
             return;
         };
         let icon = if matches!(self.pointer.drag, Drag::Scrollbar { .. })
-            || self.render_cache.scrollbars.hovered.is_some()
+            || self.runtime_caches.render_cache.scrollbars.hovered.is_some()
         {
             CursorIcon::Default
         } else if let Some(confirm) = &self.window_host.confirm {
@@ -53,7 +53,7 @@ impl TincApp {
             CursorIcon::ColResize
         } else if matches!(self.pointer.drag, Drag::Tab { active: true, .. }) {
             CursorIcon::Grabbing
-        } else if let Some(hit) = self.agent_panel.hover {
+        } else if let Some(hit) = self.tabs_state.agent_panel.hover {
             match hit {
                 agent_panel::AgentPanelHit::Resize => CursorIcon::ColResize,
                 agent_panel::AgentPanelHit::Sidebar | agent_panel::AgentPanelHit::Popover(_) => {
@@ -69,24 +69,24 @@ impl TincApp {
         } else if self.pointer.drag == Drag::Field {
             CursorIcon::Text
         } else if matches!(
-            self.hover,
+            self.tabs_state.header_state.hover_state.hover,
             Some(HeaderHit::Toast | HeaderHit::GlobalFindCard | HeaderHit::GlobalFindBackdrop)
         ) {
             CursorIcon::Default
         } else if matches!(
-            self.hover,
+            self.tabs_state.header_state.hover_state.hover,
             Some(HeaderHit::FindBar | HeaderHit::GlobalFindField | HeaderHit::InlineAgentField)
         )
-            || matches!(self.hover, Some(HeaderHit::Tab(i)) if self.is_renaming_tab(i))
+            || matches!(self.tabs_state.header_state.hover_state.hover, Some(HeaderHit::Tab(i)) if self.is_renaming_tab(i))
         {
             CursorIcon::Text
-        } else if self.hover.is_some()
-            || self.hover_state.hover_band.is_some()
-            || self.hover_state.hover_sticky
-            || self.hover_state.hover_link.is_some()
+        } else if self.tabs_state.header_state.hover_state.hover.is_some()
+            || self.tabs_state.header_state.hover_state.hover_band.is_some()
+            || self.tabs_state.header_state.hover_state.hover_sticky
+            || self.tabs_state.header_state.hover_state.hover_link.is_some()
         {
             CursorIcon::Pointer
-        } else if self.input_state.mouse.1 >= HEADER_HEIGHT && !self.in_agent_sidebar(self.input_state.mouse.0, self.input_state.mouse.1) {
+        } else if self.pointer.input_state.mouse.1 >= HEADER_HEIGHT && !self.in_agent_sidebar(self.pointer.input_state.mouse.0, self.pointer.input_state.mouse.1) {
             CursorIcon::Text
         } else {
             CursorIcon::Default
@@ -96,14 +96,14 @@ impl TincApp {
 
     /// 处理鼠标移动。
     pub fn on_cursor_moved(&mut self, x: f32, y: f32) {
-        self.input_state.mouse = (x, y);
+        self.pointer.input_state.mouse = (x, y);
         if let Drag::Scrollbar { target, grab } = self.pointer.drag {
             self.drag_scrollbar(target, y, grab);
             return;
         }
         if self.window_host.confirm.is_some() {
             let sb = self
-                .render_cache.scrollbars
+                .runtime_caches.render_cache.scrollbars
                 .hit_at(x, y, |t| t == geometry::ScrollbarTarget::Confirm)
                 .map(|s| s.target);
             let sb_changed = self.update_scrollbar_hover(sb);
@@ -136,7 +136,7 @@ impl TincApp {
                 return;
             }
             let sb = self
-                .render_cache.scrollbars
+                .runtime_caches.render_cache.scrollbars
                 .hit_at(x, y, |t| t == geometry::ScrollbarTarget::Settings)
                 .map(|s| s.target);
             let sb_changed = self.update_scrollbar_hover(sb);
@@ -159,14 +159,14 @@ impl TincApp {
                 start_width,
             } => {
                 let min_w = self.agent_sidebar_min_w();
-                let max_w = (self.window_geometry.window_size.0 - 320.0).max(min_w);
+                let max_w = (self.window_host.window_geometry.window_size.0 - 320.0).max(min_w);
                 let raw = start_width + x - start_x;
-                self.agent_panel.motion = None;
+                self.tabs_state.agent_panel.motion = None;
                 if raw < min_w / 2.0 {
-                    if self.agent_panel.open {
-                        self.agent_panel.open = false;
-                        self.agent_panel.width = start_width;
-                        self.agent_panel.hover = None;
+                    if self.tabs_state.agent_panel.open {
+                        self.tabs_state.agent_panel.open = false;
+                        self.tabs_state.agent_panel.width = start_width;
+                        self.tabs_state.agent_panel.hover = None;
                         self.settle_focus();
                         self.sync_terminal_sizes();
                         self.mark_state_dirty();
@@ -175,9 +175,9 @@ impl TincApp {
                 } else {
                     let next = raw.clamp(min_w, max_w).round();
                     let changed =
-                        !self.agent_panel.open || (self.agent_panel.width - next).abs() > 0.5;
-                    self.agent_panel.open = true;
-                    self.agent_panel.width = next;
+                        !self.tabs_state.agent_panel.open || (self.tabs_state.agent_panel.width - next).abs() > 0.5;
+                    self.tabs_state.agent_panel.open = true;
+                    self.tabs_state.agent_panel.width = next;
                     if changed {
                         self.sync_terminal_sizes();
                         self.mark_state_dirty();
@@ -208,28 +208,28 @@ impl TincApp {
                 if active {
                     if index > 0
                         && self.is_tab_pinned(index) == self.is_tab_pinned(index - 1)
-                        && let Some(prev) = self.header_state.tab_rects.get(index - 1)
+                        && let Some(prev) = self.tabs_state.header_state.tab_rects.get(index - 1)
                         && x < prev.x + prev.w * 0.5
                     {
-                        self.tabs.swap(index, index - 1);
-                        if index < self.split_layouts.len() {
-                            self.split_layouts.swap(index, index - 1);
+                        self.tabs_state.tabs.swap(index, index - 1);
+                        if index < self.tabs_state.split_layouts.len() {
+                            self.tabs_state.split_layouts.swap(index, index - 1);
                         }
                         index -= 1;
-                        self.active = index;
+                        self.tabs_state.active = index;
                         self.invalidate_agent_panel_cache();
                         self.mark_state_dirty();
-                    } else if index + 1 < self.tabs.len()
+                    } else if index + 1 < self.tabs_state.tabs.len()
                         && self.is_tab_pinned(index) == self.is_tab_pinned(index + 1)
-                        && let Some(next) = self.header_state.tab_rects.get(index + 1)
+                        && let Some(next) = self.tabs_state.header_state.tab_rects.get(index + 1)
                         && x > next.x + next.w * 0.5
                     {
-                        self.tabs.swap(index, index + 1);
-                        if index + 1 < self.split_layouts.len() {
-                            self.split_layouts.swap(index, index + 1);
+                        self.tabs_state.tabs.swap(index, index + 1);
+                        if index + 1 < self.tabs_state.split_layouts.len() {
+                            self.tabs_state.split_layouts.swap(index, index + 1);
                         }
                         index += 1;
-                        self.active = index;
+                        self.tabs_state.active = index;
                         self.invalidate_agent_panel_cache();
                         self.mark_state_dirty();
                     }
@@ -248,14 +248,14 @@ impl TincApp {
             Drag::Select => {
                 let grid = self.grid_rect_for(self.active_pane_rect());
                 if y < grid.y || y > grid.bottom() {
-                    if self.timers.auto_scroll_at.is_none() {
-                        self.timers.auto_scroll_at = Some(Instant::now() + Duration::from_millis(40));
+                    if self.runtime_caches.timers.auto_scroll_at.is_none() {
+                        self.runtime_caches.timers.auto_scroll_at = Some(Instant::now() + Duration::from_millis(40));
                     }
                 } else {
-                    self.timers.auto_scroll_at = None;
+                    self.runtime_caches.timers.auto_scroll_at = None;
                 }
                 if let Some(point) = self.point_at(x, y)
-                    && let Some(tab) = self.tabs.get_mut(self.active)
+                    && let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active)
                     && let Some(sel) = &mut tab.selection
                     && sel.head != point
                 {
@@ -284,43 +284,43 @@ impl TincApp {
             Drag::None => {}
         }
 
-        if self.search_state.global_find.is_none()
+        if self.tabs_state.search_state.global_find.is_none()
             && !self.sidebar_button_rect().contains(x, y)
             && self.in_agent_sidebar(x, y)
         {
             let sb = self
-                .render_cache.scrollbars
+                .runtime_caches.render_cache.scrollbars
                 .hit_at(x, y, |t| t == geometry::ScrollbarTarget::AgentPanel)
                 .map(|s| s.target);
             let sb_changed = self.update_scrollbar_hover(sb);
             let hit = if sb.is_some() {
                 None
             } else {
-                self.agent_panel.hit_at(x, y)
+                self.tabs_state.agent_panel.hit_at(x, y)
             };
             let had_other = self.clear_main_hover();
-            if sb_changed || hit != self.agent_panel.hover || had_other {
-                self.agent_panel.hover = hit;
+            if sb_changed || hit != self.tabs_state.agent_panel.hover || had_other {
+                self.tabs_state.agent_panel.hover = hit;
                 self.refresh_tooltip_target();
                 self.update_cursor_icon();
                 self.request_redraw_with(perf::RedrawCause::MouseMove);
             }
             return;
         }
-        let sidebar_hover_cleared = self.agent_panel.hover.take().is_some();
-        let sb = if self.search_state.global_find.is_some() {
-            self.render_cache.scrollbars
+        let sidebar_hover_cleared = self.tabs_state.agent_panel.hover.take().is_some();
+        let sb = if self.tabs_state.search_state.global_find.is_some() {
+            self.runtime_caches.render_cache.scrollbars
                 .hit_at(x, y, |t| t == geometry::ScrollbarTarget::GlobalFind)
                 .map(|s| s.target)
         } else {
-            self.render_cache.scrollbars
+            self.runtime_caches.render_cache.scrollbars
                 .hit_at(x, y, |t| matches!(t, geometry::ScrollbarTarget::Terminal(_)))
                 .map(|s| s.target)
         };
         let sb_changed = self.update_scrollbar_hover(sb);
 
         let hit = self
-            .header_state.header_hits
+            .tabs_state.header_state.header_hits
             .iter()
             .find(|(rect, _)| rect.contains(x, y))
             .map(|&(_, hit)| hit);
@@ -364,25 +364,25 @@ impl TincApp {
         let link = if hit.is_none() && split.is_none() && !sticky && band.is_none() {
             self.link_at_cached(x, y)
         } else {
-            self.hover_state.hover_link_key = None;
+            self.tabs_state.header_state.hover_state.hover_link_key = None;
             None
         };
         if sidebar_hover_cleared
             || sb_changed
-            || hit != self.hover
-            || split != self.hover_state.hover_split
-            || pane != self.hover_state.hover_pane
-            || band != self.hover_state.hover_band
-            || sticky != self.hover_state.hover_sticky
-            || link != self.hover_state.hover_link
+            || hit != self.tabs_state.header_state.hover_state.hover
+            || split != self.tabs_state.header_state.hover_state.hover_split
+            || pane != self.tabs_state.header_state.hover_state.hover_pane
+            || band != self.tabs_state.header_state.hover_state.hover_band
+            || sticky != self.tabs_state.header_state.hover_state.hover_sticky
+            || link != self.tabs_state.header_state.hover_state.hover_link
         {
-            let tip_target_changed = sidebar_hover_cleared || hit != self.hover;
-            self.hover = hit;
-            self.hover_state.hover_split = split;
-            self.hover_state.hover_pane = pane;
-            self.hover_state.hover_band = band;
-            self.hover_state.hover_sticky = sticky;
-            self.hover_state.hover_link = link;
+            let tip_target_changed = sidebar_hover_cleared || hit != self.tabs_state.header_state.hover_state.hover;
+            self.tabs_state.header_state.hover_state.hover = hit;
+            self.tabs_state.header_state.hover_state.hover_split = split;
+            self.tabs_state.header_state.hover_state.hover_pane = pane;
+            self.tabs_state.header_state.hover_state.hover_band = band;
+            self.tabs_state.header_state.hover_state.hover_sticky = sticky;
+            self.tabs_state.header_state.hover_state.hover_link = link;
             if tip_target_changed {
                 self.refresh_tooltip_target();
             }
@@ -392,8 +392,8 @@ impl TincApp {
         if hit.is_none()
             && split.is_none()
             && self
-                .tabs
-                .get(self.active)
+                .tabs_state.tabs
+                .get(self.tabs_state.active)
                 .is_some_and(|t| t.modes.has(Modes::MOUSE_MOTION))
             && let Some(cell) = self.screen_cell_at(x, y)
             && self.pointer.last_mouse_cell != Some(cell)
@@ -405,9 +405,9 @@ impl TincApp {
 
     /// 指定标签是否正处于内联重命名状态。
     pub(crate) fn is_renaming_tab(&self, i: usize) -> bool {
-        self.search_state.rename
+        self.tabs_state.search_state.rename
             .as_deref()
-            .is_some_and(|(id, _)| self.tabs.get(i).is_some_and(|t| t.id == *id))
+            .is_some_and(|(id, _)| self.tabs_state.tabs.get(i).is_some_and(|t| t.id == *id))
     }
 
     /// 记录本次按下并返回连击次数（1 单击 / 2 双击 / 3 三击）。
@@ -428,7 +428,7 @@ impl TincApp {
 
     /// 处理对当前聚焦单行输入框的点击：单击定位光标（按住 `Shift` 扩选）、双击选词、三击全选，并支持拖动选区。
     fn click_field(&mut self, x: f32, y: f32, count: u8) {
-        let shift = self.input_state.modifiers.shift_key();
+        let shift = self.pointer.input_state.modifiers.shift_key();
         if let Some(field) = self.focused_field_mut() {
             let pos = field.view.position_at_point(x, y);
             match count {
@@ -476,8 +476,8 @@ impl TincApp {
             HeaderHit::PaneZoom(id) => self.toggle_zoom_pane_by_id(id),
             HeaderHit::PaneClose(id) => self.close_pane_with_confirm(id),
             HeaderHit::Find => {
-                let on_active = self.search_state.find.as_ref().is_some_and(|f| {
-                    self.tabs.get(self.active).is_some_and(|t| t.id == f.tab)
+                let on_active = self.tabs_state.search_state.find.as_ref().is_some_and(|f| {
+                    self.tabs_state.tabs.get(self.tabs_state.active).is_some_and(|t| t.id == f.tab)
                 });
                 if on_active {
                     self.close_find();
@@ -490,21 +490,21 @@ impl TincApp {
             HeaderHit::FindNext => self.step_find(false),
             HeaderHit::FindClose => self.close_find(),
             HeaderHit::FindCase => {
-                if let Some(find) = &mut self.search_state.find {
+                if let Some(find) = &mut self.tabs_state.search_state.find {
                     find.case_sensitive = !find.case_sensitive;
                 }
                 self.recompute_find();
                 self.request_redraw();
             }
             HeaderHit::FindWord => {
-                if let Some(find) = &mut self.search_state.find {
+                if let Some(find) = &mut self.tabs_state.search_state.find {
                     find.whole_word = !find.whole_word;
                 }
                 self.recompute_find();
                 self.request_redraw();
             }
             HeaderHit::FindRegex => {
-                if let Some(find) = &mut self.search_state.find {
+                if let Some(find) = &mut self.tabs_state.search_state.find {
                     find.regex = !find.regex;
                 }
                 self.recompute_find();
@@ -514,7 +514,7 @@ impl TincApp {
                 self.dismiss_notice();
             }
             HeaderHit::ErrorAction => {
-                let kind = self.toast.action.as_ref().map(|a| a.kind.clone());
+                let kind = self.tabs_state.header_state.toast.action.as_ref().map(|a| a.kind.clone());
                 self.dismiss_notice();
                 if let Some(kind) = kind {
                     match kind {
@@ -536,11 +536,11 @@ impl TincApp {
                             }
                         }
                         ToastActionKind::EnableHcBackend => {
-                            self.hc_runtime.config.backend = hc::TerminalBackend::HerdrCore;
-                            self.hc_runtime.config.save();
-                            self.prefs.hc_guide_dismissed = true;
-                            self.prefs.save();
-                            self.window_host.shell.notify_config();
+                            self.transport_state.hc_runtime.config.backend = hc::TerminalBackend::HerdrCore;
+                            self.transport_state.hc_runtime.config.save();
+                            self.prefs_state.prefs.hc_guide_dismissed = true;
+                            self.prefs_state.prefs.save();
+                            self.notify_settings_changed();
                             self.show_notice_level(
                                 NoticeLevel::Success,
                                 tr(
@@ -560,21 +560,21 @@ impl TincApp {
                 self.close_global_find();
             }
             HeaderHit::GlobalFindCase => {
-                if let Some(gf) = &mut self.search_state.global_find {
+                if let Some(gf) = &mut self.tabs_state.search_state.global_find {
                     gf.case_sensitive = !gf.case_sensitive;
                 }
                 self.recompute_global_find();
                 self.request_redraw();
             }
             HeaderHit::GlobalFindWord => {
-                if let Some(gf) = &mut self.search_state.global_find {
+                if let Some(gf) = &mut self.tabs_state.search_state.global_find {
                     gf.whole_word = !gf.whole_word;
                 }
                 self.recompute_global_find();
                 self.request_redraw();
             }
             HeaderHit::GlobalFindRegex => {
-                if let Some(gf) = &mut self.search_state.global_find {
+                if let Some(gf) = &mut self.tabs_state.search_state.global_find {
                     gf.regex = !gf.regex;
                 }
                 self.recompute_global_find();
@@ -602,19 +602,19 @@ impl TincApp {
 
     /// 处理鼠标按键，按叠层优先级依次分发给确认框、设置页、松开结算、Agent 边栏或主终端区。
     pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) {
-        let (x, y) = self.input_state.mouse;
+        let (x, y) = self.pointer.input_state.mouse;
         if state == ElementState::Released
             && button == MouseButton::Left
             && let Drag::Scrollbar { target, .. } = self.pointer.drag
         {
             self.pointer.drag = Drag::None;
             let still_hovered = self
-                .render_cache.scrollbars
+                .runtime_caches.render_cache.scrollbars
                 .hit_at(x, y, |t| t == target)
                 .map(|s| s.target);
-            self.render_cache.scrollbars.hovered = still_hovered;
+            self.runtime_caches.render_cache.scrollbars.hovered = still_hovered;
             if still_hovered != Some(target) {
-                self.render_cache.scrollbars
+                self.runtime_caches.render_cache.scrollbars
                     .set_hot(target, false, self.animations_enabled());
             }
             self.update_cursor_icon();
@@ -639,10 +639,10 @@ impl TincApp {
         let now = Instant::now();
         let count = self.next_click_count(x, y);
 
-        if self.search_state.global_find.is_none()
+        if self.tabs_state.search_state.global_find.is_none()
             && button == MouseButton::Middle
             && let Some(&(_, HeaderHit::Tab(i) | HeaderHit::Close(i))) =
-                self.header_state.header_hits.iter().find(|(r, _)| r.contains(x, y))
+                self.tabs_state.header_state.header_hits.iter().find(|(r, _)| r.contains(x, y))
         {
             if !self.is_tab_pinned(i) {
                 self.close_tab(i);
@@ -650,7 +650,7 @@ impl TincApp {
             return;
         }
 
-        if self.search_state.global_find.is_none()
+        if self.tabs_state.search_state.global_find.is_none()
             && !self.sidebar_button_rect().contains(x, y)
             && self.in_agent_sidebar(x, y)
         {
@@ -659,7 +659,7 @@ impl TincApp {
             }
             return;
         }
-        if self.search_state.global_find.is_none() && self.focus == Focus::AgentPanel {
+        if self.tabs_state.search_state.global_find.is_none() && self.focus == Focus::AgentPanel {
             self.set_focus(Focus::Terminal);
         }
 
@@ -698,7 +698,7 @@ impl TincApp {
             self.pointer.pinch_acc = 0.0;
             return;
         }
-        if self.input_state.mouse.1 < HEADER_HEIGHT || self.in_agent_sidebar(self.input_state.mouse.0, self.input_state.mouse.1) {
+        if self.pointer.input_state.mouse.1 < HEADER_HEIGHT || self.in_agent_sidebar(self.pointer.input_state.mouse.0, self.pointer.input_state.mouse.1) {
             self.pointer.pinch_acc = 0.0;
             return;
         }
@@ -713,7 +713,7 @@ impl TincApp {
 
     /// 按住主修饰键（macOS 为 `⌘`，其他平台为 `Ctrl`）滚动滚轮时步进缩放终端字号（对齐 Winc `f8b3a72b`）。
     fn try_wheel_zoom(&mut self, delta: MouseScrollDelta, phase: TouchPhase) -> bool {
-        let keys = self.input_state.modifiers;
+        let keys = self.pointer.input_state.modifiers;
         let primary = if cfg!(target_os = "macos") {
             keys.super_key() && !keys.control_key()
         } else {
@@ -723,7 +723,7 @@ impl TincApp {
             && primary
             && !keys.shift_key()
             && !keys.alt_key();
-        let in_terminal = self.input_state.mouse.1 >= HEADER_HEIGHT && !self.in_agent_sidebar(self.input_state.mouse.0, self.input_state.mouse.1);
+        let in_terminal = self.pointer.input_state.mouse.1 >= HEADER_HEIGHT && !self.in_agent_sidebar(self.pointer.input_state.mouse.0, self.pointer.input_state.mouse.1);
         let amount = match delta {
             MouseScrollDelta::LineDelta(_, y) => {
                 if !held || !in_terminal {
@@ -789,10 +789,10 @@ impl TincApp {
             }
             return;
         }
-        if self.search_state.global_find.is_some() {
+        if self.tabs_state.search_state.global_find.is_some() {
             self.dismiss_tooltip();
             let mut redraw = false;
-            if let Some(gf) = &mut self.search_state.global_find {
+            if let Some(gf) = &mut self.tabs_state.search_state.global_find {
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y,
                     MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32 / scale) / 24.0,
@@ -820,17 +820,17 @@ impl TincApp {
             }
             return;
         }
-        if self.in_agent_sidebar(self.input_state.mouse.0, self.input_state.mouse.1) {
+        if self.in_agent_sidebar(self.pointer.input_state.mouse.0, self.pointer.input_state.mouse.1) {
             self.dismiss_popover(false);
-            let prev = self.agent_panel.scroll;
-            self.agent_panel.scroll_by(wheel_dy());
-            if (self.agent_panel.scroll - prev).abs() > 0.1 {
+            let prev = self.tabs_state.agent_panel.scroll;
+            self.tabs_state.agent_panel.scroll_by(wheel_dy());
+            if (self.tabs_state.agent_panel.scroll - prev).abs() > 0.1 {
                 self.request_redraw();
             }
             return;
         }
         // 鼠标在顶栏标签区上滚轮时横向滚动标签栏。
-        if self.header_state.tab_max_scroll > 0.0 && self.header_state.tab_area.contains(self.input_state.mouse.0, self.input_state.mouse.1) {
+        if self.tabs_state.header_state.tab_max_scroll > 0.0 && self.tabs_state.header_state.tab_area.contains(self.pointer.input_state.mouse.0, self.pointer.input_state.mouse.1) {
             let dx = match delta {
                 MouseScrollDelta::LineDelta(x, y) => {
                     if x.abs() > y.abs() {
@@ -847,7 +847,7 @@ impl TincApp {
                     }
                 }
             };
-            self.header_state.tab_scroll = (self.header_state.tab_scroll - dx).clamp(0.0, self.header_state.tab_max_scroll);
+            self.tabs_state.header_state.tab_scroll = (self.tabs_state.header_state.tab_scroll - dx).clamp(0.0, self.tabs_state.header_state.tab_max_scroll);
             self.request_redraw();
             return;
         }
@@ -855,16 +855,16 @@ impl TincApp {
             return;
         }
         let target_id = self
-            .pane_and_rect_at(self.input_state.mouse.0, self.input_state.mouse.1)
+            .pane_and_rect_at(self.pointer.input_state.mouse.0, self.pointer.input_state.mouse.1)
             .map(|(p, _)| p.id)
-            .or_else(|| self.tabs.get(self.active).map(|t| t.id));
+            .or_else(|| self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id));
         let Some(target_id) = target_id else {
             return;
         };
         let wants_mouse = self
             .pane_by_id(target_id)
             .is_some_and(|t| t.ended.is_none() && input::wants_mouse(t.modes))
-            && !self.input_state.modifiers.shift_key();
+            && !self.pointer.input_state.modifiers.shift_key();
         // 与上游 Winc #2162 对齐：程序开启鼠标上报时每格滚轮发送 1 次上报，由程序决定滚动距离。
         let line_mult = if wants_mouse { 1.0 } else { 3.0 };
         let delta_lines = match delta {
@@ -876,7 +876,7 @@ impl TincApp {
         if delta_lines.abs() < 1e-4 {
             return;
         }
-        if wants_mouse && let Some(cell) = self.screen_cell_at(self.input_state.mouse.0, self.input_state.mouse.1) {
+        if wants_mouse && let Some(cell) = self.screen_cell_at(self.pointer.input_state.mouse.0, self.pointer.input_state.mouse.1) {
             let steps = if let Some(tab) = self.pane_by_id_mut(target_id) {
                 tab.scroll_rest += delta_lines;
                 let whole = tab.scroll_rest.trunc() as isize;

@@ -5,22 +5,22 @@ use super::*;
 
 impl TincApp {
     pub(super) fn next_hc_generation(&mut self) -> u64 {
-        self.hc_runtime.next_gen = self.hc_runtime.next_gen.wrapping_add(1).max(1);
-        self.hc_runtime.next_gen
+        self.transport_state.hc_runtime.next_gen = self.transport_state.hc_runtime.next_gen.wrapping_add(1).max(1);
+        self.transport_state.hc_runtime.next_gen
     }
 
     /// 判断新建终端是否应走 `herdr-core` 后端。
     pub(super) fn use_hc_backend(&mut self) -> bool {
-        if self.hc_runtime.config.backend != hc::TerminalBackend::HerdrCore {
+        if self.transport_state.hc_runtime.config.backend != hc::TerminalBackend::HerdrCore {
             return false;
         }
-        self.hc_runtime.available = hc::is_available(&self.hc_runtime.config);
-        self.hc_runtime.available
+        self.transport_state.hc_runtime.available = hc::is_available(&self.transport_state.hc_runtime.config);
+        self.transport_state.hc_runtime.available
     }
 
     /// 在现有窗格内通过直连 `tinc-pty` 管道启动 `hc attach`（严禁嵌套进 `tinc-pty --daemon`）。
     pub(super) fn spawn_hc_attach(&mut self, pane_id: u16, addr: &str, with_history: bool) -> bool {
-        let Some(hc_bin) = hc::resolve_hc_bin(&self.hc_runtime.config) else {
+        let Some(hc_bin) = hc::resolve_hc_bin(&self.transport_state.hc_runtime.config) else {
             return false;
         };
         if !self.ensure_pipe_transport() {
@@ -33,7 +33,7 @@ impl TincApp {
             .pane_by_id(pane_id)
             .map_or_else(|| self.default_grid_size(), |p| p.size);
         let mut env = local_env(&self.config, self.window_host.window_key, pane_id);
-        for kv in &self.hc_runtime.config.env {
+        for kv in &self.transport_state.hc_runtime.config.env {
             if let Some((k, v)) = kv.split_once('=') {
                 env.push((k.as_bytes().to_vec(), v.as_bytes().to_vec()));
             }
@@ -90,7 +90,7 @@ impl TincApp {
     /// 消费后台 `hc` 线程回传的事件，完成 attach、恢复、重连或回退。
     pub(super) fn poll_hc_events(&mut self) -> bool {
         let mut changed = false;
-        while let Ok(ev) = self.hc_runtime.rx.try_recv() {
+        while let Ok(ev) = self.transport_state.hc_runtime.rx.try_recv() {
             changed = true;
             match ev {
                 hc::HcEvent::Started {
@@ -100,18 +100,18 @@ impl TincApp {
                 } => {
                     let valid = self.ipc_has_pane(pane_id)
                         && self
-                            .hc_runtime.panes
+                            .transport_state.hc_runtime.panes
                             .get(&pane_id)
                             .is_some_and(|hp| hp.generation == generation);
                     if !valid {
                         if let Ok(addr) = result {
-                            hc::spawn_kill(self.hc_runtime.config.clone(), addr);
+                            hc::spawn_kill(self.transport_state.hc_runtime.config.clone(), addr);
                         }
                         continue;
                     }
                     match result {
                         Ok(addr) => {
-                            let pending = if let Some(hp) = self.hc_runtime.panes.get_mut(&pane_id) {
+                            let pending = if let Some(hp) = self.transport_state.hc_runtime.panes.get_mut(&pane_id) {
                                 hp.addr = addr.clone();
                                 hp.starting = false;
                                 hp.lost = false;
@@ -122,7 +122,7 @@ impl TincApp {
                                 Vec::new()
                             };
                             if !self.spawn_hc_attach(pane_id, &addr, false) {
-                                self.hc_runtime.panes.remove(&pane_id);
+                                self.transport_state.hc_runtime.panes.remove(&pane_id);
                                 let cwd = self
                                     .pane_by_id(pane_id)
                                     .map(|p| p.cwd.clone())
@@ -134,7 +134,7 @@ impl TincApp {
                             self.sync_terminal_sizes();
                         }
                         Err(msg) => {
-                            let removed = self.hc_runtime.panes.remove(&pane_id);
+                            let removed = self.transport_state.hc_runtime.panes.remove(&pane_id);
                             let pending = removed
                                 .as_ref()
                                 .map(|hp| hp.pending_input.clone())
@@ -153,7 +153,7 @@ impl TincApp {
                                     .find(|a| !a.starts_with('-'))
                                     .cloned()
                                     .unwrap_or_else(|| "remote".to_owned());
-                                self.paste_state.pane_ssh.insert(
+                                self.transport_state.paste_state.pane_ssh.insert(
                                     pane_id,
                                     paste::SshSession {
                                         ssh_args,
@@ -217,7 +217,7 @@ impl TincApp {
                 } => {
                     let valid = self.ipc_has_pane(pane_id)
                         && self
-                            .hc_runtime.panes
+                            .transport_state.hc_runtime.panes
                             .get(&pane_id)
                             .is_some_and(|hp| hp.generation == generation);
                     if !valid {
@@ -229,12 +229,12 @@ impl TincApp {
                     if alive {
                         if missing_space {
                             hc::spawn_ensure_space_label(
-                                self.hc_runtime.config.clone(),
+                                self.transport_state.hc_runtime.config.clone(),
                                 addr.clone(),
                                 cwd.clone(),
                             );
                         }
-                        let pending = if let Some(hp) = self.hc_runtime.panes.get_mut(&pane_id) {
+                        let pending = if let Some(hp) = self.transport_state.hc_runtime.panes.get_mut(&pane_id) {
                             hp.starting = false;
                             hp.lost = false;
                             hp.retry_count = 0;
@@ -244,7 +244,7 @@ impl TincApp {
                             Vec::new()
                         };
                         if !self.spawn_hc_attach(pane_id, &addr, true) {
-                            self.hc_runtime.panes.remove(&pane_id);
+                            self.transport_state.hc_runtime.panes.remove(&pane_id);
                             self.spawn_local_fallback(pane_id, cwd.into_bytes());
                         } else if !pending.is_empty() {
                             self.send_input_to_pane(pane_id, pending);
@@ -253,7 +253,7 @@ impl TincApp {
                     } else {
                         // 原终端已结束：若仍启用 hc 则新起一个，否则回退本地 shell。
                         let pending = self
-                            .hc_runtime.panes
+                            .transport_state.hc_runtime.panes
                             .remove(&pane_id)
                             .map(|hp| hp.pending_input)
                             .unwrap_or_default();
@@ -261,16 +261,16 @@ impl TincApp {
                             let new_gen = self.next_hc_generation();
                             let mut hp = hc::HcPane::starting(hc::HcMode::Owned, new_gen);
                             hp.pending_input = pending;
-                            self.hc_runtime.panes.insert(pane_id, hp);
+                            self.transport_state.hc_runtime.panes.insert(pane_id, hp);
                             hc::spawn_start(
-                                self.hc_runtime.config.clone(),
+                                self.transport_state.hc_runtime.config.clone(),
                                 pane_id,
                                 new_gen,
                                 cwd,
                                 None,
                                 self.config.terminal_shell_integration != Some(false),
                                 self.window_host.window_key,
-                                self.hc_runtime.tx.clone(),
+                                self.transport_state.hc_runtime.tx.clone(),
                                 Arc::clone(&self.window_host.wake),
                             );
                         } else {
@@ -287,7 +287,7 @@ impl TincApp {
                     check,
                 } => {
                     let Some((addr, quick)) = self
-                        .hc_runtime.panes
+                        .transport_state.hc_runtime.panes
                         .get(&pane_id)
                         .filter(|hp| hp.generation == generation)
                         .map(|hp| (hp.addr.clone(), hp.attached_at.elapsed() < hc::QUICK_EXIT_GUARD))
@@ -295,7 +295,7 @@ impl TincApp {
                         continue;
                     };
                     if !self.ipc_has_pane(pane_id) {
-                        self.hc_runtime.panes.remove(&pane_id);
+                        self.transport_state.hc_runtime.panes.remove(&pane_id);
                         continue;
                     }
                     match check {
@@ -304,11 +304,11 @@ impl TincApp {
                                 NoticeLevel::Error,
                                 crate::i18n::tr_fmt!("重新附加 Herdr 终端 {addr} 失败", "Failed to reattach Herdr terminal {addr}"),
                             );
-                            self.hc_runtime.panes.remove(&pane_id);
+                            self.transport_state.hc_runtime.panes.remove(&pane_id);
                             self.close_pane_by_id(pane_id);
                         }
                         hc::HcExitCheck::Live => {
-                            if let Some(hp) = self.hc_runtime.panes.get_mut(&pane_id) {
+                            if let Some(hp) = self.transport_state.hc_runtime.panes.get_mut(&pane_id) {
                                 hp.lost = false;
                                 hp.retry_count = 0;
                                 hp.attached_at = Instant::now();
@@ -318,13 +318,13 @@ impl TincApp {
                             }
                             self.send_to_pipe(&ToHelper::Close { tab: pane_id });
                             let _ = self.spawn_hc_attach(pane_id, &addr, true);
-                            if self.toast.level == NoticeLevel::Warning {
+                            if self.tabs_state.header_state.toast.level == NoticeLevel::Warning {
                                 self.dismiss_notice();
                             }
                             self.sync_terminal_sizes();
                         }
                         hc::HcExitCheck::Unreachable(msg) => {
-                            let (delay, cur_gen) = if let Some(hp) = self.hc_runtime.panes.get_mut(&pane_id) {
+                            let (delay, cur_gen) = if let Some(hp) = self.transport_state.hc_runtime.panes.get_mut(&pane_id) {
                                 hp.lost = true;
                                 let d = hc::retry_delay(hp.retry_count);
                                 hp.retry_count = hp.retry_count.saturating_add(1);
@@ -337,26 +337,26 @@ impl TincApp {
                                 crate::i18n::tr_fmt!("等待 Herdr 重连（{addr}）：{msg}", "Waiting for Herdr reconnect ({addr}): {msg}"),
                             );
                             hc::spawn_check_exit(
-                                self.hc_runtime.config.clone(),
+                                self.transport_state.hc_runtime.config.clone(),
                                 pane_id,
                                 cur_gen,
                                 addr,
                                 Some(delay),
-                                self.hc_runtime.tx.clone(),
+                                self.transport_state.hc_runtime.tx.clone(),
                                 Arc::clone(&self.window_host.wake),
                             );
                         }
                         hc::HcExitCheck::Gone => {
-                            self.hc_runtime.panes.remove(&pane_id);
+                            self.transport_state.hc_runtime.panes.remove(&pane_id);
                             self.close_pane_by_id(pane_id);
                         }
                     }
                 }
                 hc::HcEvent::LiveListed { result } => {
-                    self.hc_runtime.live_in_flight = false;
+                    self.transport_state.hc_runtime.live_in_flight = false;
                     match result {
                         Ok(items) => {
-                            self.hc_runtime.live_cache = items;
+                            self.transport_state.hc_runtime.live_cache = items;
                             self.show_hc_attach_menu();
                         }
                         Err(msg) => {
@@ -368,10 +368,10 @@ impl TincApp {
                     }
                 }
                 hc::HcEvent::MachinesListed { result } => {
-                    self.hc_runtime.machines_in_flight = false;
+                    self.transport_state.hc_runtime.machines_in_flight = false;
                     match result {
                         Ok(machines) => {
-                            self.hc_runtime.machines_cache = machines;
+                            self.transport_state.hc_runtime.machines_cache = machines;
                             self.show_hc_machines_menu();
                         }
                         Err(msg) => {
@@ -385,8 +385,8 @@ impl TincApp {
                 hc::HcEvent::Installed { result } => {
                     self.settings.hc_installing = false;
                     hc::invalidate_hc_bin_cache();
-                    self.settings.refresh_hc_status(&self.hc_runtime.config, false);
-                    self.hc_runtime.available = self.settings.hc_bin_path.is_some();
+                    self.settings.refresh_hc_status(&self.transport_state.hc_runtime.config, false);
+                    self.transport_state.hc_runtime.available = self.settings.hc_bin_path.is_some();
                     self.settings.hc_install_notice = Some(match result {
                         Ok(msg) => (msg, false),
                         Err(err) => (crate::i18n::tr_fmt!("安装失败：{err}", "Installation failed: {err}"), true),
@@ -400,19 +400,19 @@ impl TincApp {
     /// 处理 `hc attach` 子进程退出：后台复查目标终端存活状态决定重连或关闭。
     pub(super) fn on_hc_attach_exited(&mut self, pane_id: u16) {
         let Some((addr, generation)) = self
-            .hc_runtime.panes
+            .transport_state.hc_runtime.panes
             .get(&pane_id)
             .map(|hp| (hp.addr.clone(), hp.generation))
         else {
             return;
         };
         hc::spawn_check_exit(
-            self.hc_runtime.config.clone(),
+            self.transport_state.hc_runtime.config.clone(),
             pane_id,
             generation,
             addr,
             None,
-            self.hc_runtime.tx.clone(),
+            self.transport_state.hc_runtime.tx.clone(),
             Arc::clone(&self.window_host.wake),
         );
     }
@@ -441,7 +441,7 @@ impl TincApp {
         if pane.ended == Some(TabEnd::Disconnected) {
             return hc::BackendTint::Lost;
         }
-        let Some(hp) = self.hc_runtime.panes.get(&pane.id) else {
+        let Some(hp) = self.transport_state.hc_runtime.panes.get(&pane.id) else {
             return hc::BackendTint::None;
         };
         if hp.lost {
@@ -463,7 +463,7 @@ impl TincApp {
 
     /// 返回单个窗格在标签悬停 Tooltip 右侧副行展示的极简后端归属文案。
     pub(crate) fn pane_backend_tooltip_label(&self, pane: &TermTab) -> std::borrow::Cow<'static, str> {
-        if let Some(hp) = self.hc_runtime.panes.get(&pane.id) {
+        if let Some(hp) = self.transport_state.hc_runtime.panes.get(&pane.id) {
             if hp.lost || pane.ended == Some(TabEnd::Disconnected) {
                 return std::borrow::Cow::Borrowed(tr("Herdr · 已断开", "Herdr · Disconnected"));
             }
@@ -480,8 +480,8 @@ impl TincApp {
 
     /// 校验 `hc` 可执行文件是否就绪；缺失时弹出统一警告并附带「打开集成设置」快捷按钮。
     fn ensure_hc_available(&mut self) -> bool {
-        self.hc_runtime.available = hc::is_available(&self.hc_runtime.config);
-        if !self.hc_runtime.available {
+        self.transport_state.hc_runtime.available = hc::is_available(&self.transport_state.hc_runtime.config);
+        if !self.transport_state.hc_runtime.available {
             self.show_notice_with_action(
                 NoticeLevel::Warning,
                 tr(
@@ -496,18 +496,18 @@ impl TincApp {
                 Duration::from_secs(12),
             );
         }
-        self.hc_runtime.available
+        self.transport_state.hc_runtime.available
     }
 
     /// 返回指定标签当前窗格（或首个托管窗格）的非空 `herdr-core` 地址。
     pub(super) fn tab_hc_address(&self, tab: &TermTab) -> Option<&str> {
-        if let Some(hp) = self.hc_runtime.panes.get(&tab.id)
+        if let Some(hp) = self.transport_state.hc_runtime.panes.get(&tab.id)
             && !hp.addr.is_empty()
         {
             return Some(hp.addr.as_str());
         }
         tab.panes().find_map(|p| {
-            self.hc_runtime.panes
+            self.transport_state.hc_runtime.panes
                 .get(&p.id)
                 .map(|hp| hp.addr.as_str())
                 .filter(|a| !a.is_empty())
@@ -517,7 +517,7 @@ impl TincApp {
     /// 复制指定标签的 `herdr-core` 终端地址到系统剪贴板。
     pub(super) fn copy_tab_hc_address(&mut self, tab_idx: usize) {
         let Some(addr) = self
-            .tabs
+            .tabs_state.tabs
             .get(tab_idx)
             .and_then(|tab| self.tab_hc_address(tab))
             .map(str::to_owned)
@@ -531,13 +531,13 @@ impl TincApp {
 
     /// 异步查询 `hc ls --json` 并在完成后弹出可附加终端菜单。
     pub(super) fn open_hc_attach_picker(&mut self) {
-        if self.hc_runtime.live_in_flight || !self.ensure_hc_available() {
+        if self.transport_state.hc_runtime.live_in_flight || !self.ensure_hc_available() {
             return;
         }
-        self.hc_runtime.live_in_flight = true;
+        self.transport_state.hc_runtime.live_in_flight = true;
         hc::spawn_list_live(
-            self.hc_runtime.config.clone(),
-            self.hc_runtime.tx.clone(),
+            self.transport_state.hc_runtime.config.clone(),
+            self.transport_state.hc_runtime.tx.clone(),
             Arc::clone(&self.window_host.wake),
         );
     }
@@ -545,13 +545,13 @@ impl TincApp {
     #[cfg(target_os = "macos")]
     fn popup_hc_menu(&mut self, entries: &[crate::menu::PopupEntry]) {
         let (x, y) = self
-            .header_state.header_hits
+            .tabs_state.header_state.header_hits
             .iter()
             .find(|(_, hit)| *hit == HeaderHit::ConnectMenu)
             .map_or_else(
                 || {
                     (
-                        (self.window_geometry.window_size.0 - 16.0).max(16.0),
+                        (self.window_host.window_geometry.window_size.0 - 16.0).max(16.0),
                         HEADER_HEIGHT + menu_ops::MENU_BELOW_OFFSET,
                     )
                 },
@@ -563,22 +563,22 @@ impl TincApp {
     #[cfg(target_os = "macos")]
     pub(super) fn show_hc_attach_menu(&mut self) {
         use crate::menu::PopupEntry;
-        if self.hc_runtime.live_cache.is_empty() {
+        if self.transport_state.hc_runtime.live_cache.is_empty() {
             self.show_notice_level(
                 NoticeLevel::Info,
                 tr("当前没有运行中的 Herdr 终端", "No running Herdr terminals").to_owned(),
             );
             return;
         }
-        self.hc_runtime.live_cache
+        self.transport_state.hc_runtime.live_cache
             .sort_by(|a, b| state::cmp_ascii_ci(&a.address, &b.address));
-        let mut entries: Vec<PopupEntry> = Vec::with_capacity(self.hc_runtime.live_cache.len() + 1);
-        let hc_panes = &self.hc_runtime.panes;
+        let mut entries: Vec<PopupEntry> = Vec::with_capacity(self.transport_state.hc_runtime.live_cache.len() + 1);
+        let hc_panes = &self.transport_state.hc_runtime.panes;
         Self::append_ordered_entries(
             &mut entries,
-            &mut self.hc_runtime.live_cache,
+            &mut self.transport_state.hc_runtime.live_cache,
             |item| item.address.split('/').next().unwrap_or(&item.address),
-            &self.shared_history.recent_remotes,
+            &self.tabs_state.search_state.shared_history.recent_remotes,
             |i, item| {
                 let attached = hc_panes.values().any(|hp| hp.addr == item.address);
                 let label = match (item.name.is_empty(), item.cwd.is_empty()) {
@@ -613,10 +613,10 @@ impl TincApp {
         {
             self.record_recent_remote(machine);
         }
-        for (tab_idx, tab) in self.tabs.iter().enumerate() {
+        for (tab_idx, tab) in self.tabs_state.tabs.iter().enumerate() {
             for (pane_at, pane) in tab.split_order().into_iter().enumerate() {
                 if self
-                    .hc_runtime.panes
+                    .transport_state.hc_runtime.panes
                     .get(&pane.id)
                     .is_some_and(|hp| hp.addr == addr)
                 {
@@ -633,12 +633,12 @@ impl TincApp {
         let size = self.default_grid_size();
         let mut tab = TermTab::new(id, size);
         tab.cwd = cwd.into_bytes();
-        self.tabs.push(tab);
-        self.split_layouts.push(TabLayout::single(id));
-        self.active = self.tabs.len() - 1;
+        self.tabs_state.tabs.push(tab);
+        self.tabs_state.split_layouts.push(TabLayout::single(id));
+        self.tabs_state.active = self.tabs_state.tabs.len() - 1;
         self.set_focus(Focus::Terminal);
         let generation = self.next_hc_generation();
-        self.hc_runtime.panes.insert(
+        self.transport_state.hc_runtime.panes.insert(
             id,
             hc::HcPane {
                 generation,
@@ -654,11 +654,11 @@ impl TincApp {
             },
         );
         if !self.spawn_hc_attach(id, &addr, true) {
-            self.hc_runtime.panes.remove(&id);
-            self.tabs.pop();
-            self.split_layouts.pop();
-            if self.active >= self.tabs.len() {
-                self.active = self.tabs.len().saturating_sub(1);
+            self.transport_state.hc_runtime.panes.remove(&id);
+            self.tabs_state.tabs.pop();
+            self.tabs_state.split_layouts.pop();
+            if self.tabs_state.active >= self.tabs_state.tabs.len() {
+                self.tabs_state.active = self.tabs_state.tabs.len().saturating_sub(1);
             }
             self.show_notice_level(
                 NoticeLevel::Error,
@@ -673,20 +673,20 @@ impl TincApp {
 
     /// 异步查询 `hc machine ls --json` 并在完成后弹出远程机器菜单。
     pub(super) fn open_hc_machines_picker(&mut self) {
-        if self.hc_runtime.machines_in_flight || !self.ensure_hc_available() {
+        if self.transport_state.hc_runtime.machines_in_flight || !self.ensure_hc_available() {
             return;
         }
-        self.hc_runtime.machines_in_flight = true;
+        self.transport_state.hc_runtime.machines_in_flight = true;
         hc::spawn_list_machines(
-            self.hc_runtime.config.clone(),
-            self.hc_runtime.tx.clone(),
+            self.transport_state.hc_runtime.config.clone(),
+            self.transport_state.hc_runtime.tx.clone(),
             Arc::clone(&self.window_host.wake),
         );
     }
 
     /// 返回 `herdr-core` 窗格当前处于启动中或断线重连中的状态提示 `(文案, 是否断线警告)`。
     pub(crate) fn hc_pane_status_banner(&self, pane_id: u16) -> Option<(&'static str, bool)> {
-        let hp = self.hc_runtime.panes.get(&pane_id)?;
+        let hp = self.transport_state.hc_runtime.panes.get(&pane_id)?;
         if hp.lost {
             Some((
                 tr(
@@ -708,7 +708,7 @@ impl TincApp {
     #[cfg(target_os = "macos")]
     pub(super) fn show_hc_machines_menu(&mut self) {
         use crate::menu::PopupEntry;
-        if self.hc_runtime.machines_cache.is_empty() {
+        if self.transport_state.hc_runtime.machines_cache.is_empty() {
             self.show_notice_level(
                 NoticeLevel::Info,
                 tr(
@@ -719,12 +719,12 @@ impl TincApp {
             );
             return;
         }
-        let mut entries: Vec<PopupEntry> = Vec::with_capacity(self.hc_runtime.machines_cache.len() + 1);
+        let mut entries: Vec<PopupEntry> = Vec::with_capacity(self.transport_state.hc_runtime.machines_cache.len() + 1);
         Self::append_ordered_entries(
             &mut entries,
-            &mut self.hc_runtime.machines_cache,
+            &mut self.transport_state.hc_runtime.machines_cache,
             |m| m.name.as_str(),
-            &self.shared_history.recent_remotes,
+            &self.tabs_state.search_state.shared_history.recent_remotes,
             |i, m| {
                 let state_text = match m.state.as_str() {
                     "connected" => tr("已连接", "connected"),
@@ -762,7 +762,7 @@ impl TincApp {
     ) -> (u16, u64) {
         self.finish_rename(true);
         self.stash_inline_agent_for_switch();
-        if self.agent_panel.pending_payload.is_some() {
+        if self.tabs_state.agent_panel.pending_payload.is_some() {
             self.cancel_agent_pick();
         }
         self.start_helper();
@@ -772,15 +772,15 @@ impl TincApp {
         if !cwd.is_empty() {
             tab.cwd = cwd;
         }
-        self.tabs.push(tab);
-        self.split_layouts.push(TabLayout::single(id));
-        self.active = self.tabs.len() - 1;
+        self.tabs_state.tabs.push(tab);
+        self.tabs_state.split_layouts.push(TabLayout::single(id));
+        self.tabs_state.active = self.tabs_state.tabs.len() - 1;
         self.set_focus(Focus::Terminal);
         let generation = self.next_hc_generation();
         let mut hp = hc::HcPane::starting(hc::HcMode::Owned, generation);
         hp.target_machine = target_machine;
         hp.fallback_ssh = fallback_ssh;
-        self.hc_runtime.panes.insert(id, hp);
+        self.transport_state.hc_runtime.panes.insert(id, hp);
         (id, generation)
     }
 
@@ -803,14 +803,14 @@ impl TincApp {
         let cwd = String::from_utf8_lossy(&cwd_bytes).into_owned();
         let (id, generation) = self.create_hc_owned_tab(cwd_bytes, None, None);
         hc::spawn_start(
-            self.hc_runtime.config.clone(),
+            self.transport_state.hc_runtime.config.clone(),
             id,
             generation,
             cwd,
             None,
             self.config.terminal_shell_integration != Some(false),
             self.window_host.window_key,
-            self.hc_runtime.tx.clone(),
+            self.transport_state.hc_runtime.tx.clone(),
             Arc::clone(&self.window_host.wake),
         );
         self.finish_hc_tab_creation();
@@ -821,14 +821,14 @@ impl TincApp {
         self.record_recent_remote(&machine);
         let (id, generation) = self.create_hc_owned_tab(Vec::new(), Some(machine.clone()), None);
         hc::spawn_start(
-            self.hc_runtime.config.clone(),
+            self.transport_state.hc_runtime.config.clone(),
             id,
             generation,
             String::new(),
             Some(machine),
             false,
             self.window_host.window_key,
-            self.hc_runtime.tx.clone(),
+            self.transport_state.hc_runtime.tx.clone(),
             Arc::clone(&self.window_host.wake),
         );
         self.finish_hc_tab_creation();
@@ -843,14 +843,14 @@ impl TincApp {
             Some(spec.ssh_args),
         );
         hc::spawn_start_ssh(
-            self.hc_runtime.config.clone(),
+            self.transport_state.hc_runtime.config.clone(),
             id,
             generation,
             spec.target,
             spec.host_name,
             spec.cwd,
             self.window_host.window_key,
-            self.hc_runtime.tx.clone(),
+            self.transport_state.hc_runtime.tx.clone(),
             Arc::clone(&self.window_host.wake),
         );
         self.finish_hc_tab_creation();

@@ -14,7 +14,7 @@ const TAB_DOT_EXTRA_W: f32 = 10.0;
 pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let width = app.window_geometry.window_size.0;
+    let width = app.window_host.window_geometry.window_size.0;
     let full_header = Rect::new(0.0, 0.0, width, HEADER_HEIGHT);
     let header = app.header_rect();
     let y = ISLAND_MARGIN + (TOP_BAR - TAB_PILL_HEIGHT) / 2.0;
@@ -41,14 +41,14 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let right_edge = broadcast_pill.as_ref().map_or(new_agent.x, |(r, _)| r.x);
     let room = (right_edge - bar_gap - BUTTON - bar_gap - left).max(0.0);
     let area = Rect::new(left, header.y, room, header.h).intersect(header);
-    app.header_state.tab_area = area;
+    app.tabs_state.header_state.tab_area = area;
 
-    let mut hits = std::mem::take(&mut app.header_state.header_hits);
+    let mut hits = std::mem::take(&mut app.tabs_state.header_state.header_hits);
     hits.clear();
     let new_x = draw_header_tabs(app, frame, area, y, &mut hits);
 
     if let Some((pill, text)) = broadcast_pill {
-        let hovered = app.hover == Some(HeaderHit::BroadcastInput);
+        let hovered = app.tabs_state.header_state.hover_state.hover == Some(HeaderHit::BroadcastInput);
         let fill = if hovered { p.warning } else { p.warning.alpha(0.24) };
         let fg = if hovered { p.editor_bg } else { p.warning };
         frame.rect_clipped(pill, pill.h / 2.0, fill, header);
@@ -73,7 +73,7 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     );
 
     let new_agent_loading =
-        app.probes.pending_new_agent_tab_menu.is_some() && app.probes.agents_probe_started_at.is_some();
+        app.runtime_caches.probes.pending_new_agent_tab_menu.is_some() && app.runtime_caches.probes.agents_probe_started_at.is_some();
     draw_header_icon_button(
         app,
         frame,
@@ -94,7 +94,7 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
             rect: connect,
             clip: header,
             hit: HeaderHit::ConnectMenu,
-            loading: app.probes.pending_connect_menu.is_some(),
+            loading: app.runtime_caches.probes.pending_connect_menu.is_some(),
         },
         &mut hits,
         icons::remote,
@@ -105,7 +105,7 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
         p,
         find,
         header,
-        app.hover == Some(HeaderHit::Find),
+        app.tabs_state.header_state.hover_state.hover == Some(HeaderHit::Find),
         app.find_bar_rect().is_some(),
     );
     icons::search(frame, center(find), 1.0, p.text_muted, header);
@@ -121,10 +121,10 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
             loading: false,
         },
         &mut hits,
-        |f, c, col, clip| icons::sidebar(f, c, app.agent_panel.open, col, clip),
+        |f, c, col, clip| icons::sidebar(f, c, app.tabs_state.agent_panel.open, col, clip),
     );
 
-    app.header_state.header_hits = hits;
+    app.tabs_state.header_state.header_hits = hits;
 }
 
 /// 顶栏图标按钮的布局与状态参数。
@@ -151,7 +151,7 @@ fn draw_header_icon_button(
         loading,
     } = btn;
     let p = &app.theme_state.palette;
-    let hovered = app.hover == Some(hit);
+    let hovered = app.tabs_state.header_state.hover_state.hover == Some(hit);
     draw_button(frame, p, rect, clip, hovered, false);
     if loading {
         icons::spinner(frame, center(rect), 5.5, super::spinner_turn(app), p.accent, clip);
@@ -174,11 +174,11 @@ pub(super) fn draw_header_tabs(
     const TRACK_PAD: f32 = 2.0;
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let n = app.tabs.len();
-    app.header_state.tab_rects.clear();
+    let n = app.tabs_state.tabs.len();
+    app.tabs_state.header_state.tab_rects.clear();
     if n == 0 {
-        app.header_state.tab_scroll = 0.0;
-        app.header_state.tab_max_scroll = 0.0;
+        app.tabs_state.header_state.tab_scroll = 0.0;
+        app.tabs_state.header_state.tab_max_scroll = 0.0;
         return area.x;
     }
 
@@ -186,9 +186,9 @@ pub(super) fn draw_header_tabs(
     let inner_room = (area.w - 2.0 * TRACK_PAD).max(0.0);
     let ui_size = app.theme_state.fonts.ui;
     // 每个标签按名字宽度 + 左右留白/关闭按钮（46px）算期望宽度；命中 Agent 图标时按并排外圈徽标数预留空间。
-    let mut names = std::mem::take(&mut app.render_cache.scratch.tab_names);
+    let mut names = std::mem::take(&mut app.runtime_caches.render_cache.scratch.tab_names);
     names.clear();
-    names.extend(app.tabs.iter().map(|tab| {
+    names.extend(app.tabs_state.tabs.iter().map(|tab| {
         let header_meta = app.tab_header_meta(tab.id);
         let badge_count = header_meta.map_or(0, |m| m.agent_badges.len());
         let icon_extra = if badge_count > 0 {
@@ -200,30 +200,30 @@ pub(super) fn draw_header_tabs(
                 || tab.group_mark().is_some();
             if has_leading_dot { TAB_DOT_EXTRA_W } else { 0.0 }
         };
-        let label = match app.search_state.rename.as_deref() {
+        let label = match app.tabs_state.search_state.rename.as_deref() {
             Some((id, field)) if *id == tab.id => field.text(),
             _ => tab_display_heading(app, tab),
         };
         (measure_cached(app, frame, ui_size, label) + 46.0 + icon_extra).ceil()
     }));
     let widths = fit_named_tabs(&names, inner_room);
-    app.render_cache.scratch.tab_names = names;
+    app.runtime_caches.render_cache.scratch.tab_names = names;
     let total: f32 =
         widths.iter().sum::<f32>() + TAB_GAP * n.saturating_sub(1) as f32;
     let max_scroll = (total - inner_room).max(0.0);
-    app.header_state.tab_max_scroll = max_scroll;
-    app.header_state.tab_scroll = app.header_state.tab_scroll.clamp(0.0, max_scroll);
+    app.tabs_state.header_state.tab_max_scroll = max_scroll;
+    app.tabs_state.header_state.tab_scroll = app.tabs_state.header_state.tab_scroll.clamp(0.0, max_scroll);
 
     // 正在看的标签滚入可视范围。
     let mut active_x = 0.0;
-    for w in &widths[..app.active.min(n)] {
+    for w in &widths[..app.tabs_state.active.min(n)] {
         active_x += *w + TAB_GAP;
     }
-    let active_w = widths.get(app.active).copied().unwrap_or(0.0);
-    if active_x < app.header_state.tab_scroll {
-        app.header_state.tab_scroll = active_x;
-    } else if active_x + active_w > app.header_state.tab_scroll + inner_room {
-        app.header_state.tab_scroll = (active_x + active_w - inner_room).clamp(0.0, max_scroll);
+    let active_w = widths.get(app.tabs_state.active).copied().unwrap_or(0.0);
+    if active_x < app.tabs_state.header_state.tab_scroll {
+        app.tabs_state.header_state.tab_scroll = active_x;
+    } else if active_x + active_w > app.tabs_state.header_state.tab_scroll + inner_room {
+        app.tabs_state.header_state.tab_scroll = (active_x + active_w - inner_room).clamp(0.0, max_scroll);
     }
 
     // 紧凑标签轨道：逐像素透明模式下改用半透明轨道，让未激活标签随外框一起透出毛玻璃，仅激活标签保持不透明凸起。
@@ -260,12 +260,12 @@ pub(super) fn draw_header_tabs(
         _ => None,
     };
 
-    let mut rename = app.search_state.rename.take();
-    let mut x = tabs_clip.x - app.header_state.tab_scroll;
+    let mut rename = app.tabs_state.search_state.rename.take();
+    let mut x = tabs_clip.x - app.tabs_state.header_state.tab_scroll;
 
     for (i, &w) in widths.iter().enumerate() {
         let rect = Rect::new(x, y, w, TAB_PILL_HEIGHT);
-        app.header_state.tab_rects.push(rect);
+        app.tabs_state.header_state.tab_rects.push(rect);
         let is_dragged = dragging.is_some_and(|(idx, _)| idx == i);
 
         if !is_dragged && rect.right() > tabs_clip.x && rect.x < tabs_clip.right() {
@@ -279,9 +279,9 @@ pub(super) fn draw_header_tabs(
 
     // 正在拖动的标签跟随鼠标水平移动，置顶绘制在其他标签之上。
     if let Some((idx, grab_offset)) = dragging
-        && let Some(&orig) = app.header_state.tab_rects.get(idx)
+        && let Some(&orig) = app.tabs_state.header_state.tab_rects.get(idx)
     {
-        let drag_x = (app.input_state.mouse.0 - grab_offset)
+        let drag_x = (app.pointer.input_state.mouse.0 - grab_offset)
             .clamp(tabs_clip.x, (tabs_clip.right() - orig.w).max(tabs_clip.x));
         let drag_rect = Rect::new(drag_x, y, orig.w, TAB_PILL_HEIGHT);
         let covered = frame.covered(drag_rect, TAB_CORNER_RADIUS);
@@ -290,14 +290,14 @@ pub(super) fn draw_header_tabs(
         });
         let _ = draw_terminal_tab(app, frame, idx, drag_rect, tabs_clip, hits, rename.as_deref_mut());
     }
-    app.search_state.rename = rename;
+    app.tabs_state.search_state.rename = rename;
 
     // 两侧还有更多标签时画渐隐遮罩（融回胶囊轨道底色）。
-    if app.header_state.tab_scroll > 0.5 {
+    if app.tabs_state.header_state.tab_scroll > 0.5 {
         let left_fade = Rect::new(tabs_clip.x, y, TAB_FADE.min(tabs_clip.w / 2.0), TAB_PILL_HEIGHT);
         fade(frame, left_fade, fade_bg, true);
     }
-    if app.header_state.tab_scroll < max_scroll - 0.5 {
+    if app.tabs_state.header_state.tab_scroll < max_scroll - 0.5 {
         let fw = TAB_FADE.min(tabs_clip.w / 2.0);
         let right_fade = Rect::new(tabs_clip.right() - fw, y, fw, TAB_PILL_HEIGHT);
         fade(frame, right_fade, fade_bg, false);
@@ -340,7 +340,7 @@ pub(super) fn draw_terminal_tab(
     rename: Option<&mut (u16, TextField)>,
 ) -> Option<Rect> {
     let p = &*app.theme_state.palette;
-    let tab = &app.tabs[i];
+    let tab = &app.tabs_state.tabs[i];
     let tint = app.tab_backend_tint(tab);
     if let Some((_, field)) = rename.filter(|(id, _)| *id == tab.id) {
         draw_tab_fill(frame, p, rect, true, false, clip);
@@ -358,9 +358,9 @@ pub(super) fn draw_terminal_tab(
             .filter(|c| c.w > 0.0 && c.h > 0.0);
     }
 
-    let active = i == app.active;
+    let active = i == app.tabs_state.active;
     let hovered = matches!(
-        app.hover,
+        app.tabs_state.header_state.hover_state.hover,
         Some(HeaderHit::Tab(j) | HeaderHit::Close(j) | HeaderHit::Unpin(j)) if j == i
     );
     draw_tab_fill(frame, p, rect, active, hovered, clip);
@@ -440,7 +440,7 @@ pub(super) fn draw_terminal_tab(
     let close = tab_close(rect);
     let close_hit = close.intersect(clip);
     if app.is_tab_pinned(i) {
-        let on = app.hover == Some(HeaderHit::Unpin(i));
+        let on = app.tabs_state.header_state.hover_state.hover == Some(HeaderHit::Unpin(i));
         if on {
             frame.rect_clipped(close, close.h / 2.0, p.hover, clip);
         }
@@ -456,7 +456,7 @@ pub(super) fn draw_terminal_tab(
         }
     } else {
         if active || hovered {
-            let on = app.hover == Some(HeaderHit::Close(i));
+            let on = app.tabs_state.header_state.hover_state.hover == Some(HeaderHit::Close(i));
             draw_tab_close(frame, p, close, on, clip);
         }
         if close_hit.w > 0.0 && close_hit.h > 0.0 {

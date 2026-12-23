@@ -62,9 +62,9 @@
   - `shell/windows.rs`：窗口定位、普通/设置/下拉终端创建与聚焦、`drop_closed` 与统一退出收尾 `prepare_app_exit`。
   - `shell/events.rs`：`ApplicationHandler<TincEvent>` 与菜单命令分发 `handle_menu_command`。
   - `shell/ipc_dispatch.rs`：Unix Socket IPC 路由与窗格定位。
-  - `shell/state_sync.rs`：多窗口状态快照落盘与配置/快捷键/搜索历史跨窗口同步；`shell/tests.rs` 单元测试。
+  - `shell/state_sync.rs`：多窗口状态快照落盘；配置/偏好/hc 与搜索历史/最近远程主机均以 `TincShell` 为权威，由自带基准快照与 `revision`/`change_seq` 的 `SettingsChange` 事件提交合并（丢弃陈旧/乱序提交；MRU 历史三路合并保留并发新增并传播清空）；`shell/tests.rs` 单元测试。
 - **应用状态与业务（`app.rs` & `app/`）**：
-  - `app.rs` / `app/init.rs` / `app/clipboard.rs` / `app/appearance.rs` / `app/state.rs`：`TincApp` 核心状态、窗口构造与挂载、剪贴板系统句柄、主题调色板/字体/窗口外观与配置 `adopt_*` 同步、会话持久化；主题与体积守卫测试独立在 `app/palette_tests.rs`。
+  - `app.rs` / `app/init.rs` / `app/ui_state.rs` / `app/clipboard.rs` / `app/appearance.rs` / `app/state.rs`：`TincApp` 核心状态、窗口构造与挂载、装箱状态子结构、剪贴板系统句柄、主题调色板/字体/窗口外观与配置 `adopt_*` 同步、会话持久化；主题与体积守卫测试独立在 `app/palette_tests.rs`。
   - `app/render_loop.rs`：VSync `DisplayLink` 帧合并、光标闪烁 `damage_next_frame` 局部增量重绘、防抖刷盘与定时唤醒。
   - `app/tabs.rs` / `app/layout.rs` / `app/geometry.rs`：多标签与跨窗口移动标签、嵌套分屏树、命中区域计算与统一滚动条自动隐藏/悬停加粗状态机（`ScrollbarUiState`）。
   - `app/terminal.rs` & `app/terminal/` / `app/find.rs`：终端状态、OSC 133/7501、链接定位、单窗格与全局查找。

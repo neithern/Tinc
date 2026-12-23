@@ -203,6 +203,7 @@ impl TincShell {
             .unwrap_or_else(crate::app::terminal::minimal_local_shells);
         let mut app = TincApp::new(TincAppInit {
             window_key: key,
+            settings_rev: self.settings_rev,
             config: self.config.clone(),
             themes: Arc::clone(&self.themes),
             font_system,
@@ -223,12 +224,12 @@ impl TincShell {
         if let Some(agents) = &self.installed_agents {
             app.adopt_installed_agents(agents.clone());
         } else if self.agents_probing {
-            app.probes.agents_probe_started_at = Some(std::time::Instant::now());
+            app.runtime_caches.probes.agents_probe_started_at = Some(std::time::Instant::now());
         }
         if self.hc_probed && crate::app::ssh_config::is_ssh_hosts_cached() {
-            app.probes.connect_probed = true;
+            app.runtime_caches.probes.connect_probed = true;
         }
-        app.probes.shells_probed = self.shells.is_some();
+        app.runtime_caches.probes.shells_probed = self.shells.is_some();
         (key, app)
     }
 
@@ -255,7 +256,7 @@ impl TincShell {
             })
         };
         app.attach_window(window, background);
-        if !quick && !app.flags.is_settings_window {
+        if !quick && !app.window_host.flags.is_settings_window {
             let mode = if app.has_any_transport() {
                 "first_window_shown (prewarm=attached)"
             } else {
@@ -300,7 +301,7 @@ impl TincShell {
         };
         let (width, height, position, maximized) = place_window(frame, event_loop);
         let (key, mut app) = self.create_app(font_system, restored, false);
-        app.flags.is_quick_terminal = quick;
+        app.window_host.flags.is_quick_terminal = quick;
         if !quick && std::mem::take(&mut self.show_welcome_help) {
             app.set_welcome_help_replay(crate::cli::welcome_help_replay());
         }
@@ -347,7 +348,7 @@ impl TincShell {
             && let Some(slot) = self
                 .windows
                 .iter_mut()
-                .find(|s| s.key == key && !s.app.flags.should_close)
+                .find(|s| s.key == key && !s.app.window_host.flags.should_close)
         {
             slot.app.open_settings_page(page);
             self.raise_window(key);
@@ -420,7 +421,7 @@ impl TincShell {
         {
             let other_visible = self.windows.iter().any(|s| {
                 s.key != qkey
-                    && !s.app.flags.should_close
+                    && !s.app.window_host.flags.should_close
                     && s.app
                         .window_host.window
                         .as_ref()
@@ -445,7 +446,7 @@ impl TincShell {
             return;
         }
         let qkey = match self.quick_key {
-            Some(k) if self.slot(k).is_some_and(|s| !s.app.flags.should_close) => k,
+            Some(k) if self.slot(k).is_some_and(|s| !s.app.window_host.flags.should_close) => k,
             _ => match self.spawn_window_inner(event_loop, true, None, false) {
                 Some(k) => k,
                 None => return,
@@ -470,13 +471,13 @@ impl TincShell {
             && let Some(pos) = self
                 .windows
                 .iter()
-                .position(|s| s.key == key && !s.app.flags.should_close)
+                .position(|s| s.key == key && !s.app.window_host.flags.should_close)
         {
             return Some(&mut self.windows[pos].app);
         }
         self.windows
             .iter_mut()
-            .find(|s| !s.app.flags.should_close)
+            .find(|s| !s.app.window_host.flags.should_close)
             .map(|s| &mut s.app)
     }
 
@@ -486,7 +487,7 @@ impl TincShell {
             && let Some(pos) = self.windows.iter().position(|s| {
                 s.key == key
                     && s.is_open_terminal()
-                    && (!s.app.flags.is_quick_terminal || Self::is_slot_visible(s))
+                    && (!s.app.window_host.flags.is_quick_terminal || Self::is_slot_visible(s))
             })
         {
             return Some(pos);
@@ -541,39 +542,39 @@ impl TincShell {
     }
 
     pub(super) fn drop_closed(&mut self, event_loop: &ActiveEventLoop) {
-        let any_closing = self.windows.iter().any(|slot| slot.app.flags.should_close);
+        let any_closing = self.windows.iter().any(|slot| slot.app.window_host.flags.should_close);
         if !any_closing {
             return;
         }
         for slot in &mut self.windows {
-            if slot.app.flags.should_close && Some(slot.key) == self.settings_key {
+            if slot.app.window_host.flags.should_close && Some(slot.key) == self.settings_key {
                 self.settings_key = None;
             }
         }
         // 最后一个普通终端窗口关闭时，连带关闭独立设置窗口和已隐藏的下拉终端并退出应用。
         if self.windows.iter().all(|slot| {
-            slot.app.flags.should_close
-                || slot.app.flags.is_settings_window
-                || (slot.app.flags.is_quick_terminal && !Self::is_slot_visible(slot))
+            slot.app.window_host.flags.should_close
+                || slot.app.window_host.flags.is_settings_window
+                || (slot.app.window_host.flags.is_quick_terminal && !Self::is_slot_visible(slot))
         }) {
             for slot in &mut self.windows {
-                if (slot.app.flags.is_settings_window || slot.app.flags.is_quick_terminal)
-                    && !slot.app.flags.should_close
+                if (slot.app.window_host.flags.is_settings_window || slot.app.window_host.flags.is_quick_terminal)
+                    && !slot.app.window_host.flags.should_close
                 {
-                    slot.app.flags.should_close = true;
+                    slot.app.window_host.flags.should_close = true;
                 }
             }
             self.settings_key = None;
             self.quick_key = None;
         }
-        let all_closing = self.windows.iter().all(|slot| slot.app.flags.should_close);
+        let all_closing = self.windows.iter().all(|slot| slot.app.window_host.flags.should_close);
         if all_closing {
             // 即将退出整个应用：直接走统一退出收尾，避免随后 `exiting()` 重复保存与清理。
             self.prepare_app_exit();
         } else {
             let has_open_normal = self.windows.iter().any(WindowSlot::is_open_normal);
             for slot in &mut self.windows {
-                if slot.app.flags.should_close {
+                if slot.app.window_host.flags.should_close {
                     slot.app
                         .await_pending_daemon_sessions(std::time::Duration::from_millis(250));
                     slot.app.flush_pending_config_saves();
@@ -589,14 +590,14 @@ impl TincShell {
             };
             self.persist_windows_state(mode);
             for slot in &mut self.windows {
-                if slot.app.flags.should_close {
-                    let force_kill = !slot.app.flags.is_quick_terminal && has_open_normal;
+                if slot.app.window_host.flags.should_close {
+                    let force_kill = !slot.app.window_host.flags.is_quick_terminal && has_open_normal;
                     slot.app.cleanup_daemon_sessions_on_close(force_kill);
                 }
             }
         }
         for slot in &mut self.windows {
-            if slot.app.flags.should_close {
+            if slot.app.window_host.flags.should_close {
                 // 先释放挂载在 NSView 上的渲染器，再隐藏窗口，避免析构顺序倒置与
                 // `windowShouldClose:` 栈帧内直接释放 NSWindow 触发 NSThemeFrame 崩溃。
                 slot.app.window_host.renderer = None;
@@ -622,12 +623,12 @@ impl TincShell {
                 let n = ord + 1;
                 let title = s
                     .app
-                    .tabs
-                    .get(s.app.active)
+                    .tabs_state.tabs
+                    .get(s.app.tabs_state.active)
                     .map(|t| t.label().to_owned())
                     .filter(|l| !l.is_empty())
                     .unwrap_or_else(|| "Tinc".to_owned());
-                let count = s.app.tabs.len();
+                let count = s.app.tabs_state.tabs.len();
                 let label = if count > 1 {
                     crate::i18n::tr_fmt!(
                         "窗口 {n} — {title}（{count} 个标签）",
@@ -659,7 +660,7 @@ impl TincShell {
         };
         let Some(saved_tab) = self
             .slot_mut(src_key)
-            .filter(|s| s.is_open_normal() && s.app.tabs.len() > 1)
+            .filter(|s| s.is_open_normal() && s.app.tabs_state.tabs.len() > 1)
             .and_then(|s| s.app.detach_tab_for_move(tab_idx))
         else {
             return;
@@ -693,7 +694,7 @@ impl TincShell {
             .slot_mut(src_key)
             .filter(|s| s.is_open_normal())
             .and_then(|s| {
-                let idx = s.app.active;
+                let idx = s.app.tabs_state.active;
                 s.app.detach_tab_for_move(idx)
             })
         else {
@@ -725,7 +726,7 @@ impl TincShell {
         }
         let mut best: Option<(u8, usize)> = None;
         for (idx, slot) in self.windows.iter().enumerate() {
-            if slot.app.flags.is_settings_window {
+            if slot.app.window_host.flags.is_settings_window {
                 continue;
             }
             if let Some(prio) = slot.app.top_attention_priority()

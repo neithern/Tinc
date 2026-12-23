@@ -633,19 +633,19 @@ pub(crate) fn should_open_inline_agent_via_shortcut(
 impl TincApp {
     /// 判断指定 Agent 在本机是否已安装（合并位掩码缓存与设置页探测列表）。
     pub(crate) fn is_agent_locally_installed(&self, kind: AgentKind) -> bool {
-        (self.probes.installed_agents_mask & kind.bit()) != 0
+        (self.runtime_caches.probes.installed_agents_mask & kind.bit()) != 0
             || self.settings.installed_agents.iter().any(|(k, _)| *k == kind)
     }
 
     /// 返回当前已知的本机已安装 Agent 位掩码（兼顾设置页最新探测列表）。
     pub(crate) fn effective_installed_agents_mask(&self) -> u32 {
-        self.probes.installed_agents_mask
+        self.runtime_caches.probes.installed_agents_mask
             | crate::agent::installed_agents_mask(&self.settings.installed_agents)
     }
 
     /// 提取当前活动窗格的前台状态（存活、替代屏幕、前台命令运行、活跃 Agent 窗格）。
     fn active_pane_inline_agent_flags(&self, tab: &TermTab) -> (bool, bool, bool, bool) {
-        let tab_alive = tab.ended.is_none() && !self.flags.crashed;
+        let tab_alive = tab.ended.is_none() && !self.window_host.flags.crashed;
         let alt_screen = tab.modes.has(Modes::ALT_SCREEN);
         let is_remote = super::ipc_ops::is_remote_or_container_pane(tab);
         // 手动在本地终端内执行 `ssh` 时，外层本地 OSC 133 会将整条 ssh 会话标记为 running；
@@ -665,14 +665,14 @@ impl TincApp {
     /// 判断用户是否为「呼出行内 Agent 快捷指令」绑定了自定义快捷键。
     #[inline]
     pub(crate) fn has_custom_inline_agent_shortcut(&self) -> bool {
-        self.shortcuts
+        self.prefs_state.shortcuts
             .chord(super::shortcuts::ShortcutAction::OpenInlineAgent)
             .is_some()
     }
 
     /// 判断当前终端状态是否满足呼出行内 `?` / `？` Agent 快捷指令的全部守卫条件。
     pub(crate) fn can_trigger_inline_agent(&self) -> bool {
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return false;
         };
         let (tab_alive, alt_screen, command_running, is_active_agent_pane) =
@@ -694,9 +694,9 @@ impl TincApp {
             has_osc133_prompt,
         );
         let has_custom_shortcut = self.has_custom_inline_agent_shortcut();
-        let vi_esc_suppressed = self.inline_agent.is_vi_esc_suppressed(tab.id);
+        let vi_esc_suppressed = self.tabs_state.agent_panel.inline_agent.is_vi_esc_suppressed(tab.id);
         should_trigger_inline_agent(
-            self.prefs.inline_agent_enabled,
+            self.prefs_state.prefs.inline_agent_enabled,
             has_custom_shortcut,
             self.focus,
             self.settings.open,
@@ -712,13 +712,13 @@ impl TincApp {
 
     /// 判断当前终端状态是否允许通过自定义快捷键直接唤起行内 Agent 快捷指令。
     pub(crate) fn can_open_inline_agent_via_shortcut(&self) -> bool {
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return false;
         };
         let (tab_alive, alt_screen, command_running, is_active_agent_pane) =
             self.active_pane_inline_agent_flags(tab);
         should_open_inline_agent_via_shortcut(
-            self.prefs.inline_agent_enabled,
+            self.prefs_state.prefs.inline_agent_enabled,
             self.focus,
             self.settings.open,
             self.window_host.confirm.is_some(),
@@ -731,7 +731,7 @@ impl TincApp {
 
     /// 判断指定目标 Agent 当前是否允许展示并切换「续接 / 新对话」按钮（支持无交互续接且 `extra_args` 无冲突参数）。
     pub(super) fn can_toggle_continue(&self, target: Option<AgentKind>) -> bool {
-        !extra_args_has_session_flag(&self.prefs.inline_agent_extra_args)
+        !extra_args_has_session_flag(&self.prefs_state.prefs.inline_agent_extra_args)
             && target.is_some_and(AgentKind::supports_headless_continue)
     }
 
@@ -742,9 +742,9 @@ impl TincApp {
         target: Option<AgentKind>,
         cwd: &[u8],
     ) -> bool {
-        self.prefs.inline_agent_continue
+        self.prefs_state.prefs.inline_agent_continue
             && self.can_toggle_continue(target)
-            && target.is_some_and(|k| self.inline_agent.can_continue_pane(pane_id, k, cwd))
+            && target.is_some_and(|k| self.tabs_state.agent_panel.inline_agent.can_continue_pane(pane_id, k, cwd))
     }
 
     /// 清理残余组合输入状态并将焦点切换至行内 Agent 输入框。
@@ -760,18 +760,18 @@ impl TincApp {
     /// 在当前活动窗格的光标处打开行内 `?` / `？` Agent 快捷指令输入框；
     /// 若该窗格此前有未提交的非空草稿，则直接恢复该草稿。
     pub(crate) fn open_inline_agent(&mut self) {
-        if let Some(tab) = self.tabs.get_mut(self.active)
+        if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active)
             && tab.scroll > 0
         {
             tab.set_scroll_position(0.0);
         }
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return;
         };
         let pane_id = tab.id;
         let cwd = tab.cwd.clone();
         let is_remote = super::ipc_ops::is_remote_or_container_pane(tab);
-        let has_recent_failed_block = self.prefs.inline_agent_attach_error_context
+        let has_recent_failed_block = self.prefs_state.prefs.inline_agent_attach_error_context
             && tab
                 .blocks
                 .iter()
@@ -782,7 +782,7 @@ impl TincApp {
             self.ensure_installed_agents_probed();
         }
         let mut prompt = if let Some(mut active) = self
-            .inline_agent
+            .tabs_state.agent_panel.inline_agent
             .active
             .take()
             .filter(|p| p.pane_id == pane_id)
@@ -794,12 +794,12 @@ impl TincApp {
             active.sync_continue_state(avail, default_on);
             active
         } else if let Some(idx) = self
-            .inline_agent
+            .tabs_state.agent_panel.inline_agent
             .stashed
             .iter()
             .position(|p| p.pane_id == pane_id)
         {
-            let mut restored = self.inline_agent.stashed.remove(idx);
+            let mut restored = self.tabs_state.agent_panel.inline_agent.stashed.remove(idx);
             let avail = self.can_toggle_continue(restored.target_agent);
             let default_on = self.default_continue_session(pane_id, restored.target_agent, &cwd);
             restored.is_remote = is_remote;
@@ -809,9 +809,9 @@ impl TincApp {
         } else {
             let mask = self.effective_installed_agents_mask();
             let preferred = self
-                .inline_agent
+                .tabs_state.agent_panel.inline_agent
                 .pane_agent(pane_id)
-                .or(self.prefs.default_agent);
+                .or(self.prefs_state.prefs.default_agent);
             let target_agent = if is_remote {
                 Some(resolve_remote_target_agent(preferred, mask))
             } else {
@@ -820,7 +820,7 @@ impl TincApp {
             let continue_available = self.can_toggle_continue(target_agent);
             let continue_session = self.default_continue_session(pane_id, target_agent, &cwd);
             let mut field = TextField::default();
-            field.set_history(self.inline_agent.history.iter().cloned());
+            field.set_history(self.tabs_state.agent_panel.inline_agent.history.iter().cloned());
             InlineAgentPrompt {
                 pane_id,
                 field,
@@ -835,9 +835,9 @@ impl TincApp {
         // 避免把“探测中”误当成“没有安装任何 Agent”。
         if prompt.target_agent.is_none() {
             let preferred = self
-                .inline_agent
+                .tabs_state.agent_panel.inline_agent
                 .pane_agent(pane_id)
-                .or(self.prefs.default_agent);
+                .or(self.prefs_state.prefs.default_agent);
             let mask = self.effective_installed_agents_mask();
             prompt.target_agent = if is_remote {
                 Some(resolve_remote_target_agent(preferred, mask))
@@ -848,17 +848,17 @@ impl TincApp {
             let default_on = self.default_continue_session(pane_id, prompt.target_agent, &cwd);
             prompt.sync_continue_state(avail, default_on);
         }
-        self.inline_agent.clear_vi_esc(pane_id);
-        self.inline_agent.active = Some(prompt);
+        self.tabs_state.agent_panel.inline_agent.clear_vi_esc(pane_id);
+        self.tabs_state.agent_panel.inline_agent.active = Some(prompt);
         self.focus_inline_agent();
     }
 
     /// 显式取消并清空当前活动窗格的行内 Agent 快捷指令输入框，恢复终端焦点。
     pub(crate) fn cancel_inline_agent(&mut self) {
-        let active_pane = self.tabs.get(self.active).map(|t| t.id);
-        let removed_active = self.inline_agent.active.take();
+        let active_pane = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id);
+        let removed_active = self.tabs_state.agent_panel.inline_agent.active.take();
         if let Some(pane_id) = removed_active.as_ref().map(|p| p.pane_id).or(active_pane) {
-            self.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
+            self.tabs_state.agent_panel.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
         }
         if removed_active.is_none() && self.focus != Focus::InlineAgent {
             return;
@@ -873,12 +873,12 @@ impl TincApp {
     /// 焦点离开行内输入区但未切换窗格时：空草稿直接收起，非空草稿继续保留在屏幕上（仅移出键盘焦点）。
     pub(crate) fn blur_inline_agent_keep_draft(&mut self) {
         let is_empty = self
-            .inline_agent
+            .tabs_state.agent_panel.inline_agent
             .active
             .as_ref()
             .is_some_and(|p| p.field.text().trim().is_empty());
         if is_empty {
-            self.inline_agent.active = None;
+            self.tabs_state.agent_panel.inline_agent.active = None;
         }
         if self.focus == Focus::InlineAgent {
             self.ime.field_preedit.clear();
@@ -890,7 +890,7 @@ impl TincApp {
     /// 仅在当前行内指令为空时收起（用于点击标题栏等不切窗格的操作，避免打断已输入的草稿）。
     pub(crate) fn dismiss_empty_inline_agent(&mut self) {
         if self
-            .inline_agent
+            .tabs_state.agent_panel.inline_agent
             .active
             .as_ref()
             .is_some_and(|p| p.field.text().trim().is_empty())
@@ -901,7 +901,7 @@ impl TincApp {
 
     /// 切换标签、分屏或焦点离开时暂存当前行内指令：非空草稿按 `pane_id` 保留，空草稿直接丢弃。
     pub(crate) fn stash_inline_agent_for_switch(&mut self) {
-        let Some(prompt) = self.inline_agent.active.take() else {
+        let Some(prompt) = self.tabs_state.agent_panel.inline_agent.active.take() else {
             if self.focus == Focus::InlineAgent {
                 self.ime.field_preedit.clear();
                 self.set_focus(Focus::Terminal);
@@ -909,9 +909,9 @@ impl TincApp {
             return;
         };
         let pane_id = prompt.pane_id;
-        self.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
+        self.tabs_state.agent_panel.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
         if !prompt.field.text().trim().is_empty() {
-            self.inline_agent.stashed.push(prompt);
+            self.tabs_state.agent_panel.inline_agent.stashed.push(prompt);
         }
         self.ime.field_preedit.clear();
         if self.focus == Focus::InlineAgent {
@@ -924,22 +924,22 @@ impl TincApp {
     pub(crate) fn restore_inline_agent_for_active_pane(&mut self) {
         if self.settings.open
             || self.window_host.confirm.is_some()
-            || self.search_state.find.is_some()
-            || self.search_state.global_find.is_some()
-            || self.search_state.rename.is_some()
+            || self.tabs_state.search_state.find.is_some()
+            || self.tabs_state.search_state.global_find.is_some()
+            || self.tabs_state.search_state.rename.is_some()
         {
             return;
         }
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return;
         };
-        if tab.ended.is_some() || self.flags.crashed {
+        if tab.ended.is_some() || self.window_host.flags.crashed {
             return;
         }
         let pane_id = tab.id;
         let cwd = tab.cwd.clone();
         if let Some(target) = self
-            .inline_agent
+            .tabs_state.agent_panel.inline_agent
             .active
             .as_ref()
             .filter(|p| p.pane_id == pane_id)
@@ -947,7 +947,7 @@ impl TincApp {
         {
             let avail = self.can_toggle_continue(target);
             let default_on = self.default_continue_session(pane_id, target, &cwd);
-            if let Some(active) = self.inline_agent.active.as_mut() {
+            if let Some(active) = self.tabs_state.agent_panel.inline_agent.active.as_mut() {
                 active.sync_continue_state(avail, default_on);
             }
             if self.focus != Focus::InlineAgent {
@@ -956,34 +956,34 @@ impl TincApp {
             return;
         }
         let Some(idx) = self
-            .inline_agent
+            .tabs_state.agent_panel.inline_agent
             .stashed
             .iter()
             .position(|p| p.pane_id == pane_id)
         else {
             return;
         };
-        let mut prompt = self.inline_agent.stashed.remove(idx);
+        let mut prompt = self.tabs_state.agent_panel.inline_agent.stashed.remove(idx);
         let avail = self.can_toggle_continue(prompt.target_agent);
         let default_on = self.default_continue_session(pane_id, prompt.target_agent, &cwd);
         prompt.sync_continue_state(avail, default_on);
-        self.inline_agent.active = Some(prompt);
+        self.tabs_state.agent_panel.inline_agent.active = Some(prompt);
         self.focus_inline_agent();
     }
 
     /// 窗格关闭或进程退出时彻底清理该窗格挂载/暂存的行内指令、续接记录与 Vi `Esc` 抑制态。
     pub(crate) fn discard_inline_agent_for_pane(&mut self, pane_id: u16) {
-        self.inline_agent.clear_vi_esc(pane_id);
-        self.inline_agent.clear_pane_agent(pane_id);
-        self.inline_agent.clear_pane_session(pane_id);
-        self.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
+        self.tabs_state.agent_panel.inline_agent.clear_vi_esc(pane_id);
+        self.tabs_state.agent_panel.inline_agent.clear_pane_agent(pane_id);
+        self.tabs_state.agent_panel.inline_agent.clear_pane_session(pane_id);
+        self.tabs_state.agent_panel.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
         if self
-            .inline_agent
+            .tabs_state.agent_panel.inline_agent
             .active
             .as_ref()
             .is_some_and(|p| p.pane_id == pane_id)
         {
-            self.inline_agent.active = None;
+            self.tabs_state.agent_panel.inline_agent.active = None;
             self.ime.field_preedit.clear();
             if self.focus == Focus::InlineAgent {
                 self.set_focus(Focus::Terminal);
@@ -994,11 +994,11 @@ impl TincApp {
 
     /// 后端崩溃时清空全部窗格的活动与暂存行内指令、续接记录及 Vi `Esc` 抑制态。
     pub(crate) fn clear_all_inline_agents(&mut self) {
-        self.inline_agent.vi_esc_panes.clear();
-        self.inline_agent.pane_agents.clear();
-        self.inline_agent.pane_sessions.clear();
-        self.inline_agent.stashed.clear();
-        if self.inline_agent.active.take().is_some() {
+        self.tabs_state.agent_panel.inline_agent.vi_esc_panes.clear();
+        self.tabs_state.agent_panel.inline_agent.pane_agents.clear();
+        self.tabs_state.agent_panel.inline_agent.pane_sessions.clear();
+        self.tabs_state.agent_panel.inline_agent.stashed.clear();
+        if self.tabs_state.agent_panel.inline_agent.active.take().is_some() {
             self.ime.field_preedit.clear();
             if self.focus == Focus::InlineAgent {
                 self.set_focus(Focus::Terminal);
@@ -1016,7 +1016,7 @@ impl TincApp {
     /// 返回当前活动行内快捷指令可选的目标 Agent 位掩码（远端窗格为全部标准 CLI Agent，本地为已安装集合）。
     pub(crate) fn inline_agent_target_mask(&self) -> u32 {
         if self
-            .inline_agent
+            .tabs_state.agent_panel.inline_agent
             .active
             .as_ref()
             .is_some_and(|p| p.is_remote)
@@ -1029,7 +1029,7 @@ impl TincApp {
 
     /// 将当前活动行内快捷指令的目标 Agent 切换为 `next`，并按新 Agent 重算续接切换状态。
     pub(crate) fn set_inline_agent_target(&mut self, next: AgentKind) {
-        let Some(pane_id) = self.inline_agent.active.as_ref().map(|p| p.pane_id) else {
+        let Some(pane_id) = self.tabs_state.agent_panel.inline_agent.active.as_ref().map(|p| p.pane_id) else {
             return;
         };
         let cwd = self
@@ -1038,8 +1038,8 @@ impl TincApp {
             .unwrap_or_default();
         let avail = self.can_toggle_continue(Some(next));
         let default_on = self.default_continue_session(pane_id, Some(next), &cwd);
-        self.inline_agent.record_pane_agent(pane_id, next);
-        if let Some(prompt) = self.inline_agent.active.as_mut() {
+        self.tabs_state.agent_panel.inline_agent.record_pane_agent(pane_id, next);
+        if let Some(prompt) = self.tabs_state.agent_panel.inline_agent.active.as_mut() {
             prompt.target_agent = Some(next);
             prompt.continue_available = avail;
             prompt.continue_session = default_on;
@@ -1055,7 +1055,7 @@ impl TincApp {
     /// 远端窗格允许在全部标准 CLI Agent 间自由切换；本地窗格仅在已安装 Agent 间切换。
     pub(crate) fn cycle_inline_agent_target(&mut self) {
         let mask = self.inline_agent_target_mask();
-        let current_target = match self.inline_agent.active.as_ref() {
+        let current_target = match self.tabs_state.agent_panel.inline_agent.active.as_ref() {
             Some(p) => p.target_agent,
             None => return,
         };
@@ -1067,7 +1067,7 @@ impl TincApp {
 
     /// 在行内快捷指令中一键切换本次提交是「续接上次对话」还是「新对话」。
     pub(crate) fn toggle_inline_agent_continue(&mut self) {
-        if let Some(prompt) = self.inline_agent.active.as_mut()
+        if let Some(prompt) = self.tabs_state.agent_panel.inline_agent.active.as_mut()
             && prompt.continue_available
         {
             prompt.continue_session = !prompt.continue_session;
@@ -1082,23 +1082,23 @@ impl TincApp {
     /// 生成当前「Agent」设置页实时展示的无交互命令模板预览（供视图绘制与一键复制共用）。
     pub(crate) fn current_inline_agent_preview(&self) -> String {
         let mask = self.effective_installed_agents_mask();
-        let kind = resolve_initial_target_agent(self.prefs.default_agent, mask)
+        let kind = resolve_initial_target_agent(self.prefs_state.prefs.default_agent, mask)
             .unwrap_or(AgentKind::Claude);
         let extra = if self.focus == Focus::SettingsAgentArgs {
             self.settings.agent_extra_args.text()
         } else {
-            self.prefs.inline_agent_extra_args.as_str()
+            self.prefs_state.prefs.inline_agent_extra_args.as_str()
         };
         crate::agent::headless_command_preview(
             kind,
-            self.prefs.inline_agent_permission,
+            self.prefs_state.prefs.inline_agent_permission,
             extra,
         )
     }
 
     /// 将非空指令记入历史，按需附带上一条 OSC 133 失败命令上下文，解析 Agent 可执行文件并定向发送至绑定窗格执行。
     pub(crate) fn submit_inline_agent(&mut self) {
-        let Some(prompt) = self.inline_agent.active.as_ref() else {
+        let Some(prompt) = self.tabs_state.agent_panel.inline_agent.active.as_ref() else {
             return;
         };
         let text = prompt.field.text().trim().to_owned();
@@ -1110,16 +1110,16 @@ impl TincApp {
         let attach_error_ctx = prompt.attach_error_ctx;
         let continue_session = prompt.continue_session;
         let is_remote = prompt.is_remote;
-        if target.is_none() && !is_remote && !self.probes.agents_probed {
+        if target.is_none() && !is_remote && !self.runtime_caches.probes.agents_probed {
             self.ensure_installed_agents_probed();
             return;
         }
         // 提交时用最新安装位掩码兜底，覆盖“目标为空、但探测结果已经在本帧写入”的窗口。
         let kind = target.or_else(|| {
             let preferred = self
-                .inline_agent
+                .tabs_state.agent_panel.inline_agent
                 .pane_agent(pane_id)
-                .or(self.prefs.default_agent);
+                .or(self.prefs_state.prefs.default_agent);
             let mask = self.effective_installed_agents_mask();
             if is_remote {
                 Some(resolve_remote_target_agent(preferred, mask))
@@ -1132,14 +1132,14 @@ impl TincApp {
             self.notify_no_installed_agent();
             return;
         };
-        let failed_ctx = if attach_error_ctx && self.prefs.inline_agent_attach_error_context {
+        let failed_ctx = if attach_error_ctx && self.prefs_state.prefs.inline_agent_attach_error_context {
             self.pane_by_id(pane_id)
                 .and_then(extract_last_failed_block_context)
         } else {
             None
         };
         let final_prompt = compose_inline_prompt(&text, failed_ctx.as_deref());
-        push_inline_agent_history(&mut self.inline_agent.history, &text);
+        push_inline_agent_history(&mut self.tabs_state.agent_panel.inline_agent.history, &text);
         let pane_ctx = self
             .pane_by_id(pane_id)
             .map(|t| (t.cwd.clone(), t.modes.has(Modes::BRACKETED_PASTE)));
@@ -1147,25 +1147,25 @@ impl TincApp {
             kind,
             is_remote,
             &final_prompt,
-            self.prefs.inline_agent_permission,
-            &self.prefs.inline_agent_extra_args,
+            self.prefs_state.prefs.inline_agent_permission,
+            &self.prefs_state.prefs.inline_agent_extra_args,
             continue_session,
         );
         let acp_tty_exe = crate::agent::resolve_acp_tty_binary();
         let (cmd, _piped_md_render) = wrap_inline_md_render(
             &base_cmd,
             is_remote,
-            self.prefs.remote_md_render,
-            &self.prefs.inline_agent_extra_args,
+            self.prefs_state.prefs.remote_md_render,
+            &self.prefs_state.prefs.inline_agent_extra_args,
             acp_tty_exe.as_deref(),
         );
         self.cancel_inline_agent();
         // 始终定向发送到绑定窗格，避免广播模式下将单窗格 `?` 指令误群发到其他分屏。
         if let Some((cwd, bracketed_paste)) = pane_ctx {
             let bytes = encode_inline_submit_bytes(&cmd, bracketed_paste);
-            self.inline_agent.record_pane_agent(pane_id, kind);
+            self.tabs_state.agent_panel.inline_agent.record_pane_agent(pane_id, kind);
             if kind.supports_headless_continue() {
-                self.inline_agent.record_pane_session(pane_id, kind, cwd);
+                self.tabs_state.agent_panel.inline_agent.record_pane_session(pane_id, kind, cwd);
             }
             self.send_bytes_to_pane(pane_id, bytes);
         }

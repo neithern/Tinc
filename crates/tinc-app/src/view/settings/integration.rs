@@ -197,8 +197,8 @@ pub(super) fn draw_local_keep_alive_row(
 
     let reset_hit = is_changed(
         &app.config,
-        &app.hc_runtime.config,
-        &app.prefs,
+        &app.transport_state.hc_runtime.config,
+        &app.prefs_state.prefs,
         SettingKey::LocalKeepAlive,
     )
     .then_some(Hit::Reset(SettingKey::LocalKeepAlive));
@@ -228,7 +228,7 @@ pub(super) fn draw_local_keep_alive_row(
             track.h - SEGMENT_SPACING * 2.0,
         )
     };
-    let current = app.hc_runtime.config.local_keep_alive;
+    let current = app.transport_state.hc_runtime.config.local_keep_alive;
     let active_idx = choices.iter().position(|(c, _)| *c == current);
     controls::segment_track(
         frame,
@@ -294,7 +294,7 @@ pub(super) fn draw_pty_daemon_status_row(
         clip,
     );
 
-    let mut hint_buf = std::mem::take(&mut *app.render_cache.scratch.text.borrow_mut());
+    let mut hint_buf = std::mem::take(&mut *app.runtime_caches.render_cache.scratch.text.borrow_mut());
     hint_buf.clear();
     let hint_color = if busy {
         hint_buf.push_str(tr("正在清理后台会话…", "Pruning detached sessions…"));
@@ -354,7 +354,7 @@ pub(super) fn draw_pty_daemon_status_row(
         },
         clip,
     );
-    *app.render_cache.scratch.text.borrow_mut() = hint_buf;
+    *app.runtime_caches.render_cache.scratch.text.borrow_mut() = hint_buf;
 }
 
 /// 绘制 `herdr-core` 安装状态与一键安装/更新按钮。
@@ -501,7 +501,7 @@ pub(super) fn draw_default_shell_row(app: &mut App, frame: &mut Frame<'_>, row: 
         None => t!("settings-terminal-shell-default").to_owned(),
         Some(raw) => {
             let matched = command_words(raw).and_then(|(prog, args)| {
-                app.shells
+                app.runtime_caches.probes.shells
                     .iter()
                     .find(|s| s.program == prog && s.args == args)
                     .map(|s| s.name.clone())
@@ -572,7 +572,7 @@ pub(super) fn draw_hc_path_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, 
         ),
         rect.x,
     );
-    let focused = app.focused && app.focus == Focus::SettingsHcPath;
+    let focused = app.window_host.flags.focused && app.focus == Focus::SettingsHcPath;
     field_box(app, frame, rect, p.editor_bg, focused, false);
     let area = Rect::new(
         rect.x + 8.0,

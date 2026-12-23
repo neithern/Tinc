@@ -117,9 +117,9 @@ impl TincApp {
         }
         while from < end {
             let to = end.min(from + REQUEST_LINES);
-            self.request_state.next_request = self.request_state.next_request.wrapping_add(1);
-            let req_id = self.request_state.next_request;
-            self.request_state.requests.insert(req_id, (tab_id, kind));
+            self.runtime_caches.request_state.next_request = self.runtime_caches.request_state.next_request.wrapping_add(1);
+            let req_id = self.runtime_caches.request_state.next_request;
+            self.runtime_caches.request_state.requests.insert(req_id, (tab_id, kind));
             self.send_to_pane_transport(
                 tab_id,
                 &ToHelper::History {
@@ -134,7 +134,7 @@ impl TincApp {
     }
 
     pub(in crate::app) fn fetch_missing_history(&mut self) {
-        if let Some(id) = self.tabs.get(self.active).map(|t| t.id) {
+        if let Some(id) = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id) {
             self.fetch_missing_history_for(id);
         }
     }
@@ -155,7 +155,7 @@ impl TincApp {
 
     pub(in crate::app) fn send_visible_credits(&mut self) {
         let mut due_ids = Vec::new();
-        if let Some(tab) = self.tabs.get_mut(self.active) {
+        if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
             if std::mem::take(&mut tab.credit_due) {
                 due_ids.push(tab.id);
             }
@@ -176,7 +176,7 @@ impl TincApp {
         if bytes.is_empty() {
             return;
         }
-        if let Some(hp) = self.hc_runtime.panes.get_mut(&pane_id)
+        if let Some(hp) = self.transport_state.hc_runtime.panes.get_mut(&pane_id)
             && hp.starting
         {
             hp.buffer_input(&bytes);
@@ -224,14 +224,14 @@ impl TincApp {
         }
         if self.active_tab_broadcast().is_some() {
             let pane_ids: Vec<u16> = self
-                .tabs
-                .get(self.active)
+                .tabs_state.tabs
+                .get(self.tabs_state.active)
                 .map(|t| t.split_order().into_iter().map(|p| p.id).collect())
                 .unwrap_or_default();
             for id in pane_ids {
                 self.send_bytes_to_pane(id, bytes.clone());
             }
-        } else if let Some(active_id) = self.tabs.get(self.active).map(|t| t.id) {
+        } else if let Some(active_id) = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id) {
             self.send_bytes_to_pane(active_id, bytes);
         } else {
             return;
@@ -243,13 +243,13 @@ impl TincApp {
     pub(in crate::app) fn paste_text_to_active(&mut self, text: &str) {
         self.reset_blink();
         let targets: Vec<(u16, Modes)> = if self.active_tab_broadcast().is_some() {
-            self.tabs
-                .get(self.active)
+            self.tabs_state.tabs
+                .get(self.tabs_state.active)
                 .map(|t| t.split_order().into_iter().map(|p| (p.id, p.modes)).collect())
                 .unwrap_or_default()
         } else {
-            self.tabs
-                .get(self.active)
+            self.tabs_state.tabs
+                .get(self.tabs_state.active)
                 .map(|t| vec![(t.id, t.modes)])
                 .unwrap_or_default()
         };

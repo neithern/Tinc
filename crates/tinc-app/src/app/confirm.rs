@@ -130,7 +130,7 @@ impl TincApp {
             }
         }
         let animations = self.animations_enabled();
-        self.render_cache.scrollbars
+        self.runtime_caches.render_cache.scrollbars
             .reset_target(geometry::ScrollbarTarget::Confirm, true, animations);
         self.window_host.confirm = Some(Box::new(ConfirmDialog {
             title,
@@ -199,7 +199,7 @@ impl TincApp {
                 }
             }
             ConfirmAction::CloseWindow => {
-                self.flags.should_close = true;
+                self.window_host.flags.should_close = true;
             }
             ConfirmAction::Paste { pane, text } => {
                 if self.active_tab_broadcast().is_some() && self.is_pane_in_active_tab(pane) {
@@ -221,10 +221,10 @@ impl TincApp {
                 open_paths_with_system(&[path]);
             }
             ConfirmAction::EnableAgentAllowAll => {
-                if self.prefs.inline_agent_permission
+                if self.prefs_state.prefs.inline_agent_permission
                     != crate::agent::AgentPermissionMode::AllowAll
                 {
-                    self.prefs.inline_agent_permission =
+                    self.prefs_state.prefs.inline_agent_permission =
                         crate::agent::AgentPermissionMode::AllowAll;
                     self.apply_prefs_change(false);
                 }

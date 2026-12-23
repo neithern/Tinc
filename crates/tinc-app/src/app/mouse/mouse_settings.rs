@@ -29,7 +29,7 @@ impl TincApp {
             self.settings.keyboard_hit = None;
         }
         let header_h = crate::theme::SETTINGS_HEADER;
-        if self.flags.is_settings_window
+        if self.window_host.flags.is_settings_window
             && matches!(hit, None | Some(settings::Hit::Card))
             && y < header_h
         {
@@ -80,8 +80,8 @@ impl TincApp {
             &mut self.settings,
             hit,
             &mut self.config,
-            &mut self.hc_runtime.config,
-            &mut self.prefs,
+            &mut self.transport_state.hc_runtime.config,
+            &mut self.prefs_state.prefs,
             &self.theme_state.themes,
         );
         if self.focus == Focus::SettingsSearch
@@ -112,10 +112,10 @@ impl TincApp {
                 self.save_config();
             }
             settings::HitEffect::HcConfigChanged => {
-                self.hc_runtime.config.save();
+                self.transport_state.hc_runtime.config.save();
                 self.release_idle_daemon_transports();
                 self.spawn_settings_probe(true, true);
-                self.window_host.shell.notify_config();
+                self.notify_settings_changed();
                 self.request_redraw();
             }
             settings::HitEffect::RefreshIntegration { force } => {
@@ -256,12 +256,12 @@ impl TincApp {
     }
 
     pub(super) fn on_mouse_released(&mut self, button: MouseButton, x: f32, y: f32) {
-        self.timers.auto_scroll_at = None;
+        self.runtime_caches.timers.auto_scroll_at = None;
         if button == MouseButton::Left
             && let Some(pressed) = self.pointer.deferred_header_hit.take()
         {
             let current = self
-                .header_state.header_hits
+                .tabs_state.header_state.header_hits
                 .iter()
                 .find(|(r, _)| r.contains(x, y))
                 .map(|&(_, hit)| hit);
@@ -274,14 +274,14 @@ impl TincApp {
         match std::mem::replace(&mut self.pointer.drag, Drag::None) {
             Drag::Select => {
                 if let Some(point) = self.pointer.pending_click_move.take() {
-                    let is_plain_click = self.tabs.get(self.active).is_some_and(|tab| {
+                    let is_plain_click = self.tabs_state.tabs.get(self.tabs_state.active).is_some_and(|tab| {
                         tab.selection.as_ref().is_some_and(|sel| {
                             sel.unit == Unit::Char && sel.anchor == point && sel.head == point
                         })
                     });
                     if is_plain_click && self.move_shell_cursor_to(point) {
                         self.pointer.rect_select = None;
-                        if let Some(tab) = self.tabs.get_mut(self.active) {
+                        if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
                             tab.selection = None;
                         }
                         self.request_redraw();
@@ -313,11 +313,11 @@ impl TincApp {
         if self.try_begin_scrollbar_drag(x, y, |t| t == geometry::ScrollbarTarget::AgentPanel) {
             return;
         }
-        match self.agent_panel.hit_at(x, y) {
+        match self.tabs_state.agent_panel.hit_at(x, y) {
             Some(agent_panel::AgentPanelHit::Resize) => {
                 if count == 2 {
-                    self.agent_panel.width = agent_panel::DEFAULT_SIDEBAR_WIDTH;
-                    self.agent_panel.motion = None;
+                    self.tabs_state.agent_panel.width = agent_panel::DEFAULT_SIDEBAR_WIDTH;
+                    self.tabs_state.agent_panel.motion = None;
                     self.sync_terminal_sizes();
                     self.mark_state_dirty();
                     self.request_redraw();
@@ -339,9 +339,9 @@ impl TincApp {
                     .iter()
                     .position(|e| e.pane_id == pane_id)
                 {
-                    self.agent_panel.selected = idx;
+                    self.tabs_state.agent_panel.selected = idx;
                 }
-                if let Some(payload) = self.agent_panel.pending_payload.clone() {
+                if let Some(payload) = self.tabs_state.agent_panel.pending_payload.clone() {
                     self.send_payload_to_pane(pane_id, &payload);
                 } else {
                     self.jump_to_pane(pane_id);
@@ -385,7 +385,7 @@ impl TincApp {
                             let _ = window.drag_window();
                         }
                     }
-                } else if self.agent_panel.pending_payload.is_some() {
+                } else if self.tabs_state.agent_panel.pending_payload.is_some() {
                     self.cancel_agent_pick();
                 } else if self.focus == Focus::AgentPanel {
                     self.set_focus(Focus::Terminal);
@@ -398,11 +398,11 @@ impl TincApp {
     pub(super) fn on_mouse_pressed(&mut self, button: MouseButton, x: f32, y: f32, count: u8, now: Instant) {
         let control_click = cfg!(target_os = "macos")
             && button == MouseButton::Left
-            && self.input_state.modifiers.control_key()
-            && !self.input_state.modifiers.super_key()
-            && !self.input_state.modifiers.alt_key();
+            && self.pointer.input_state.modifiers.control_key()
+            && !self.pointer.input_state.modifiers.super_key()
+            && !self.pointer.input_state.modifiers.alt_key();
         if control_click {
-            if self.search_state.global_find.is_some() {
+            if self.tabs_state.search_state.global_find.is_some() {
                 return;
             }
             self.pointer.deferred_header_hit = None;
@@ -418,15 +418,15 @@ impl TincApp {
 
         if button == MouseButton::Left {
             self.pointer.deferred_header_hit = None;
-            if self.search_state.global_find.is_some()
+            if self.tabs_state.search_state.global_find.is_some()
                 && self.try_begin_scrollbar_drag(x, y, |t| {
                     t == geometry::ScrollbarTarget::GlobalFind
                 })
             {
                 return;
             }
-            if let Some(&(rect, hit)) = self.header_state.header_hits.iter().find(|(r, _)| r.contains(x, y)) {
-                if self.inline_agent.active.is_some()
+            if let Some(&(rect, hit)) = self.tabs_state.header_state.header_hits.iter().find(|(r, _)| r.contains(x, y)) {
+                if self.tabs_state.agent_panel.inline_agent.active.is_some()
                     && !matches!(
                         hit,
                         HeaderHit::InlineAgentField
@@ -451,9 +451,9 @@ impl TincApp {
                             self.activate_tab(i);
                             if count == 2 {
                                 self.start_rename(i);
-                            } else if self.tabs.len() > 1 {
+                            } else if self.tabs_state.tabs.len() > 1 {
                                 let grab_offset = self
-                                    .header_state.tab_rects
+                                    .tabs_state.header_state.tab_rects
                                     .get(i)
                                     .map_or(0.0, |r| (x - r.x).clamp(0.0, r.w));
                                 self.pointer.drag = Drag::Tab {
@@ -514,15 +514,15 @@ impl TincApp {
                 return;
             }
             self.finish_rename(true);
-            let clicked_other_pane = self.tabs.get(self.active).is_some_and(|tab| {
-                let rects = self.pane_rects_opt(self.active, tab);
+            let clicked_other_pane = self.tabs_state.tabs.get(self.tabs_state.active).is_some_and(|tab| {
+                let rects = self.pane_rects_opt(self.tabs_state.active, tab);
                 rects
                     .iter()
                     .position(|r| r.is_some_and(|r| r.contains(x, y)))
                     .is_some_and(|at| at != tab.pane_at())
             });
-            let active_pane_has_inline = self.tabs.get(self.active).is_some_and(|tab| {
-                self.inline_agent
+            let active_pane_has_inline = self.tabs_state.tabs.get(self.tabs_state.active).is_some_and(|tab| {
+                self.tabs_state.agent_panel.inline_agent
                     .active
                     .as_ref()
                     .is_some_and(|p| p.pane_id == tab.id)
@@ -532,13 +532,13 @@ impl TincApp {
             }
             if active_pane_has_inline && !clicked_other_pane {
                 if self.focus != Focus::InlineAgent
-                    || self.inline_agent.is_recent_window_focus(now)
+                    || self.tabs_state.agent_panel.inline_agent.is_recent_window_focus(now)
                 {
                     self.restore_inline_agent_for_active_pane();
                 } else {
                     self.blur_inline_agent_keep_draft();
                 }
-            } else if self.inline_agent.active.is_some() && !clicked_other_pane {
+            } else if self.tabs_state.agent_panel.inline_agent.active.is_some() && !clicked_other_pane {
                 self.blur_inline_agent_keep_draft();
             }
             if let Some(idx) = self.split_at(x, y) {
@@ -551,8 +551,8 @@ impl TincApp {
                 return;
             }
             let mut switched_pane = false;
-            if let Some(tab) = self.tabs.get(self.active) {
-                let rects = self.pane_rects_opt(self.active, tab);
+            if let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) {
+                let rects = self.pane_rects_opt(self.tabs_state.active, tab);
                 if let Some(at) = rects.iter().position(|r| r.is_some_and(|r| r.contains(x, y)))
                     && at != tab.pane_at()
                 {
@@ -562,7 +562,7 @@ impl TincApp {
             }
             // 点击吸顶命令行：跳回该命令开头。
             if self.sticky_at(x, y) {
-                if let Some(tab) = self.tabs.get_mut(self.active)
+                if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active)
                     && let Some(idx) = tab.sticky()
                     && let Some(block) = tab.blocks.get(idx)
                 {
@@ -585,17 +585,17 @@ impl TincApp {
                 return;
             }
             if let Some(block_idx) = self.band_at(x, y) {
-                if self.input_state.modifiers.shift_key() {
+                if self.pointer.input_state.modifiers.shift_key() {
                     if self
-                        .tabs
-                        .get_mut(self.active)
+                        .tabs_state.tabs
+                        .get_mut(self.tabs_state.active)
                         .is_some_and(|tab| tab.select_output(block_idx))
                     {
                         self.pointer.rect_select = None;
                         self.fetch_missing_history();
                         self.request_redraw();
                     }
-                } else if let Some(tab) = self.tabs.get_mut(self.active)
+                } else if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active)
                     && let Some(block) = tab.blocks.get(block_idx)
                 {
                     let id = block.id;
@@ -608,25 +608,25 @@ impl TincApp {
             }
             let wants_mouse = !switched_pane
                 && self
-                    .tabs
-                    .get(self.active)
+                    .tabs_state.tabs
+                    .get(self.tabs_state.active)
                     .is_some_and(|t| input::wants_mouse(t.modes))
-                && !self.input_state.modifiers.shift_key()
-                && !self.input_state.modifiers.alt_key();
+                && !self.pointer.input_state.modifiers.shift_key()
+                && !self.pointer.input_state.modifiers.alt_key();
             if wants_mouse && let Some(cell) = self.screen_cell_at(x, y) {
                 self.pointer.last_mouse_cell = Some(cell);
                 self.report_mouse(TermButton::Left, MouseAction::Press, cell);
                 self.pointer.drag = Drag::TermMouse(TermButton::Left);
                 return;
             }
-            let alt_rect = self.input_state.modifiers.alt_key()
-                && !self.input_state.modifiers.super_key()
-                && !self.input_state.modifiers.control_key();
+            let alt_rect = self.pointer.input_state.modifiers.alt_key()
+                && !self.pointer.input_state.modifiers.super_key()
+                && !self.pointer.input_state.modifiers.control_key();
             if let Some(point) = self.point_at(x, y)
-                && let Some(tab) = self.tabs.get_mut(self.active)
+                && let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active)
             {
                 let tab_id = tab.id;
-                if self.input_state.modifiers.shift_key()
+                if self.pointer.input_state.modifiers.shift_key()
                     && let Some(sel) = &mut tab.selection
                 {
                     sel.head = point;
@@ -658,12 +658,12 @@ impl TincApp {
                         unit,
                     });
                     if !switched_pane
-                        && self.prefs.click_to_move_cursor
+                        && self.prefs_state.prefs.click_to_move_cursor
                         && count == 1
-                        && !self.input_state.modifiers.shift_key()
-                        && !self.input_state.modifiers.alt_key()
-                        && !self.input_state.modifiers.super_key()
-                        && !self.input_state.modifiers.control_key()
+                        && !self.pointer.input_state.modifiers.shift_key()
+                        && !self.pointer.input_state.modifiers.alt_key()
+                        && !self.pointer.input_state.modifiers.super_key()
+                        && !self.pointer.input_state.modifiers.control_key()
                     {
                         self.pointer.pending_click_move = Some(point);
                     }
@@ -681,7 +681,7 @@ impl TincApp {
                 .pane_and_rect_at(x, y)
                 .map(|(pane, _)| (pane.id, input::wants_mouse(pane.modes)));
             if let Some((pane_id, true)) = hovered_pane
-                && !self.input_state.modifiers.shift_key()
+                && !self.pointer.input_state.modifiers.shift_key()
                 && let Some(cell) = self.screen_cell_at(x, y)
             {
                 self.pointer.last_mouse_cell = Some(cell);
@@ -698,11 +698,11 @@ impl TincApp {
                 }
                 if y >= HEADER_HEIGHT
                     && self.config.terminal_right_click == Some(TerminalRightClick::CopyOrPaste)
-                    && !self.input_state.modifiers.alt_key()
+                    && !self.pointer.input_state.modifiers.alt_key()
                 {
                     let has_sel = self
-                        .tabs
-                        .get(self.active)
+                        .tabs_state.tabs
+                        .get(self.tabs_state.active)
                         .is_some_and(|t| self.has_selection_for(t));
                     if self.config.terminal_copy_on_select != Some(true) && has_sel {
                         self.copy_selection(true);

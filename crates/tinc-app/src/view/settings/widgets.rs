@@ -27,7 +27,7 @@ pub(super) fn draw_popup_row(
         ctrl_w,
         SETTINGS_CONTROL_H,
     );
-    let enabled = key.is_none_or(|k| crate::app::settings::is_setting_enabled(k, &app.prefs));
+    let enabled = key.is_none_or(|k| crate::app::settings::is_setting_enabled(k, &app.prefs_state.prefs));
     draw_label_with_reset(app, frame, meta, rect.x);
     if enabled && app.settings.hover == Some(hit) {
         frame.rect_clipped(rect, RADIUS_ROW, p.hover, clip);

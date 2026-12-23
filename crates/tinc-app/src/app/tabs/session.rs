@@ -5,10 +5,10 @@ use super::*;
 impl TincApp {
     /// 标记会话状态已变更，延迟防抖后自动写回 `state.json`（防强杀/断电丢失工作区）。
     pub(crate) fn mark_state_dirty(&mut self) {
-        if self.flags.is_settings_window || self.tabs.is_empty() {
+        if self.window_host.flags.is_settings_window || self.tabs_state.tabs.is_empty() {
             return;
         }
-        self.timers.state_save_due = Some(Instant::now() + STATE_SAVE_DELAY);
+        self.runtime_caches.timers.state_save_due = Some(Instant::now() + STATE_SAVE_DELAY);
     }
 
     /// 采集当前窗口的会话快照（运行期防抖保存，保留存活 daemon 会话以防崩溃丢恢复）。
@@ -18,7 +18,7 @@ impl TincApp {
 
     /// 查找尚未完成错峰附加的后台标签窗格所记录的 `(daemon_session, daemon_socket)`。
     fn deferred_daemon_session(&self, pane_id: u16) -> Option<(&str, Option<&str>)> {
-        for batch in &self.session_lifecycle.deferred_tab_spawns {
+        for batch in &self.tabs_state.session_lifecycle.deferred_tab_spawns {
             for item in &batch.panes {
                 if let DeferredPaneSpawn::Local {
                     pane_id: id,
@@ -37,7 +37,7 @@ impl TincApp {
 
     /// 采集单个窗格的持久化快照。
     fn snapshot_pane(&self, pane: &TermTab, mode: SnapshotMode) -> state::SavedPane {
-        let hp = self.hc_runtime.panes.get(&pane.id);
+        let hp = self.transport_state.hc_runtime.panes.get(&pane.id);
         let hc_addr = hp.filter(|h| !h.addr.is_empty()).map(|h| h.addr.clone());
         let hc_attached = hp.is_some_and(|h| h.mode == hc::HcMode::Attached);
         let (daemon_session, daemon_socket) = if hc_addr.is_some() {
@@ -57,7 +57,7 @@ impl TincApp {
             let keep = match mode {
                 SnapshotMode::Runtime => true,
                 SnapshotMode::Closing => {
-                    self.hc_runtime.config.local_keep_alive != hc::LocalKeepAlive::Off
+                    self.transport_state.hc_runtime.config.local_keep_alive != hc::LocalKeepAlive::Off
                 }
             };
             if keep {
@@ -76,8 +76,8 @@ impl TincApp {
             daemon_session,
             daemon_socket,
             output: pane.output.clone(),
-            locked: self.pane_ui.locked_panes.contains(&pane.id),
-            tag: self.pane_ui.pane_tags.get(&pane.id).cloned(),
+            locked: self.tabs_state.pane_ui.locked_panes.contains(&pane.id),
+            tag: self.tabs_state.pane_ui.pane_tags.get(&pane.id).cloned(),
         }
     }
 
@@ -90,7 +90,7 @@ impl TincApp {
             .map(|p| self.snapshot_pane(p, mode))
             .collect();
         let (layout, pinned, broadcast, zoomed) = self
-            .split_layouts
+            .tabs_state.split_layouts
             .get(tab_idx)
             .map(|l| {
                 let zoomed = l
@@ -112,21 +112,21 @@ impl TincApp {
 
     /// 采集当前窗口（含全部标签页与窗格）的持久化快照。
     pub(crate) fn snapshot_window(&mut self, mode: SnapshotMode) -> Option<state::SavedWindow> {
-        self.timers.state_save_due = None;
-        if self.flags.is_settings_window {
+        self.runtime_caches.timers.state_save_due = None;
+        if self.window_host.flags.is_settings_window {
             return None;
         }
         // 先排空待处理的 `SessionCreated`，确保刚启动的保活窗格在快照与清理阶段一致可见。
         self.drain_daemon_ctrl_events();
         // 下拉终端位置由屏幕与停靠设置决定，不记录窗口框架。
-        let window = if self.flags.is_quick_terminal {
+        let window = if self.window_host.flags.is_quick_terminal {
             None
         } else {
             self.window_frame_now()
         };
         // 窗口尚在等待首轮 `Hello` 恢复标签时，沿用未消费的 `restore_state`，避免中途退出清空标签。
-        if self.tabs.is_empty()
-            && let Some(mut pending) = self.session_lifecycle.restore_state.as_deref().cloned()
+        if self.tabs_state.tabs.is_empty()
+            && let Some(mut pending) = self.tabs_state.session_lifecycle.restore_state.as_deref().cloned()
             && !pending.tabs.is_empty()
         {
             if window.is_some() {
@@ -135,17 +135,17 @@ impl TincApp {
             return Some(pending);
         }
         let saved_tabs: Vec<state::SavedTab> = self
-            .tabs
+            .tabs_state.tabs
             .iter()
             .enumerate()
             .map(|(ti, tab)| self.snapshot_tab(ti, tab, mode))
             .collect();
-        let agent_sidebar_width = ((self.agent_panel.width - agent_panel::DEFAULT_SIDEBAR_WIDTH).abs() > 0.5)
-            .then_some(self.agent_panel.width);
+        let agent_sidebar_width = ((self.tabs_state.agent_panel.width - agent_panel::DEFAULT_SIDEBAR_WIDTH).abs() > 0.5)
+            .then_some(self.tabs_state.agent_panel.width);
         Some(state::SavedWindow {
             window,
-            active: self.active.min(saved_tabs.len().saturating_sub(1)),
-            agent_sidebar_open: self.agent_panel.open,
+            active: self.tabs_state.active.min(saved_tabs.len().saturating_sub(1)),
+            agent_sidebar_open: self.tabs_state.agent_panel.open,
             agent_sidebar_width,
             tabs: saved_tabs,
         })
@@ -153,8 +153,8 @@ impl TincApp {
 
     /// 通知外壳汇总所有窗口状态并写回 `state.json`。
     pub fn save_state(&mut self) {
-        self.timers.state_save_due = None;
-        if self.flags.is_settings_window {
+        self.runtime_caches.timers.state_save_due = None;
+        if self.window_host.flags.is_settings_window {
             return;
         }
         self.window_host.shell.save_state();
@@ -162,17 +162,17 @@ impl TincApp {
 
 
     pub(in crate::app) fn restore_session_tabs(&mut self) {
-        if !self.flags.ready || self.transport_state.client.is_none() {
+        if !self.window_host.flags.ready || self.transport_state.client.is_none() {
             return;
         }
-        let Some(saved) = self.session_lifecycle.restore_state.take() else {
+        let Some(saved) = self.tabs_state.session_lifecycle.restore_state.take() else {
             return;
         };
         if saved.tabs.is_empty() {
             return;
         }
-        if !self.flags.is_quick_terminal {
-            self.agent_panel
+        if !self.window_host.flags.is_quick_terminal {
+            self.tabs_state.agent_panel
                 .restore_layout(saved.agent_sidebar_open, saved.agent_sidebar_width);
         }
         let scrollback = self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
@@ -181,18 +181,18 @@ impl TincApp {
         let (program, args) = self.spawn_shell(None);
         let body = self.body_rect();
         let default_size = self.default_grid_size();
-        let needs_hc = self.hc_runtime.config.backend == hc::TerminalBackend::HerdrCore
+        let needs_hc = self.transport_state.hc_runtime.config.backend == hc::TerminalBackend::HerdrCore
             || saved
                 .tabs
                 .iter()
                 .flat_map(|t| t.panes.iter())
                 .any(|p| p.hc.is_some());
         let hc_ready = if needs_hc {
-            let ready = hc::is_available(&self.hc_runtime.config);
-            self.hc_runtime.available = ready;
+            let ready = hc::is_available(&self.transport_state.hc_runtime.config);
+            self.transport_state.hc_runtime.available = ready;
             ready
         } else {
-            self.hc_runtime.available
+            self.transport_state.hc_runtime.available
         };
         let active_tab_idx = saved.active.min(saved.tabs.len().saturating_sub(1));
         for (tab_idx, saved_tab) in saved.tabs.into_iter().enumerate() {
@@ -212,14 +212,14 @@ impl TincApp {
                 default_size,
             );
         }
-        if !self.session_lifecycle.deferred_tab_spawns.is_empty() {
-            self.timers.deferred_tab_spawn_at = Some(Instant::now() + DEFERRED_TAB_SPAWN_INTERVAL);
+        if !self.tabs_state.session_lifecycle.deferred_tab_spawns.is_empty() {
+            self.runtime_caches.timers.deferred_tab_spawn_at = Some(Instant::now() + DEFERRED_TAB_SPAWN_INTERVAL);
         }
-        if !self.tabs.is_empty() {
-            self.active = saved.active.min(self.tabs.len() - 1);
+        if !self.tabs_state.tabs.is_empty() {
+            self.tabs_state.active = saved.active.min(self.tabs_state.tabs.len() - 1);
             self.invalidate_agent_panel_cache();
             self.sync_terminal_sizes();
-            if self.session_lifecycle.deferred_tab_spawns.is_empty() {
+            if self.tabs_state.session_lifecycle.deferred_tab_spawns.is_empty() {
                 self.release_idle_daemon_transports();
             }
             self.mark_state_dirty();
@@ -290,7 +290,7 @@ impl TincApp {
                 .and_then(|r| *r)
                 .map_or(default_size, |r| self.grid_size_for(r));
             if saved_pane.locked {
-                self.pane_ui.locked_panes.insert(id);
+                self.tabs_state.pane_ui.locked_panes.insert(id);
             }
             if let Some(tag) = saved_pane
                 .tag
@@ -298,7 +298,7 @@ impl TincApp {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
             {
-                self.pane_ui.pane_tags.insert(id, tag.to_owned());
+                self.tabs_state.pane_ui.pane_tags.insert(id, tag.to_owned());
             }
             let is_active_pane = is_active_tab && pane_idx == active_pane_idx;
             let cwd = resolve_local_cwd(saved_pane.cwd.as_bytes(), fallback_cwd);
@@ -308,7 +308,7 @@ impl TincApp {
             {
                 if allow_defer
                     && is_active_pane
-                    && let Some((target, _)) = &mut self.session_lifecycle.welcome_replay
+                    && let Some((target, _)) = &mut self.tabs_state.session_lifecycle.welcome_replay
                 {
                     *target = Some(id);
                 }
@@ -318,16 +318,16 @@ impl TincApp {
                     hc::HcMode::Owned
                 };
                 let generation = self.next_hc_generation();
-                self.hc_runtime.panes
+                self.transport_state.hc_runtime.panes
                     .insert(id, hc::HcPane::restoring(addr.clone(), mode, generation));
                 if immediate {
                     hc::spawn_restore_check(
-                        self.hc_runtime.config.clone(),
+                        self.transport_state.hc_runtime.config.clone(),
                         id,
                         generation,
                         addr,
                         cwd_str,
-                        self.hc_runtime.tx.clone(),
+                        self.transport_state.hc_runtime.tx.clone(),
                         Arc::clone(&self.window_host.wake),
                     );
                 } else {
@@ -382,14 +382,14 @@ impl TincApp {
             }
         }
         let index = if respect_pin_order && layout.pinned {
-            self.split_layouts.iter().take_while(|l| l.pinned).count()
+            self.tabs_state.split_layouts.iter().take_while(|l| l.pinned).count()
         } else {
-            self.tabs.len()
+            self.tabs_state.tabs.len()
         };
-        put_group(&mut self.tabs, index, panes, saved_tab.pane_at);
-        self.split_layouts.insert(index, layout);
+        put_group(&mut self.tabs_state.tabs, index, panes, saved_tab.pane_at);
+        self.tabs_state.split_layouts.insert(index, layout);
         if !tab_deferred.is_empty() {
-            self.session_lifecycle.deferred_tab_spawns.push_back(DeferredTabSpawn {
+            self.tabs_state.session_lifecycle.deferred_tab_spawns.push_back(DeferredTabSpawn {
                 pane_ids,
                 panes: tab_deferred,
             });
@@ -399,7 +399,7 @@ impl TincApp {
 
     /// 判断当前窗口是否已就绪，可安全接收跨窗口移入的标签页。
     pub(crate) fn can_accept_moved_tab(&self) -> bool {
-        self.flags.ready && self.transport_state.client.is_some()
+        self.window_host.flags.ready && self.transport_state.client.is_some()
     }
 
     /// 将单个标签页（含分屏树与保活会话指针）从当前窗口剥离以便移动到另一窗口：
@@ -407,30 +407,30 @@ impl TincApp {
     /// - 若剥离后当前窗口无剩余标签，则自动关闭当前普通窗口（或隐藏下拉终端并补建新标签）。
     pub(crate) fn detach_tab_for_move(&mut self, tab_idx: usize) -> Option<state::SavedTab> {
         let saved = {
-            let tab = self.tabs.get(tab_idx)?;
+            let tab = self.tabs_state.tabs.get(tab_idx)?;
             self.snapshot_tab(tab_idx, tab, SnapshotMode::Runtime)
         };
-        let pane_ids: Vec<u16> = self.tabs[tab_idx].panes().map(|p| p.id).collect();
+        let pane_ids: Vec<u16> = self.tabs_state.tabs[tab_idx].panes().map(|p| p.id).collect();
         if self
-            .search_state.rename
+            .tabs_state.search_state.rename
             .as_deref()
             .is_some_and(|(id, _)| pane_ids.contains(id))
         {
-            self.search_state.rename = None;
+            self.tabs_state.search_state.rename = None;
             if self.focus == Focus::Rename {
                 self.set_focus(Focus::Terminal);
             }
         }
         if self
-            .search_state.find
+            .tabs_state.search_state.find
             .as_ref()
             .is_some_and(|f| pane_ids.contains(&f.tab))
         {
             self.close_find();
         }
         for &id in &pane_ids {
-            self.paste_state.pane_ssh.remove(&id);
-            self.pane_ui.dsh_seen_tool_blocks.retain(|&(pane, _)| pane != id);
+            self.transport_state.paste_state.pane_ssh.remove(&id);
+            self.tabs_state.pane_ui.dsh_seen_tool_blocks.retain(|&(pane, _)| pane != id);
             self.discard_inline_agent_for_pane(id);
             let had_daemon = if let Some((session_id, sock_str)) =
                 self.transport_state.daemon_pool.pane_sessions.remove(&id)
@@ -446,22 +446,22 @@ impl TincApp {
             } else {
                 false
             };
-            let had_hc = self.hc_runtime.panes.remove(&id).is_some();
+            let had_hc = self.transport_state.hc_runtime.panes.remove(&id).is_some();
             if !had_daemon && !had_hc {
                 self.send_to_pane_transport(id, &ToHelper::Close { tab: id });
             }
             self.transport_state.daemon_pool.pane_routes.remove(&id);
             self.cleanup_pane_metadata(id);
         }
-        let _ = take_group(&mut self.tabs, tab_idx);
-        if tab_idx < self.split_layouts.len() {
-            self.split_layouts.remove(tab_idx);
+        let _ = take_group(&mut self.tabs_state.tabs, tab_idx);
+        if tab_idx < self.tabs_state.split_layouts.len() {
+            self.tabs_state.split_layouts.remove(tab_idx);
         }
-        self.active = adjust_active_after_tab_removed(self.active, tab_idx, self.tabs.len());
-        self.session_lifecycle.deferred_tab_spawns
+        self.tabs_state.active = adjust_active_after_tab_removed(self.tabs_state.active, tab_idx, self.tabs_state.tabs.len());
+        self.tabs_state.session_lifecycle.deferred_tab_spawns
             .retain(|batch| !batch.pane_ids.iter().any(|id| pane_ids.contains(id)));
         self.release_idle_daemon_transports();
-        if let Some(active_pane_id) = self.tabs.get(self.active).map(|t| t.id) {
+        if let Some(active_pane_id) = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id) {
             self.spawn_deferred_tab_for_pane(active_pane_id);
         }
         self.invalidate_agent_panel_cache();
@@ -486,11 +486,11 @@ impl TincApp {
         let body = self.body_rect();
         let default_size = self.default_grid_size();
         let hc_ready = if saved_tab.panes.iter().any(|p| p.hc.is_some()) {
-            let ready = hc::is_available(&self.hc_runtime.config);
-            self.hc_runtime.available = ready;
+            let ready = hc::is_available(&self.transport_state.hc_runtime.config);
+            self.transport_state.hc_runtime.available = ready;
             ready
         } else {
-            self.hc_runtime.available
+            self.transport_state.hc_runtime.available
         };
         if let Some(index) = self.restore_tab_from_saved(
             saved_tab,
@@ -507,9 +507,9 @@ impl TincApp {
             default_size,
         ) {
             if activate {
-                self.active = index;
-            } else if index <= self.active {
-                self.active += 1;
+                self.tabs_state.active = index;
+            } else if index <= self.tabs_state.active {
+                self.tabs_state.active += 1;
             }
             self.invalidate_agent_panel_cache();
             self.sync_terminal_sizes();
@@ -625,12 +625,12 @@ impl TincApp {
                         continue;
                     }
                     hc::spawn_restore_check(
-                        self.hc_runtime.config.clone(),
+                        self.transport_state.hc_runtime.config.clone(),
                         pane_id,
                         generation,
                         addr,
                         cwd_str,
-                        self.hc_runtime.tx.clone(),
+                        self.transport_state.hc_runtime.tx.clone(),
                         Arc::clone(&self.window_host.wake),
                     );
                     spawned_any = true;
@@ -640,18 +640,18 @@ impl TincApp {
         if spawned_any {
             self.sync_terminal_sizes();
         }
-        if self.session_lifecycle.deferred_tab_spawns.is_empty() {
+        if self.tabs_state.session_lifecycle.deferred_tab_spawns.is_empty() {
             self.release_idle_daemon_transports();
         }
     }
 
     /// 当用户或 IPC 切换/访问尚未拉起的后台标签页时，立即优先拉起该标签页的全部窗格。
     pub(in crate::app) fn spawn_deferred_tab_for_pane(&mut self, pane_id: u16) -> bool {
-        let Some(batch) = pop_deferred_tab_for_pane(&mut self.session_lifecycle.deferred_tab_spawns, pane_id) else {
+        let Some(batch) = pop_deferred_tab_for_pane(&mut self.tabs_state.session_lifecycle.deferred_tab_spawns, pane_id) else {
             return false;
         };
-        if self.session_lifecycle.deferred_tab_spawns.is_empty() {
-            self.timers.deferred_tab_spawn_at = None;
+        if self.tabs_state.session_lifecycle.deferred_tab_spawns.is_empty() {
+            self.runtime_caches.timers.deferred_tab_spawn_at = None;
         }
         self.execute_deferred_tab_spawn(batch);
         true
@@ -659,29 +659,29 @@ impl TincApp {
 
     /// 轮询后台标签页错峰拉起队列：每隔 [`DEFERRED_TAB_SPAWN_INTERVAL`] 拉起 1 个后台标签页。
     pub(in crate::app) fn poll_deferred_tab_spawns(&mut self, now: Instant) -> Option<Instant> {
-        if self.session_lifecycle.deferred_tab_spawns.is_empty() {
-            self.timers.deferred_tab_spawn_at = None;
+        if self.tabs_state.session_lifecycle.deferred_tab_spawns.is_empty() {
+            self.runtime_caches.timers.deferred_tab_spawn_at = None;
             return None;
         }
         self.transport_state.client.as_ref()?;
         let at = self
-            .timers
+            .runtime_caches.timers
             .deferred_tab_spawn_at
             .unwrap_or_else(|| now + DEFERRED_TAB_SPAWN_INTERVAL);
         if now >= at {
-            if let Some(batch) = self.session_lifecycle.deferred_tab_spawns.pop_front() {
+            if let Some(batch) = self.tabs_state.session_lifecycle.deferred_tab_spawns.pop_front() {
                 self.execute_deferred_tab_spawn(batch);
             }
-            if self.session_lifecycle.deferred_tab_spawns.is_empty() {
-                self.timers.deferred_tab_spawn_at = None;
+            if self.tabs_state.session_lifecycle.deferred_tab_spawns.is_empty() {
+                self.runtime_caches.timers.deferred_tab_spawn_at = None;
                 None
             } else {
                 let next = now + DEFERRED_TAB_SPAWN_INTERVAL;
-                self.timers.deferred_tab_spawn_at = Some(next);
+                self.runtime_caches.timers.deferred_tab_spawn_at = Some(next);
                 Some(next)
             }
         } else {
-            self.timers.deferred_tab_spawn_at = Some(at);
+            self.runtime_caches.timers.deferred_tab_spawn_at = Some(at);
             Some(at)
         }
     }
@@ -705,12 +705,12 @@ impl TincApp {
     }
 
     pub(in crate::app) fn flush_spawns(&mut self) {
-        if !self.flags.ready || self.transport_state.client.is_none() || self.session_lifecycle.pending_spawns.is_empty() {
+        if !self.window_host.flags.ready || self.transport_state.client.is_none() || self.tabs_state.session_lifecycle.pending_spawns.is_empty() {
             return;
         }
         let scrollback = self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
         let integration = integration_dir(&self.config);
-        let pending = std::mem::take(&mut self.session_lifecycle.pending_spawns);
+        let pending = std::mem::take(&mut self.tabs_state.session_lifecycle.pending_spawns);
         let body = self.body_rect();
         for req in pending {
             let id = req.id.unwrap_or_else(|| self.alloc_pane_id());
@@ -719,7 +719,7 @@ impl TincApp {
                 .and_then(|(parent_id, axis)| {
                     let index = self.tab_index_for_pane(parent_id)?;
                     let rect = self
-                        .split_layouts
+                        .tabs_state.split_layouts
                         .get(index)?
                         .estimated_split_rect(body, parent_id, axis);
                     Some(self.grid_size_for(rect))
@@ -745,21 +745,21 @@ impl TincApp {
                 .as_ref()
                 .map(|(p, args)| terminal::format_command_words(p, args));
             let (output_name, remote_target) = if use_hc {
-                if let Some((target @ None, _)) = &mut self.session_lifecycle.welcome_replay {
+                if let Some((target @ None, _)) = &mut self.tabs_state.session_lifecycle.welcome_replay {
                     *target = Some(id);
                 }
                 let generation = self.next_hc_generation();
-                self.hc_runtime.panes
+                self.transport_state.hc_runtime.panes
                     .insert(id, hc::HcPane::starting(hc::HcMode::Owned, generation));
                 hc::spawn_start(
-                    self.hc_runtime.config.clone(),
+                    self.transport_state.hc_runtime.config.clone(),
                     id,
                     generation,
                     String::from_utf8_lossy(&cwd).into_owned(),
                     None,
                     self.config.terminal_shell_integration != Some(false),
                     self.window_host.window_key,
-                    self.hc_runtime.tx.clone(),
+                    self.transport_state.hc_runtime.tx.clone(),
                     Arc::clone(&self.window_host.wake),
                 );
                 (None, None)
@@ -799,10 +799,10 @@ impl TincApp {
                 (output_name, remote_target)
             };
             if let Some(session) = req.ssh_session {
-                self.paste_state.pane_ssh.insert(id, session);
+                self.transport_state.paste_state.pane_ssh.insert(id, session);
             }
             if let Some(tag) = req.tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                self.pane_ui.pane_tags.insert(id, tag.to_owned());
+                self.tabs_state.pane_ui.pane_tags.insert(id, tag.to_owned());
             }
             let mut tab = TermTab::new(id, size);
             tab.cwd = cwd;
@@ -811,23 +811,23 @@ impl TincApp {
             tab.remote_target = remote_target;
             if let Some((parent_id, axis)) = req.split_into
                 && let Some(index) = self.tab_index_for_pane(parent_id)
-                && self.tabs[index].pane_count() < MAX_PANES_PER_TAB
+                && self.tabs_state.tabs[index].pane_count() < MAX_PANES_PER_TAB
                 && self
-                    .split_layouts
+                    .tabs_state.split_layouts
                     .get(index)
                     .is_none_or(|l| l.check_split_axis_in(body, parent_id, axis).is_ok())
             {
-                insert_pane(&mut self.tabs, index, tab);
-                if let Some(layout) = self.split_layouts.get_mut(index) {
+                insert_pane(&mut self.tabs_state.tabs, index, tab);
+                if let Some(layout) = self.tabs_state.split_layouts.get_mut(index) {
                     layout.split_pane(parent_id, id, axis);
                 } else {
-                    self.split_layouts.push(TabLayout::single(id));
+                    self.tabs_state.split_layouts.push(TabLayout::single(id));
                 }
-                self.active = index;
+                self.tabs_state.active = index;
             } else {
-                self.tabs.push(tab);
-                self.split_layouts.push(TabLayout::single(id));
-                self.active = self.tabs.len() - 1;
+                self.tabs_state.tabs.push(tab);
+                self.tabs_state.split_layouts.push(TabLayout::single(id));
+                self.tabs_state.active = self.tabs_state.tabs.len() - 1;
             }
         }
         self.invalidate_agent_panel_cache();

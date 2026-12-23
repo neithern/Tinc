@@ -146,6 +146,58 @@ pub(crate) fn remember_search_in(history: &mut Vec<String>, query: &str) -> bool
     push_mru(history, query, MAX_SEARCH_HISTORY)
 }
 
+/// 三路合并一个受上限约束的 MRU 列表：源端新增/上移的条目置顶，源端移除的条目移除，保留目标端新增项。
+fn merge_mru(base: &[String], current: &[String], target: &[String], max_len: usize) -> Vec<String> {
+    if current == target {
+        return current.to_vec();
+    }
+    if current == base {
+        return target.to_vec();
+    }
+    if target == base {
+        return current.to_vec();
+    }
+    let mut merged = target.to_vec();
+    for item in base {
+        if !current.iter().any(|entry| entry == item) {
+            merged.retain(|entry| entry != item);
+        }
+    }
+    for (current_pos, item) in current.iter().enumerate().rev() {
+        let source_changed = match base.iter().position(|entry| entry == item) {
+            None => true,
+            Some(base_pos) => current_pos < base_pos,
+        };
+        if source_changed {
+            push_mru(&mut merged, item, max_len);
+        }
+    }
+    merged.truncate(max_len);
+    merged
+}
+
+/// 把源窗口相对基准的搜索历史与最近远程主机变化合并进外壳权威共享状态。
+pub(crate) fn merge_shared_ui_state(
+    base: &SharedUiState,
+    current: &SharedUiState,
+    target: &SharedUiState,
+) -> SharedUiState {
+    SharedUiState {
+        search_history: merge_mru(
+            &base.search_history,
+            &current.search_history,
+            &target.search_history,
+            MAX_SEARCH_HISTORY,
+        ),
+        recent_remotes: merge_mru(
+            &base.recent_remotes,
+            &current.recent_remotes,
+            &target.recent_remotes,
+            MAX_RECENT_REMOTES,
+        ),
+    }
+}
+
 /// 按「最近使用置顶（MRU 顺序）+ 其余不区分大小写字母排序」原地重排菜单项，返回置顶的最近使用项数量。
 pub(crate) fn order_with_recents<T>(
     items: &mut [T],
@@ -907,5 +959,54 @@ mod tests {
         assert_eq!(qt.tabs[0].panes[0].cwd, "/Users");
         assert_eq!(qt.tabs[1].name, "qt-2");
         assert!(parsed.output_names().contains("qt-out"));
+    }
+
+    #[test]
+    fn merge_shared_ui_state_keeps_concurrent_mru_additions() {
+        let base = SharedUiState::default();
+        let source = SharedUiState {
+            search_history: vec!["source-query".to_owned()],
+            recent_remotes: vec!["source-host".to_owned()],
+        };
+        let target = SharedUiState {
+            search_history: vec!["target-query".to_owned()],
+            recent_remotes: vec!["target-host".to_owned()],
+        };
+        let merged = merge_shared_ui_state(&base, &source, &target);
+        assert_eq!(merged.search_history, vec!["source-query", "target-query"]);
+        assert_eq!(merged.recent_remotes, vec!["source-host", "target-host"]);
+    }
+
+    #[test]
+    fn merge_shared_ui_state_propagates_clear_without_dropping_target_additions() {
+        let base = SharedUiState {
+            search_history: vec!["old-a".to_owned(), "old-b".to_owned()],
+            recent_remotes: Vec::new(),
+        };
+        let source = SharedUiState::default();
+        let target = SharedUiState {
+            search_history: vec!["new-target".to_owned(), "old-a".to_owned(), "old-b".to_owned()],
+            recent_remotes: Vec::new(),
+        };
+        let merged = merge_shared_ui_state(&base, &source, &target);
+        assert_eq!(merged.search_history, vec!["new-target"]);
+    }
+
+    #[test]
+    fn merge_shared_ui_state_brings_moved_source_entry_to_front() {
+        let base = SharedUiState {
+            search_history: vec!["a".to_owned(), "b".to_owned()],
+            recent_remotes: Vec::new(),
+        };
+        let source = SharedUiState {
+            search_history: vec!["b".to_owned(), "a".to_owned()],
+            recent_remotes: Vec::new(),
+        };
+        let target = SharedUiState {
+            search_history: vec!["c".to_owned(), "a".to_owned(), "b".to_owned()],
+            recent_remotes: Vec::new(),
+        };
+        let merged = merge_shared_ui_state(&base, &source, &target);
+        assert_eq!(merged.search_history, vec!["b", "c", "a"]);
     }
 }

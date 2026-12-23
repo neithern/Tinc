@@ -246,6 +246,8 @@ pub(crate) struct TabHeaderMeta {
 
 /// Agent 状态总览左侧边栏状态。
 pub(crate) struct AgentPanelUi {
+    /// 终端行内 `?` 快捷指令状态、跨窗格草稿与历史。
+    pub(crate) inline_agent: Box<crate::app::inline_agent::InlineAgentState>,
     /// 边栏是否展开。
     pub open: bool,
     /// 边栏宽度（逻辑像素）。
@@ -301,6 +303,7 @@ pub(crate) struct AgentPanelUi {
 impl Default for AgentPanelUi {
     fn default() -> Self {
         Self {
+            inline_agent: Box::default(),
             open: false,
             width: DEFAULT_SIDEBAR_WIDTH,
             auto_opened_for_pick: false,
@@ -365,8 +368,8 @@ impl AgentPanelUi {
 impl TincApp {
     /// 使统一 Agent 快照、面板条目、顶栏角标与标签头元数据缓存失效（窗格内容/状态/标签/锁/顺序变化时调用）。
     pub(crate) fn invalidate_agent_panel_cache(&mut self) {
-        self.agent_panel.snapshots_dirty = true;
-        self.agent_panel.cache_dirty = true;
+        self.tabs_state.agent_panel.snapshots_dirty = true;
+        self.tabs_state.agent_panel.cache_dirty = true;
     }
 
     /// 标记指定窗格为已读：同步设置 `tab.status_seen = true`、清除启发式 `inferred_done_unread`，
@@ -379,7 +382,7 @@ impl TincApp {
             }
             pane.mark_seen();
         }
-        if let Some(st) = self.agent_panel.heuristic_states.get_mut(&pane_id)
+        if let Some(st) = self.tabs_state.agent_panel.heuristic_states.get_mut(&pane_id)
             && st.inferred_done_unread
         {
             st.inferred_done_unread = false;
@@ -415,17 +418,17 @@ impl TincApp {
 
         let is_heuristic_blocked = !has_native_status
             && (self
-                .agent_panel
+                .tabs_state.agent_panel
                 .cached_snapshots
                 .get(&pane_id)
                 .is_some_and(|s| s.inferred && s.visual_state == AgentVisualState::Blocked)
                 || self
-                    .agent_panel
+                    .tabs_state.agent_panel
                     .heuristic_states
                     .get(&pane_id)
                     .is_some_and(|st| st.last_state == Some(StatusState::Blocked)));
 
-        if let Some(tracker) = self.agent_panel.heuristic_states.get_mut(&pane_id)
+        if let Some(tracker) = self.tabs_state.agent_panel.heuristic_states.get_mut(&pane_id)
             && tracker.inferred_done_unread
         {
             tracker.inferred_done_unread = false;
@@ -434,7 +437,7 @@ impl TincApp {
 
         if submitted && is_heuristic_blocked {
             let tracker = self
-                .agent_panel
+                .tabs_state.agent_panel
                 .heuristic_states
                 .entry(pane_id)
                 .or_default();
@@ -450,25 +453,25 @@ impl TincApp {
 
     /// 是否存在需要驱动小图标动画的 Agent 状态（仅 `Working` 与 `Blocked` 动效，其余零空转）。
     pub(crate) fn has_animated_agent_status(&self) -> bool {
-        has_animated_snapshot(self.agent_panel.cached_snapshots.values())
+        has_animated_snapshot(self.tabs_state.agent_panel.cached_snapshots.values())
     }
 
     /// 当前帧里是否真的能看到带动画的 Agent 图标；不可见的后台标签不驱动整窗重绘。
     pub(crate) fn has_visible_animated_agent_status(&self) -> bool {
-        if self.flags.is_settings_window || self.settings.open {
+        if self.window_host.flags.is_settings_window || self.settings.open {
             return false;
         }
-        if self.agent_panel.open
-            || self.agent_panel.popover_anchor.is_some()
-            || self.agent_panel.popover_leaving.is_some()
+        if self.tabs_state.agent_panel.open
+            || self.tabs_state.agent_panel.popover_anchor.is_some()
+            || self.tabs_state.agent_panel.popover_leaving.is_some()
         {
             return self.has_animated_agent_status();
         }
-        self.header_state.header_hits.iter().any(|(_, hit)| {
+        self.tabs_state.header_state.header_hits.iter().any(|(_, hit)| {
             let HeaderHit::Tab(i) = hit else {
                 return false;
             };
-            self.tabs
+            self.tabs_state.tabs
                 .get(*i)
                 .and_then(|tab| self.tab_header_meta(tab.id))
                 .is_some_and(header_meta_has_animated_badge)
@@ -477,13 +480,13 @@ impl TincApp {
 
     /// 返回当前 Agent 状态图标动画的连续相位（秒）。
     pub(crate) fn agent_status_anim_phase(&self) -> f32 {
-        self.agent_panel.anim_epoch.elapsed().as_secs_f32()
+        self.tabs_state.agent_panel.anim_epoch.elapsed().as_secs_f32()
     }
 
     /// 返回启发式滞回或人工提交抑制队列中最早的一次性精准唤醒时刻（零轮询）。
     pub(crate) fn next_heuristic_wake(&self) -> Option<Instant> {
         let mut earliest: Option<Instant> = None;
-        for st in self.agent_panel.heuristic_states.values() {
+        for st in self.tabs_state.agent_panel.heuristic_states.values() {
             for t in [st.hysteresis_until, st.suppressed_blocked_until]
                 .into_iter()
                 .flatten()
@@ -496,9 +499,9 @@ impl TincApp {
 
     /// 当前是否有需要展示窗格摘要的界面（侧边栏或顶部多窗格浮窗）。
     fn needs_agent_summary(&self) -> bool {
-        self.agent_panel.open
-            || self.agent_panel.popover_anchor.is_some()
-            || self.agent_panel.popover_leaving.is_some()
+        self.tabs_state.agent_panel.open
+            || self.tabs_state.agent_panel.popover_anchor.is_some()
+            || self.tabs_state.agent_panel.popover_leaving.is_some()
     }
 
     /// 一次遍历原地刷新全部窗格的 `PaneAgentSnapshot`，并派生更新：
@@ -508,25 +511,25 @@ impl TincApp {
     /// 4) 对首次启发式 `Working -> DoneUnread` 的后台窗格去重触发一次提示音/系统通知。
     pub(crate) fn sync_agent_snapshots(&mut self) -> SnapshotSyncOutcome {
         let need_summary = self.needs_agent_summary();
-        if !self.agent_panel.snapshots_dirty
-            && (!need_summary || self.agent_panel.summaries_populated)
+        if !self.tabs_state.agent_panel.snapshots_dirty
+            && (!need_summary || self.tabs_state.agent_panel.summaries_populated)
         {
             return SnapshotSyncOutcome::default();
         }
         let now = Instant::now();
-        let mut live_ids = std::mem::take(&mut self.agent_panel.scratch_live_ids);
+        let mut live_ids = std::mem::take(&mut self.tabs_state.agent_panel.scratch_live_ids);
         live_ids.clear();
         let mut panel_changed = false;
         let mut newly_done_notifies: Vec<(Option<String>, String)> = Vec::new();
 
-        for tab in &self.tabs {
+        for tab in &self.tabs_state.tabs {
             for pane in tab.split_order() {
                 live_ids.push(pane.id);
                 let is_viewed = self.is_pane_viewed(pane.id);
                 let eff = effective_status(pane);
                 let raw_tuple = eff.as_ref().map(|(s, inferred)| (s.state, *inferred));
                 let tracker = self
-                    .agent_panel
+                    .tabs_state.agent_panel
                     .heuristic_states
                     .entry(pane.id)
                     .or_default();
@@ -578,37 +581,37 @@ impl TincApp {
                     approve_enter_only,
                     summary,
                 };
-                if upsert_snapshot_in_place(&mut self.agent_panel.cached_snapshots, snap) {
+                if upsert_snapshot_in_place(&mut self.tabs_state.agent_panel.cached_snapshots, snap) {
                     panel_changed = true;
                 }
             }
         }
 
-        if retain_live_snapshots(&mut self.agent_panel.cached_snapshots, &live_ids) {
+        if retain_live_snapshots(&mut self.tabs_state.agent_panel.cached_snapshots, &live_ids) {
             panel_changed = true;
         }
-        self.agent_panel
+        self.tabs_state.agent_panel
             .heuristic_states
             .retain(|id, _| live_ids.contains(id));
-        self.agent_panel.scratch_live_ids = live_ids;
+        self.tabs_state.agent_panel.scratch_live_ids = live_ids;
 
-        let mut tab_ids = std::mem::take(&mut self.agent_panel.scratch_tab_ids);
+        let mut tab_ids = std::mem::take(&mut self.tabs_state.agent_panel.scratch_tab_ids);
         let header_changed = refresh_tab_header_map_in_place(
-            &mut self.agent_panel.cached_tab_headers,
+            &mut self.tabs_state.agent_panel.cached_tab_headers,
             &mut tab_ids,
-            self.tabs.iter().map(|tab| {
+            self.tabs_state.tabs.iter().map(|tab| {
                 (
                     tab.id,
-                    aggregate_tab_header_meta(tab, &self.agent_panel.cached_snapshots),
+                    aggregate_tab_header_meta(tab, &self.tabs_state.agent_panel.cached_snapshots),
                 )
             }),
         );
-        self.agent_panel.scratch_tab_ids = tab_ids;
+        self.tabs_state.agent_panel.scratch_tab_ids = tab_ids;
 
-        self.agent_panel.snapshots_dirty = false;
-        self.agent_panel.summaries_populated = need_summary;
+        self.tabs_state.agent_panel.snapshots_dirty = false;
+        self.tabs_state.agent_panel.summaries_populated = need_summary;
         if panel_changed {
-            self.agent_panel.cache_dirty = true;
+            self.tabs_state.agent_panel.cache_dirty = true;
         }
 
         for (agent_name, tab_label) in newly_done_notifies {
@@ -623,14 +626,14 @@ impl TincApp {
 
     /// 启发式 `Working -> DoneUnread` 跃迁时按 `prefs.agent_notify` 触发一次去重提醒。
     fn notify_inferred_done(&mut self, agent_name: Option<&str>, tab_label: &str) {
-        if !self.focused {
+        if !self.window_host.flags.focused {
             self.request_attention();
         }
         #[cfg(target_os = "macos")]
-        match self.prefs.agent_notify {
+        match self.prefs_state.prefs.agent_notify {
             settings::AgentNotifyMode::Off => {}
             settings::AgentNotifyMode::Sound => {
-                crate::macos::play_notification_sound(&self.prefs.agent_notify_sound);
+                crate::macos::play_notification_sound(&self.prefs_state.prefs.agent_notify_sound);
             }
             settings::AgentNotifyMode::System => {
                 let title = agent_name
@@ -650,51 +653,51 @@ impl TincApp {
 
     /// `O(1)` 读取指定窗格的统一 Agent 快照（调用前应先执行 [`Self::sync_agent_snapshots`]）。
     pub(crate) fn pane_agent_snapshot(&self, pane_id: u16) -> Option<&PaneAgentSnapshot> {
-        self.agent_panel.cached_snapshots.get(&pane_id)
+        self.tabs_state.agent_panel.cached_snapshots.get(&pane_id)
     }
 
     /// `O(1)` 读取指定标签的缓存元数据（调用前应先执行 [`Self::sync_agent_snapshots`]）。
     pub(crate) fn tab_header_meta(&self, tab_id: u16) -> Option<&TabHeaderMeta> {
-        self.agent_panel.cached_tab_headers.get(&tab_id)
+        self.tabs_state.agent_panel.cached_tab_headers.get(&tab_id)
     }
 
     /// 返回已缓存的 Agent 面板窗格列表，仅在快照或视图键变化时重建排序。
     pub(crate) fn ensure_agent_panel_entries(&mut self) -> &[AgentPanelEntry] {
         self.sync_agent_snapshots();
         let key = (
-            self.active,
-            self.tabs.get(self.active).map(|t| t.id),
-            self.agent_panel.pending_payload.is_some(),
+            self.tabs_state.active,
+            self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id),
+            self.tabs_state.agent_panel.pending_payload.is_some(),
             locale(),
         );
-        if self.agent_panel.cache_dirty || self.agent_panel.cached_key != key {
-            self.agent_panel.cached_entries = self.agent_panel_entries();
-            self.agent_panel.cached_key = key;
-            self.agent_panel.cache_dirty = false;
+        if self.tabs_state.agent_panel.cache_dirty || self.tabs_state.agent_panel.cached_key != key {
+            self.tabs_state.agent_panel.cached_entries = self.agent_panel_entries();
+            self.tabs_state.agent_panel.cached_key = key;
+            self.tabs_state.agent_panel.cache_dirty = false;
         }
-        &self.agent_panel.cached_entries
+        &self.tabs_state.agent_panel.cached_entries
     }
 
     /// 构建左侧边栏条目列表（完全从已同步的 `cached_snapshots` 派生，不再重复扫描终端行）：
     /// - 普通浏览模式：仅展示正在运行 Agent 的窗格并按窗格平铺（同标签多个 Agent 分别呈现）；
     /// - 「选择目标发送」模式：优先展示非当前活动且运行中的 Agent 窗格（无 Agent 时回退到全部窗格）。
     pub(crate) fn agent_panel_entries(&self) -> Vec<AgentPanelEntry> {
-        let picking_target = self.agent_panel.pending_payload.is_some();
+        let picking_target = self.tabs_state.agent_panel.pending_payload.is_some();
         let mut out = Vec::new();
-        for (tab_idx, tab) in self.tabs.iter().enumerate() {
+        for (tab_idx, tab) in self.tabs_state.tabs.iter().enumerate() {
             let active_pane_id = tab.id;
             for pane in tab.split_order() {
-                let snap = self.agent_panel.cached_snapshots.get(&pane.id);
+                let snap = self.tabs_state.agent_panel.cached_snapshots.get(&pane.id);
                 let has_agent = snap.is_some_and(|s| s.agent_name.is_some());
                 if !picking_target && !has_agent {
                     continue;
                 }
-                let is_active = tab_idx == self.active && pane.id == active_pane_id;
+                let is_active = tab_idx == self.tabs_state.active && pane.id == active_pane_id;
                 out.push(self.build_panel_entry(tab_idx, pane, is_active, snap));
             }
         }
         if picking_target {
-            let active_id = self.tabs.get(self.active).map(|t| t.id);
+            let active_id = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id);
             let agents_only: Vec<AgentPanelEntry> = out
                 .iter()
                 .filter(|e| !e.ended && e.has_agent && Some(e.pane_id) != active_id)
@@ -776,24 +779,24 @@ impl TincApp {
         if self.settings.open {
             self.close_settings();
         }
-        let was_open = self.agent_panel.open;
+        let was_open = self.tabs_state.agent_panel.open;
         let from = self.agent_sidebar_shown();
-        self.agent_panel.open = true;
-        self.agent_panel.hover = None;
-        if !self.agent_panel.summaries_populated {
+        self.tabs_state.agent_panel.open = true;
+        self.tabs_state.agent_panel.hover = None;
+        if !self.tabs_state.agent_panel.summaries_populated {
             self.invalidate_agent_panel_cache();
         }
         if !was_open {
-            self.agent_panel.selected = 0;
-            self.agent_panel.scroll = 0.0;
-            self.agent_panel.motion = self
+            self.tabs_state.agent_panel.selected = 0;
+            self.tabs_state.agent_panel.scroll = 0.0;
+            self.tabs_state.agent_panel.motion = self
                 .animations_enabled()
                 .then(|| (from, Instant::now()));
         }
         if let Some(payload) = pending_payload {
-            self.agent_panel.auto_opened_for_pick = !was_open;
-            self.agent_panel.pending_payload = Some(payload);
-            self.agent_panel.selected = 0;
+            self.tabs_state.agent_panel.auto_opened_for_pick = !was_open;
+            self.tabs_state.agent_panel.pending_payload = Some(payload);
+            self.tabs_state.agent_panel.selected = 0;
             self.set_focus(Focus::AgentPanel);
             self.reset_blink();
         }
@@ -805,15 +808,15 @@ impl TincApp {
 
     /// 收起左侧 Agent 总览边栏。
     pub(crate) fn close_agent_panel(&mut self) {
-        if !self.agent_panel.open {
+        if !self.tabs_state.agent_panel.open {
             return;
         }
         let from = self.agent_sidebar_shown();
-        self.agent_panel.open = false;
-        self.agent_panel.auto_opened_for_pick = false;
-        self.agent_panel.hover = None;
-        self.agent_panel.pending_payload = None;
-        self.agent_panel.motion = self
+        self.tabs_state.agent_panel.open = false;
+        self.tabs_state.agent_panel.auto_opened_for_pick = false;
+        self.tabs_state.agent_panel.hover = None;
+        self.tabs_state.agent_panel.pending_payload = None;
+        self.tabs_state.agent_panel.motion = self
             .animations_enabled()
             .then(|| (from, Instant::now()));
         self.settle_focus();
@@ -826,7 +829,7 @@ impl TincApp {
 
     /// 切换左侧 Agent 总览边栏开关（`⇧⌘A`）。
     pub(crate) fn toggle_agent_panel(&mut self) {
-        if self.agent_panel.open {
+        if self.tabs_state.agent_panel.open {
             self.close_agent_panel();
         } else {
             self.open_agent_panel(None);
@@ -835,26 +838,26 @@ impl TincApp {
 
     /// 收起多窗格小网格浮层；`fade = true` 时按 Winc 节奏原地淡出，`false` 时立即清除（如滚轮滚动）。
     pub(crate) fn dismiss_popover(&mut self, fade: bool) {
-        let prev = self.agent_panel.popover_anchor.take();
-        self.agent_panel.popover_entered = None;
+        let prev = self.tabs_state.agent_panel.popover_anchor.take();
+        self.tabs_state.agent_panel.popover_entered = None;
         if fade
             && self.animations_enabled()
             && let Some((tab_idx, rect)) = prev
-            && let Some(tab) = self.tabs.get(tab_idx)
+            && let Some(tab) = self.tabs_state.tabs.get(tab_idx)
         {
-            self.agent_panel.popover_leaving = Some((tab.id, rect, Instant::now()));
+            self.tabs_state.agent_panel.popover_leaving = Some((tab.id, rect, Instant::now()));
         } else if !fade {
-            self.agent_panel.popover_leaving = None;
+            self.tabs_state.agent_panel.popover_leaving = None;
         }
         if matches!(
-            self.agent_panel.hover,
+            self.tabs_state.agent_panel.hover,
             Some(
                 AgentPanelHit::Popover(_)
                     | AgentPanelHit::PaneCell(_)
                     | AgentPanelHit::PaneCellApprove(_)
             )
         ) {
-            self.agent_panel.hover = None;
+            self.tabs_state.agent_panel.hover = None;
         }
     }
 
@@ -868,8 +871,8 @@ impl TincApp {
 
     /// 取消「选择目标 Agent 发送」模式；若边栏是为此临时展开的则自动收起。
     pub(crate) fn cancel_agent_pick(&mut self) {
-        self.agent_panel.pending_payload = None;
-        if self.agent_panel.auto_opened_for_pick {
+        self.tabs_state.agent_panel.pending_payload = None;
+        if self.tabs_state.agent_panel.auto_opened_for_pick {
             self.close_agent_panel();
         } else {
             self.set_focus(Focus::Terminal);
@@ -920,10 +923,10 @@ impl TincApp {
         input::paste(payload, modes, &mut bytes);
         if !bytes.is_empty() {
             self.send_bytes_to_pane(target_pane, bytes);
-            self.pane_ui.external_writes.insert(target_pane, Instant::now());
+            self.tabs_state.pane_ui.external_writes.insert(target_pane, Instant::now());
         }
-        self.agent_panel.pending_payload = None;
-        if self.agent_panel.auto_opened_for_pick {
+        self.tabs_state.agent_panel.pending_payload = None;
+        if self.tabs_state.agent_panel.auto_opened_for_pick {
             self.close_agent_panel();
         } else {
             self.set_focus(Focus::Terminal);
@@ -935,14 +938,14 @@ impl TincApp {
     /// 列出当前窗口内可作为发送目标的运行中 Agent 窗格（排除当前来源窗格）。
     pub(crate) fn agent_target_panes(&self, exclude_pane: u16) -> Vec<(u16, String)> {
         let mut out = Vec::new();
-        for tab in &self.tabs {
+        for tab in &self.tabs_state.tabs {
             for pane in tab.split_order() {
                 if pane.id == exclude_pane || pane.ended.is_some() {
                     continue;
                 }
                 if let Some((_, agent)) = ipc_ops::pane_agent_info(pane) {
                     let tag = self
-                        .pane_ui.pane_tags
+                        .tabs_state.pane_ui.pane_tags
                         .get(&pane.id)
                         .map(|t| format!(" #{t}"))
                         .unwrap_or_default();
@@ -982,7 +985,7 @@ impl TincApp {
 
     /// 快捷键 `⇧⌘E`：优先发送当前选区给 Agent，无选区时发送最近一条失败（或已完成）命令块。
     pub(crate) fn send_to_agent_auto(&mut self) {
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return;
         };
         if self.has_selection_for(tab) {
@@ -1009,7 +1012,7 @@ impl TincApp {
 
     /// 将当前活动窗格的选中文本格式化并发送给 Agent 窗格。
     pub(crate) fn send_selection_to_agent(&mut self) {
-        let Some((source_id, cwd, text)) = self.tabs.get(self.active).and_then(|tab| {
+        let Some((source_id, cwd, text)) = self.tabs_state.tabs.get(self.tabs_state.active).and_then(|tab| {
             let text = self.selected_text_for(tab, true).ok().flatten()?;
             let trimmed = text.trim();
             if trimmed.is_empty() {
@@ -1035,7 +1038,7 @@ impl TincApp {
     /// 将指定 OSC 133 命令块（cwd + 命令 + 退出码 + 去 ANSI 输出）格式化并发送给 Agent 窗格。
     pub(crate) fn send_block_to_agent(&mut self, block_id: u32) {
         const MAX_LINES: usize = 120;
-        let Some((source_id, payload)) = self.tabs.get(self.active).and_then(|tab| {
+        let Some((source_id, payload)) = self.tabs_state.tabs.get(self.tabs_state.active).and_then(|tab| {
             let block = tab.blocks.iter().find(|b| b.id == block_id)?;
             let cmd = if !block.text.trim().is_empty() {
                 block.text.trim().to_owned()
@@ -1095,12 +1098,12 @@ impl TincApp {
     /// 处理焦点位于 Agent 面板（选目标模式）时的键盘导航事件。
     pub(super) fn on_key_agent_panel(&mut self, event: &KeyEvent) {
         let count = self.ensure_agent_panel_entries().len();
-        if count > 0 && self.agent_panel.selected >= count {
-            self.agent_panel.selected = count - 1;
+        if count > 0 && self.tabs_state.agent_panel.selected >= count {
+            self.tabs_state.agent_panel.selected = count - 1;
         }
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
-                if self.agent_panel.pending_payload.is_some() {
+                if self.tabs_state.agent_panel.pending_payload.is_some() {
                     self.cancel_agent_pick();
                 } else {
                     self.set_focus(Focus::Terminal);
@@ -1109,10 +1112,10 @@ impl TincApp {
             }
             Key::Named(NamedKey::ArrowUp) => {
                 if count > 0 {
-                    self.agent_panel.selected = if self.agent_panel.selected == 0 {
+                    self.tabs_state.agent_panel.selected = if self.tabs_state.agent_panel.selected == 0 {
                         count - 1
                     } else {
-                        self.agent_panel.selected - 1
+                        self.tabs_state.agent_panel.selected - 1
                     };
                     self.scroll_agent_panel_selected_into_view();
                     self.request_redraw();
@@ -1120,13 +1123,13 @@ impl TincApp {
             }
             Key::Named(NamedKey::ArrowDown) => {
                 if count > 0 {
-                    self.agent_panel.selected = (self.agent_panel.selected + 1) % count;
+                    self.tabs_state.agent_panel.selected = (self.tabs_state.agent_panel.selected + 1) % count;
                     self.scroll_agent_panel_selected_into_view();
                     self.request_redraw();
                 }
             }
             Key::Named(NamedKey::Enter) => {
-                let selected = self.agent_panel.selected;
+                let selected = self.tabs_state.agent_panel.selected;
                 let Some(pane_id) = self
                     .ensure_agent_panel_entries()
                     .get(selected)
@@ -1134,7 +1137,7 @@ impl TincApp {
                 else {
                     return;
                 };
-                if let Some(payload) = self.agent_panel.pending_payload.clone() {
+                if let Some(payload) = self.tabs_state.agent_panel.pending_payload.clone() {
                     self.send_payload_to_pane(pane_id, &payload);
                 } else {
                     self.jump_to_pane(pane_id);
@@ -1147,16 +1150,16 @@ impl TincApp {
     fn scroll_agent_panel_selected_into_view(&mut self) {
         const ROW_STEP: f32 = 64.0;
         const ROW_H: f32 = 60.0;
-        let top = self.agent_panel.selected as f32 * ROW_STEP;
+        let top = self.tabs_state.agent_panel.selected as f32 * ROW_STEP;
         let bottom = top + ROW_H;
-        let vh = self.agent_panel.list_height;
+        let vh = self.tabs_state.agent_panel.list_height;
         if vh <= 0.0 {
             return;
         }
-        if top < self.agent_panel.scroll {
-            self.agent_panel.scroll = top.clamp(0.0, self.agent_panel.max_scroll);
-        } else if bottom > self.agent_panel.scroll + vh {
-            self.agent_panel.scroll = (bottom - vh).clamp(0.0, self.agent_panel.max_scroll);
+        if top < self.tabs_state.agent_panel.scroll {
+            self.tabs_state.agent_panel.scroll = top.clamp(0.0, self.tabs_state.agent_panel.max_scroll);
+        } else if bottom > self.tabs_state.agent_panel.scroll + vh {
+            self.tabs_state.agent_panel.scroll = (bottom - vh).clamp(0.0, self.tabs_state.agent_panel.max_scroll);
         }
     }
 }

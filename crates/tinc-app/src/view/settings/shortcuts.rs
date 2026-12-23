@@ -1,6 +1,6 @@
 //! 设置页动态「快捷键」视图、录制态按键帽胶囊、冲突/高危内联提示与搜索结果渲染。
 //!
-//! 全部快捷键数据均来自 `app.shortcuts`（单一数据源），绘制热路径零逐帧 `format!()` 与临时 `Vec<String>` 分配。
+//! 全部快捷键数据均来自 `app.prefs_state.shortcuts`（单一数据源），绘制热路径零逐帧 `format!()` 与临时 `Vec<String>` 分配。
 
 use super::*;
 use super::widgets::outline;
@@ -71,7 +71,7 @@ pub(super) fn draw_shortcuts_page(
     mut y: f32,
 ) -> f32 {
     let is_macos = cfg!(target_os = "macos");
-    let has_any = app.shortcuts.has_any_override(is_macos);
+    let has_any = app.prefs_state.shortcuts.has_any_override(is_macos);
 
     let mut first_group = true;
     for group in ShortcutGroup::ALL {
@@ -177,7 +177,7 @@ fn draw_shortcut_row(
     // 2. 左侧标题与偏离默认时的「恢复默认」小链接
     let title = action.spec().title;
     let reset_hit = app
-        .shortcuts
+        .prefs_state.shortcuts
         .is_customized(action, is_macos)
         .then_some(Hit::ResetShortcut(action));
     draw_row_label(
@@ -229,19 +229,19 @@ fn draw_shortcut_pill(
         // 录制态：若当前按住了修饰键，实时展示按住的修饰键帽 + `…`；否则展示引导提示。
         let mut live_caps = [""; 5];
         let mut live_len = 0usize;
-        if app.input_state.modifiers.control_key() {
+        if app.pointer.input_state.modifiers.control_key() {
             live_caps[live_len] = if is_macos { "⌃" } else { "Ctrl" };
             live_len += 1;
         }
-        if app.input_state.modifiers.alt_key() {
+        if app.pointer.input_state.modifiers.alt_key() {
             live_caps[live_len] = if is_macos { "⌥" } else { "Alt" };
             live_len += 1;
         }
-        if app.input_state.modifiers.shift_key() {
+        if app.pointer.input_state.modifiers.shift_key() {
             live_caps[live_len] = if is_macos { "⇧" } else { "Shift" };
             live_len += 1;
         }
-        if app.input_state.modifiers.super_key() {
+        if app.pointer.input_state.modifiers.super_key() {
             live_caps[live_len] = if is_macos { "⌘" } else { "Super" };
             live_len += 1;
         }
@@ -288,7 +288,7 @@ fn draw_shortcut_pill(
 
     // 「行内 Agent 快捷指令」的默认触发键是空提示符下的 `?`，并非未设置；
     // 绑定自定义组合键时 `?` 才让位，恢复到 None 时仍显式展示这个内建默认入口。
-    if action == ShortcutAction::OpenInlineAgent && app.shortcuts.chord(action).is_none() {
+    if action == ShortcutAction::OpenInlineAgent && app.prefs_state.shortcuts.chord(action).is_none() {
         let caps = ["?"];
         let caps_w = measure_keycaps(frame, font, &caps);
         let pill_w = (caps_w + 12.0).ceil().max(40.0);
@@ -302,7 +302,7 @@ fn draw_shortcut_pill(
         return pill.x;
     }
 
-    if let Some(chord) = app.shortcuts.chord(action) {
+    if let Some(chord) = app.prefs_state.shortcuts.chord(action) {
         let (caps, len) = chord.keycaps(is_macos);
         let caps_w = measure_keycaps(frame, font, &caps[..len]);
         let pill_w = (caps_w + 12.0).ceil().max(40.0);
@@ -513,7 +513,7 @@ pub(super) fn draw_shortcut_search_group(
             continue;
         }
         let spec = action.spec();
-        let label = app.shortcuts.label(action);
+        let label = app.prefs_state.shortcuts.label(action);
         if spec.title.to_lowercase().contains(q)
             || spec.keywords.to_lowercase().contains(q)
             || (!label.is_empty() && label.to_lowercase().contains(q))

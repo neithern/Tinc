@@ -55,7 +55,7 @@ pub(super) fn spinner_turn(app: &App) -> f32 {
 
 /// 绘制 Tinc 主窗口的顶栏标签、终端窗格、查找条与浮动提示条。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
-    app.header_state.header_hits.clear();
+    app.tabs_state.header_state.header_hits.clear();
     draw_header(app, frame);
     let frame_bg = app.chrome_frame_bg();
     let per_pixel_alpha = app.per_pixel_transparent();
@@ -118,8 +118,8 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
     let p = &*palette;
     let body = app.body_rect();
     let pane_bg = app.pane_surface_bg(p.editor_bg);
-    if app.tabs.is_empty() {
-        if let Some(err) = app.toast.error.clone() {
+    if app.tabs_state.tabs.is_empty() {
+        if let Some(err) = app.tabs_state.header_state.toast.error.clone() {
             let corners = app.island_corners(body);
             paint_pane_island(frame, body, corners, frame_bg, per_pixel_alpha, |frame| {
                 frame.surface_clipped(body, 0.0, pane_bg, body);
@@ -132,7 +132,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
         }
         return;
     }
-    let Some(tab) = app.tabs.get(app.active) else {
+    let Some(tab) = app.tabs_state.tabs.get(app.tabs_state.active) else {
         if per_pixel_alpha {
             frame.surface(body, frame_bg);
         }
@@ -145,14 +145,14 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
         }
     }
     let focused_at = tab.pane_at();
-    let mut pane_ids = std::mem::take(&mut app.render_cache.scratch.pane_ids);
+    let mut pane_ids = std::mem::take(&mut app.runtime_caches.render_cache.scratch.pane_ids);
     pane_ids.clear();
     pane_ids.extend(tab.split_order().into_iter().map(|p| p.id));
     let pane_count = pane_ids.len();
     let zoomed = app.active_tab_zoomed();
     let broadcasting = app.active_tab_broadcast().is_some();
     let find_bar = app.find_bar_rect();
-    let mut marks = std::mem::take(&mut app.render_cache.scratch.marks);
+    let mut marks = std::mem::take(&mut app.runtime_caches.render_cache.scratch.marks);
 
     // 统一维护窗格浮动工具栏的滑入/淡出时间戳（与预览浮窗 `draw_popover` 同一套状态机）。
     let pane_fits_toolbar = |pid: u16| {
@@ -164,10 +164,10 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
     };
     let toolbar_suppressed = app.settings.open || app.window_host.confirm.is_some();
     let next_toolbar_pane = (!toolbar_suppressed)
-        .then_some(app.hover_state.hover_pane)
+        .then_some(app.tabs_state.header_state.hover_state.hover_pane)
         .flatten()
         .filter(|&pid| pane_fits_toolbar(pid));
-    let prev_toolbar_pane = app.header_state.toolbar_entered.map(|(pid, _)| pid);
+    let prev_toolbar_pane = app.tabs_state.header_state.toolbar_entered.map(|(pid, _)| pid);
     if let Some(pid) = next_toolbar_pane {
         if prev_toolbar_pane != Some(pid) {
             if let Some(old_pid) = prev_toolbar_pane
@@ -175,12 +175,12 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
                 && pane_fits_toolbar(old_pid)
                 && !app.is_pane_locked(old_pid)
             {
-                app.header_state.toolbar_leaving = Some((old_pid, std::time::Instant::now()));
+                app.tabs_state.header_state.toolbar_leaving = Some((old_pid, std::time::Instant::now()));
             }
-            app.header_state.toolbar_entered = Some((pid, std::time::Instant::now()));
+            app.tabs_state.header_state.toolbar_entered = Some((pid, std::time::Instant::now()));
         }
-        if app.header_state.toolbar_leaving.is_some_and(|(lpid, _)| lpid == pid) {
-            app.header_state.toolbar_leaving = None;
+        if app.tabs_state.header_state.toolbar_leaving.is_some_and(|(lpid, _)| lpid == pid) {
+            app.tabs_state.header_state.toolbar_leaving = None;
         }
     } else {
         if let Some(old_pid) = prev_toolbar_pane
@@ -189,17 +189,17 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
             && pane_fits_toolbar(old_pid)
             && !app.is_pane_locked(old_pid)
         {
-            app.header_state.toolbar_leaving = Some((old_pid, std::time::Instant::now()));
+            app.tabs_state.header_state.toolbar_leaving = Some((old_pid, std::time::Instant::now()));
         } else if toolbar_suppressed {
-            app.header_state.toolbar_leaving = None;
+            app.tabs_state.header_state.toolbar_leaving = None;
         }
-        app.header_state.toolbar_entered = None;
+        app.tabs_state.header_state.toolbar_entered = None;
     }
     if app
-        .header_state.toolbar_leaving
+        .tabs_state.header_state.toolbar_leaving
         .is_some_and(|(lpid, _)| !pane_fits_toolbar(lpid))
     {
-        app.header_state.toolbar_leaving = None;
+        app.tabs_state.header_state.toolbar_leaving = None;
     }
 
     for (i, &pane_id) in pane_ids.iter().enumerate() {
@@ -207,7 +207,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
             continue;
         };
         let is_active_pane = i == focused_at;
-        let pane_focused = app.focused && is_active_pane && app.focus == Focus::Terminal;
+        let pane_focused = app.window_host.flags.focused && is_active_pane && app.focus == Focus::Terminal;
         let corners = app.island_corners(rect);
         // 每个终端窗格（含拆分后的子窗格）独立成一张岛屿卡片。
         paint_pane_island(frame, rect, corners, frame_bg, per_pixel_alpha, |frame| {
@@ -218,7 +218,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
                 app.ime.cursor = pane_draw.ime_cursor;
             }
             if let Some(button) = pane_draw.restart_hit {
-                app.header_state.header_hits.push((button, HeaderHit::Restart));
+                app.tabs_state.header_state.header_hits.push((button, HeaderHit::Restart));
             }
             let inline_card = pane_draw
                 .inline_anchor
@@ -282,7 +282,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
                 inline_card.or_else(|| pane_focused.then_some(pane_draw.cursor_rect).flatten());
             let leaving_at = (!show_toolbar && !locked)
                 .then(|| {
-                    app.header_state.toolbar_leaving
+                    app.tabs_state.header_state.toolbar_leaving
                         .filter(|(pid, _)| *pid == pane_id)
                         .map(|(_, at)| at)
                 })
@@ -290,7 +290,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
             let toolbar_anim = if show_toolbar || leaving_at.is_some() {
                 let entered = show_toolbar
                     .then(|| {
-                        app.header_state.toolbar_entered
+                        app.tabs_state.header_state.toolbar_entered
                             .filter(|(pid, _)| *pid == pane_id)
                             .map(|(_, at)| at)
                     })
@@ -300,7 +300,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
                 {
                     Some((true, show_toolbar, op, dy))
                 } else {
-                    app.header_state.toolbar_leaving = None;
+                    app.tabs_state.header_state.toolbar_leaving = None;
                     None
                 }
             } else if locked && rect.w >= 40.0 && rect.h >= 40.0 {
@@ -333,7 +333,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
                     badge_right = toolbar.x - 8.0;
                 } else if show_toolbar {
                     // 因与光标/行内输入条重叠被抑制时重置进入时间，待光标移开后重新平滑滑入。
-                    app.header_state.toolbar_entered = None;
+                    app.tabs_state.header_state.toolbar_entered = None;
                 }
             }
             if flash_alpha > 0.01 {
@@ -357,9 +357,9 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
         });
     }
     marks.clear();
-    app.render_cache.scratch.marks = marks;
+    app.runtime_caches.render_cache.scratch.marks = marks;
     pane_ids.clear();
-    app.render_cache.scratch.pane_ids = pane_ids;
+    app.runtime_caches.render_cache.scratch.pane_ids = pane_ids;
 }
 
 /// 两个矩形是否有正面积重叠（用于检测浮动工具栏是否覆盖终端光标）。
@@ -463,7 +463,7 @@ fn draw_pane_toolbar(
         for (idx, &hit_kind) in items.iter().enumerate() {
             let bx = bar.x + FLOATING_TOOLBAR_PAD + idx as f32 * (btn + FLOATING_TOOLBAR_GAP);
             let btn_rect = Rect::new(bx, bar.y + FLOATING_TOOLBAR_PAD, btn, btn);
-            let hovered = interactive && app.hover == Some(hit_kind);
+            let hovered = interactive && app.tabs_state.header_state.hover_state.hover == Some(hit_kind);
             let active = matches!(hit_kind, HeaderHit::PaneZoom(_)) && is_zoomed;
             let disabled = match hit_kind {
                 HeaderHit::PaneSplitRight(_) => !can_split_right,
@@ -511,7 +511,7 @@ fn draw_pane_toolbar(
             if interactive && !disabled {
                 let hit_rect = btn_rect.intersect(pane_rect);
                 if hit_rect.w > 0.0 && hit_rect.h > 0.0 {
-                    app.header_state.header_hits.push((hit_rect, hit_kind));
+                    app.tabs_state.header_state.header_hits.push((hit_rect, hit_kind));
                 }
             }
         }
@@ -530,7 +530,7 @@ fn draw_pane(
     marks: &mut Vec<(usize, usize, Color)>,
 ) -> PaneDrawResult {
     let p = &*app.theme_state.palette;
-    let Some(group) = app.tabs.get(app.active) else {
+    let Some(group) = app.tabs_state.tabs.get(app.tabs_state.active) else {
         return PaneDrawResult::default();
     };
     let Some(tab) = group.panes().find(|pane| pane.id == pane_id) else {
@@ -550,11 +550,11 @@ fn draw_pane(
         frame.rect_clipped(card, 0.0, colors.default_bg(), card);
     }
 
-    let find = app.search_state.find.as_ref().filter(|f| f.tab == tab.id);
+    let find = app.tabs_state.search_state.find.as_ref().filter(|f| f.tab == tab.id);
     let jumped = tab
         .jump
         .and_then(|id| tab.blocks.iter().find(|b| b.id == id));
-    let hover_band = if is_active_pane { app.hover_state.hover_band } else { None };
+    let hover_band = if is_active_pane { app.tabs_state.header_state.hover_state.hover_band } else { None };
     let band_clip = Rect::new(card.x, view.y, card.w, view.h);
     let (first, cut) = tab.viewport();
     let origin = view.y - cut * lh;
@@ -674,7 +674,7 @@ fn draw_pane(
         draw_line(app, frame, &colors, line, row, baseline, marks, view);
 
         // 按住 ⌘ 悬停在 OSC 8 或纯文本网址链接上时画强调色下划线（支持折行多段）。
-        if let Some(link) = app.hover_state.hover_link.as_ref().filter(|l| l.tab == tab.id) {
+        if let Some(link) = app.tabs_state.header_state.hover_state.hover_link.as_ref().filter(|l| l.tab == tab.id) {
             for &(line_no, start, end) in &link.spans {
                 if line_no == number && end > start {
                     let under = Rect::new(
@@ -693,7 +693,7 @@ fn draw_pane(
         {
             draw_outcome(app, frame, block, line, row, view);
         }
-        if let Some(hint_state) = app.hover_state.link_hints.as_ref().filter(|s| s.pane_id == tab.id) {
+        if let Some(hint_state) = app.tabs_state.header_state.hover_state.link_hints.as_ref().filter(|s| s.pane_id == tab.id) {
             for hint in &hint_state.hints {
                 if hint.line_no == number && hint.label.starts_with(&hint_state.input) {
                     draw_link_hint_pill(app, frame, hint, view, y, cell, lh);
@@ -769,7 +769,7 @@ fn draw_pane(
     }
 
     // 终端已退出或断开时的底部提示 + 「重新启动」按钮。
-    if tab.ended.is_some() || app.flags.crashed {
+    if tab.ended.is_some() || app.window_host.flags.crashed {
         if let Some(y) = cursor_y {
             let blank = tab
                 .rows
@@ -802,7 +802,7 @@ fn draw_pane(
         lh,
     );
     let has_inline_agent = app
-        .inline_agent
+        .tabs_state.agent_panel.inline_agent
         .active
         .as_ref()
         .is_some_and(|p| p.pane_id == pane_id);
@@ -852,7 +852,7 @@ fn draw_inline_agent_capsule(
     pane_rect: Rect,
     cursor_rect: Rect,
 ) -> Option<Rect> {
-    let mut prompt = app.inline_agent.active.take()?;
+    let mut prompt = app.tabs_state.agent_panel.inline_agent.active.take()?;
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
 
@@ -872,7 +872,7 @@ fn draw_inline_agent_capsule(
         .clamp(pane_rect.y + 2.0, (pane_rect.bottom() - line_h - 2.0).max(pane_rect.y + 2.0));
     let card = Rect::new(cx.round(), cy, cw.round(), line_h);
 
-    let focused = app.focused && app.focus == Focus::InlineAgent;
+    let focused = app.window_host.flags.focused && app.focus == Focus::InlineAgent;
     // 纯 TUI 样式：贴合终端色相但保持实色不透明（不透出底层文字与窗外背景）。
     frame.rect_clipped(card, 0.0, p.editor_bg.alpha(1.0), pane_rect);
 
@@ -931,7 +931,7 @@ fn draw_inline_agent_capsule(
             p,
             badge,
             pane_rect,
-            app.hover == Some(HeaderHit::InlineAgentCycle),
+            app.tabs_state.header_state.hover_state.hover == Some(HeaderHit::InlineAgentCycle),
             false,
         );
         let icon_x = if prompt.attach_error_ctx {
@@ -956,7 +956,7 @@ fn draw_inline_agent_capsule(
             );
             frame.rect_clipped(dot, dot_r, p.warning, pane_rect);
         }
-        push_inline_hit(&mut app.header_state.header_hits, badge, HeaderHit::InlineAgentCycle);
+        push_inline_hit(&mut app.tabs_state.header_state.header_hits, badge, HeaderHit::InlineAgentCycle);
 
         // 2. 会话切换按钮（当前 Agent 支持无交互续接且无附加参数冲突时常显单色「↩ / +」）。
         if prompt.continue_available {
@@ -966,7 +966,7 @@ fn draw_inline_agent_capsule(
                 toggle_btn_w,
                 btn_h,
             );
-            let toggle_hovered = app.hover == Some(HeaderHit::InlineAgentContinue);
+            let toggle_hovered = app.tabs_state.header_state.hover_state.hover == Some(HeaderHit::InlineAgentContinue);
             draw_button(frame, p, pill, pane_rect, toggle_hovered, false);
             let toggle_fg = if prompt.continue_session {
                 p.accent
@@ -987,7 +987,7 @@ fn draw_inline_agent_capsule(
                 },
                 pane_rect,
             ) {
-                push_inline_hit(&mut app.header_state.header_hits, hit, HeaderHit::InlineAgentContinue);
+                push_inline_hit(&mut app.tabs_state.header_state.header_hits, hit, HeaderHit::InlineAgentContinue);
             }
         }
 
@@ -999,7 +999,7 @@ fn draw_inline_agent_capsule(
             field_x = end + 6.0;
         }
 
-        // 行内输入区：直接绘制在终端行上，复用 `app.render_cache.scratch.text` 零分配占位提示。
+        // 行内输入区：直接绘制在终端行上，复用 `app.runtime_caches.render_cache.scratch.text` 零分配占位提示。
         let field_rect = Rect::new(
             field_x,
             card.y,
@@ -1007,19 +1007,19 @@ fn draw_inline_agent_capsule(
             card.h,
         );
         if field_rect.w > 4.0 {
-            let mut placeholder = std::mem::take(&mut *app.render_cache.scratch.text.borrow_mut());
+            let mut placeholder = std::mem::take(&mut *app.runtime_caches.render_cache.scratch.text.borrow_mut());
             placeholder.clear();
             placeholder.push_str(tr("告诉 ", "Tell "));
             placeholder.push_str(kind.display_name());
             placeholder.push_str(tr(" 要做什么…", " what to do…"));
             let caret = draw_bar_field(app, frame, field_rect, &mut prompt.field, &placeholder, focused);
-            *app.render_cache.scratch.text.borrow_mut() = placeholder;
+            *app.runtime_caches.render_cache.scratch.text.borrow_mut() = placeholder;
             if caret.is_some() {
                 app.ime.cursor = caret;
             }
-            push_inline_hit(&mut app.header_state.header_hits, field_rect, HeaderHit::InlineAgentField);
+            push_inline_hit(&mut app.tabs_state.header_state.header_hits, field_rect, HeaderHit::InlineAgentField);
         }
-    } else if app.probes.agents_probe_started_at.is_some() {
+    } else if app.runtime_caches.probes.agents_probe_started_at.is_some() {
         // 首次按需异步检测本机已安装 Agent 进行中：在左侧绘制转菊花，探测完成后自动切换为输入框。
         icons::spinner(
             frame,
@@ -1043,8 +1043,8 @@ fn draw_inline_agent_capsule(
         ui_text_small(frame, app, text_rect.x, text_rect, &shown, p.text_muted, card);
     }
 
-    push_inline_hit(&mut app.header_state.header_hits, bounds, HeaderHit::InlineAgentCard);
-    app.inline_agent.active = Some(prompt);
+    push_inline_hit(&mut app.tabs_state.header_state.header_hits, bounds, HeaderHit::InlineAgentCard);
+    app.tabs_state.agent_panel.inline_agent.active = Some(prompt);
     Some(bounds)
 }
 
@@ -1250,7 +1250,7 @@ fn draw_sticky(
     frame.surface_clipped(band, 0.0, colors.default_bg(), card);
     let row = Rect::new(view.x, band.bottom() - lh, view.w, lh);
     let clip = Rect::new(view.x, band.y, view.w, band.h);
-    if is_active_pane && app.hover_state.hover_sticky {
+    if is_active_pane && app.tabs_state.header_state.hover_state.hover_sticky {
         let hover = Rect::new(view.x - 4.0, row.y, view.w + 4.0, lh);
         frame.rect_clipped(hover, RADIUS_ROW, p.hover, band);
     }
@@ -1269,7 +1269,7 @@ fn draw_sticky(
             draw_outcome(app, frame, block, line, row, clip);
         }
         None => {
-            let mut text = app.render_cache.scratch.text.borrow_mut();
+            let mut text = app.runtime_caches.render_cache.scratch.text.borrow_mut();
             text.clear();
             text.push_str("$ ");
             text.push_str(&block.text);
@@ -1288,7 +1288,7 @@ fn draw_end_notice(
     is_active_pane: bool,
 ) -> Option<Rect> {
     let p = &*app.theme_state.palette;
-    let (note, color) = if app.flags.crashed {
+    let (note, color) = if app.window_host.flags.crashed {
         (tr("终端辅助进程已退出", "Terminal helper exited").to_owned(), p.error)
     } else {
         match tab.ended? {
@@ -1314,7 +1314,7 @@ fn draw_end_notice(
         btn_w.min(row.w),
         row.h,
     );
-    let hovered = is_active_pane && app.hover == Some(HeaderHit::Restart);
+    let hovered = is_active_pane && app.tabs_state.header_state.hover_state.hover == Some(HeaderHit::Restart);
     let fill = if hovered { p.hover } else { p.tab_fill };
     frame.rect_clipped(button, button.h / 2.0, fill, clip);
     let icon = (

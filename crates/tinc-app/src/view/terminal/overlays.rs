@@ -96,10 +96,10 @@ pub(super) fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
     let Some(bar) = app.find_bar_rect() else {
         return;
     };
-    let Some(mut find) = app.search_state.find.take() else {
+    let Some(mut find) = app.tabs_state.search_state.find.take() else {
         return;
     };
-    let focused = app.focused && app.focus == Focus::Find;
+    let focused = app.window_host.flags.focused && app.focus == Focus::Find;
     let covered = frame.covered(bar, RADIUS_TAB);
     draw_popup_border(frame, p, bar, RADIUS_TAB, covered);
     frame.rounded(bar, RADIUS_TAB, p.popup_bg.alpha(1.0));
@@ -111,12 +111,12 @@ pub(super) fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
         Rect::new(x, bar.y + inset, BUTTON_SMALL, BUTTON_SMALL)
     };
     let (close, next, previous) = (button(0.0), button(1.0), button(2.0));
-    let hovered = |hit: HeaderHit| app.hover == Some(hit);
+    let hovered = |hit: HeaderHit| app.tabs_state.header_state.hover_state.hover == Some(hit);
     let history_hovered = hovered(HeaderHit::FindHistory);
     draw_button(frame, p, history, bar, history_hovered, false);
     let history_color = if history_hovered {
         p.text
-    } else if app.shared_history.search_history.is_empty() {
+    } else if app.tabs_state.search_state.shared_history.search_history.is_empty() {
         p.text_dim
     } else {
         p.text_muted
@@ -178,7 +178,7 @@ pub(super) fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
         );
     }
 
-    let mut count_buf = app.render_cache.scratch.text.borrow_mut();
+    let mut count_buf = app.runtime_caches.render_cache.scratch.text.borrow_mut();
     count_buf.clear();
     let count: &str = match (
         find.field.text().is_empty(),
@@ -221,7 +221,7 @@ pub(super) fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
     if focused && caret.is_some() {
         app.ime.cursor = caret;
     }
-    app.search_state.find = Some(find);
+    app.tabs_state.search_state.find = Some(find);
 
     // 排在命中列表最前，覆盖下方内容。
     let mut hits: Vec<(Rect, HeaderHit)> = options
@@ -236,21 +236,21 @@ pub(super) fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
         (close, HeaderHit::FindClose),
         (bar, HeaderHit::FindBar),
     ]);
-    app.header_state.header_hits.splice(0..0, hits);
+    app.tabs_state.header_state.header_hits.splice(0..0, hits);
 }
 
 /// 跨标签 / 跨窗格全局查找居中浮层卡片（`⇧⌘F`）。
 pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
-    if app.search_state.global_find.is_none() {
+    if app.tabs_state.search_state.global_find.is_none() {
         return;
     }
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let full = Rect::new(0.0, 0.0, app.window_geometry.window_size.0, app.window_geometry.window_size.1);
+    let full = Rect::new(0.0, 0.0, app.window_host.window_geometry.window_size.0, app.window_host.window_geometry.window_size.1);
     frame.rect(full, p.scrim);
 
     let body = app.body_rect();
-    let Some(mut gf) = app.search_state.global_find.take() else {
+    let Some(mut gf) = app.tabs_state.search_state.global_find.take() else {
         return;
     };
 
@@ -279,8 +279,8 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
     let (gf_opacity, gf_scale) = popup_enter_scale(gf.entered.elapsed(), app.animations_enabled());
     let card_surface = popup_scale_rect(card, PopupAnchor::TopCenter, gf_scale);
 
-    let focused = app.focused && app.focus == Focus::GlobalFind;
-    let cur_hover = app.hover;
+    let focused = app.window_host.flags.focused && app.focus == Focus::GlobalFind;
+    let cur_hover = app.tabs_state.header_state.hover_state.hover;
     let hovered = move |hit: HeaderHit| cur_hover == Some(hit);
 
     let btn_y = card.y + (top_h - BUTTON_SMALL) * 0.5;
@@ -322,7 +322,7 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
         );
 
     let query_empty = gf.field.text().is_empty();
-    let mut count_buf = app.render_cache.scratch.text.borrow_mut();
+    let mut count_buf = app.runtime_caches.render_cache.scratch.text.borrow_mut();
     count_buf.clear();
     let count: &str = if query_empty {
         ""
@@ -431,7 +431,7 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
                 } else if is_hov {
                     frame.rect_clipped(row, RADIUS_ROW, p.hover, card);
                 }
-                let mut badge = app.render_cache.scratch.text.borrow_mut();
+                let mut badge = app.runtime_caches.render_cache.scratch.text.borrow_mut();
                 badge.clear();
                 {
                     use std::fmt::Write as _;
@@ -475,7 +475,7 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
     }
     });
 
-    app.search_state.global_find = Some(gf);
+    app.tabs_state.search_state.global_find = Some(gf);
 
     let mut hits = Vec::with_capacity(7 + row_hits.len());
     hits.push((close, HeaderHit::GlobalFindClose));
@@ -484,7 +484,7 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
     hits.extend(row_hits);
     hits.push((card, HeaderHit::GlobalFindCard));
     hits.push((full, HeaderHit::GlobalFindBackdrop));
-    app.header_state.header_hits.splice(0..0, hits);
+    app.tabs_state.header_state.header_hits.splice(0..0, hits);
 }
 
 const NOTICE_MARGIN: f32 = 8.0;
@@ -507,10 +507,10 @@ pub(super) fn toast_base_top(app: &App, body: Rect) -> f32 {
 
 /// 正在进行 SSH 远端文件上传时，在右上角复用 Toast 卡片显示实时进度条、速率与取消按钮。
 pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<Rect> {
-    if app.tabs.is_empty() {
+    if app.tabs_state.tabs.is_empty() {
         return None;
     }
-    let up = app.paste_state.upload_progress.clone()?;
+    let up = app.transport_state.paste_state.upload_progress.clone()?;
     if !up.visible() {
         return None;
     }
@@ -532,7 +532,7 @@ pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<
     };
     let sent_s = crate::app::paste::format_size(up.sent);
     let total_s = crate::app::paste::format_size(up.total);
-    let mut raw_detail = app.render_cache.scratch.text.borrow_mut();
+    let mut raw_detail = app.runtime_caches.render_cache.scratch.text.borrow_mut();
     raw_detail.clear();
     {
         use std::fmt::Write as _;
@@ -593,7 +593,7 @@ pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<
         };
         draw_progress_bar(frame, p, track, ratio, rect);
 
-        let hovered = app.hover == Some(HeaderHit::CancelUpload);
+        let hovered = app.tabs_state.header_state.hover_state.hover == Some(HeaderHit::CancelUpload);
         draw_button(frame, p, close, rect, hovered, false);
         icons::close(
             frame,
@@ -604,7 +604,7 @@ pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<
         );
     });
     // 排在命中列表最前，覆盖底层窗格浮动工具栏与终端区域。
-    app.header_state.header_hits.splice(
+    app.tabs_state.header_state.header_hits.splice(
         0..0,
         [(close, HeaderHit::CancelUpload), (rect, HeaderHit::Toast)],
     );
@@ -614,17 +614,17 @@ pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<
 /// 有活跃终端标签时，在右上角绘制对齐 Winc 标准样式的 Toast 提示卡（左侧状态图标、白/深底浮卡、
 /// 正文+淡色说明双行布局、右侧关闭按钮，6 秒后自动消失）。
 pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Option<Rect>) {
-    if app.tabs.is_empty() {
+    if app.tabs_state.tabs.is_empty() {
         return;
     }
-    let (err, level, action_label, leaving_at) = if let Some(err) = app.toast.error.clone() {
+    let (err, level, action_label, leaving_at) = if let Some(err) = app.tabs_state.header_state.toast.error.clone() {
         (
             err,
-            app.toast.level,
-            app.toast.action.as_ref().map(|a| a.label.clone()),
+            app.tabs_state.header_state.toast.level,
+            app.tabs_state.header_state.toast.action.as_ref().map(|a| a.label.clone()),
             None,
         )
-    } else if let Some((err, level, action, at)) = app.toast.leaving.clone() {
+    } else if let Some((err, level, action, at)) = app.tabs_state.header_state.toast.leaving.clone() {
         (err, level, action.map(|a| a.label), Some(at))
     } else {
         return;
@@ -680,7 +680,7 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
     let height = NOTICE_H + detail_h;
     let top = above.map_or_else(|| toast_base_top(app, body), |r| r.bottom() + NOTICE_MARGIN);
     let Some((opacity, dy)) = popup_frame_motion(
-        app.toast.entered,
+        app.tabs_state.header_state.toast.entered,
         leaving_at,
         app.animations_enabled(),
         true,
@@ -692,7 +692,7 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
         .round();
     let rect = Rect::new(x, (top + dy).round(), width, height);
     let (_, scale) = app
-        .toast
+        .tabs_state.header_state.toast
         .entered
         .filter(|_| leaving_at.is_none())
         .map_or((1.0, 1.0), |at| {
@@ -738,7 +738,7 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
             let row = Rect::new(rect.x, message_row.bottom(), rect.w, detail_h);
             ui_text_small(frame, app, text_x, row, detail, p.text_muted, rect);
         }
-        if app.toast.tag == crate::app::NoticeTag::UpdateDownload
+        if app.tabs_state.header_state.toast.tag == crate::app::NoticeTag::UpdateDownload
             && action_label.is_none()
             && level == crate::app::NoticeLevel::Info
             && let Some(ratio) = app.settings.update_state.download_progress_ratio()
@@ -755,7 +755,7 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
                 action_btn_w,
                 btn_h,
             );
-            let btn_hovered = app.hover == Some(HeaderHit::ErrorAction);
+            let btn_hovered = app.tabs_state.header_state.hover_state.hover == Some(HeaderHit::ErrorAction);
             draw_pill_button(
                 app,
                 frame,
@@ -770,7 +770,7 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
             );
             action_btn_rect = Some(btn);
         }
-        let hovered = app.hover == Some(HeaderHit::DismissError);
+        let hovered = app.tabs_state.header_state.hover_state.hover == Some(HeaderHit::DismissError);
         draw_button(frame, p, close, rect, hovered, false);
         icons::close(
             frame,
@@ -788,7 +788,7 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
         }
         hits.push((close, HeaderHit::DismissError));
         hits.push((rect, HeaderHit::Toast));
-        app.header_state.header_hits.splice(0..0, hits);
+        app.tabs_state.header_state.header_hits.splice(0..0, hits);
     }
 }
 

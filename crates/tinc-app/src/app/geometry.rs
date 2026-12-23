@@ -387,7 +387,7 @@ impl TincApp {
             .is_some_and(|w| w.fullscreen().is_some());
         #[cfg(target_os = "macos")]
         if !fullscreen {
-            match &self.platform_state.traffic_lights {
+            match &self.window_host.platform_state.traffic_lights {
                 Some(lights) if lights.windowed() => lights.end(),
                 Some(_) => 0.0,
                 None => crate::theme::TRAFFIC_LIGHTS_END,
@@ -407,7 +407,7 @@ impl TincApp {
     pub(crate) fn island_corners(&self, card: Rect) -> [f32; 4] {
         const MIN_CONCENTRIC: f32 = 0.5;
         let zoom = self.ui_zoom_factor();
-        let (w, h) = self.window_geometry.window_size;
+        let (w, h) = self.window_host.window_geometry.window_size;
         let left = card.x;
         let top = card.y;
         let right = w - card.right();
@@ -421,7 +421,7 @@ impl TincApp {
                 crate::theme::RADIUS_ISLAND
             }
         };
-        let [tl, tr, br, bl] = self.window_geometry.corner_radii;
+        let [tl, tr, br, bl] = self.window_host.window_geometry.corner_radii;
         [
             corner(tl, left, top),
             corner(tr, right, top),
@@ -435,7 +435,7 @@ impl TincApp {
         let m = ISLAND_MARGIN;
         let visible_w = self.agent_sidebar_visible_w();
         let main_x = (visible_w + crate::theme::ISLAND_GAP / 2.0).max(m);
-        let main_w = (self.window_geometry.window_size.0 - m - main_x).max(0.0);
+        let main_w = (self.window_host.window_geometry.window_size.0 - m - main_x).max(0.0);
         (main_x, main_w)
     }
 
@@ -455,7 +455,7 @@ impl TincApp {
         let full_w = self.agent_sidebar_full_w();
         let side_x = visible_w - full_w;
         let w = (full_w - m - crate::theme::ISLAND_GAP / 2.0).max(0.0);
-        let h = (self.window_geometry.window_size.1 - 2.0 * m).max(0.0);
+        let h = (self.window_host.window_geometry.window_size.1 - 2.0 * m).max(0.0);
         Some(Rect::new(side_x + m, m, w, h))
     }
 
@@ -480,8 +480,8 @@ impl TincApp {
 
     /// 左侧 Agent 总览边栏当前展开比例 `0.0..=1.0`（含平滑滑动动画）。
     pub(crate) fn agent_sidebar_shown(&self) -> f32 {
-        let target = if self.agent_panel.open { 1.0 } else { 0.0 };
-        let Some((from, started)) = self.agent_panel.motion else {
+        let target = if self.tabs_state.agent_panel.open { 1.0 } else { 0.0 };
+        let Some((from, started)) = self.tabs_state.agent_panel.motion else {
             return target;
         };
         if !self.animations_enabled() {
@@ -509,8 +509,8 @@ impl TincApp {
     /// 左侧 Agent 总览边栏展开时的目标宽度（受窗口最小终端宽度约束）。
     pub(crate) fn agent_sidebar_full_w(&self) -> f32 {
         let min_w = self.agent_sidebar_min_w();
-        let max_w = (self.window_geometry.window_size.0 - 320.0).max(min_w);
-        self.agent_panel.width.clamp(min_w, max_w).round()
+        let max_w = (self.window_host.window_geometry.window_size.0 - 320.0).max(min_w);
+        self.tabs_state.agent_panel.width.clamp(min_w, max_w).round()
     }
 
     /// 左侧 Agent 总览边栏当前实际占据的可见宽度（逻辑像素）。
@@ -528,12 +528,12 @@ impl TincApp {
         if visible_w <= 0.0 {
             return None;
         }
-        Some(Rect::new(0.0, 0.0, visible_w, self.window_geometry.window_size.1.max(0.0)))
+        Some(Rect::new(0.0, 0.0, visible_w, self.window_host.window_geometry.window_size.1.max(0.0)))
     }
 
     /// 左侧 Agent 总览边栏右边缘分隔线拖拽热区（6px 宽，位于侧栏卡片与主区域卡片之间的 `ISLAND_GAP` 中）。
     pub(crate) fn agent_sidebar_splitter(&self) -> Option<Rect> {
-        if !self.agent_panel.open || self.agent_sidebar_shown() < 0.99 {
+        if !self.tabs_state.agent_panel.open || self.agent_sidebar_shown() < 0.99 {
             return None;
         }
         let visible_w = self.agent_sidebar_visible_w();
@@ -541,7 +541,7 @@ impl TincApp {
             (visible_w - 3.0).max(0.0),
             ISLAND_MARGIN,
             6.0,
-            (self.window_geometry.window_size.1 - 2.0 * ISLAND_MARGIN).max(0.0),
+            (self.window_host.window_geometry.window_size.1 - 2.0 * ISLAND_MARGIN).max(0.0),
         ))
     }
 
@@ -550,7 +550,7 @@ impl TincApp {
         self.agent_sidebar_rect().is_some_and(|r| r.contains(x, y))
             || self.agent_sidebar_splitter().is_some_and(|r| r.contains(x, y))
             || matches!(
-                self.agent_panel.hit_at(x, y),
+                self.tabs_state.agent_panel.hit_at(x, y),
                 Some(
                     agent_panel::AgentPanelHit::PaneCell(_)
                         | agent_panel::AgentPanelHit::PaneCellApprove(_)
@@ -570,7 +570,7 @@ impl TincApp {
     pub(crate) fn active_split(&self) -> Option<usize> {
         match self.pointer.drag {
             Drag::Split(i) => Some(i),
-            _ => self.hover_state.hover_split,
+            _ => self.tabs_state.header_state.hover_state.hover_split,
         }
     }
 
@@ -581,7 +581,7 @@ impl TincApp {
             main_x,
             top,
             main_w,
-            (self.window_geometry.window_size.1 - ISLAND_MARGIN - top).max(0.0),
+            (self.window_host.window_geometry.window_size.1 - ISLAND_MARGIN - top).max(0.0),
         )
     }
 
@@ -589,7 +589,7 @@ impl TincApp {
     fn pane_layout_for(&self, index: usize, tab: &TermTab) -> (Vec<Option<Rect>>, Vec<SplitDivider>) {
         let body = self.body_rect();
         let pane_order: Vec<u16> = tab.split_order().into_iter().map(|p| p.id).collect();
-        if let Some(layout) = self.split_layouts.get(index) {
+        if let Some(layout) = self.tabs_state.split_layouts.get(index) {
             layout.compute(body, &pane_order)
         } else {
             let shares: Vec<(u16, f32)> = pane_order.iter().map(|&id| (id, 1.0)).collect();
@@ -604,28 +604,28 @@ impl TincApp {
 
     /// 计算当前活动标签各窗格的可选矩形与所有可交互分隔线。
     pub(crate) fn active_pane_layout(&self) -> (Vec<Option<Rect>>, Vec<SplitDivider>) {
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return (Vec::new(), Vec::new());
         };
-        self.pane_layout_for(self.active, tab)
+        self.pane_layout_for(self.tabs_state.active, tab)
     }
 
     /// 吸顶命令行条的位置（紧贴窗格顶部，与 Winc `terminal_sticky_band` 一致）。
     pub(crate) fn sticky_band_for(&self, card: Rect) -> Rect {
         let lh = self.theme_state.fonts.terminal_line_height;
-        Rect::new(card.x, card.y, card.w, f32::from(self.prefs.terminal_padding) + lh)
+        Rect::new(card.x, card.y, card.w, f32::from(self.prefs_state.prefs.terminal_padding) + lh)
     }
 
     /// 当前活动标签中指定窗格的可见卡片矩形（未显示或被放大隐藏时返回 `None`）。
     pub(crate) fn pane_rect_by_id(&self, id: u16) -> Option<Rect> {
-        let tab = self.tabs.get(self.active)?;
+        let tab = self.tabs_state.tabs.get(self.tabs_state.active)?;
         let idx = tab.pane_index(id)?;
-        self.pane_rects_opt(self.active, tab).get(idx).copied().flatten()
+        self.pane_rects_opt(self.tabs_state.active, tab).get(idx).copied().flatten()
     }
 
     /// 目标窗格右上角查找条位置。
     pub(crate) fn find_bar_rect(&self) -> Option<Rect> {
-        let find = self.search_state.find.as_ref()?;
+        let find = self.tabs_state.search_state.find.as_ref()?;
         let card = self.pane_rect_by_id(find.tab)?;
         let w = FIND_W.min((card.w - 24.0).max(0.0));
         if w < 140.0 {
@@ -665,7 +665,7 @@ impl TincApp {
 
     /// 返回窗口坐标 `(x, y)` 命中的活动标签内窗格与布局矩形（无匹配时为 `None`）。
     pub(super) fn pane_and_rect_at(&self, x: f32, y: f32) -> Option<(&TermTab, Rect)> {
-        let tab = self.tabs.get(self.active)?;
+        let tab = self.tabs_state.tabs.get(self.tabs_state.active)?;
         let (rects, _) = self.active_pane_layout();
         for (pane, rect) in tab.split_order().into_iter().zip(rects) {
             if let Some(r) = rect
@@ -704,7 +704,7 @@ impl TincApp {
 
     pub(super) fn drag_split(&mut self, index: usize, x: f32, y: f32) {
         let body = self.body_rect();
-        let Some(layout) = self.split_layouts.get_mut(self.active) else {
+        let Some(layout) = self.tabs_state.split_layouts.get_mut(self.tabs_state.active) else {
             return;
         };
         if layout.drag_divider(index, x, y, body) {
@@ -715,7 +715,7 @@ impl TincApp {
     }
 
     pub(super) fn reset_split(&mut self, index: usize) {
-        let Some(layout) = self.split_layouts.get_mut(self.active) else {
+        let Some(layout) = self.tabs_state.split_layouts.get_mut(self.tabs_state.active) else {
             return;
         };
         if layout.reset_divider(index) {
@@ -727,17 +727,17 @@ impl TincApp {
 
     pub(super) fn active_pane_rect(&self) -> Rect {
         let body = self.body_rect();
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return body;
         };
-        self.pane_rects_opt(self.active, tab)
+        self.pane_rects_opt(self.tabs_state.active, tab)
             .get(tab.pane_at())
             .and_then(|r| *r)
             .unwrap_or(body)
     }
 
     pub(crate) fn grid_rect_for(&self, pane_rect: Rect) -> Rect {
-        let pad = f32::from(self.prefs.terminal_padding);
+        let pad = f32::from(self.prefs_state.prefs.terminal_padding);
         let left = GUTTER.max(pad);
         Rect::new(
             pane_rect.x + left,
@@ -772,7 +772,7 @@ impl TincApp {
 
     /// 计算指定 `pane_id` 在所属标签分屏布局下的目标网格尺寸（未命中或放大隐藏时回退默认整窗尺寸）。
     pub(super) fn grid_size_for_pane(&self, pane_id: u16) -> Size {
-        for (index, tab) in self.tabs.iter().enumerate() {
+        for (index, tab) in self.tabs_state.tabs.iter().enumerate() {
             if let Some(pos) = tab.pane_index(pane_id) {
                 if let Some(Some(rect)) = self.pane_rects_opt(index, tab).get(pos).copied() {
                     return self.grid_size_for(rect);
@@ -784,13 +784,13 @@ impl TincApp {
     }
 
     pub(super) fn sync_terminal_sizes(&mut self) {
-        if !self.flags.ready && !self.has_any_transport() {
+        if !self.window_host.flags.ready && !self.has_any_transport() {
             return;
         }
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return;
         };
-        let rects = self.pane_rects_opt(self.active, tab);
+        let rects = self.pane_rects_opt(self.tabs_state.active, tab);
         let order: Vec<(u16, Size)> = tab
             .split_order()
             .into_iter()
@@ -818,7 +818,7 @@ impl TincApp {
 
     /// 把窗口坐标 `(x, y)` 换算成当前前台窗格内的绝对行列 `Point`（按宽字符边界对齐）。
     pub(super) fn point_at(&self, x: f32, y: f32) -> Option<Point> {
-        let tab = self.tabs.get(self.active)?;
+        let tab = self.tabs_state.tabs.get(self.tabs_state.active)?;
         let grid = self.grid_rect_for(self.active_pane_rect());
         let lh = self.theme_state.fonts.terminal_line_height;
         let (first, cut) = tab.viewport();
@@ -852,7 +852,7 @@ impl TincApp {
 
     /// 检测鼠标是否在当前前台窗格的命令块色带或折叠行上，返回块下标。
     pub(super) fn band_at(&self, x: f32, y: f32) -> Option<usize> {
-        let tab = self.tabs.get(self.active)?;
+        let tab = self.tabs_state.tabs.get(self.tabs_state.active)?;
         let pane_rect = self.active_pane_rect();
         if !pane_rect.contains(x, y) {
             return None;
@@ -877,7 +877,7 @@ impl TincApp {
 
     /// 检测鼠标是否在吸顶命令行上。
     pub(super) fn sticky_at(&self, x: f32, y: f32) -> bool {
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return false;
         };
         if tab.sticky().is_none() {

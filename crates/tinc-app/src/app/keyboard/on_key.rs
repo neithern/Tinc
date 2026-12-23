@@ -10,7 +10,7 @@ impl TincApp {
         if event.state != ElementState::Pressed {
             return;
         }
-        let m = self.input_state.modifiers;
+        let m = self.pointer.input_state.modifiers;
         let cmd = if cfg!(target_os = "macos") {
             m.super_key()
         } else {
@@ -72,8 +72,8 @@ impl TincApp {
             return;
         }
         let chord = KeyChord::from_winit(event, m);
-        if chord.is_some_and(|c| self.shortcuts.matches(ShortcutAction::OpenSettings, c)) {
-            if self.flags.is_settings_window || self.settings.open {
+        if chord.is_some_and(|c| self.prefs_state.shortcuts.matches(ShortcutAction::OpenSettings, c)) {
+            if self.window_host.flags.is_settings_window || self.settings.open {
                 self.close_settings();
             } else {
                 self.window_host.shell.open_settings(None);
@@ -83,20 +83,20 @@ impl TincApp {
         }
         if self.settings.open {
             if let Some(c) = chord {
-                if self.flags.is_settings_window
-                    && (self.shortcuts.matches(ShortcutAction::ClosePane, c)
-                        || self.shortcuts.matches(ShortcutAction::CloseWindow, c))
+                if self.window_host.flags.is_settings_window
+                    && (self.prefs_state.shortcuts.matches(ShortcutAction::ClosePane, c)
+                        || self.prefs_state.shortcuts.matches(ShortcutAction::CloseWindow, c))
                 {
                     self.close_settings();
                     return;
                 }
-                if self.shortcuts.matches(ShortcutAction::Find, c) {
+                if self.prefs_state.shortcuts.matches(ShortcutAction::Find, c) {
                     self.commit_active_settings_field();
                     self.set_focus(Focus::SettingsSearch);
                     self.request_redraw();
                     return;
                 }
-                if let Some(action) = self.shortcuts.lookup(c, ShortcutScope::Window)
+                if let Some(action) = self.prefs_state.shortcuts.lookup(c, ShortcutScope::Window)
                     && matches!(
                         action,
                         ShortcutAction::ZoomIn
@@ -237,7 +237,7 @@ impl TincApp {
                 handle_field_key(
                     &mut self.settings.agent_extra_args,
                     event,
-                    self.input_state.modifiers,
+                    self.pointer.input_state.modifiers,
                     cmd,
                     clip,
                 );
@@ -269,7 +269,7 @@ impl TincApp {
                 }
                 let _ = self.clipboard_mut();
                 let clip = self.window_host.clipboard.as_mut();
-                handle_field_key(&mut self.settings.hc_path, event, self.input_state.modifiers, cmd, clip);
+                handle_field_key(&mut self.settings.hc_path, event, self.pointer.input_state.modifiers, cmd, clip);
                 self.reset_blink();
                 self.request_redraw();
                 return;
@@ -287,7 +287,7 @@ impl TincApp {
                 }
                 let _ = self.clipboard_mut();
                 let clip = self.window_host.clipboard.as_mut();
-                handle_field_key(&mut self.settings.search, event, self.input_state.modifiers, cmd, clip);
+                handle_field_key(&mut self.settings.search, event, self.pointer.input_state.modifiers, cmd, clip);
                 self.settings.scroll = 0.0;
                 self.reset_blink();
                 self.request_redraw();
@@ -295,12 +295,12 @@ impl TincApp {
             return;
         }
         if self.focus == Focus::AgentPanel {
-            if chord.is_some_and(|c| self.shortcuts.matches(ShortcutAction::ToggleAgentPanel, c)) {
+            if chord.is_some_and(|c| self.prefs_state.shortcuts.matches(ShortcutAction::ToggleAgentPanel, c)) {
                 self.toggle_agent_panel();
                 return;
             }
             if cmd {
-                if self.agent_panel.pending_payload.is_some() {
+                if self.tabs_state.agent_panel.pending_payload.is_some() {
                     self.cancel_agent_pick();
                 } else {
                     self.set_focus(Focus::Terminal);
@@ -327,18 +327,18 @@ impl TincApp {
             self.on_key_global_find(event, cmd);
             return;
         }
-        if self.hover_state.link_hints.is_some() && self.on_key_link_hints(event, cmd) {
+        if self.tabs_state.header_state.hover_state.link_hints.is_some() && self.on_key_link_hints(event, cmd) {
             return;
         }
 
         // Toast 的错误恢复动作可直接 `⌘↩` 执行：复用鼠标点击的同一分发路径，
         // 同时不覆盖用户已经自定义给该组合键的终端动作。
         if self.focus == Focus::Terminal
-            && self.toast.action.is_some()
+            && self.tabs_state.header_state.toast.action.is_some()
             && cmd
             && event.logical_key == Key::Named(NamedKey::Enter)
             && self.ime.preedit.is_empty()
-            && chord.is_none_or(|c| self.shortcuts.lookup(c, ShortcutScope::Terminal).is_none())
+            && chord.is_none_or(|c| self.prefs_state.shortcuts.lookup(c, ShortcutScope::Terminal).is_none())
         {
             self.execute_header_hit(HeaderHit::ErrorAction);
             return;
@@ -350,10 +350,10 @@ impl TincApp {
             && !m.shift_key()
             && !m.alt_key()
             && !m.control_key()
-            && (self.flags.crashed
+            && (self.window_host.flags.crashed
                 || self
-                    .tabs
-                    .get(self.active)
+                    .tabs_state.tabs
+                    .get(self.tabs_state.active)
                     .is_some_and(|t| t.ended.is_some()))
         {
             self.restart_active_tab();
@@ -366,7 +366,7 @@ impl TincApp {
             || (!cfg!(target_os = "macos") && m.control_key());
         if allow_shortcut {
             if let Some(c) = chord
-                && let Some(action) = self.shortcuts.lookup(c, ShortcutScope::Terminal)
+                && let Some(action) = self.prefs_state.shortcuts.lookup(c, ShortcutScope::Terminal)
                 && self.execute_shortcut_action(action)
             {
                 return;
@@ -380,7 +380,7 @@ impl TincApp {
                     &event.logical_key,
                     Key::Named(NamedKey::Home | NamedKey::End)
                 )
-                && let Some(tab) = self.tabs.get_mut(self.active)
+                && let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active)
             {
                 let (_, limit) = tab.scroll_position();
                 if limit > 0.0 && !tab.modes.has(Modes::ALT_SCREEN) {
@@ -401,9 +401,9 @@ impl TincApp {
                 && let Some(ch @ '1'..='9') = key_base_char(event, m)
             {
                 let digit = (ch as u8 - b'0') as usize;
-                if !self.tabs.is_empty() {
-                    let idx = if digit == 9 && self.tabs.len() >= 9 {
-                        self.tabs.len() - 1
+                if !self.tabs_state.tabs.is_empty() {
+                    let idx = if digit == 9 && self.tabs_state.tabs.len() >= 9 {
+                        self.tabs_state.tabs.len() - 1
                     } else {
                         digit - 1
                     };
@@ -413,7 +413,7 @@ impl TincApp {
             }
         }
 
-        let Some(tab) = self.tabs.get(self.active) else {
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return;
         };
         // 终端行首 `?` / `？` 触发行内无交互 Agent 快捷指令（不向 PTY 发送 `?`）。
@@ -449,14 +449,14 @@ impl TincApp {
             && !m.alt_key()
             && !m.shift_key()
             && key_base_char(event, m) == Some('\\')
-            && let Some(hp) = self.hc_runtime.panes.get(&tab.id)
+            && let Some(hp) = self.transport_state.hc_runtime.panes.get(&tab.id)
             && !hp.addr.is_empty()
         {
-            hc::spawn_send_ctrl_backslash(self.hc_runtime.config.clone(), hp.addr.clone());
+            hc::spawn_send_ctrl_backslash(self.transport_state.hc_runtime.config.clone(), hp.addr.clone());
             return;
         }
         let option_meta = self.option_is_meta();
-        let shift_enter_newline = self.prefs.shift_enter_newline;
+        let shift_enter_newline = self.prefs_state.prefs.shift_enter_newline;
         if self.active_tab_broadcast().is_some() {
             // 广播输入：按各目标窗格自身的 modes（DECCKM 等）与 keyboard 协议独立编码按键。
             let targets: Vec<(u16, Modes, u8)> = tab
@@ -467,7 +467,7 @@ impl TincApp {
             let mut sent = false;
             for (pane_id, modes, keyboard) in targets {
                 if let Some(bytes) = encode_key(event, m, option_meta, shift_enter_newline, modes, keyboard) {
-                    self.inline_agent.apply_vi_esc_action(
+                    self.tabs_state.agent_panel.inline_agent.apply_vi_esc_action(
                         pane_id,
                         modes.has(Modes::ALT_SCREEN),
                         vi_action,
@@ -475,7 +475,7 @@ impl TincApp {
                     if !sent {
                         self.reset_blink();
                         self.pointer.rect_select = None;
-                        if let Some(tab) = self.tabs.get_mut(self.active) {
+                        if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
                             tab.selection = None;
                         }
                         sent = true;
@@ -489,13 +489,13 @@ impl TincApp {
         } else {
             let (pane_id, modes, keyboard) = (tab.id, tab.modes, tab.keyboard);
             if let Some(bytes) = encode_key(event, m, option_meta, shift_enter_newline, modes, keyboard) {
-                self.inline_agent.apply_vi_esc_action(
+                self.tabs_state.agent_panel.inline_agent.apply_vi_esc_action(
                     pane_id,
                     modes.has(Modes::ALT_SCREEN),
                     vi_action,
                 );
                 self.pointer.rect_select = None;
-                if let Some(tab) = self.tabs.get_mut(self.active) {
+                if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
                     tab.selection = None;
                 }
                 self.send_input(bytes);

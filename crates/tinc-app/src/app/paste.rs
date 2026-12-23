@@ -974,13 +974,13 @@ impl TincApp {
     pub(crate) fn show_notice_level(&mut self, level: NoticeLevel, msg: String) {
         announce_native_notice(level, &msg);
         let now = Instant::now();
-        self.toast.error = Some(msg);
-        self.toast.level = level;
-        self.toast.tag = NoticeTag::Default;
-        self.toast.action = None;
-        self.toast.leaving = None;
-        self.toast.entered = Some(now);
-        self.toast.until = Some(now + Duration::from_secs(6));
+        self.tabs_state.header_state.toast.error = Some(msg);
+        self.tabs_state.header_state.toast.level = level;
+        self.tabs_state.header_state.toast.tag = NoticeTag::Default;
+        self.tabs_state.header_state.toast.action = None;
+        self.tabs_state.header_state.toast.leaving = None;
+        self.tabs_state.header_state.toast.entered = Some(now);
+        self.tabs_state.header_state.toast.until = Some(now + Duration::from_secs(6));
         self.request_redraw();
     }
 
@@ -994,25 +994,25 @@ impl TincApp {
     ) {
         announce_native_notice(level, &msg);
         let now = Instant::now();
-        self.toast.error = Some(msg);
-        self.toast.level = level;
-        self.toast.tag = NoticeTag::Default;
-        self.toast.action = Some(action);
-        self.toast.leaving = None;
-        self.toast.entered = Some(now);
-        self.toast.until = Some(now + ttl);
+        self.tabs_state.header_state.toast.error = Some(msg);
+        self.tabs_state.header_state.toast.level = level;
+        self.tabs_state.header_state.toast.tag = NoticeTag::Default;
+        self.tabs_state.header_state.toast.action = Some(action);
+        self.tabs_state.header_state.toast.leaving = None;
+        self.tabs_state.header_state.toast.entered = Some(now);
+        self.tabs_state.header_state.toast.until = Some(now + ttl);
         self.request_redraw();
     }
 
     /// 若检测到本机已安装 `herdr-core` 但当前仍使用内置 PTY 且未提示过，在普通主窗口顶部展示一次性保活引导。
     pub(crate) fn maybe_show_hc_guide_notice(&mut self) {
-        if self.flags.is_quick_terminal
-            || self.flags.is_settings_window
-            || self.hc_runtime.config.backend != hc::TerminalBackend::Local
-            || !self.hc_runtime.available
-            || self.prefs.hc_guide_dismissed
-            || self.tabs.is_empty()
-            || self.toast.error.is_some()
+        if self.window_host.flags.is_quick_terminal
+            || self.window_host.flags.is_settings_window
+            || self.transport_state.hc_runtime.config.backend != hc::TerminalBackend::Local
+            || !self.transport_state.hc_runtime.available
+            || self.prefs_state.prefs.hc_guide_dismissed
+            || self.tabs_state.tabs.is_empty()
+            || self.tabs_state.header_state.toast.error.is_some()
         {
             return;
         }
@@ -1033,34 +1033,34 @@ impl TincApp {
 
     /// 收起当前右上角 Toast（开启动效时原地平滑淡出）。
     pub(crate) fn dismiss_notice(&mut self) {
-        let msg = self.toast.error.take();
-        let level = self.toast.level;
-        self.toast.tag = NoticeTag::Default;
-        let action = self.toast.action.take();
+        let msg = self.tabs_state.header_state.toast.error.take();
+        let level = self.tabs_state.header_state.toast.level;
+        self.tabs_state.header_state.toast.tag = NoticeTag::Default;
+        let action = self.tabs_state.header_state.toast.action.take();
         if action
             .as_ref()
             .is_some_and(|a| matches!(a.kind, ToastActionKind::EnableHcBackend))
-            && !self.prefs.hc_guide_dismissed
+            && !self.prefs_state.prefs.hc_guide_dismissed
         {
-            self.prefs.hc_guide_dismissed = true;
-            self.prefs.save();
-            self.window_host.shell.notify_config();
+            self.prefs_state.prefs.hc_guide_dismissed = true;
+            self.prefs_state.prefs.save();
+            self.notify_settings_changed();
         }
-        self.toast.until = None;
-        self.toast.entered = None;
+        self.tabs_state.header_state.toast.until = None;
+        self.tabs_state.header_state.toast.entered = None;
         if let Some(msg) = msg
             && self.animations_enabled()
         {
-            self.toast.leaving = Some((msg, level, action, Instant::now()));
+            self.tabs_state.header_state.toast.leaving = Some((msg, level, action, Instant::now()));
         } else {
-            self.toast.leaving = None;
+            self.tabs_state.header_state.toast.leaving = None;
         }
         self.request_redraw();
     }
 
     /// 取消当前正在进行的 SSH 远端文件上传。
     pub(crate) fn cancel_upload(&mut self) {
-        if let Some(up) = self.paste_state.upload_progress.take() {
+        if let Some(up) = self.transport_state.paste_state.upload_progress.take() {
             up.cancel.store(true, Ordering::Relaxed);
             self.request_redraw();
         }
@@ -1071,14 +1071,14 @@ impl TincApp {
     /// 2. `herdr-core`（`hc`）远端机器窗格；
     /// 3. 本地 Shell 中手动运行的 `ssh`（优先 OSC 133 运行中命令块，否则标记由后台 `ps` 探测）。
     fn resolve_pane_ssh(&self, pane_id: u16) -> Option<SshTarget> {
-        if let Some(session) = self.paste_state.pane_ssh.get(&pane_id) {
+        if let Some(session) = self.transport_state.paste_state.pane_ssh.get(&pane_id) {
             return Some(SshTarget::Session(session.clone()));
         }
-        if let Some(hp) = self.hc_runtime.panes.get(&pane_id)
+        if let Some(hp) = self.transport_state.hc_runtime.panes.get(&pane_id)
             && let Some((machine, _)) = hp.addr.split_once('/')
             && !machine.is_empty()
         {
-            if let Some(found) = self.hc_runtime.machines_cache.iter().find(|m| m.name == machine) {
+            if let Some(found) = self.transport_state.hc_runtime.machines_cache.iter().find(|m| m.name == machine) {
                 let target = if found.target.is_empty() {
                     found.name.as_str()
                 } else {
@@ -1091,7 +1091,7 @@ impl TincApp {
             }
             return Some(SshTarget::HcMachine {
                 fallback: ssh_session_for_target(machine, Some(machine.to_owned())),
-                hc: self.hc_runtime.config.clone(),
+                hc: self.transport_state.hc_runtime.config.clone(),
                 machine: machine.to_owned(),
             });
         }
@@ -1151,7 +1151,7 @@ impl TincApp {
         if text_empty
             && let Some(img) = read_clipboard_image()
         {
-            let tx = self.paste_state.paste_tx.clone();
+            let tx = self.transport_state.paste_state.paste_tx.clone();
             let wake = Arc::clone(&self.window_host.wake);
             let dir = crate::paths::paste_cache_dir();
             let _ = std::thread::Builder::new()
@@ -1177,10 +1177,10 @@ impl TincApp {
         if self.settings.open || self.window_host.confirm.is_some() {
             return;
         }
-        let Some((pane_id, ended)) = self.tabs.get(self.active).map(|t| (t.id, t.ended.is_some())) else {
+        let Some((pane_id, ended)) = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| (t.id, t.ended.is_some())) else {
             return;
         };
-        if self.flags.crashed || ended {
+        if self.window_host.flags.crashed || ended {
             return;
         }
         if self.resolve_pane_ssh(pane_id).is_some() {
@@ -1218,7 +1218,7 @@ impl TincApp {
                 .collect::<Vec<_>>()
                 .join(" ")
                 + " ";
-            if self.tabs.get(self.active).is_some_and(|t| t.id == pane_id) {
+            if self.tabs_state.tabs.get(self.tabs_state.active).is_some_and(|t| t.id == pane_id) {
                 self.paste_text_to_active(&quoted);
             }
         }
@@ -1255,15 +1255,15 @@ impl TincApp {
         };
 
         // 若已有前一次上传仍在进行，先置取消标志再由新上传接管进度条。
-        if let Some(prev) = self.paste_state.upload_progress.take() {
+        if let Some(prev) = self.transport_state.paste_state.upload_progress.take() {
             prev.cancel.store(true, Ordering::Relaxed);
         }
 
-        self.paste_state.upload_seq = self.paste_state.upload_seq.wrapping_add(1);
-        let id = self.paste_state.upload_seq;
+        self.transport_state.paste_state.upload_seq = self.transport_state.paste_state.upload_seq.wrapping_add(1);
+        let id = self.transport_state.paste_state.upload_seq;
         let cancel = Arc::new(AtomicBool::new(false));
         let initial_host = target.initial_host();
-        self.paste_state.upload_progress = Some(Box::new(UploadProgress {
+        self.transport_state.paste_state.upload_progress = Some(Box::new(UploadProgress {
             id,
             host: initial_host,
             file_name: first_name,
@@ -1277,7 +1277,7 @@ impl TincApp {
         }));
         self.request_redraw();
 
-        let tx = self.paste_state.paste_tx.clone();
+        let tx = self.transport_state.paste_state.paste_tx.clone();
         let wake = Arc::clone(&self.window_host.wake);
         let local_png_dir = crate::paths::paste_cache_dir();
         let _ = std::thread::Builder::new()
@@ -1305,7 +1305,7 @@ impl TincApp {
     /// 消费后台粘贴/上传线程回传的事件，更新进度、完成路径粘贴或展示状态提示。
     pub(super) fn poll_paste_events(&mut self) -> bool {
         let mut changed = false;
-        while let Ok(ev) = self.paste_state.paste_rx.try_recv() {
+        while let Ok(ev) = self.transport_state.paste_state.paste_rx.try_recv() {
             changed = true;
             match ev {
                 PasteEvent::LocalImageSaved {
@@ -1314,14 +1314,14 @@ impl TincApp {
                     result,
                 } => {
                     if let Some(id) = upload_id
-                        && self.paste_state.upload_progress.as_ref().is_some_and(|u| u.id == id)
+                        && self.transport_state.paste_state.upload_progress.as_ref().is_some_and(|u| u.id == id)
                     {
-                        self.paste_state.upload_progress = None;
+                        self.transport_state.paste_state.upload_progress = None;
                     }
                     match result {
                         Ok(path) => {
                             let text = crate::paths::shell_quote_path(&path);
-                            if self.tabs.get(self.active).is_some_and(|t| t.id == pane) {
+                            if self.tabs_state.tabs.get(self.tabs_state.active).is_some_and(|t| t.id == pane) {
                                 self.paste_text_to_active(&text);
                             } else if let Some(modes) = self
                                 .pane_by_id(pane)
@@ -1351,7 +1351,7 @@ impl TincApp {
                     file_index,
                     file_count,
                 } => {
-                    if let Some(up) = self.paste_state.upload_progress.as_mut()
+                    if let Some(up) = self.transport_state.paste_state.upload_progress.as_mut()
                         && up.id == id
                     {
                         up.host = host;
@@ -1369,8 +1369,8 @@ impl TincApp {
                     host,
                     outcome,
                 } => {
-                    if self.paste_state.upload_progress.as_ref().is_some_and(|u| u.id == id) {
-                        self.paste_state.upload_progress = None;
+                    if self.transport_state.paste_state.upload_progress.as_ref().is_some_and(|u| u.id == id) {
+                        self.transport_state.paste_state.upload_progress = None;
                     }
                     match outcome {
                         UploadOutcome::Done(paths) => {
@@ -1379,7 +1379,7 @@ impl TincApp {
                                 .map(|p| crate::paths::shell_quote_path(Path::new(p)))
                                 .collect::<Vec<_>>()
                                 .join(" ");
-                            if self.tabs.get(self.active).is_some_and(|t| t.id == pane) {
+                            if self.tabs_state.tabs.get(self.tabs_state.active).is_some_and(|t| t.id == pane) {
                                 self.paste_text_to_active(&text);
                             } else {
                                 if let Some(modes) = self
@@ -1400,7 +1400,7 @@ impl TincApp {
                                 .map(|p| crate::paths::shell_quote_path(p))
                                 .collect::<Vec<_>>()
                                 .join(" ");
-                            if self.tabs.get(self.active).is_some_and(|t| t.id == pane) {
+                            if self.tabs_state.tabs.get(self.tabs_state.active).is_some_and(|t| t.id == pane) {
                                 self.paste_text_to_active(&text);
                             } else if let Some(modes) = self
                                 .pane_by_id(pane)

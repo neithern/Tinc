@@ -36,6 +36,8 @@ pub(crate) struct ProbeState {
     pub(crate) connect_probed: bool,
     /// 本地 Shell 列表是否已完成首次按需探测。
     pub(crate) shells_probed: bool,
+    /// 本机探测到的可用 Shell 列表。
+    pub(crate) shells: Vec<ShellChoice>,
     /// 首次点击「连接到…」按钮时暂存的按钮区域。
     pub(crate) pending_connect_menu: Option<Rect>,
 }
@@ -64,6 +66,8 @@ pub(crate) struct RuntimeTimers {
 /// 鼠标指针、拖动、连击判定与滚轮/捏合缩放的运行时状态。
 #[derive(Debug)]
 pub(crate) struct PointerState {
+    /// 鼠标位置、键盘修饰键与 Option 键按下状态。
+    pub(crate) input_state: Box<InputState>,
     /// 当前正在进行的拖动。
     pub(crate) drag: Drag,
     /// 上次鼠标上报的格子坐标。
@@ -106,6 +110,10 @@ pub(crate) struct HeaderState {
     pub(crate) tab_area: Rect,
     /// 上一帧各顶栏标签的绘制矩形（用于拖动排序）。
     pub(crate) tab_rects: Vec<Rect>,
+    /// 悬停工具提示、链接检测、窗口控件与 Hint 模式状态。
+    pub(crate) hover_state: Box<HoverState>,
+    /// 右上角 Toast 的正文、级别、操作按钮与动画生命周期状态。
+    pub(crate) toast: Box<ToastState>,
 }
 
 
@@ -154,6 +162,8 @@ pub(crate) struct HcRuntime {
 /// 悬停工具提示、链接检测、窗口控件与 Hint 模式状态。
 #[derive(Debug)]
 pub(crate) struct HoverState {
+    /// 当前鼠标悬停的顶栏按钮/标签。
+    pub(crate) hover: Option<HeaderHit>,
     /// 按钮悬停工具提示状态。
     pub(crate) tooltip: TooltipState,
     /// 当前鼠标悬停的拆分分隔线序号。
@@ -198,6 +208,8 @@ pub(crate) struct SearchState {
     pub(crate) find: Option<Box<TermFind>>,
     /// 跨标签/跨窗格全局查找浮层状态（`⇧⌘F`）。
     pub(crate) global_find: Option<Box<GlobalFindState>>,
+    /// 跨窗口共享的最近搜索词与最近远程连接主机历史。
+    pub(crate) shared_history: Box<SharedHistory>,
 }
 
 
@@ -259,8 +271,38 @@ pub(crate) struct RuntimeCaches {
     pub(crate) other_windows: Vec<(u32, String)>,
     /// 本窗口最近已处理的后台链接探测代数。
     pub(crate) last_link_probe_gen: u64,
+    /// 后台检查更新、下载安装与更新日志的异步结果通道。
+    pub(crate) update_channels: Box<UpdateChannels>,
+    /// 渲染、防抖保存与输入滚动等运行时定时状态。
+    pub(crate) timers: Box<RuntimeTimers>,
+    /// 本机探测结果与待弹出菜单。
+    pub(crate) probes: Box<ProbeState>,
+    /// 终端/历史请求编号、未完成请求与事件驱动 IPC 等待者簿记。
+    pub(crate) request_state: Box<RequestState>,
+    /// 文本/滚动条缓存、临时缓冲、窗口刷新缓存与性能采样等渲染辅助状态。
+    pub(crate) render_cache: Box<RenderCache>,
 }
 
+
+/// 终端标签、与标签平行的嵌套分屏布局树及当前活动标签下标。
+pub(crate) struct TabsState {
+    /// 已打开的终端标签。
+    pub(crate) tabs: Vec<TermTab>,
+    /// 与 `tabs` 平行维护的嵌套分屏布局树与单窗格最大化状态。
+    pub(crate) split_layouts: Vec<TabLayout>,
+    /// 当前活动标签下标。
+    pub(crate) active: usize,
+    /// 标签恢复、待新建/待错峰拉起队列与崩溃回放会话生命周期状态。
+    pub(crate) session_lifecycle: Box<SessionLifecycle>,
+    /// 窗格语义标签、标题缓存、锁定/写入/响铃等窗格运行时状态。
+    pub(crate) pane_ui: Box<PaneUiState>,
+    /// 顶栏命中缓存、标签条滚动/布局、悬停/链接/Hint 状态与 Toast 生命周期。
+    pub(crate) header_state: Box<HeaderState>,
+    /// 标签重命名、查找条、全局查找浮层与跨窗口共享历史。
+    pub(crate) search_state: Box<SearchState>,
+    /// Agent 状态总览边栏及行内快捷指令状态。
+    pub(crate) agent_panel: crate::app::agent_panel::AgentPanelUi,
+}
 
 /// 终端/Pane 历史请求编号、未完成请求与事件驱动 IPC 等待者簿记。
 pub(crate) struct RequestState {
@@ -291,6 +333,8 @@ pub(crate) struct WindowFlags {
     pub(crate) should_close: bool,
     /// 后台预热的 `tinc-pty` 传输仍在握手阶段。
     pub(crate) prewarm_pending: bool,
+    /// 窗口是否持有键盘焦点。
+    pub(crate) focused: bool,
 }
 
 
@@ -305,6 +349,7 @@ pub(crate) struct WindowGeometry {
 }
 
 /// 鼠标位置、键盘修饰键与 Option 键按下状态。
+#[derive(Debug)]
 pub(crate) struct InputState {
     /// 当前鼠标位置（逻辑像素）。
     pub(crate) mouse: (f32, f32),
@@ -381,6 +426,10 @@ pub(crate) struct TransportState {
     pub(crate) client: Option<helper::PtyTransport>,
     /// 同窗混排与跨版本守护进程连接池。
     pub(crate) daemon_pool: Box<helper::DaemonPool>,
+    /// 远端 SSH 上传会话、通道与当前进度状态。
+    pub(crate) paste_state: Box<PasteState>,
+    /// `herdr-core` 托管窗格、异步事件通道与菜单缓存状态。
+    pub(crate) hc_runtime: Box<HcRuntime>,
 }
 
 
@@ -402,13 +451,80 @@ pub(crate) struct WindowHost {
     pub(crate) wake: Arc<dyn Fn() + Send + Sync>,
     /// 向外壳事件循环发送异步通知的统一桥接器。
     pub(crate) shell: crate::shell::ShellBridge,
+    /// 窗口逻辑尺寸、稳定化的窗口框架与圆角半径。
+    pub(crate) window_geometry: Box<WindowGeometry>,
+    /// macOS 平台相关渲染与窗口状态。
+    pub(crate) platform_state: Box<PlatformState>,
+    /// 重绘/就绪/崩溃/窗口类型/关闭/焦点与预热等窗口生命周期标志。
+    pub(crate) flags: Box<WindowFlags>,
 }
 
 
-/// 配置文件读写基线（`saved_config`）与已应用配置快照。
-pub(crate) struct ConfigSnapshots {
+/// 本窗口的配置文件基线、已应用快照，以及最近一次由外壳广播的设置版本与设置基线。
+#[derive(Debug)]
+pub(crate) struct SettingsSync {
     /// 上次从文件读写时的配置快照（用于增量写回 `config.json`）。
     pub(crate) saved_config: Box<Config>,
     /// 上一次已应用配置快照（避免先改配置后漏检变更）。
     pub(crate) applied_config: Box<Config>,
+    /// 最近一次收到外壳广播时的设置版本号。
+    pub(crate) base_rev: u64,
+    /// 本窗口递增的设置变更序号（用于丢弃乱序旧事件）。
+    pub(crate) change_seq: u64,
+    /// 本窗口最近一次收到外壳广播时的配置快照。
+    pub(crate) base_config: Box<Config>,
+    /// 本窗口最近一次收到外壳广播时的偏好快照。
+    pub(crate) base_prefs: crate::app::settings::TincPrefs,
+    /// 本窗口最近一次收到外壳广播时的 `hc` 配置快照。
+    pub(crate) base_hc_config: crate::app::hc::HcConfig,
+    /// 本窗口最近一次收到外壳广播时的搜索历史与最近远程主机快照。
+    pub(crate) base_shared_history: crate::app::state::SharedUiState,
+}
+
+/// 窗口提交给外壳的完整设置变更：基准快照用于计算字段级差异，当前快照用于提交。
+#[derive(Debug)]
+pub(crate) struct SettingsChange {
+    /// 发起变更的窗口编号。
+    pub(crate) window_key: u32,
+    /// 本窗口递增的设置变更序号。
+    pub(crate) change_seq: u64,
+    /// 本窗口变更时已接收到的外壳设置版本。
+    pub(crate) base_rev: u64,
+    /// 当前配置。
+    pub(crate) config: Box<Config>,
+    /// 当前偏好。
+    pub(crate) prefs: crate::app::settings::TincPrefs,
+    /// 当前 `hc` 配置。
+    pub(crate) hc_config: crate::app::hc::HcConfig,
+    /// 当前配置改动前的基准配置。
+    pub(crate) base_config: Box<Config>,
+    /// 当前偏好改动前的基准偏好。
+    pub(crate) base_prefs: crate::app::settings::TincPrefs,
+    /// 当前 `hc` 配置改动前的基准配置。
+    pub(crate) base_hc_config: crate::app::hc::HcConfig,
+    /// 当前环境是否检测到可用的 `hc` 可执行文件。
+    pub(crate) hc_available: bool,
+    /// `hc` 可用性是否已完成探测。
+    pub(crate) hc_probed: bool,
+    /// 发起窗口的已安装 Agent 列表。
+    pub(crate) installed_agents: Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>,
+    /// 发起窗口的 Agent 探测是否完成且仍在进行中状态为否。
+    pub(crate) agents_ready: bool,
+    /// 当前搜索历史与最近远程主机。
+    pub(crate) shared_history: crate::app::state::SharedUiState,
+    /// 当前共享历史改动前的基准快照。
+    pub(crate) base_shared_history: crate::app::state::SharedUiState,
+    /// 发起窗口是否已有渲染器（用于决定其他窗口是否需要重载字体）。
+    pub(crate) source_has_renderer: bool,
+}
+
+/// Tinc 独立交互偏好与当前生效快捷键查找表。
+#[derive(Debug)]
+pub(crate) struct PreferenceState {
+    /// Tinc 独立交互偏好（`config.json` 的 `"tinc"` 节）。
+    pub(crate) prefs: crate::app::settings::TincPrefs,
+    /// 当前生效的快捷键查找表（`Arc` 共享）。
+    pub(crate) shortcuts: Arc<crate::app::shortcuts::ShortcutMap>,
+    /// 配置/偏好/hc/共享历史的同步基线、已应用快照与版本信息。
+    pub(crate) settings_sync: Box<SettingsSync>,
 }

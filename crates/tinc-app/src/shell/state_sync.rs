@@ -28,14 +28,14 @@ impl TincShell {
         let mut quick = None;
         let mut focused = 0usize;
         for slot in &mut self.windows {
-            if slot.app.flags.is_settings_window {
+            if slot.app.window_host.flags.is_settings_window {
                 continue;
             }
             // 仍有其他普通窗口打开时跳过正在关闭的窗口；若全部窗口都在退出，则完整采集它们（含下拉终端）。
-            if has_open_normal && slot.app.flags.should_close {
+            if has_open_normal && slot.app.window_host.flags.should_close {
                 continue;
             }
-            if slot.app.flags.is_quick_terminal {
+            if slot.app.window_host.flags.is_quick_terminal {
                 if let Some(snapshot) = slot.app.snapshot_window(mode)
                     && !snapshot.tabs.is_empty()
                 {
@@ -77,79 +77,48 @@ impl TincShell {
         }
     }
 
-    pub(super) fn sync_config_from(&mut self, from_key: u32) {
-        let Some((
-            config,
-            prefs,
-            hc_config,
-            from_hc_available,
-            from_hc_probed,
-            from_agents,
-            sync_agents,
-            source_has_renderer,
-        )) = self.slot(from_key).map(|s| {
-            let agents = s.app.settings.installed_agents.clone();
-            let sync_agents = s.app.probes.agents_probed
-                && s.app.probes.agents_probe_started_at.is_none()
-                && self.installed_agents.as_ref() != Some(&agents);
-            (
-                s.app.config.clone(),
-                s.app.prefs.clone(),
-                s.app.hc_runtime.config.clone(),
-                s.app.hc_runtime.available,
-                s.app.probes.connect_probed || s.app.settings.hc_bin_path.is_some(),
-                agents,
-                sync_agents,
-                s.app.window_host.renderer.is_some(),
-            )
-        }) else {
+    /// 外壳作为设置权威：合并窗口提交的基准→当前快照，递增版本并广播给所有窗口。
+    ///
+    /// 变更事件自带基准/当前快照，因此源窗口即使已经关闭也不会丢失待提交改动；
+    /// 同理，乱序到达的旧事件由单调 `change_seq` 丢弃，不会把已提交的新字段回滚。
+    pub(super) fn sync_settings_change(&mut self, change: crate::app::SettingsChange) {
+        let from_key = change.window_key;
+        let last_seq = self
+            .settings_change_seq
+            .get(&from_key)
+            .copied()
+            .unwrap_or(0);
+        if !settings_change_is_current(last_seq, change.change_seq, change.base_rev, self.settings_rev) {
             return;
-        };
-        if sync_agents {
-            self.installed_agents = Some(from_agents.clone());
         }
-        // 以当前外壳快照为基线做字段级合并：其他窗口在源事件到达前改过的不同字段不能被
-        // 源窗口的整对象配置覆盖。冲突字段保留当前（通常是刚发来配置的源窗口）的值。
-        let baseline_config = self.config.clone();
-        let source_config = (*config).clone();
-        let mut merged_config = source_config.clone();
-        for slot in &self.windows {
-            if slot.key != from_key
-                && let Some(merged) =
-                    merge_config(&baseline_config, &merged_config, slot.app.config.as_ref())
-            {
-                merged_config = merged;
-            }
-        }
-        let config_widened = merged_config != source_config;
-        // 偏好与 hc 配置同样按字段合并，避免两个窗口分别修改快捷键/下拉终端等参数时互相覆盖。
-        let baseline_prefs = self.prefs.clone();
-        let baseline_hc = self.hc_config.clone();
-        let mut merged_prefs = prefs.clone();
-        let mut merged_hc = hc_config.clone();
-        for slot in &self.windows {
-            if slot.key != from_key
-                && let Some((next_prefs, next_hc)) = merge_prefs_and_hc(
-                    &baseline_prefs,
-                    &baseline_hc,
-                    &merged_prefs,
-                    &merged_hc,
-                    &slot.app.prefs,
-                    &slot.app.hc_runtime.config,
-                )
-            {
-                merged_prefs = next_prefs;
-                merged_hc = next_hc;
-            }
-        }
-        let prefs_widened = merged_prefs != prefs || merged_hc != hc_config;
+        let (merged_config, merged_prefs, merged_hc, merged_shared) = merge_settings_into(
+            &self.config,
+            &self.prefs,
+            &self.hc_config,
+            &self.shared_state,
+            &change,
+        )
+        .unwrap_or_else(|| {
+            (
+                change.config.as_ref().clone(),
+                change.prefs.clone(),
+                change.hc_config.clone(),
+                change.shared_history.clone(),
+            )
+        });
         let mut prefs = merged_prefs;
-        let hc_config = merged_hc;
         let merged_check_secs = self
             .prefs
             .last_update_check_secs
             .max(prefs.last_update_check_secs);
         prefs.last_update_check_secs = merged_check_secs;
+        let hc_config = merged_hc;
+        let sync_agents = change.agents_ready
+            && self.installed_agents.as_ref() != Some(&change.installed_agents);
+        if sync_agents {
+            self.installed_agents = Some(change.installed_agents.clone());
+        }
+        let config_widened = merged_config != *change.config;
         let hotkey_changed = self.prefs.quick_terminal_hotkey != prefs.quick_terminal_hotkey;
         let shortcuts_changed = self.prefs.shortcuts != prefs.shortcuts || hotkey_changed;
         let old_quick_chord = self
@@ -157,8 +126,10 @@ impl TincShell {
             .chord(crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal);
         let auto_update_enabled_now = !self.prefs.auto_check_updates && prefs.auto_check_updates;
         let language_changed = self.config.language != merged_config.language;
+        let shared_changed = self.shared_state != merged_shared;
         self.config = merged_config.clone();
         self.prefs = prefs.clone();
+        self.shared_state = merged_shared.clone();
         if shortcuts_changed {
             self.shortcuts = Arc::new(crate::app::shortcuts::ShortcutMap::from_prefs(&self.prefs));
         }
@@ -170,14 +141,17 @@ impl TincShell {
         if hc_config_changed {
             self.hc_available = crate::app::hc::is_available(&self.hc_config);
             self.hc_probed = true;
-        } else if from_hc_probed && (!self.hc_probed || self.hc_available != from_hc_available) {
-            self.hc_available = from_hc_available;
+        } else if change.hc_probed && (!self.hc_probed || self.hc_available != change.hc_available) {
+            self.hc_available = change.hc_available;
             self.hc_probed = true;
         }
         let hc_avail_sync = self.hc_probed.then_some(self.hc_available);
         if auto_update_enabled_now {
             self.auto_update_not_before = std::time::Instant::now();
         }
+        let new_rev = self.settings_rev.saturating_add(1);
+        self.settings_rev = new_rev;
+        self.settings_change_seq.insert(from_key, change.change_seq);
         if language_changed {
             crate::i18n::apply_choice(merged_config.language.as_ref());
             #[cfg(target_os = "macos")]
@@ -203,35 +177,41 @@ impl TincShell {
         };
         #[cfg(not(target_os = "macos"))]
         let _ = (hotkey_changed, old_quick_chord, new_quick_chord);
+        let fonts_already_applied = change.source_has_renderer && !config_widened;
         for slot in &mut self.windows {
             if language_changed
-                && slot.app.flags.is_settings_window
+                && slot.app.window_host.flags.is_settings_window
                 && let Some(window) = &slot.app.window_host.window
             {
                 window.set_title(crate::i18n::tr("设置", "Settings"));
             }
-            if slot.key != from_key {
-                slot.app.adopt_synced_config(
-                    merged_config.clone(),
-                    source_has_renderer && !config_widened,
-                );
-                slot.app.adopt_prefs(prefs.clone());
-                slot.app.adopt_hc_config(hc_config.clone(), hc_avail_sync);
-                if sync_agents {
-                    slot.app.adopt_installed_agents(from_agents.clone());
-                }
-            } else {
-                if config_widened {
-                    slot.app.adopt_synced_config(merged_config.clone(), false);
-                }
-                if prefs_widened {
-                    slot.app.adopt_prefs(prefs.clone());
-                    slot.app.adopt_hc_config(hc_config.clone(), hc_avail_sync);
-                }
-                if slot.app.prefs.last_update_check_secs < merged_check_secs {
-                    slot.app.prefs.last_update_check_secs = merged_check_secs;
-                }
+            if slot.app.config.as_ref() != &merged_config {
+                slot.app
+                    .adopt_synced_config(merged_config.clone(), fonts_already_applied);
             }
+            if slot.app.prefs_state.prefs != prefs {
+                slot.app.adopt_prefs(prefs.clone());
+            }
+            if slot.app.transport_state.hc_runtime.config != hc_config
+                || hc_avail_sync.is_some_and(|available| slot.app.transport_state.hc_runtime.available != available)
+            {
+                slot.app.adopt_hc_config(hc_config.clone(), hc_avail_sync);
+            }
+            if sync_agents {
+                slot.app.adopt_installed_agents(change.installed_agents.clone());
+            }
+            if slot.app.tabs_state.search_state.shared_history.search_history != merged_shared.search_history {
+                slot.app
+                    .adopt_search_history(merged_shared.search_history.clone());
+            }
+            slot.app.tabs_state.search_state.shared_history.recent_remotes = merged_shared.recent_remotes.clone();
+            slot.app.record_settings_synced(
+                new_rev,
+                &merged_config,
+                &prefs,
+                &hc_config,
+                &merged_shared,
+            );
             if shortcuts_changed {
                 slot.app.adopt_shortcuts(Arc::clone(&self.shortcuts));
             }
@@ -240,14 +220,12 @@ impl TincShell {
                 .proxy
                 .send_event(TincEvent::RepositionTrafficLights(slot.key));
         }
+        if shared_changed {
+            self.save_all_windows();
+        }
         #[cfg(target_os = "macos")]
         if let Some(status) = quick_hotkey_err {
-            let target_app = if let Some(idx) = self.windows.iter().position(|s| s.key == from_key)
-            {
-                Some(&mut self.windows[idx].app)
-            } else {
-                self.target_window_mut()
-            };
+            let target_app = self.target_window_mut();
             if let Some(app) = target_app {
                 app.show_notice_level(
                     NoticeLevel::Warning,
@@ -260,26 +238,40 @@ impl TincShell {
         }
     }
 
-    pub(super) fn sync_search_history_from(&mut self, from_key: u32) {
-        let Some(shared) = self.slot(from_key).map(|s| SharedUiState {
-            search_history: s.app.shared_history.search_history.clone(),
-            recent_remotes: s.app.shared_history.recent_remotes.clone(),
-        }) else {
-            return;
-        };
-        self.shared_state = shared.clone();
-        for slot in &mut self.windows {
-            if slot.key != from_key {
-                slot.app.adopt_search_history(shared.search_history.clone());
-                slot.app.shared_history.recent_remotes = shared.recent_remotes.clone();
-            }
-        }
-        self.save_all_windows();
-    }
+}
+
+/// 把一份设置变更事件（基准→当前快照）合并到外壳权威设置；冲突字段采用本次提交的源值。
+fn merge_settings_into(
+    canonical_config: &Config,
+    canonical_prefs: &TincPrefs,
+    canonical_hc: &HcConfig,
+    canonical_shared: &SharedUiState,
+    change: &crate::app::SettingsChange,
+) -> Option<(Config, TincPrefs, HcConfig, SharedUiState)> {
+    let config = merge_config(&change.base_config, &change.config, canonical_config)?;
+    let (prefs, hc) = merge_prefs_and_hc(
+        &change.base_prefs,
+        &change.base_hc_config,
+        &change.prefs,
+        &change.hc_config,
+        canonical_prefs,
+        canonical_hc,
+    )?;
+    let shared = crate::app::state::merge_shared_ui_state(
+        &change.base_shared_history,
+        &change.shared_history,
+        canonical_shared,
+    );
+    Some((config, prefs, hc, shared))
+}
+
+/// 只接受同一窗口新的变更序号，且基准版本不能来自未来；旧事件即使晚到也不会回滚新版本。
+fn settings_change_is_current(last_seq: u64, change_seq: u64, base_rev: u64, settings_rev: u64) -> bool {
+    change_seq > last_seq && base_rev <= settings_rev
 }
 
 /// 把 `target` 相对 `base` 的改动合并进 `current`：只有 target 改了而 current 没改的字段才接受 target；
-/// 同一字段双方都改时保留 current（通常是刚发来配置的源窗口），对象逐层合并以保留同节里的不同子项。
+/// 同一字段双方都改时保留 current（当前为源提交，冲突时源提交胜出），对象逐层合并以保留同节里的不同子项。
 fn merge_config(base: &Config, current: &Config, target: &Config) -> Option<Config> {
     if target == base || current == target {
         return Some(current.clone());
@@ -448,5 +440,80 @@ mod merge_tests {
         target.terminal_font = Some("Monaco".to_owned());
         let merged = merge_config(&base, &base, &target).expect("valid merged config");
         assert_eq!(merged.terminal_font.as_deref(), Some("Monaco"));
+    }
+
+    #[test]
+    fn settings_change_gate_rejects_stale_and_future_revisions() {
+        // 当前窗口的新序号：可接收。
+        assert!(settings_change_is_current(0, 1, 0, 0));
+        // 同窗口重复/旧序号：丢弃，避免晚到事件回滚已提交字段。
+        assert!(!settings_change_is_current(1, 1, 0, 2));
+        assert!(!settings_change_is_current(2, 1, 0, 3));
+        // 基准版本来自未来：丢弃，绝不能回滚外壳权威快照。
+        assert!(!settings_change_is_current(0, 1, 2, 1));
+        // 基准稍旧但序号新：仍应按基准→当前快照合并（另一个窗口可能已改过其他字段）。
+        assert!(settings_change_is_current(0, 3, 1, 2));
+    }
+
+    #[test]
+    fn authoritative_merge_keeps_shell_change_when_source_only_edits_another_field() {
+        let base = Config::default();
+        let mut source = base.clone();
+        source.terminal_font = Some("Menlo".to_owned());
+        let mut canonical = base.clone();
+        canonical.terminal_size = Some(17.0);
+        let merged = merge_config(&base, &source, &canonical).expect("valid merged config");
+        assert_eq!(merged.terminal_font.as_deref(), Some("Menlo"));
+        assert_eq!(merged.terminal_size, Some(17.0));
+    }
+
+    #[test]
+    fn settings_change_payload_is_self_contained_and_merges_after_source_window_closes() {
+        let base = Config::default();
+        let mut source = base.clone();
+        source.terminal_font = Some("Menlo".to_owned());
+        let mut canonical = base.clone();
+        canonical.terminal_size = Some(17.0);
+
+        let base_prefs = TincPrefs::default();
+        let mut source_prefs = base_prefs.clone();
+        source_prefs.window_opacity = 90;
+        let mut canonical_prefs = base_prefs.clone();
+        canonical_prefs.quick_terminal_width = 80;
+        let base_hc = HcConfig::default();
+        let base_shared = SharedUiState::default();
+        let mut source_shared = base_shared.clone();
+        source_shared.search_history = vec!["rust".to_owned()];
+        let mut canonical_shared = base_shared.clone();
+        canonical_shared.recent_remotes = vec!["prod".to_owned()];
+
+        // 变更事件自带基准与当前快照；这里没有源窗口，仍能完成权威合并。
+        let change = crate::app::SettingsChange {
+            window_key: 7,
+            change_seq: 1,
+            base_rev: 0,
+            config: Box::new(source.clone()),
+            prefs: source_prefs.clone(),
+            hc_config: base_hc.clone(),
+            base_config: Box::new(base.clone()),
+            base_prefs: base_prefs.clone(),
+            base_hc_config: base_hc.clone(),
+            shared_history: source_shared.clone(),
+            base_shared_history: base_shared.clone(),
+            hc_available: false,
+            hc_probed: false,
+            installed_agents: Vec::new(),
+            agents_ready: false,
+            source_has_renderer: false,
+        };
+        let (merged_config, merged_prefs, _merged_hc, merged_shared) =
+            merge_settings_into(&canonical, &canonical_prefs, &base_hc, &canonical_shared, &change)
+                .expect("valid merged settings");
+        assert_eq!(merged_config.terminal_font.as_deref(), Some("Menlo"));
+        assert_eq!(merged_config.terminal_size, Some(17.0));
+        assert_eq!(merged_prefs.window_opacity, 90);
+        assert_eq!(merged_prefs.quick_terminal_width, 80);
+        assert_eq!(merged_shared.search_history, vec!["rust".to_owned()]);
+        assert_eq!(merged_shared.recent_remotes, vec!["prod".to_owned()]);
     }
 }

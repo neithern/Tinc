@@ -43,7 +43,7 @@ impl TincApp {
             self.theme_state.palette = next;
             self.settings.invalidate_backdrop();
             if let Some(renderer) = &mut self.window_host.renderer {
-                renderer.set_background(if self.flags.is_settings_window {
+                renderer.set_background(if self.window_host.flags.is_settings_window {
                     self.theme_state.palette.editor_bg
                 } else {
                     self.theme_state.palette.frame_bg
@@ -98,20 +98,20 @@ impl TincApp {
     }
 
     fn adopt_config_inner(&mut self, config: Config, reload_fonts: bool) {
-        let fonts_changed = self.config_snapshots.applied_config.ui_font != config.ui_font
-            || self.config_snapshots.applied_config.ui_font_weight != config.ui_font_weight
-            || self.config_snapshots.applied_config.terminal_font != config.terminal_font
-            || self.config_snapshots.applied_config.terminal_font_weight != config.terminal_font_weight
-            || self.config_snapshots.applied_config.editor_font != config.editor_font
-            || self.config_snapshots.applied_config.editor_font_weight != config.editor_font_weight
-            || self.config_snapshots.applied_config.editor_font_features != config.editor_font_features
-            || self.config_snapshots.applied_config.terminal_font_features != config.terminal_font_features
-            || self.config_snapshots.applied_config.language != config.language;
-        let zoom_changed = self.config_snapshots.applied_config.ui_zoom != config.ui_zoom;
-        let turned_off_restore_output = self.config_snapshots.applied_config.terminal_restore_output != Some(false)
+        let fonts_changed = self.prefs_state.settings_sync.applied_config.ui_font != config.ui_font
+            || self.prefs_state.settings_sync.applied_config.ui_font_weight != config.ui_font_weight
+            || self.prefs_state.settings_sync.applied_config.terminal_font != config.terminal_font
+            || self.prefs_state.settings_sync.applied_config.terminal_font_weight != config.terminal_font_weight
+            || self.prefs_state.settings_sync.applied_config.editor_font != config.editor_font
+            || self.prefs_state.settings_sync.applied_config.editor_font_weight != config.editor_font_weight
+            || self.prefs_state.settings_sync.applied_config.editor_font_features != config.editor_font_features
+            || self.prefs_state.settings_sync.applied_config.terminal_font_features != config.terminal_font_features
+            || self.prefs_state.settings_sync.applied_config.language != config.language;
+        let zoom_changed = self.prefs_state.settings_sync.applied_config.ui_zoom != config.ui_zoom;
+        let turned_off_restore_output = self.prefs_state.settings_sync.applied_config.terminal_restore_output != Some(false)
             && config.terminal_restore_output == Some(false);
         crate::i18n::apply_choice(config.language.as_ref());
-        *self.config_snapshots.applied_config = config.clone();
+        *self.prefs_state.settings_sync.applied_config = config.clone();
         *self.config = config;
         if zoom_changed {
             self.ime.last_cursor = None;
@@ -130,9 +130,9 @@ impl TincApp {
         let zoom = self.ui_zoom_factor();
         if let Some(renderer) = &mut self.window_host.renderer {
             renderer.set_zoom(zoom);
-            self.window_geometry.window_size = renderer.logical_size();
+            self.window_host.window_geometry.window_size = renderer.logical_size();
         }
-        if self.flags.is_settings_window
+        if self.window_host.flags.is_settings_window
             && let Some(window) = &self.window_host.window
         {
             let (min_w, min_h) = settings_window_min(zoom);
@@ -149,21 +149,21 @@ impl TincApp {
     /// 当前窗口是否启用逐像素背景透明合成（macOS 终端窗不透明度 `< 100%`，或设置窗启用「外框 / 整窗」毛玻璃）。
     pub(crate) fn per_pixel_transparent(&self) -> bool {
         cfg!(target_os = "macos")
-            && self.prefs.window_alpha() < 0.999
-            && (!self.flags.is_settings_window
-                || self.prefs.window_vibrancy != settings::WindowVibrancyMode::Off)
+            && self.prefs_state.prefs.window_alpha() < 0.999
+            && (!self.window_host.flags.is_settings_window
+                || self.prefs_state.prefs.window_vibrancy != settings::WindowVibrancyMode::Off)
     }
 
     /// 当前窗口的终端窗格（或设置窗右侧内容区）是否也透出背景（整窗毛玻璃或终端窗关闭毛玻璃且不透明度 `< 100%`）。
     pub(crate) fn translucent_panes(&self) -> bool {
         self.per_pixel_transparent()
-            && self.prefs.window_vibrancy != settings::WindowVibrancyMode::Chrome
+            && self.prefs_state.prefs.window_vibrancy != settings::WindowVibrancyMode::Chrome
     }
 
     /// 返回窗口外框底色：逐像素透明模式下按不透明度带 alpha，其余模式保持不透明 `frame_bg`。
     pub(crate) fn chrome_frame_bg(&self) -> Color {
         if self.per_pixel_transparent() {
-            self.theme_state.palette.frame_bg.alpha(self.prefs.window_alpha())
+            self.theme_state.palette.frame_bg.alpha(self.prefs_state.prefs.window_alpha())
         } else {
             self.theme_state.palette.frame_bg
         }
@@ -172,7 +172,7 @@ impl TincApp {
     /// 返回终端窗格/设置右侧底色：外框模式或 100% 不透明度下保持实色，整窗/关闭毛玻璃且 `< 100%` 时带 alpha。
     pub(crate) fn pane_surface_bg(&self, editor_bg: Color) -> Color {
         if self.translucent_panes() {
-            editor_bg.alpha(self.prefs.window_alpha())
+            editor_bg.alpha(self.prefs_state.prefs.window_alpha())
         } else {
             editor_bg
         }
@@ -187,10 +187,10 @@ impl TincApp {
         #[cfg(target_os = "macos")]
         if let Some(window) = &self.window_host.window {
             let follow_system = self.config.theme.unwrap_or(ThemeChoice::Auto) == ThemeChoice::Auto;
-            let (opacity, vibrancy) = if self.flags.is_settings_window && !transparent {
+            let (opacity, vibrancy) = if self.window_host.flags.is_settings_window && !transparent {
                 (100, settings::WindowVibrancyMode::Off)
             } else {
-                (self.prefs.window_opacity, self.prefs.window_vibrancy)
+                (self.prefs_state.prefs.window_opacity, self.prefs_state.prefs.window_vibrancy)
             };
             crate::macos::apply_window_appearance(
                 window,
@@ -204,33 +204,33 @@ impl TincApp {
 
     /// 采用外壳广播的共享快捷键表（多窗口零拷贝共享 `Arc<ShortcutMap>`）。
     pub(crate) fn adopt_shortcuts(&mut self, shortcuts: Arc<shortcuts::ShortcutMap>) {
-        self.shortcuts = shortcuts;
+        self.prefs_state.shortcuts = shortcuts;
         self.request_redraw();
     }
 
     /// 采用同步过来的 Tinc 独立偏好并刷新窗口外观与快捷键表。
     pub(crate) fn adopt_prefs(&mut self, prefs: settings::TincPrefs) {
-        let height_changed = self.prefs.quick_terminal_height != prefs.quick_terminal_height
-            || self.prefs.quick_terminal_position != prefs.quick_terminal_position
-            || self.prefs.quick_terminal_width != prefs.quick_terminal_width;
-        let line_height_changed = self.prefs.terminal_line_height != prefs.terminal_line_height;
-        let padding_changed = self.prefs.terminal_padding != prefs.terminal_padding;
-        let shortcuts_changed = self.prefs.shortcuts != prefs.shortcuts
-            || self.prefs.quick_terminal_hotkey != prefs.quick_terminal_hotkey;
-        let preview_prefs_changed = self.prefs.default_agent != prefs.default_agent
-            || self.prefs.inline_agent_permission != prefs.inline_agent_permission
-            || self.prefs.inline_agent_extra_args != prefs.inline_agent_extra_args;
-        self.prefs = prefs;
+        let height_changed = self.prefs_state.prefs.quick_terminal_height != prefs.quick_terminal_height
+            || self.prefs_state.prefs.quick_terminal_position != prefs.quick_terminal_position
+            || self.prefs_state.prefs.quick_terminal_width != prefs.quick_terminal_width;
+        let line_height_changed = self.prefs_state.prefs.terminal_line_height != prefs.terminal_line_height;
+        let padding_changed = self.prefs_state.prefs.terminal_padding != prefs.terminal_padding;
+        let shortcuts_changed = self.prefs_state.prefs.shortcuts != prefs.shortcuts
+            || self.prefs_state.prefs.quick_terminal_hotkey != prefs.quick_terminal_hotkey;
+        let preview_prefs_changed = self.prefs_state.prefs.default_agent != prefs.default_agent
+            || self.prefs_state.prefs.inline_agent_permission != prefs.inline_agent_permission
+            || self.prefs_state.prefs.inline_agent_extra_args != prefs.inline_agent_extra_args;
+        self.prefs_state.prefs = prefs;
         if preview_prefs_changed {
             self.settings.command_preview_copied = false;
         }
         if self.focus != Focus::SettingsAgentArgs {
             self.settings
                 .agent_extra_args
-                .set_text(&self.prefs.inline_agent_extra_args);
+                .set_text(&self.prefs_state.prefs.inline_agent_extra_args);
         }
         if shortcuts_changed {
-            self.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs));
+            self.prefs_state.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs_state.prefs));
         }
         if line_height_changed {
             self.rebuild_view_fonts();
@@ -241,16 +241,16 @@ impl TincApp {
         }
         #[cfg(target_os = "macos")]
         if height_changed
-            && self.flags.is_quick_terminal
+            && self.window_host.flags.is_quick_terminal
             && let Some(window) = &self.window_host.window
             && crate::macos::is_window_visible(window)
         {
             crate::macos::resize_quick_window_in_place(
                 window,
-                self.prefs.quick_terminal_position,
-                self.prefs.quick_terminal_width,
-                self.prefs.quick_terminal_height,
-                self.prefs.quick_terminal_animate,
+                self.prefs_state.prefs.quick_terminal_position,
+                self.prefs_state.prefs.quick_terminal_width,
+                self.prefs_state.prefs.quick_terminal_height,
+                self.prefs_state.prefs.quick_terminal_animate,
             );
         }
         let _ = height_changed;
@@ -262,7 +262,7 @@ impl TincApp {
 
     fn rebuild_view_fonts(&mut self) {
         self.theme_state.fonts = ViewFonts::of(&self.config);
-        apply_terminal_line_height(&mut self.theme_state.fonts, self.prefs.terminal_line_height);
+        apply_terminal_line_height(&mut self.theme_state.fonts, self.prefs_state.prefs.terminal_line_height);
     }
 
     /// 根据当前偏好中的行高与内边距缩放刷新字体行高和终端网格尺寸。
@@ -274,20 +274,20 @@ impl TincApp {
 
     /// 采用同步过来的 `herdr-core` 后端配置（若外壳已探测到可用性则直接复用，避免无关配置同步重复扫描文件系统）。
     pub(crate) fn adopt_hc_config(&mut self, hc_config: hc::HcConfig, hc_available: Option<bool>) {
-        let changed = self.hc_runtime.config != hc_config;
-        self.hc_runtime.config = hc_config;
+        let changed = self.transport_state.hc_runtime.config != hc_config;
+        self.transport_state.hc_runtime.config = hc_config;
         if changed {
             self.release_idle_daemon_transports();
         }
         if self.focus != Focus::SettingsHcPath {
             self.settings
                 .hc_path
-                .set_text(self.hc_runtime.config.hc_path.as_deref().unwrap_or(""));
+                .set_text(self.transport_state.hc_runtime.config.hc_path.as_deref().unwrap_or(""));
         }
         if let Some(available) = hc_available {
-            self.hc_runtime.available = available;
+            self.transport_state.hc_runtime.available = available;
         } else if changed {
-            self.hc_runtime.available = hc::is_available(&self.hc_runtime.config);
+            self.transport_state.hc_runtime.available = hc::is_available(&self.transport_state.hc_runtime.config);
         }
         self.request_redraw();
     }
@@ -299,11 +299,11 @@ impl TincApp {
         self.settings
             .hc_path
             .set_text(next.as_deref().unwrap_or(""));
-        if self.hc_runtime.config.hc_path != next {
-            self.hc_runtime.config.hc_path = next;
-            self.hc_runtime.config.save();
+        if self.transport_state.hc_runtime.config.hc_path != next {
+            self.transport_state.hc_runtime.config.hc_path = next;
+            self.transport_state.hc_runtime.config.save();
             self.spawn_settings_probe(true, true);
-            self.window_host.shell.notify_config();
+            self.notify_settings_changed();
             self.request_redraw();
         }
     }
@@ -312,7 +312,7 @@ impl TincApp {
     pub(super) fn cancel_hc_path_edit(&mut self) {
         self.settings
             .hc_path
-            .set_text(self.hc_runtime.config.hc_path.as_deref().unwrap_or(""));
+            .set_text(self.transport_state.hc_runtime.config.hc_path.as_deref().unwrap_or(""));
     }
 
     /// 若本机已安装 AI Agent 尚未探测，向外壳发起按需后台异步探测（幂等去重）并开启触发按钮转菊花状态。
@@ -322,9 +322,9 @@ impl TincApp {
 
     /// 向外壳请求后台异步探测本机已安装 AI Agent（`force = true` 时忽略缓存强制重扫，供设置页刷新按钮复用）。
     pub(crate) fn request_installed_agents_probe(&mut self, force: bool) {
-        if force || !self.probes.agents_probed {
-            if self.probes.agents_probe_started_at.is_none() {
-                self.probes.agents_probe_started_at = Some(Instant::now());
+        if force || !self.runtime_caches.probes.agents_probed {
+            if self.runtime_caches.probes.agents_probe_started_at.is_none() {
+                self.runtime_caches.probes.agents_probe_started_at = Some(Instant::now());
             }
             self.window_host.shell.request_agents_probe(force);
             self.request_redraw();
@@ -336,33 +336,33 @@ impl TincApp {
         &mut self,
         agents: Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>,
     ) {
-        let was_probing = self.probes.agents_probe_started_at.take().is_some();
-        self.probes.agents_probed = true;
-        self.probes.installed_agents_mask = crate::agent::installed_agents_mask(&agents);
+        let was_probing = self.runtime_caches.probes.agents_probe_started_at.take().is_some();
+        self.runtime_caches.probes.agents_probed = true;
+        self.runtime_caches.probes.installed_agents_mask = crate::agent::installed_agents_mask(&agents);
         self.settings.installed_agents = agents;
         // 探测完成后，活动草稿和切换标签时暂存的草稿都可能从“无目标”变为有目标。
         // 用同一次快照解析并更新两者，避免 stashed 在恢复时还停在旧空态。
         let mut resolved: Vec<(u16, crate::agent::AgentKind, bool, bool)> = Vec::new();
         for prompt in self
-            .inline_agent
+            .tabs_state.agent_panel.inline_agent
             .active
             .iter()
-            .chain(self.inline_agent.stashed.iter())
+            .chain(self.tabs_state.agent_panel.inline_agent.stashed.iter())
         {
             if prompt.target_agent.is_some() {
                 continue;
             }
             let preferred = self
-                .inline_agent
+                .tabs_state.agent_panel.inline_agent
                 .pane_agent(prompt.pane_id)
-                .or(self.prefs.default_agent);
+                .or(self.prefs_state.prefs.default_agent);
             let target = if prompt.is_remote {
                 Some(inline_agent::resolve_remote_target_agent(
                     preferred,
-                    self.probes.installed_agents_mask,
+                    self.runtime_caches.probes.installed_agents_mask,
                 ))
             } else {
-                inline_agent::resolve_initial_target_agent(preferred, self.probes.installed_agents_mask)
+                inline_agent::resolve_initial_target_agent(preferred, self.runtime_caches.probes.installed_agents_mask)
             };
             let Some(target) = target else { continue };
             let cwd = self
@@ -375,12 +375,12 @@ impl TincApp {
         }
         let mut target_changed = false;
         for (pane_id, target, avail, default_on) in resolved {
-            let prompt = if let Some(active) = self.inline_agent.active.as_mut()
+            let prompt = if let Some(active) = self.tabs_state.agent_panel.inline_agent.active.as_mut()
                 && active.pane_id == pane_id
             {
                 Some(active)
             } else {
-                self.inline_agent
+                self.tabs_state.agent_panel.inline_agent
                     .stashed
                     .iter_mut()
                     .find(|prompt| prompt.pane_id == pane_id)
@@ -395,31 +395,31 @@ impl TincApp {
         if target_changed {
             self.request_redraw();
         }
-        if let Some(saved_rect) = self.probes.pending_new_agent_tab_menu.take()
+        if let Some(saved_rect) = self.runtime_caches.probes.pending_new_agent_tab_menu.take()
             && let Some(rect) =
                 self.resolve_pending_header_menu(super::HeaderHit::NewAgentTab, saved_rect)
         {
             self.show_new_agent_tab_menu(rect);
         }
-        if was_probing || self.flags.is_settings_window || self.settings.open {
+        if was_probing || self.window_host.flags.is_settings_window || self.settings.open {
             self.request_redraw();
         }
     }
 
     /// 采用外壳后台按需探测到的「连接到…」就绪结果（`~/.ssh/config` 缓存与 `hc` 可用性）。
     pub(crate) fn adopt_connect_ready(&mut self, hc_avail: Option<bool>) {
-        self.probes.connect_probed = true;
+        self.runtime_caches.probes.connect_probed = true;
         if let Some(available) = hc_avail {
-            self.hc_runtime.available = available;
+            self.transport_state.hc_runtime.available = available;
         }
-        if let Some(saved_rect) = self.probes.pending_connect_menu.take() {
+        if let Some(saved_rect) = self.runtime_caches.probes.pending_connect_menu.take() {
             if let Some(rect) =
                 self.resolve_pending_header_menu(super::HeaderHit::ConnectMenu, saved_rect)
             {
                 self.show_connect_menu(rect);
             }
             self.request_redraw();
-        } else if hc_avail.is_some() && (self.flags.is_settings_window || self.settings.open) {
+        } else if hc_avail.is_some() && (self.window_host.flags.is_settings_window || self.settings.open) {
             self.request_redraw();
         }
     }
@@ -430,11 +430,11 @@ impl TincApp {
         target: super::HeaderHit,
         saved_rect: cpui_render::Rect,
     ) -> Option<cpui_render::Rect> {
-        if !self.focused || self.flags.should_close || self.settings.open || self.window_host.confirm.is_some() {
+        if !self.window_host.flags.focused || self.window_host.flags.should_close || self.settings.open || self.window_host.confirm.is_some() {
             return None;
         }
         Some(
-            self.header_state.header_hits
+            self.tabs_state.header_state.header_hits
                 .iter()
                 .rev()
                 .find_map(|&(r, hit)| (hit == target).then_some(r))
@@ -452,7 +452,7 @@ impl TincApp {
             self.apply_window_appearance();
             self.place_traffic_lights();
         }
-        self.window_host.shell.notify_config();
+        self.notify_settings_changed();
         self.request_redraw();
     }
 
@@ -469,49 +469,94 @@ impl TincApp {
     pub(super) fn commit_agent_extra_args(&mut self) {
         let next = self.settings.agent_extra_args.text().trim().to_owned();
         self.settings.agent_extra_args.set_text(&next);
-        if self.prefs.inline_agent_extra_args != next {
-            self.prefs.inline_agent_extra_args = next;
+        if self.prefs_state.prefs.inline_agent_extra_args != next {
+            self.prefs_state.prefs.inline_agent_extra_args = next;
             self.apply_prefs_change(false);
         }
     }
 
     /// 取消设置页「附加 CLI 参数」编辑并还原为当前已保存的值。
     pub(super) fn cancel_agent_extra_args_edit(&mut self) {
-        if self.settings.agent_extra_args.text() != self.prefs.inline_agent_extra_args {
+        if self.settings.agent_extra_args.text() != self.prefs_state.prefs.inline_agent_extra_args {
             self.settings.command_preview_copied = false;
         }
         self.settings
             .agent_extra_args
-            .set_text(&self.prefs.inline_agent_extra_args);
+            .set_text(&self.prefs_state.prefs.inline_agent_extra_args);
     }
 
     /// 应用本窗口的配置变更并广播给其他窗口，同时防抖写回 Tinc 独立的 `config.json`。
     pub(super) fn save_config(&mut self) {
         let cfg = (*self.config).clone();
         self.adopt_config(cfg);
-        self.timers.config_save_due = Some(Instant::now() + CONFIG_SAVE_DELAY);
-        self.window_host.shell.notify_config();
+        self.runtime_caches.timers.config_save_due = Some(Instant::now() + CONFIG_SAVE_DELAY);
+        self.notify_settings_changed();
+    }
+
+    /// 捕获当前设置及上次同步基线，生成自包含的设置变更提交给外壳权威快照。
+    pub(crate) fn notify_settings_changed(&mut self) {
+        let seq = self.prefs_state.settings_sync.change_seq.wrapping_add(1);
+        self.prefs_state.settings_sync.change_seq = seq;
+        let change = crate::app::SettingsChange {
+            window_key: self.window_host.window_key,
+            change_seq: seq,
+            base_rev: self.prefs_state.settings_sync.base_rev,
+            config: Box::new((*self.config).clone()),
+            prefs: self.prefs_state.prefs.clone(),
+            hc_config: self.transport_state.hc_runtime.config.clone(),
+            base_config: self.prefs_state.settings_sync.base_config.clone(),
+            base_prefs: self.prefs_state.settings_sync.base_prefs.clone(),
+            base_hc_config: self.prefs_state.settings_sync.base_hc_config.clone(),
+            shared_history: crate::app::state::SharedUiState {
+                search_history: self.tabs_state.search_state.shared_history.search_history.clone(),
+                recent_remotes: self.tabs_state.search_state.shared_history.recent_remotes.clone(),
+            },
+            base_shared_history: self.prefs_state.settings_sync.base_shared_history.clone(),
+            hc_available: self.transport_state.hc_runtime.available,
+            hc_probed: self.runtime_caches.probes.connect_probed || self.settings.hc_bin_path.is_some(),
+            installed_agents: self.settings.installed_agents.clone(),
+            agents_ready: self.runtime_caches.probes.agents_probed
+                && self.runtime_caches.probes.agents_probe_started_at.is_none(),
+            source_has_renderer: self.window_host.renderer.is_some(),
+        };
+        self.window_host.shell.notify_settings(Box::new(change));
+    }
+
+    /// 外壳提交权威设置后，记录本窗口已同步到的版本与基准快照。
+    pub(crate) fn record_settings_synced(
+        &mut self,
+        rev: u64,
+        config: &Config,
+        prefs: &crate::app::settings::TincPrefs,
+        hc_config: &crate::app::hc::HcConfig,
+        shared_history: &crate::app::state::SharedUiState,
+    ) {
+        self.prefs_state.settings_sync.base_rev = rev;
+        *self.prefs_state.settings_sync.base_config = config.clone();
+        self.prefs_state.settings_sync.base_prefs = prefs.clone();
+        self.prefs_state.settings_sync.base_hc_config = hc_config.clone();
+        self.prefs_state.settings_sync.base_shared_history = shared_history.clone();
     }
 
     /// 标记 Tinc 独立偏好已变更，延迟防抖写回 `config.json`。
     pub(super) fn schedule_prefs_save(&mut self) {
-        self.timers.prefs_save_due = Some(Instant::now() + CONFIG_SAVE_DELAY);
+        self.runtime_caches.timers.prefs_save_due = Some(Instant::now() + CONFIG_SAVE_DELAY);
     }
 
     /// 立即将挂起的防抖配置与 Tinc 偏好写回 `config.json`，并排空异步写盘队列。
     pub(crate) fn flush_pending_config_saves(&mut self) {
         self.commit_active_settings_field();
         crate::paths::flush_async_writes();
-        if self.timers.config_save_due.take().is_some()
+        if self.runtime_caches.timers.config_save_due.take().is_some()
             && let Some(path) = crate::paths::config_path()
-            && let Ok(saved) = self.config.save_to(&path, &self.config_snapshots.saved_config)
+            && let Ok(saved) = self.config.save_to(&path, &self.prefs_state.settings_sync.saved_config)
         {
-            *self.config_snapshots.saved_config = saved.config;
+            *self.prefs_state.settings_sync.saved_config = saved.config;
         }
-        if self.timers.prefs_save_due.take().is_some()
+        if self.runtime_caches.timers.prefs_save_due.take().is_some()
             && let Some(path) = crate::paths::config_path()
         {
-            let _ = self.prefs.save_to_config(&path);
+            let _ = self.prefs_state.prefs.save_to_config(&path);
         }
     }
 
@@ -522,8 +567,8 @@ impl TincApp {
             return;
         };
         if !path.exists() {
-            if let Ok(saved) = self.config.save_to(&path, &self.config_snapshots.saved_config) {
-                *self.config_snapshots.saved_config = saved.config;
+            if let Ok(saved) = self.config.save_to(&path, &self.prefs_state.settings_sync.saved_config) {
+                *self.prefs_state.settings_sync.saved_config = saved.config;
             }
             if !path.exists() {
                 if let Some(parent) = path.parent() {

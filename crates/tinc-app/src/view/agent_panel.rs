@@ -27,7 +27,7 @@ const PANE_CELL_RADIUS: f32 = 5.0;
 
 /// 绘制左侧 Agent 面板边栏，并更新边栏命中列表。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
-    app.agent_panel.hits.clear();
+    app.tabs_state.agent_panel.hits.clear();
     let visible_w = app.agent_sidebar_visible_w();
     if visible_w <= 0.0 {
         return;
@@ -35,7 +35,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let win_h = app.window_geometry.window_size.1.max(0.0);
+    let win_h = app.window_host.window_geometry.window_size.1.max(0.0);
     let Some(panel) = app.agent_sidebar_card_rect() else {
         return;
     };
@@ -45,17 +45,17 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     }
 
     app.ensure_agent_panel_entries();
-    let entries = std::mem::take(&mut app.agent_panel.cached_entries);
-    if !entries.is_empty() && app.agent_panel.selected >= entries.len() {
-        app.agent_panel.selected = entries.len() - 1;
+    let entries = std::mem::take(&mut app.tabs_state.agent_panel.cached_entries);
+    if !entries.is_empty() && app.tabs_state.agent_panel.selected >= entries.len() {
+        app.tabs_state.agent_panel.selected = entries.len() - 1;
     }
 
     // 优先注册右边缘 6px 拖拽热区，确保调宽手感与 Winc 一致。
     if let Some(splitter) = app.agent_sidebar_splitter() {
-        app.agent_panel.hits.push((splitter, AgentPanelHit::Resize));
+        app.tabs_state.agent_panel.hits.push((splitter, AgentPanelHit::Resize));
     }
 
-    let picking_target = app.agent_panel.pending_payload.is_some();
+    let picking_target = app.tabs_state.agent_panel.pending_payload.is_some();
     let mut list_hits = Vec::new();
 
     frame.within(clip, |frame| {
@@ -73,11 +73,11 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
                 p,
                 close,
                 header.intersect(clip),
-                app.agent_panel.hover == Some(AgentPanelHit::Close),
+                app.tabs_state.agent_panel.hover == Some(AgentPanelHit::Close),
                 false,
             );
             icons::close(frame, center(close), 6.5, p.text_muted, header.intersect(clip));
-            push_clipped_hit(&mut app.agent_panel.hits, close, clip, AgentPanelHit::Close);
+            push_clipped_hit(&mut app.tabs_state.agent_panel.hits, close, clip, AgentPanelHit::Close);
             let right_x = close.x - 6.0;
             let title_clip = Rect::new(
                 header.x + PAD_X,
@@ -123,9 +123,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         } else {
             entries.len() as f32 * ROW_H + entries.len().saturating_sub(1) as f32 * ROW_GAP
         };
-        app.agent_panel.list_height = list_rect.h;
-        app.agent_panel.max_scroll = (total_h - list_rect.h).max(0.0);
-        app.agent_panel.scroll = app.agent_panel.scroll.clamp(0.0, app.agent_panel.max_scroll);
+        app.tabs_state.agent_panel.list_height = list_rect.h;
+        app.tabs_state.agent_panel.max_scroll = (total_h - list_rect.h).max(0.0);
+        app.tabs_state.agent_panel.scroll = app.tabs_state.agent_panel.scroll.clamp(0.0, app.tabs_state.agent_panel.max_scroll);
 
         // 列表正文（裁剪在 list_rect 与 clip 的交集内）。
         let list_clip = list_rect.intersect(clip);
@@ -140,7 +140,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
                 ui_text_small(frame, app, empty_row.x, empty_row, msg, p.text_muted, list_clip);
                 return;
             }
-            let mut y = list_rect.y - app.agent_panel.scroll;
+            let mut y = list_rect.y - app.tabs_state.agent_panel.scroll;
             for (idx, entry) in entries.iter().enumerate() {
                 let row = Rect::new(list_rect.x, y, list_rect.w, ROW_H);
                 if row.bottom() > list_rect.y && row.y < list_rect.bottom() {
@@ -149,7 +149,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
                         frame,
                         entry,
                         EntryRowState {
-                            selected: idx == app.agent_panel.selected,
+                            selected: idx == app.tabs_state.agent_panel.selected,
                             picking_target,
                         },
                         row,
@@ -171,19 +171,19 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
                 target: crate::app::geometry::ScrollbarTarget::AgentPanel,
                 track: Rect::new(panel.right() - 5.0, list_rect.y, 4.0, list_rect.h),
                 hit_right: panel.right(),
-                scroll: app.agent_panel.scroll,
-                max_scroll: app.agent_panel.max_scroll,
+                scroll: app.tabs_state.agent_panel.scroll,
+                max_scroll: app.tabs_state.agent_panel.max_scroll,
                 clip,
             },
         );
 
     });
 
-    app.agent_panel.hits.extend(list_hits);
+    app.tabs_state.agent_panel.hits.extend(list_hits);
 
     // 边栏主体兜底命中（阻止点击穿透到终端）。
-    app.agent_panel.hits.push((clip, AgentPanelHit::Sidebar));
-    app.agent_panel.cached_entries = entries;
+    app.tabs_state.agent_panel.hits.push((clip, AgentPanelHit::Sidebar));
+    app.tabs_state.agent_panel.cached_entries = entries;
 }
 
 #[derive(Clone, Copy)]
@@ -207,7 +207,7 @@ fn draw_entry_row(
     } = state;
     let p = &*app.theme_state.palette;
     let row_hovered = matches!(
-        app.agent_panel.hover,
+        app.tabs_state.agent_panel.hover,
         Some(
             AgentPanelHit::Row(id)
                 | AgentPanelHit::SendTarget(id)
@@ -217,7 +217,7 @@ fn draw_entry_row(
     );
     let keyboard_focus = !picking_target && app.focus == Focus::AgentPanel;
     let bg = if selected && (picking_target || keyboard_focus) {
-        if app.focused && app.focus == Focus::AgentPanel {
+        if app.window_host.flags.focused && app.focus == Focus::AgentPanel {
             Some(p.selected)
         } else {
             Some(p.selected_unfocused)
@@ -305,7 +305,7 @@ fn draw_entry_row(
             BUTTON_SMALL,
             BUTTON_SMALL,
         );
-        let lock_hovered = app.agent_panel.hover == Some(lock_hit_kind);
+        let lock_hovered = app.tabs_state.agent_panel.hover == Some(lock_hit_kind);
         draw_lock_button(frame, p, lock_btn, entry.locked, lock_hovered, clip);
         push_clipped_hit(hits, lock_btn, clip, lock_hit_kind);
         top_right = lock_btn.x - 4.0;
@@ -424,7 +424,7 @@ fn draw_row_action_btn(
         clip,
     } = btn;
     let p = &*app.theme_state.palette;
-    let on = app.agent_panel.hover == Some(hit);
+    let on = app.tabs_state.agent_panel.hover == Some(hit);
     let fill = if on {
         p.accent
     } else {
@@ -438,13 +438,13 @@ fn draw_row_action_btn(
 
 /// 计算顶部标签栏悬停时对应的左底对齐浮窗锚点（单标签仅 1 个窗格时不弹出）。
 fn tab_bar_popover_anchor(app: &App, prev_open: bool) -> Option<(usize, Rect)> {
-    let tab_idx = match app.hover {
+    let tab_idx = match app.tabs_state.header_state.hover_state.hover {
         Some(HeaderHit::Tab(i) | HeaderHit::Close(i) | HeaderHit::Unpin(i))
             if !app.is_renaming_tab(i) =>
         {
             Some(i)
         }
-        _ if prev_open => match app.agent_panel.hover {
+        _ if prev_open => match app.tabs_state.agent_panel.hover {
             Some(AgentPanelHit::Popover(tab_idx)) => Some(tab_idx),
             Some(AgentPanelHit::PaneCell(pane_id) | AgentPanelHit::PaneCellApprove(pane_id)) => {
                 app.tab_index_for_pane(pane_id)
@@ -453,12 +453,12 @@ fn tab_bar_popover_anchor(app: &App, prev_open: bool) -> Option<(usize, Rect)> {
         },
         _ => None,
     }?;
-    let tab = app.tabs.get(tab_idx)?;
+    let tab = app.tabs_state.tabs.get(tab_idx)?;
     if tab.pane_count() < 2 {
         return None;
     }
-    let rect = *app.header_state.tab_rects.get(tab_idx)?;
-    let vis = rect.intersect(app.header_state.tab_area);
+    let rect = *app.tabs_state.header_state.tab_rects.get(tab_idx)?;
+    let vis = rect.intersect(app.tabs_state.header_state.tab_area);
     if vis.w <= 4.0 || vis.h <= 4.0 {
         return None;
     }
@@ -467,7 +467,7 @@ fn tab_bar_popover_anchor(app: &App, prev_open: bool) -> Option<(usize, Rect)> {
 
 /// 在主终端绘制之后、以与 Toast 一致的浮层卡片样式与滑入/淡出动效绘制顶部多窗格标签左底对齐的悬浮小网格。
 pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
-    let prev_anchor = app.agent_panel.popover_anchor;
+    let prev_anchor = app.tabs_state.agent_panel.popover_anchor;
     let next_anchor =
         if !matches!(app.pointer.drag, Drag::None) || app.settings.open || app.window_host.confirm.is_some() {
             None
@@ -476,29 +476,29 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
         };
 
     if let Some((tab_idx, _)) = next_anchor {
-        if app.agent_panel.popover_entered.map(|(t, _)| t) != Some(tab_idx) {
-            app.agent_panel.popover_entered = Some((tab_idx, std::time::Instant::now()));
+        if app.tabs_state.agent_panel.popover_entered.map(|(t, _)| t) != Some(tab_idx) {
+            app.tabs_state.agent_panel.popover_entered = Some((tab_idx, std::time::Instant::now()));
         }
-        app.agent_panel.popover_leaving = None;
+        app.tabs_state.agent_panel.popover_leaving = None;
     } else {
         if let Some((tab_idx, rect)) = prev_anchor
             && app.animations_enabled()
-            && let Some(tab) = app.tabs.get(tab_idx)
+            && let Some(tab) = app.tabs_state.tabs.get(tab_idx)
         {
-            app.agent_panel.popover_leaving = Some((tab.id, rect, std::time::Instant::now()));
+            app.tabs_state.agent_panel.popover_leaving = Some((tab.id, rect, std::time::Instant::now()));
         }
-        app.agent_panel.popover_entered = None;
+        app.tabs_state.agent_panel.popover_entered = None;
     }
-    app.agent_panel.popover_anchor = next_anchor;
+    app.tabs_state.agent_panel.popover_anchor = next_anchor;
 
     if !matches!(app.pointer.drag, Drag::None) {
         return;
     }
-    let (tab_idx, badge, leaving_at) = if let Some((t, rect)) = app.agent_panel.popover_anchor {
+    let (tab_idx, badge, leaving_at) = if let Some((t, rect)) = app.tabs_state.agent_panel.popover_anchor {
         (t, rect, None)
-    } else if let Some((pane_id, rect, at)) = app.agent_panel.popover_leaving {
+    } else if let Some((pane_id, rect, at)) = app.tabs_state.agent_panel.popover_leaving {
         let Some(t) = app.tab_index_for_pane(pane_id) else {
-            app.agent_panel.popover_leaving = None;
+            app.tabs_state.agent_panel.popover_leaving = None;
             return;
         };
         (t, rect, Some(at))
@@ -506,15 +506,15 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
         return;
     };
     app.sync_agent_snapshots();
-    let Some(tab) = app.tabs.get(tab_idx) else {
+    let Some(tab) = app.tabs_state.tabs.get(tab_idx) else {
         return;
     };
-    let Some(layout) = app.split_layouts.get(tab_idx) else {
+    let Some(layout) = app.tabs_state.split_layouts.get(tab_idx) else {
         return;
     };
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let (win_w, win_h) = app.window_geometry.window_size;
+    let (win_w, win_h) = app.window_host.window_geometry.window_size;
     let clip = Rect::new(0.0, 0.0, win_w.max(0.0), win_h.max(0.0));
     let body = app.body_rect();
     let width = PANE_GRID_W.min((win_w - 8.0).max(160.0)).round();
@@ -527,7 +527,7 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
     let x = badge.x.round().clamp(4.0, (win_w - width - 4.0).max(4.0));
     let base_y = (badge.bottom() + PANE_GRID_GAP_Y).round();
     let Some((opacity, dy)) = popup_frame_motion(
-        app.agent_panel.popover_entered.map(|(_, at)| at),
+        app.tabs_state.agent_panel.popover_entered.map(|(_, at)| at),
         leaving_at,
         app.animations_enabled(),
         true,
@@ -536,7 +536,7 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
     };
     let pop = Rect::new(x, (base_y + dy).round(), width, pop_h);
     let (_, enter_scale) = app
-        .agent_panel
+        .tabs_state.agent_panel
         .popover_entered
         .filter(|_| leaving_at.is_none())
         .map_or((1.0, 1.0), |(_, at)| {
@@ -556,7 +556,7 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
 
         let grid_area = pop.inset(PANE_GRID_PAD, PANE_GRID_PAD);
         let mini_rects = layout.mini_layout(grid_area, PANE_GRID_GAP);
-        let tab_is_active = tab_idx == app.active;
+        let tab_is_active = tab_idx == app.tabs_state.active;
         let active_pane_id = tab.id;
         let is_broadcast = layout.broadcast && tab.pane_count() >= 2;
         let zoomed_pane = layout.zoomed;
@@ -568,7 +568,7 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
             let is_active_cell = tab_is_active && pane_id == active_pane_id;
             let is_hovered = leaving_at.is_none()
                 && matches!(
-                    app.agent_panel.hover,
+                    app.tabs_state.agent_panel.hover,
                     Some(AgentPanelHit::PaneCell(id) | AgentPanelHit::PaneCellApprove(id))
                         if id == pane_id
                 );
@@ -609,7 +609,7 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
         if bridge_hit.w > 0.0 && bridge_hit.h > 0.0 {
             hits.push((bridge_hit, AgentPanelHit::Popover(tab_idx)));
         }
-        app.agent_panel.hits.splice(0..0, hits);
+        app.tabs_state.agent_panel.hits.splice(0..0, hits);
     }
 }
 
@@ -699,7 +699,7 @@ fn popover_cell_subtitle(
         };
     }
 
-    let tag = app.pane_ui.pane_tags.get(&pane.id).map(String::as_str);
+    let tag = app.tabs_state.pane_ui.pane_tags.get(&pane.id).map(String::as_str);
     if let Some(st) = snap
         && !st.summary.is_empty()
     {
@@ -771,7 +771,7 @@ fn draw_popover_cell(
         is_zoomed,
     } = flags;
     use crate::app::agent_panel::AgentVisualState;
-    let is_locked = app.pane_ui.locked_panes.contains(&pane.id);
+    let is_locked = app.tabs_state.pane_ui.locked_panes.contains(&pane.id);
     let snap = app.pane_agent_snapshot(pane.id);
     let active_fill = over(p.frame_bg, p.current_file);
     let base_fill = if is_active_cell {
@@ -945,7 +945,7 @@ fn draw_popover_cell(
     }
 
     if two_line {
-        let mut sub_text = app.render_cache.scratch.text.borrow_mut();
+        let mut sub_text = app.runtime_caches.render_cache.scratch.text.borrow_mut();
         let sub_color = popover_cell_subtitle(
             app,
             p,
@@ -989,7 +989,7 @@ fn draw_popover_cell(
     }
 
     if let Some(btn) = approve_btn {
-        let btn_hot = app.agent_panel.hover == Some(AgentPanelHit::PaneCellApprove(pane.id));
+        let btn_hot = app.tabs_state.agent_panel.hover == Some(AgentPanelHit::PaneCellApprove(pane.id));
         let btn_fill = p.warning.alpha(if btn_hot { 0.30 } else { 0.18 });
         frame.rect_clipped(btn, 4.0, btn_fill, cell_clip);
         icons::check(frame, center(btn), 9.0, p.warning, cell_clip);

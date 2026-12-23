@@ -17,7 +17,7 @@ use winit::event_loop::{EventLoop, EventLoopProxy};
 #[cfg(target_os = "macos")]
 use crate::app::OpenTarget;
 use crate::app::state::{SavedWindow, SharedUiState, TincState};
-use crate::app::{NoticeLevel, TincApp, ToastAction, ToastActionKind};
+use crate::app::{NoticeLevel, SettingsChange, TincApp, ToastAction, ToastActionKind};
 use crate::ipc::IpcRequest;
 use crate::menu::MenuCommand;
 use crate::theme::Themes;
@@ -107,16 +107,8 @@ impl ShellBridge {
         let _ = self.proxy.send_event(TincEvent::OpenSettings(page));
     }
 
-    pub(crate) fn notify_config(&self) {
-        let _ = self
-            .proxy
-            .send_event(TincEvent::ConfigChanged(self.window_key));
-    }
-
-    pub(crate) fn notify_shared_state(&self) {
-        let _ = self
-            .proxy
-            .send_event(TincEvent::SearchHistoryChanged(self.window_key));
+    pub(crate) fn notify_settings(&self, change: Box<SettingsChange>) {
+        let _ = self.proxy.send_event(TincEvent::SettingsChanged(change));
     }
 
     /// 后台读完崩溃回放后通知对应窗口发出延迟的 Spawn。
@@ -179,10 +171,8 @@ pub(crate) enum TincEvent {
     NewWindow,
     /// 打开或聚焦独立单例设置窗口（可选指定初始分类页）。
     OpenSettings(Option<crate::app::settings::Page>),
-    /// 指定窗口修改了配置，需同步到其他窗口。
-    ConfigChanged(u32),
-    /// 指定窗口更新了查找条搜索历史，需同步到其他窗口并写回 `state.json`。
-    SearchHistoryChanged(u32),
+    /// 指定窗口提交了一份设置变更快照（配置/偏好/hc），由外壳权威合并并广播。
+    SettingsChanged(Box<SettingsChange>),
     /// 汇总所有普通窗口状态并写回 `state.json`。
     SaveState,
     /// 顶部菜单栏或右键菜单触发的命令。
@@ -247,12 +237,12 @@ struct WindowSlot {
 impl WindowSlot {
     /// 是否为尚未关闭的终端窗口（含下拉终端，不含独立设置窗口）。
     fn is_open_terminal(&self) -> bool {
-        !self.app.flags.is_settings_window && !self.app.flags.should_close
+        !self.app.window_host.flags.is_settings_window && !self.app.window_host.flags.should_close
     }
 
     /// 是否为尚未关闭的普通终端窗口（不含独立设置窗口与下拉终端）。
     fn is_open_normal(&self) -> bool {
-        self.is_open_terminal() && !self.app.flags.is_quick_terminal
+        self.is_open_terminal() && !self.app.window_host.flags.is_quick_terminal
     }
 }
 
@@ -266,6 +256,10 @@ pub struct TincShell {
     settings_key: Option<u32>,
     menus_installed: bool,
     config: Config,
+    /// 外壳权威设置快照的单调版本号，每次提交设置变更后递增。
+    settings_rev: u64,
+    /// 各窗口最近一次已提交的设置变更序号，用于丢弃同窗口乱序旧事件。
+    settings_change_seq: std::collections::HashMap<u32, u64>,
     prefs: crate::app::settings::TincPrefs,
     shortcuts: Arc<crate::app::shortcuts::ShortcutMap>,
     hc_config: crate::app::hc::HcConfig,
@@ -417,6 +411,8 @@ impl TincShell {
             settings_key: None,
             menus_installed: false,
             config,
+            settings_rev: 0,
+            settings_change_seq: std::collections::HashMap::new(),
             prefs,
             shortcuts,
             hc_config,
@@ -554,7 +550,7 @@ impl TincShell {
         let need_hc = !self.hc_probed;
         if !need_ssh && !need_hc {
             for slot in &mut self.windows {
-                if !slot.app.probes.connect_probed || slot.app.probes.pending_connect_menu.is_some() {
+                if !slot.app.runtime_caches.probes.connect_probed || slot.app.runtime_caches.probes.pending_connect_menu.is_some() {
                     slot.app.adopt_connect_ready(Some(self.hc_available));
                 }
             }
@@ -576,7 +572,7 @@ impl TincShell {
         {
             self.connect_probing = false;
             for slot in &mut self.windows {
-                if slot.app.probes.pending_connect_menu.take().is_some() {
+                if slot.app.runtime_caches.probes.pending_connect_menu.take().is_some() {
                     slot.app.request_redraw();
                 }
             }
@@ -593,7 +589,7 @@ impl TincShell {
             && let Some(agents) = self.installed_agents.clone()
         {
             for slot in &mut self.windows {
-                if !slot.app.probes.agents_probed || slot.app.probes.agents_probe_started_at.is_some() {
+                if !slot.app.runtime_caches.probes.agents_probed || slot.app.runtime_caches.probes.agents_probe_started_at.is_some() {
                     slot.app.adopt_installed_agents(agents.clone());
                 }
             }
@@ -602,10 +598,10 @@ impl TincShell {
         self.agents_probing = true;
         let now = std::time::Instant::now();
         for slot in &mut self.windows {
-            if slot.app.probes.agents_probe_started_at.is_none() {
-                slot.app.probes.agents_probe_started_at = Some(now);
+            if slot.app.runtime_caches.probes.agents_probe_started_at.is_none() {
+                slot.app.runtime_caches.probes.agents_probe_started_at = Some(now);
             }
-            if slot.app.flags.is_settings_window || slot.app.settings.open {
+            if slot.app.window_host.flags.is_settings_window || slot.app.settings.open {
                 slot.app.request_redraw();
             }
         }
@@ -621,7 +617,7 @@ impl TincShell {
         {
             self.agents_probing = false;
             for slot in &mut self.windows {
-                slot.app.probes.agents_probe_started_at = None;
+                slot.app.runtime_caches.probes.agents_probe_started_at = None;
             }
         }
     }
