@@ -307,10 +307,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     }
 }
 
-/// 为带说明的单控件设置行补一个行级 hover/点击目标：复用该行唯一控件的 `Hit`，
-/// 使鼠标悬停在标题或说明文字上时也能通过 `settings.hit_at` 进入相同的说明 Tooltip。
-/// 多控件行（步进 / 分段 / 主题网格等）跳过，避免标签点击误触发某个子控件；
-/// 复用同一 Hit 不会新增键盘 Tab 停靠点（循环焦点按 Hit 去重）。
+/// 为带说明的设置行补一个行级 hover 目标：覆盖整行的标题与说明文字（含步进 / 分段 /
+/// 主题网格等多控件行），使用只读的 `Hit::Row(SettingKey)`，悬停时触发同一说明 Tooltip。
+/// 行级目标不参与键盘导航且点击无副作用；控件原有命中早于行级命中登记，鼠标仍优先操作控件。
 fn add_setting_row_hover_targets(app: &mut App, body: Rect, x: f32, w: f32) {
     let content_left = x + SETTINGS_INSET;
     let content_right = x + w - SETTINGS_INSET;
@@ -319,41 +318,32 @@ fn add_setting_row_hover_targets(app: &mut App, body: Rect, x: f32, w: f32) {
         if setting_desc(key).is_none() {
             continue;
         }
-        let mut control: Option<(Rect, Hit)> = None;
-        let mut multiple = false;
-        let mut seen: Vec<Hit> = Vec::new();
+        // 同一行可能有多枚控件命中（分段/步进等），用它们共同的纵向中心还原行带。
+        let mut center_sum = 0.0_f32;
+        let mut center_count = 0_usize;
         for &(rect, hit) in &app.settings.hits {
-            if crate::app::settings::setting_key_for_hit(hit) != Some(key)
-                || matches!(hit, Hit::Reset(_))
-            {
+            if matches!(hit, Hit::Row(_) | Hit::Reset(_)) {
                 continue;
             }
-            if seen.contains(&hit) {
+            if crate::app::settings::setting_key_for_hit(hit) != Some(key) {
                 continue;
             }
-            seen.push(hit);
-            if control.is_some() {
-                multiple = true;
-                break;
-            }
-            control = Some((rect, hit));
+            center_sum += rect.y + rect.h * 0.5;
+            center_count += 1;
         }
-        if multiple {
+        if center_count == 0 {
             continue;
         }
-        let Some((control_rect, hit)) = control else {
-            continue;
-        };
+        let center_y = center_sum / center_count as f32;
         let row_h = setting_row_height(key);
-        let center_y = control_rect.y + control_rect.h * 0.5;
         let row = Rect::new(
             content_left,
             center_y - row_h * 0.5,
-            (control_rect.x - 8.0 - content_left).max(0.0),
+            (content_right - content_left).max(0.0),
             row_h,
         );
-        if row.w >= 16.0 && row.x + row.w <= content_right + 1.0 {
-            aliases.push((row, hit));
+        if row.w >= 16.0 {
+            aliases.push((row, Hit::Row(key)));
         }
     }
     for (rect, hit) in aliases {
@@ -1170,7 +1160,10 @@ use widgets::{
 #[cfg(test)]
 mod tests {
     use super::quantize_about_logo_frame;
-    use crate::app::settings::{ABOUT_LOGO_CYCLE_MS, ABOUT_LOGO_INTRO_MS};
+    use crate::app::settings::{
+        ABOUT_LOGO_CYCLE_MS, ABOUT_LOGO_INTRO_MS, ALL_SETTINGS, Hit, is_keyboard_navigable,
+        is_keyboard_result_hit, setting_key_for_hit,
+    };
 
     #[test]
     fn quantize_about_logo_frame_buckets_at_30fps_and_wraps_cycle() {
@@ -1193,5 +1186,46 @@ mod tests {
         assert_eq!(cms0, cms1);
         assert_eq!(ck0, ck_wrap);
         assert_eq!(cms0, cms_wrap);
+    }
+
+    #[test]
+    fn row_hover_hits_map_to_settings_but_stay_out_of_keyboard_navigation() {
+        for key in ALL_SETTINGS {
+            let hit = Hit::Row(key);
+            assert_eq!(setting_key_for_hit(hit), Some(key));
+            assert!(!is_keyboard_navigable(hit));
+            assert!(!is_keyboard_result_hit(hit));
+        }
+        // 多控件行（分段）也有描述，行级命中可映射回说明所属设置项。
+        let local_keep_alive = Hit::Row(crate::app::settings::SettingKey::LocalKeepAlive);
+        assert!(super::setting_desc(crate::app::settings::SettingKey::LocalKeepAlive).is_some());
+        assert_eq!(
+            setting_key_for_hit(local_keep_alive),
+            Some(crate::app::settings::SettingKey::LocalKeepAlive)
+        );
+    }
+
+    #[test]
+    fn row_hover_hit_has_no_click_side_effect() {
+        use crate::app::hc::HcConfig;
+        use crate::app::settings::{HitEffect, SettingsUi, TincPrefs, apply_hit};
+        use crate::app::settings::SettingKey;
+
+        let mut ui = SettingsUi::default();
+        let mut cfg = winc_config::Config::default();
+        let mut hc = HcConfig::default();
+        let mut prefs = TincPrefs::default();
+        let themes = crate::theme::Themes::built_in();
+        assert_eq!(
+            apply_hit(
+                &mut ui,
+                Hit::Row(SettingKey::LocalKeepAlive),
+                &mut cfg,
+                &mut hc,
+                &mut prefs,
+                &themes,
+            ),
+            HitEffect::None
+        );
     }
 }
