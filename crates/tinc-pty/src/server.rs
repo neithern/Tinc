@@ -89,6 +89,18 @@ const CLIENT_READ_BUDGET: usize = 256 << 10;
 const HISTORY_CHUNK: usize = 8 << 20;
 #[cfg(unix)]
 const PROCESS_POLL_INTERVAL: Duration = Duration::from_millis(200);
+/// listener.accept 持续失败（如 EMFILE/ENFILE）时的退避间隔，避免 poll 反复立即唤醒忙等。
+#[cfg(unix)]
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(100);
+
+/// 非强制性的 accept 错误（WouldBlock/Interrupted）不需要退避；其余错误短暂暂停监听。
+#[cfg(unix)]
+fn accept_backoff_delay(err: &io::Error) -> Option<Duration> {
+    match err.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted => None,
+        _ => Some(ACCEPT_ERROR_BACKOFF),
+    }
+}
 /// 曾有客户端接入后，只要不再存在任何存活会话或活跃客户端即立即退出（零空载滞留）。
 const DEFAULT_IDLE_EXIT: Duration = Duration::ZERO;
 /// 守护进程刚启动、首个客户端尚未连入时的启动宽限期。
@@ -227,6 +239,8 @@ struct DaemonServer {
     last_process_poll: Option<Instant>,
     /// 已退出但 md-render 过滤输出尚未排空的会话：`Exited` 延后到过滤尾帧之后再下发。
     pending_exits: Vec<(u64, u16, i32)>,
+    /// accept 持续失败后的退避截止时间；期间不监听 listener，避免空转占用 CPU。
+    accept_backoff_until: Option<Instant>,
 }
 
 #[cfg(unix)]
@@ -245,6 +259,7 @@ impl DaemonServer {
             had_client: false,
             last_process_poll: None,
             pending_exits: Vec::new(),
+            accept_backoff_until: None,
         }
     }
 
@@ -292,6 +307,7 @@ impl DaemonServer {
         loop {
             match listener.accept() {
                 Ok((stream, _)) => {
+                    self.accept_backoff_until = None;
                     if stream.set_nonblocking(true).is_ok() {
                         let cid = self.next_client_id;
                         self.next_client_id += 1;
@@ -301,7 +317,11 @@ impl DaemonServer {
                 }
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => break,
+                Err(err) => {
+                    self.accept_backoff_until =
+                        accept_backoff_delay(&err).map(|delay| Instant::now() + delay);
+                    break;
+                }
             }
         }
     }
@@ -498,7 +518,8 @@ impl DaemonServer {
                     return;
                 };
                 sess.attached = Some((client_id, tab));
-                sess.credit = true;
+                // 全屏快照是本次附加的初始帧，不消耗 Credit；后续增量帧必须等客户端处理快照后回发 Credit。
+                sess.credit = false;
                 // 新附加/所有者变更视为上一批粘贴被中断，不接受旧批次的残留接纳状态。
                 sess.pasting = None;
                 if cols > 0 && rows > 0 && (cols != sess.cols || rows != sess.rows) {
@@ -1112,6 +1133,9 @@ impl DaemonServer {
                 wait = wait.min(deadline.saturating_duration_since(now));
             }
         }
+        if let Some(until) = self.accept_backoff_until {
+            wait = wait.min(until.saturating_duration_since(now));
+        }
         let ms = wait.as_millis().min(PROCESS_POLL_INTERVAL.as_millis()) as i64;
         ms.clamp(1, libc::c_int::MAX as i64) as libc::c_int
     }
@@ -1270,8 +1294,20 @@ fn run_server(cfg: ServerConfig, external_stop: Option<Arc<AtomicBool>>) -> Resu
         client_order.clear();
         session_order.clear();
 
+        // accept 持续失败时退避：用 fd=-1 让 poll 忽略 listener，直到退避截止再重新监听。
+        if server
+            .accept_backoff_until
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            server.accept_backoff_until = None;
+        }
+        let accept_paused = server.accept_backoff_until.is_some();
         poll_fds.push(libc::pollfd {
-            fd: listener.as_raw_fd(),
+            fd: if accept_paused {
+                -1
+            } else {
+                listener.as_raw_fd()
+            },
             events: libc::POLLIN,
             revents: 0,
         });

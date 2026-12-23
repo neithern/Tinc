@@ -747,6 +747,9 @@ impl TincApp {
         if !self.window_host.flags.ready || self.transport_state.client.is_none() || self.tabs_state.session_lifecycle.pending_spawns.is_empty() {
             return;
         }
+        // IPC 新建标签/分屏等路径也会经此切换活动标签或窗格：先暂存活动行内草稿，
+        // 全部拉起后按新的活动窗格恢复，避免草稿随活动窗格变化被隐藏或丢弃。
+        self.stash_inline_agent_for_switch();
         let scrollback = self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
         let integration = integration_dir(&self.config);
         let pending = std::mem::take(&mut self.tabs_state.session_lifecycle.pending_spawns);
@@ -874,6 +877,7 @@ impl TincApp {
         if self.focus == Focus::Find && self.find_bar_rect().is_none() {
             self.set_focus(Focus::Terminal);
         }
+        self.restore_inline_agent_for_active_pane();
         self.mark_state_dirty();
     }
 }

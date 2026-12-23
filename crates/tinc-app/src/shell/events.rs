@@ -10,6 +10,41 @@ use winit::window::WindowId;
 use super::{TincEvent, TincShell, take_focused_pending_window};
 use crate::menu::MenuCommand;
 
+/// 窗口移除后兜底焦点的候选类别（优先级：普通终端 > 其他终端 > 任意剩余窗口）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusSlotKind {
+    Normal,
+    Terminal,
+    Other,
+}
+
+fn focus_slot_kind(slot: &super::WindowSlot) -> FocusSlotKind {
+    if slot.is_open_normal() {
+        FocusSlotKind::Normal
+    } else if slot.is_open_terminal() {
+        FocusSlotKind::Terminal
+    } else {
+        FocusSlotKind::Other
+    }
+}
+
+/// 移除已关闭窗口后选择兜底焦点，避免 `focused_key` 指向已不存在的窗口。
+fn pick_fallback_focus(
+    slots: impl IntoIterator<Item = (u32, FocusSlotKind)>,
+) -> Option<u32> {
+    let slots: Vec<_> = slots.into_iter().collect();
+    slots
+        .iter()
+        .find(|(_, kind)| *kind == FocusSlotKind::Normal)
+        .or_else(|| {
+            slots
+                .iter()
+                .find(|(_, kind)| *kind == FocusSlotKind::Terminal)
+        })
+        .or_else(|| slots.first())
+        .map(|(key, _)| *key)
+}
+
 impl TincShell {
     fn handle_menu_command(&mut self, event_loop: &ActiveEventLoop, cmd: MenuCommand) {
         match cmd {
@@ -136,7 +171,9 @@ impl ApplicationHandler<TincEvent> for TincShell {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: TincEvent) {
         match event {
             TincEvent::Terminal(key) => {
-                if let Some(slot) = self.slot_mut(key) {
+                if let Some(slot) = self.slot_mut(key)
+                    && !slot.app.window_host.flags.should_close
+                {
                     slot.app.poll_terminal();
                 }
             }
@@ -156,7 +193,9 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 };
                 if let Some(transport_opt) = transport {
                     let ok = transport_opt.is_some();
-                    if let Some(slot) = self.slot_mut(key) {
+                    if let Some(slot) = self.slot_mut(key)
+                        && !slot.app.window_host.flags.should_close
+                    {
                         slot.app.finish_prewarm(transport_opt);
                     }
                     self.startup_trace.mark(if ok {
@@ -196,7 +235,9 @@ impl ApplicationHandler<TincEvent> for TincShell {
             }
             #[cfg(target_os = "macos")]
             TincEvent::NativeText(key, text) => {
-                if let Some(slot) = self.slot_mut(key) {
+                if let Some(slot) = self.slot_mut(key)
+                    && !slot.app.window_host.flags.should_close
+                {
                     slot.app.on_ime_commit(&text);
                 }
             }
@@ -223,7 +264,9 @@ impl ApplicationHandler<TincEvent> for TincShell {
             }
             #[cfg(target_os = "macos")]
             TincEvent::ShellCommandDone(key, done) => {
-                if let Some(slot) = self.slot_mut(key) {
+                if let Some(slot) = self.slot_mut(key)
+                    && !slot.app.window_host.flags.should_close
+                {
                     slot.app.on_shell_command_done(done);
                 }
             }
@@ -233,7 +276,9 @@ impl ApplicationHandler<TincEvent> for TincShell {
             }
             #[cfg(target_os = "macos")]
             TincEvent::RepositionTrafficLights(key) => {
-                if let Some(slot) = self.slot_mut(key) {
+                if let Some(slot) = self.slot_mut(key)
+                    && !slot.app.window_host.flags.should_close
+                {
                     slot.app.place_traffic_lights();
                     slot.app.request_redraw();
                 }
@@ -345,13 +390,14 @@ impl ApplicationHandler<TincEvent> for TincShell {
             return;
         };
         let key = self.windows[pos].key;
-        if matches!(event, WindowEvent::Focused(true)) {
+        let closing = self.windows[pos].app.window_host.flags.should_close;
+        if matches!(event, WindowEvent::Focused(true)) && !closing {
             self.focused_key = Some(key);
             self.sync_other_window_lists();
         }
         let mut check_all_hidden = false;
         let app = &mut self.windows[pos].app;
-        if app.window_host.flags.should_close {
+        if closing {
             return;
         }
         match event {
@@ -458,6 +504,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
         // 在 window_event 完全返回 AppKit 后再真正释放已关闭窗口，避免在
         // `windowShouldClose:` 回调栈内析构 NSWindow / NSThemeFrame。
         if self.windows.iter().any(|slot| slot.app.window_host.flags.should_close) {
+            let previous_focused = self.focused_key;
             self.windows.retain(|slot| !slot.app.window_host.flags.should_close);
             if let Some(skey) = self.settings_key
                 && !self.windows.iter().any(|slot| slot.key == skey)
@@ -471,8 +518,18 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 self.quick_key = None;
             }
             if self.windows.is_empty() {
+                self.focused_key = None;
                 event_loop.exit();
                 return;
+            }
+            if previous_focused.is_some_and(|key| {
+                !self.windows.iter().any(|slot| slot.key == key)
+            }) {
+                self.focused_key = pick_fallback_focus(
+                    self.windows
+                        .iter()
+                        .map(|slot| (slot.key, focus_slot_kind(slot))),
+                );
             }
         }
         let update_wake = self.poll_auto_update_check();
@@ -487,5 +544,34 @@ impl ApplicationHandler<TincEvent> for TincShell {
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.prepare_app_exit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FocusSlotKind, pick_fallback_focus};
+
+    #[test]
+    fn removed_focus_falls_back_to_normal_then_terminal_then_any_window() {
+        assert_eq!(
+            pick_fallback_focus([
+                (1, FocusSlotKind::Other),
+                (2, FocusSlotKind::Terminal),
+                (3, FocusSlotKind::Normal),
+            ]),
+            Some(3)
+        );
+        assert_eq!(
+            pick_fallback_focus([
+                (1, FocusSlotKind::Other),
+                (2, FocusSlotKind::Terminal),
+            ]),
+            Some(2)
+        );
+        assert_eq!(
+            pick_fallback_focus([(1, FocusSlotKind::Other)]),
+            Some(1)
+        );
+        assert_eq!(pick_fallback_focus([]), None);
     }
 }

@@ -617,7 +617,7 @@ fn run_session(argv: &[String]) -> ExitCode {
     };
 
     #[cfg(unix)]
-    tty::install_signal_handlers(ui.wake_w, args.once || !is_tty);
+    tty::install_signal_handlers(ui.wake_w);
 
     let mut worker: Option<thread::JoinHandle<()>> = None;
 

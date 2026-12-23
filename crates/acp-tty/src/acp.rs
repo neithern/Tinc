@@ -211,15 +211,21 @@ fn parse_effort_options(config_options: &[Json]) -> Option<(Vec<&str>, &str)> {
         .get("currentValue")
         .and_then(Json::as_str)
         .unwrap_or("");
-    let values = opt
-        .get("options")
-        .and_then(Json::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.get("value").and_then(Json::as_str))
-                .collect()
-        })
-        .unwrap_or_default();
+    // 与 `parse_model_options` 相同：ACP `select` 选项既可以是平铺条目，
+    // 也可以按 `group` 分组（分组条目本身不含 `value`）。
+    let mut values = Vec::new();
+    if let Some(options) = opt.get("options").and_then(Json::as_array) {
+        for item in options {
+            if let Some(sub) = item.get("options").and_then(Json::as_array) {
+                values.extend(
+                    sub.iter()
+                        .filter_map(|entry| entry.get("value").and_then(Json::as_str)),
+                );
+            } else if let Some(value) = item.get("value").and_then(Json::as_str) {
+                values.push(value);
+            }
+        }
+    }
     Some((values, current))
 }
 
@@ -602,11 +608,14 @@ impl AcpBridge {
         let Some(obj) = msg.as_object() else {
             return;
         };
-        let has_id = obj.contains_key("id");
+        // 宽松处理把 `"id": null` 写进 notification 的非规范服务端：视为无 id 的通知，
+        // 避免把 `session/update` 误路由到服务端请求分支而用 null id 回复 -32601 / 丢弃更新。
+        let id = obj.get("id").filter(|value| !matches!(**value, Json::Null));
+        let has_id = id.is_some();
         let method = obj.get("method").and_then(Json::as_str);
 
         if has_id && method.is_none() {
-            let id_num = match obj.get("id") {
+            let id_num = match id {
                 Some(Json::Number(n)) if *n >= 0.0 && n.fract() == 0.0 => Some(*n as u64),
                 _ => None,
             };
@@ -623,7 +632,7 @@ impl AcpBridge {
                     cvar.notify_one();
                 }
             }
-        } else if let (Some(req_id), Some(method_name)) = (obj.get("id").cloned(), method) {
+        } else if let (Some(req_id), Some(method_name)) = (id.cloned(), method) {
             if method_name == "session/request_permission" {
                 let params = obj.get("params").cloned().unwrap_or(Json::Null);
                 let bridge = Arc::clone(self);
@@ -678,19 +687,30 @@ pub(super) fn set_acp_config_option(
         },
         Some(Duration::from_secs(15)),
     )?;
+    apply_config_option_response(config_id, &resp, config_opts)
+}
+
+/// 只有服务端明确返回 `result.configOptions` 时才更新本地选项并报告成功；
+/// 缺少 result/configOptions 视为协议失败，保留旧配置，避免 UI 把未确认的切换显示为成功。
+fn apply_config_option_response(
+    config_id: &str,
+    resp: &Json,
+    config_opts: &mut Vec<Json>,
+) -> Result<(), String> {
     if let Some(err) = resp.get("error") {
         return Err(format!(
             "ACP set {config_id} failed: {}",
             err.compact()
         ));
     }
-    if let Some(updated) = resp
+    let result = resp
         .get("result")
-        .and_then(|r| r.get("configOptions"))
+        .ok_or_else(|| format!("ACP set {config_id} response missing result"))?;
+    let updated = result
+        .get("configOptions")
         .and_then(Json::as_array)
-    {
-        *config_opts = updated.to_vec();
-    }
+        .ok_or_else(|| format!("ACP set {config_id} response missing configOptions"))?;
+    *config_opts = updated.to_vec();
     Ok(())
 }
 
@@ -899,6 +919,89 @@ mod tests {
         assert_eq!(label, "Evil]0;pwn Chat · h2J");
         assert!(!label.chars().any(char::is_control));
         assert_eq!(opts[0].get("options").unwrap().as_array().unwrap()[0].get("value").unwrap().as_str(), Some("v"));
+    }
+
+    #[test]
+    fn effort_options_accept_flat_and_grouped_select_shapes() {
+        let raw = Json::parse(
+            r#"[{"id":"reasoning_effort","currentValue":"high","options":[{"value":"minimal"},{"group":"Fast","options":[{"value":"low","name":"Low"},{"value":"medium"}]},{"group":"Deep","options":[{"value":"high","name":"High"}]}]}]"#,
+        )
+        .expect("valid json");
+        let opts = raw.as_array().expect("array");
+        assert_eq!(resolve_effort_value(opts, "minimal").unwrap(), "minimal");
+        assert_eq!(resolve_effort_value(opts, "medium").unwrap(), "medium");
+        assert_eq!(resolve_effort_value(opts, "high").unwrap(), "high");
+        assert!(resolve_effort_value(opts, "ultra").is_err());
+        assert_eq!(format_model_label(opts), "default · high");
+        #[cfg(unix)]
+        {
+            let picker = list_effort_picker_options(opts);
+            assert_eq!(
+                picker.iter().map(|p| p.value.as_str()).collect::<Vec<_>>(),
+                vec!["minimal", "low", "medium", "high"]
+            );
+            assert!(picker[3].is_current);
+        }
+    }
+
+    #[test]
+    fn config_option_success_requires_confirmed_config_options() {
+        let old = Json::parse(r#"[{"id":"model","currentValue":"old"}]"#)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .to_vec();
+        let mut opts = old.clone();
+
+        let missing = Json::parse(r#"{"jsonrpc":"2.0","id":1,"result":{}}"#).unwrap();
+        let err = apply_config_option_response("model", &missing, &mut opts).unwrap_err();
+        assert!(err.contains("missing configOptions"));
+        assert_eq!(opts, old);
+
+        let no_result = Json::parse(r#"{"jsonrpc":"2.0","id":1}"#).unwrap();
+        assert!(apply_config_option_response("model", &no_result, &mut opts).is_err());
+        assert_eq!(opts, old);
+
+        let rpc_err = Json::parse(
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"denied"}}"#,
+        )
+        .unwrap();
+        assert!(apply_config_option_response("model", &rpc_err, &mut opts).is_err());
+        assert_eq!(opts, old);
+
+        let ok = Json::parse(
+            r#"{"jsonrpc":"2.0","id":1,"result":{"configOptions":[{"id":"model","currentValue":"new"}]}}"#,
+        )
+        .unwrap();
+        apply_config_option_response("model", &ok, &mut opts).unwrap();
+        assert_eq!(
+            opts[0].get("currentValue").and_then(Json::as_str),
+            Some("new")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_update_with_null_id_is_treated_as_notification() {
+        let bridge = Arc::new(AcpBridge {
+            stdin: Mutex::new(None),
+            pending: Mutex::new(PendingState {
+                next_id: 0,
+                eof: false,
+                slots: HashMap::new(),
+            }),
+            stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
+        });
+        let ui =
+            Arc::new(TerminalUI::new("dsh".to_owned(), false, false, true, false).expect("ui"));
+        let msg = Json::parse(
+            r#"{"jsonrpc":"2.0","id":null,"method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"review"}]}}}"#,
+        )
+        .unwrap();
+        bridge.dispatch_incoming(msg, &ui);
+        let cmds = ui.remote_commands();
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].name, "review");
     }
 
     #[test]

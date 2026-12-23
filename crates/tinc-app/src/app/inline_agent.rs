@@ -168,6 +168,27 @@ impl InlineAgentState {
             ViEscAction::Keep => {}
         }
     }
+
+    /// 归档一份行内草稿：与切换标签一致，非空草稿按 `pane_id` 暂存，空草稿直接丢弃。
+    pub(crate) fn stash_prompt(&mut self, prompt: InlineAgentPrompt) {
+        let pane_id = prompt.pane_id;
+        self.stashed.retain(|p| p.pane_id != pane_id);
+        if !prompt.field.text().trim().is_empty() {
+            self.stashed.push(prompt);
+        }
+    }
+
+    /// 取出绑定当前窗格的活动草稿；若活动草稿属于其他窗格则先归档，绝不静默丢弃。
+    pub(crate) fn take_active_for_pane(&mut self, pane_id: u16) -> Option<InlineAgentPrompt> {
+        match self.active.take() {
+            Some(prompt) if prompt.pane_id == pane_id => Some(prompt),
+            Some(other) => {
+                self.stash_prompt(other);
+                None
+            }
+            None => None,
+        }
+    }
 }
 
 /// 判断字符是否属于典型离开 Vi Normal 回到插入态的单个触发字母。
@@ -781,11 +802,11 @@ impl TincApp {
         if !is_remote {
             self.ensure_installed_agents_probed();
         }
+        // 只取绑定当前窗格的活动草稿；若活动草稿仍属于其他窗格（例如 IPC 新建标签/分屏
+        // 切换了活动窗格但尚未归档），先按 pane_id 暂存而非静默丢弃。
         let mut prompt = if let Some(mut active) = self
             .tabs_state.agent_panel.inline_agent
-            .active
-            .take()
-            .filter(|p| p.pane_id == pane_id)
+            .take_active_for_pane(pane_id)
         {
             let avail = self.can_toggle_continue(active.target_agent);
             let default_on = self.default_continue_session(pane_id, active.target_agent, &cwd);
@@ -908,11 +929,7 @@ impl TincApp {
             }
             return;
         };
-        let pane_id = prompt.pane_id;
-        self.tabs_state.agent_panel.inline_agent.stashed.retain(|p| p.pane_id != pane_id);
-        if !prompt.field.text().trim().is_empty() {
-            self.tabs_state.agent_panel.inline_agent.stashed.push(prompt);
-        }
+        self.tabs_state.agent_panel.inline_agent.stash_prompt(prompt);
         self.ime.field_preedit.clear();
         if self.focus == Focus::InlineAgent {
             self.set_focus(Focus::Terminal);
@@ -1175,3 +1192,53 @@ impl TincApp {
 #[cfg(test)]
 #[path = "inline_agent_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod draft_stash_tests {
+    use super::*;
+
+    fn prompt(pane_id: u16, text: &str) -> InlineAgentPrompt {
+        let mut field = TextField::default();
+        field.set_text(text);
+        InlineAgentPrompt {
+            pane_id,
+            field,
+            target_agent: None,
+            attach_error_ctx: false,
+            continue_available: false,
+            continue_session: false,
+            is_remote: false,
+        }
+    }
+
+    #[test]
+    fn take_active_for_pane_stashes_mismatched_nonempty_draft_instead_of_dropping_it() {
+        let mut state = InlineAgentState {
+            active: Some(prompt(7, "keep this draft")),
+            ..Default::default()
+        };
+        assert!(state.take_active_for_pane(9).is_none());
+        assert!(state.active.is_none());
+        assert_eq!(state.stashed.len(), 1);
+        assert_eq!(state.stashed[0].pane_id, 7);
+        assert_eq!(state.stashed[0].field.text(), "keep this draft");
+
+        // 同一窗格新的非空草稿替换旧暂存，保持每个 pane 只有一份。
+        state.active = Some(prompt(7, "newer"));
+        assert!(state.take_active_for_pane(9).is_none());
+        assert_eq!(state.stashed.len(), 1);
+        assert_eq!(state.stashed[0].field.text(), "newer");
+
+        // 空/纯空白草稿直接丢弃，不进入 stashed。
+        state.active = Some(prompt(8, "   "));
+        assert!(state.take_active_for_pane(9).is_none());
+        assert!(state.stashed.iter().all(|p| p.pane_id != 8));
+
+        // 匹配当前窗格的草稿原样取出，不额外归档。
+        state.active = Some(prompt(9, "mine"));
+        let taken = state.take_active_for_pane(9).expect("matching draft");
+        assert_eq!(taken.pane_id, 9);
+        assert_eq!(taken.field.text(), "mine");
+        assert!(state.stashed.iter().all(|p| p.pane_id != 9));
+    }
+}

@@ -628,7 +628,10 @@ impl TincApp {
             }
         }
         self.finish_rename(true);
+        // 新标签会切换活动窗格：先归档活动行内草稿，失败回滚后还要能恢复。
+        self.stash_inline_agent_for_switch();
         self.start_helper();
+        let prev_active = self.tabs_state.active;
         let id = self.alloc_pane_id();
         let size = self.default_grid_size();
         let mut tab = TermTab::new(id, size);
@@ -653,21 +656,27 @@ impl TincApp {
                 fallback_ssh: None,
             },
         );
+        let mut emptied = false;
         if !self.spawn_hc_attach(id, &addr, true) {
             self.transport_state.hc_runtime.panes.remove(&id);
             self.tabs_state.tabs.pop();
             self.tabs_state.split_layouts.pop();
-            if self.tabs_state.active >= self.tabs_state.tabs.len() {
-                self.tabs_state.active = self.tabs_state.tabs.len().saturating_sub(1);
-            }
+            // 失败回滚后回到尝试前的活动标签（而不是夹到末尾标签），以便恢复此前暂存的行内草稿。
+            self.tabs_state.active = prev_active.min(self.tabs_state.tabs.len().saturating_sub(1));
+            // 若这次尝试是窗口唯一标签，不能留下零标签的存活空窗：复用常规空标签收尾
+            // （普通窗口关闭 / 下拉终端隐藏并补建新标签）。
+            emptied = self.handle_empty_tabs_after_removal();
             self.show_notice_level(
                 NoticeLevel::Error,
                 crate::i18n::tr_fmt!("附加 Herdr 终端 {addr} 失败", "Failed to attach Herdr terminal {addr}"),
             );
         }
         self.invalidate_agent_panel_cache();
-        self.sync_terminal_sizes();
-        self.mark_state_dirty();
+        if !emptied {
+            self.sync_terminal_sizes();
+            self.restore_inline_agent_for_active_pane();
+            self.mark_state_dirty();
+        }
         self.request_redraw();
     }
 

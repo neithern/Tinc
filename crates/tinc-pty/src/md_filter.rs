@@ -28,6 +28,8 @@ const OSC133_PROMPT: &[u8] = b"\x1b]133;A";
 const OSC133_DONE: &[u8] = b"\x1b]133;D";
 /// 单个过滤子进程待写入 stdin 的字节上限；超过后不再阻塞等待，转为按序原样补发。
 const MAX_FILTER_PENDING_INPUT: usize = 4 << 20;
+/// 过滤子进程收尾期间最多排队等待的后续原始输出；超限则放弃该次渲染并原样补发，避免快速输出造成无界内存。
+const MAX_CLOSING_PENDING_BYTES: usize = 4 << 20;
 
 /// 将过滤子进程 stdin 写端设为非阻塞，避免慢/挂起的 `md-render` 阻塞整个 daemon poll 线程。
 #[allow(unsafe_code)]
@@ -418,6 +420,47 @@ impl MdFilter {
         }
     }
 
+    /// 收尾排队超限时的有序兜底：先排出各 filter 已产出的渲染结果与未送出的原始字节，
+    /// 再把 `pending` 与当前新字节原样透传；随后丢弃 `closing` 子进程（Drop 会回收）。
+    fn abort_closing_and_flush_pending(
+        &mut self,
+        sink: &mut (impl FnMut(&[u8]) + ?Sized),
+        extra: &[u8],
+    ) {
+        if let Some(mut active) = self.active.take() {
+            let _ = active.drain(sink);
+            let mut raw: Vec<u8> = active.pending_input.drain(..).collect();
+            raw.extend_from_slice(&active.fallback);
+            if !raw.is_empty() {
+                sink(&raw);
+            }
+        }
+        for mut filter in std::mem::take(&mut self.closing) {
+            let _ = filter.drain(sink);
+            let mut raw: Vec<u8> = filter.pending_input.drain(..).collect();
+            raw.extend_from_slice(&filter.fallback);
+            if !raw.is_empty() {
+                sink(&raw);
+            }
+        }
+        let pending = std::mem::take(&mut self.pending);
+        if !pending.is_empty() {
+            sink(&pending);
+        }
+        if !extra.is_empty() {
+            sink(extra);
+        }
+    }
+
+    /// 过滤收尾期间把新输出暂存到有界队列；超过上限时按原顺序降级为原样透传。
+    fn queue_while_closing(&mut self, bytes: &[u8], sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
+        if self.pending.len().saturating_add(bytes.len()) <= MAX_CLOSING_PENDING_BYTES {
+            self.pending.extend_from_slice(bytes);
+        } else {
+            self.abort_closing_and_flush_pending(sink, bytes);
+        }
+    }
+
     /// 向当前活跃子进程排入收尾片段并结束过滤态；写不进去的字节由 `fallback` 在输出排空后原样补发。
     fn finish_active_with(&mut self, before: &[u8]) {
         if let Some(mut active) = self.active.take() {
@@ -444,7 +487,7 @@ impl MdFilter {
     pub fn feed(&mut self, bytes: &[u8], sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
         // 上一段 filter 仍在收尾：先排队，等它结束后按原顺序继续解释。
         if !self.closing.is_empty() {
-            self.pending.extend_from_slice(bytes);
+            self.queue_while_closing(bytes, sink);
             return;
         }
         // 零开销快路径：空闲且无 ESC 时直接透传。
@@ -466,7 +509,7 @@ impl MdFilter {
         while pos < work.len() {
             let rest = &work[pos..];
             if !self.closing.is_empty() {
-                self.pending.extend_from_slice(rest);
+                self.queue_while_closing(rest, sink);
                 break;
             }
             let active_alive = self.active.as_mut().is_none_or(|active| active.drain(sink));
@@ -476,7 +519,7 @@ impl MdFilter {
                     self.closing.push(active);
                 }
                 // 本次尚未解释的字节留给 closing 结束后的 `pending` 顺序处理。
-                self.pending.extend_from_slice(rest);
+                self.queue_while_closing(rest, sink);
                 break;
             }
             if let Some(active) = self.active.as_mut() {
@@ -772,5 +815,79 @@ mod tests {
         );
         assert_eq!(out.len(), fallback_len);
         assert!(out.iter().all(|&b| b == b'x'));
+    }
+
+    #[test]
+    fn closing_pending_is_bounded_and_falls_back_in_order() {
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exec sleep 30"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        assert!(set_stdin_nonblocking(&stdin));
+        let mut stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let reader = thread::spawn(move || {
+            let mut buf = [0u8; 256];
+            loop {
+                match stdout.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        let mut filter = MdFilter {
+            active: None,
+            pending: Vec::new(),
+            closing: vec![ActiveFilter {
+                child,
+                stdin: Some(stdin),
+                pending_input: VecDeque::new(),
+                fallback: Vec::new(),
+                rx,
+                reader: Some(reader),
+                last_was_cr: false,
+                finish_at: None,
+                reader_closed: false,
+                kill_sent: false,
+            }],
+        };
+
+        let cap = MAX_CLOSING_PENDING_BYTES;
+        let mut out = Vec::new();
+        let first = vec![b'a'; cap / 2];
+        filter.feed(&first, &mut |bytes| out.extend_from_slice(bytes));
+        assert_eq!(filter.pending.len(), cap / 2);
+        assert!(
+            out.is_empty(),
+            "bytes queued while closing must wait for tail output"
+        );
+        assert!(filter.is_active());
+
+        // 超过收尾排队上限：不能继续无界扩展 pending；按原顺序放弃本次过滤并原样补发。
+        let second = vec![b'b'; cap];
+        filter.feed(&second, &mut |bytes| out.extend_from_slice(bytes));
+        assert!(
+            !filter.is_active(),
+            "overflow must abort closing filter promptly"
+        );
+        assert!(filter.pending.is_empty());
+        assert_eq!(out.len(), first.len() + second.len());
+        assert!(out[..first.len()].iter().all(|&b| b == b'a'));
+        assert!(out[first.len()..].iter().all(|&b| b == b'b'));
+
+        // 降级结束后恢复正常直通（末尾字节不丢）。
+        let mut tail = Vec::new();
+        filter.feed(b"tail", &mut |bytes| tail.extend_from_slice(bytes));
+        assert_eq!(tail, b"tail");
     }
 }

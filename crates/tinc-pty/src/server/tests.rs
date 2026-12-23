@@ -1070,3 +1070,103 @@ fn attach_and_resize_clamp_unreasonable_terminal_sizes() {
     });
     assert_eq!((tiny.cols, tiny.rows), (1, 1));
 }
+
+#[test]
+fn accept_error_backoff_classifies_transient_and_persistent_errors() {
+    let would_block = std::io::Error::from(std::io::ErrorKind::WouldBlock);
+    assert!(super::accept_backoff_delay(&would_block).is_none());
+    let interrupted = std::io::Error::from(std::io::ErrorKind::Interrupted);
+    assert!(super::accept_backoff_delay(&interrupted).is_none());
+    for errno in [libc::EMFILE, libc::ENFILE] {
+        let err = std::io::Error::from_raw_os_error(errno);
+        assert_eq!(
+            super::accept_backoff_delay(&err),
+            Some(super::ACCEPT_ERROR_BACKOFF),
+            "EMFILE/ENFILE must back off instead of busy-spinning"
+        );
+    }
+    let conn_aborted = std::io::Error::from_raw_os_error(libc::ECONNABORTED);
+    assert_eq!(
+        super::accept_backoff_delay(&conn_aborted),
+        Some(super::ACCEPT_ERROR_BACKOFF)
+    );
+
+    // 退避期限计入 poll 超时，保证到点重试而不是等满 200ms 的常规轮询周期。
+    let mut srv = DaemonServer::new(Duration::from_secs(60));
+    srv.accept_backoff_until = Some(Instant::now() + Duration::from_millis(40));
+    let ms = srv.poll_timeout_ms();
+    assert!(
+        (1..=60).contains(&ms),
+        "poll timeout should wake for accept backoff, got {ms}"
+    );
+}
+
+#[test]
+fn attach_snapshot_requires_credit_before_delta() {
+    use super::conn::ClientConn;
+
+    let (s1, mut p1) = UnixStream::pair().expect("client socket pair");
+    s1.set_nonblocking(true).expect("server nonblocking");
+    p1.set_nonblocking(true).expect("peer nonblocking");
+    let mut srv = DaemonServer::new(Duration::from_secs(60));
+    srv.sessions.insert(
+        "credit-1".to_owned(),
+        make_test_session("credit-1", None, None, None),
+    );
+    srv.clients.insert(1, ClientConn::new(s1));
+
+    srv.handle_ctrl_request(
+        1,
+        CtrlRequest::Attach {
+            request_id: 1,
+            session_id: "credit-1".to_owned(),
+            tab: 1,
+            cols: 80,
+            rows: 24,
+            pixel_w: 0,
+            pixel_h: 0,
+        },
+    );
+    srv.flush_all_clients();
+    let (pty, ctrl) = read_from_peer(&mut p1);
+    assert!(
+        matches!(
+            ctrl.as_slice(),
+            [CtrlResponse::AttachResult { ok: true, .. }, ..]
+        ),
+        "attach should succeed: {ctrl:?}"
+    );
+    let initial_frames = pty
+        .iter()
+        .filter(|msg| matches!(msg, FromHelper::Frame { tab: 1, .. }))
+        .count();
+    assert_eq!(
+        initial_frames, 1,
+        "attach should emit exactly one initial full snapshot: {pty:?}"
+    );
+
+    // 客户端尚未处理快照并回发 Credit：之后的终端变化必须留在会话里，不能提前发增量帧。
+    srv.sessions
+        .get_mut("credit-1")
+        .unwrap()
+        .term
+        .feed(b"AFTER_SNAPSHOT\r\n");
+    srv.tick_after_poll();
+    let (pty, _ctrl) = read_from_peer(&mut p1);
+    assert!(
+        pty.is_empty(),
+        "no delta frame may be emitted before client Credit: {pty:?}"
+    );
+
+    // 客户端处理快照后回发 Credit，被暂存的增量帧才应下发。
+    srv.handle_pty_message(1, ToHelper::Credit { tab: 1 });
+    srv.tick_after_poll();
+    let (pty, _ctrl) = read_from_peer(&mut p1);
+    let got_marker = pty.iter().any(|msg| {
+        matches!(msg, FromHelper::Frame { tab: 1, frame } if frame.lines.iter().any(|(_, line)| line.text.contains("AFTER_SNAPSHOT")))
+    });
+    assert!(
+        got_marker,
+        "delta frame should follow client Credit: {pty:?}"
+    );
+}

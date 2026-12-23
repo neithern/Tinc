@@ -8,6 +8,11 @@ use super::TincShell;
 use crate::app::TincApp;
 use crate::ipc::IpcRequest;
 
+/// IPC 路由可见的窗口：排除正在关闭的窗口与独立设置窗口。
+fn ipc_window_is_routable(should_close: bool, is_settings: bool) -> bool {
+    !should_close && !is_settings
+}
+
 impl TincShell {
     fn resolve_ipc_pane(
         &self,
@@ -21,6 +26,12 @@ impl TincShell {
             if let Some(id) = self
                 .windows
                 .iter()
+                .filter(|s| {
+                    ipc_window_is_routable(
+                        s.app.window_host.flags.should_close,
+                        s.app.window_host.flags.is_settings_window,
+                    )
+                })
                 .find_map(|s| s.app.ipc_find_pane_by_tag(tag))
             {
                 return Ok(Some(id));
@@ -36,6 +47,12 @@ impl TincShell {
     fn pane_window(&self, id: u16) -> Option<&TincApp> {
         self.windows
             .iter()
+            .filter(|s| {
+                ipc_window_is_routable(
+                    s.app.window_host.flags.should_close,
+                    s.app.window_host.flags.is_settings_window,
+                )
+            })
             .find(|s| s.app.ipc_has_pane(id))
             .map(|s| &s.app)
     }
@@ -43,6 +60,12 @@ impl TincShell {
     fn pane_window_mut(&mut self, id: u16) -> Option<&mut TincApp> {
         self.windows
             .iter_mut()
+            .filter(|s| {
+                ipc_window_is_routable(
+                    s.app.window_host.flags.should_close,
+                    s.app.window_host.flags.is_settings_window,
+                )
+            })
             .find(|s| s.app.ipc_has_pane(id))
             .map(|s| &mut s.app)
     }
@@ -92,7 +115,10 @@ impl TincShell {
                     w.field_bool("ok", true);
                     w.field_array("panes", |w| {
                         for slot in &self.windows {
-                            if slot.app.window_host.flags.is_settings_window {
+                            if !ipc_window_is_routable(
+                                slot.app.window_host.flags.should_close,
+                                slot.app.window_host.flags.is_settings_window,
+                            ) {
                                 continue;
                             }
                             let focused = self.focused_key == Some(slot.key);
@@ -387,7 +413,12 @@ impl TincShell {
                         return;
                     }
                 };
-                let Some(pos) = self.windows.iter().position(|s| s.app.ipc_has_pane(resolved))
+                let Some(pos) = self.windows.iter().position(|s| {
+                    ipc_window_is_routable(
+                        s.app.window_host.flags.should_close,
+                        s.app.window_host.flags.is_settings_window,
+                    ) && s.app.ipc_has_pane(resolved)
+                })
                 else {
                     let _ = reply.send(crate::ipc::json_error(crate::i18n::tr(
                         "未找到目标窗格",
@@ -476,5 +507,18 @@ impl TincShell {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ipc_window_is_routable;
+
+    #[test]
+    fn ipc_routing_skips_closing_and_settings_windows() {
+        assert!(ipc_window_is_routable(false, false));
+        assert!(!ipc_window_is_routable(true, false));
+        assert!(!ipc_window_is_routable(false, true));
+        assert!(!ipc_window_is_routable(true, true));
     }
 }

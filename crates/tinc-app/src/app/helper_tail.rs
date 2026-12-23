@@ -140,14 +140,11 @@ impl TincApp {
     }
 
     pub(in crate::app) fn fetch_missing_history_for(&mut self, tab_id: u16) {
-        let Some(range) = self.pane_by_id_mut(tab_id).and_then(|tab| {
-            let range = tab.missing()?;
-            if tab.requested == Some(range) {
-                return None;
-            }
-            tab.requested = Some(range);
-            Some(range)
-        }) else {
+        let has_transport = self.has_any_transport();
+        let Some(range) = self
+            .pane_by_id_mut(tab_id)
+            .and_then(|tab| take_missing_history_range(tab, has_transport))
+        else {
             return;
         };
         self.request_history(tab_id, range, ReqKind::View);
@@ -268,5 +265,51 @@ impl TincApp {
         if sent {
             self.request_redraw_with(perf::RedrawCause::Input);
         }
+    }
+}
+
+/// 计算下一次缺失历史请求区间；仅在存在活跃传输时才记录 `requested`。
+/// 无传输时提前置位会让恢复后的 `fetch_missing_history_for` 因 `requested == range` 永久跳过该区间。
+fn take_missing_history_range(
+    tab: &mut crate::app::terminal::TermTab,
+    has_transport: bool,
+) -> Option<(u64, u64)> {
+    if !has_transport {
+        return None;
+    }
+    let range = tab.missing()?;
+    if tab.requested == Some(range) {
+        return None;
+    }
+    tab.requested = Some(range);
+    Some(range)
+}
+
+#[cfg(test)]
+mod missing_history_tests {
+    use super::*;
+    use crate::app::terminal::TermTab;
+    use winc_pty::protocol::Size;
+
+    #[test]
+    fn missing_history_requested_only_when_transport_present() {
+        let size = Size {
+            cols: 80,
+            rows: 5,
+            width: 640,
+            height: 160,
+        };
+        let mut tab = TermTab::new(1, size);
+        tab.history = (0, 12);
+        let expected = tab.missing().expect("fresh tab should report missing history");
+
+        // 无传输：不记录 requested，传输恢复后还能再次请求该区间。
+        assert_eq!(take_missing_history_range(&mut tab, false), None);
+        assert!(tab.requested.is_none());
+
+        // 有传输：记录 requested 并返回缺失区间；重复调用不重复请求。
+        assert_eq!(take_missing_history_range(&mut tab, true), Some(expected));
+        assert_eq!(tab.requested, Some(expected));
+        assert_eq!(take_missing_history_range(&mut tab, true), None);
     }
 }

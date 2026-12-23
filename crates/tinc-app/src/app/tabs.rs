@@ -348,11 +348,13 @@ impl TincApp {
             let layout = self.tabs_state.split_layouts.remove(created);
             self.tabs_state.tabs.insert(dest, tab);
             self.tabs_state.split_layouts.insert(dest, layout);
-            self.tabs_state.active = dest;
-            self.invalidate_agent_panel_cache();
-            self.mark_state_dirty();
-            self.request_redraw();
         }
+        // 副本已在末尾（`created == dest`，例如复制最后一个标签）时也必须显式激活它，
+        // 不能只在发生位置移动的分支里设置 `active`。
+        self.tabs_state.active = dest;
+        self.invalidate_agent_panel_cache();
+        self.mark_state_dirty();
+        self.request_redraw();
     }
 
     /// 将第 `tab_idx` 个标签内的指定分屏窗格拆出为独立标签页（`⌃⇧⌘D`）。
@@ -792,7 +794,7 @@ impl TincApp {
 
     /// 移除标签后若当前窗口已无剩余标签且无待启动任务，处理下拉终端隐藏补建或普通窗口关闭；
     /// 返回 `true` 表示已按空窗口收尾，无需再同步尺寸或恢复行内 Agent。
-    fn handle_empty_tabs_after_removal(&mut self) -> bool {
+    pub(in crate::app) fn handle_empty_tabs_after_removal(&mut self) -> bool {
         if !self.tabs_state.tabs.is_empty() || !self.tabs_state.session_lifecycle.pending_spawns.is_empty() {
             return false;
         }
@@ -844,6 +846,8 @@ impl TincApp {
             }
             self.sync_terminal_sizes();
             self.send_visible_credits();
+            // 传输恢复后回到此前未能拉取缺失历史的标签时，允许再次请求（`requested` 仅在真正发出请求后置位）。
+            self.fetch_missing_history_for(pane_id);
             self.restore_inline_agent_for_active_pane();
             self.mark_state_dirty();
             self.request_redraw();

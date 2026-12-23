@@ -52,16 +52,16 @@ extern "C" fn on_term_signal(_sig: libc::c_int) {
 }
 
 #[cfg(unix)]
-pub(super) fn install_signal_handlers(wake_fd: libc::c_int, trap_sigint: bool) {
+pub(super) fn install_signal_handlers(wake_fd: libc::c_int) {
     SIGNAL_STOP.store(false, Ordering::SeqCst);
     SIGNAL_WAKE_FD.store(wake_fd, Ordering::SeqCst);
+    // 原始模式下 ISIG 关闭，Ctrl-C 仍以 0x03 字节进入输入循环；这里捕获的 SIGINT 只是外部
+    // `kill -INT` / 熟终端阶段的信号，使交互 TTY 也能走正常收尾（恢复 termios、回收子进程）。
     // SAFETY: `on_term_signal` 仅执行原子写与 async-signal-safe 的 `libc::write`。
     unsafe {
         libc::signal(libc::SIGTERM, on_term_signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGHUP, on_term_signal as *const () as libc::sighandler_t);
-        if trap_sigint {
-            libc::signal(libc::SIGINT, on_term_signal as *const () as libc::sighandler_t);
-        }
+        libc::signal(libc::SIGINT, on_term_signal as *const () as libc::sighandler_t);
     }
 }
 
@@ -1462,5 +1462,32 @@ mod tests {
         assert_eq!(char_display_width('a'), 1);
         assert_eq!(char_display_width('❯'), 1);
         assert_eq!(char_display_width('中'), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn signal_handlers_trap_external_sigint_and_wake_the_loop() {
+        let mut fds = [0 as libc::c_int; 2];
+        // SAFETY: `fds` 是有效的两元素栈数组，`pipe` 写入两个有效 fd。
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        install_signal_handlers(fds[1]);
+        // SAFETY: `raise` 向当前线程发送 SIGINT，由刚安装的处理器接管。
+        assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+        assert!(signal_stop_requested());
+        let mut buf = [0u8; 1];
+        // SAFETY: `fds[0]` 是有效管道读端，`buf` 为有效单字节缓冲。
+        let n = unsafe { libc::read(fds[0], buf.as_mut_ptr().cast(), buf.len()) };
+        assert_eq!(n, 1);
+        assert_eq!(buf[0], b's');
+        clear_signal_wake_fd();
+        SIGNAL_STOP.store(false, Ordering::SeqCst);
+        // SAFETY: 恢复测试进程默认信号处置并关闭管道 fd。
+        unsafe {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            libc::signal(libc::SIGTERM, libc::SIG_DFL);
+            libc::signal(libc::SIGHUP, libc::SIG_DFL);
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+        }
     }
 }
