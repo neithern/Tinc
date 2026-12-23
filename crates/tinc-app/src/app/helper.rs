@@ -14,6 +14,25 @@ pub(crate) use helper_tail::{
 const POLL_BUDGET: Duration = Duration::from_millis(5);
 /// 辅助进程 `Frame` 触发的 Agent 面板缓存失效最小间隔。
 const PANEL_FRAME_INVAL_INTERVAL: Duration = Duration::from_millis(150);
+/// 单次 daemon 会话恢复 Attach 的最大等待时间（无共享预算的正常路径沿用）。
+const DAEMON_ATTACH_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// 计算共享恢复预算下本次 Attach 可用超时：
+/// - `deadline == None`：沿用常规每次 `per_call` 上限（跨窗口移入/延迟恢复后的正常 Attach）；
+/// - `deadline == Some`：收紧到剩余预算，预算耗尽返回 `None`，调用方直接回退而不阻塞。
+fn attach_timeout_within(
+    deadline: Option<Instant>,
+    per_call: Duration,
+    now: Instant,
+) -> Option<Duration> {
+    match deadline {
+        None => Some(per_call),
+        Some(deadline) => {
+            let remaining = deadline.saturating_duration_since(now);
+            (remaining > Duration::ZERO).then(|| remaining.min(per_call))
+        }
+    }
+}
 
 /// 纯函数判断单轮时间片是否耗尽（在取消息前与每处理一条消息后各判定一次）。
 fn poll_budget_exhausted(elapsed: Duration, budget: Duration) -> bool {
@@ -393,14 +412,25 @@ impl TincApp {
         session_id: &str,
         socket: Option<&str>,
         size: Size,
+        attach_deadline: Option<Instant>,
     ) -> bool {
+        // 共享预算已耗尽：不再建立连接/等待 Attach，调用方立即回退到新 Spawn。
+        if attach_timeout_within(attach_deadline, DAEMON_ATTACH_TIMEOUT, Instant::now()).is_none() {
+            return false;
+        }
         let Some(sock_path) = self.ensure_daemon_transport(socket) else {
             return false;
         };
         let Some(dc) = self.daemon_client_for_socket(&sock_path) else {
             return false;
         };
-        let attach_res = dc.attach(session_id, pane_id, size, Duration::from_secs(2));
+        // `ensure_daemon_transport` 的连接/握手也可能消耗预算，按同一 deadline 重新收紧本次 Attach 超时。
+        let Some(timeout) =
+            attach_timeout_within(attach_deadline, DAEMON_ATTACH_TIMEOUT, Instant::now())
+        else {
+            return false;
+        };
+        let attach_res = dc.attach(session_id, pane_id, size, timeout);
         if attach_res.is_ok() {
             self.transport_state.daemon_pool.pane_routes.insert(pane_id, Some(sock_path.clone()));
             self.transport_state.daemon_pool.pane_sessions.insert(
@@ -1536,3 +1566,35 @@ mod poll_budget_tests {
 #[cfg(test)]
 #[path = "helper_tests.rs"]
 mod pty_daemon_routing_tests;
+
+#[cfg(test)]
+mod attach_budget_tests {
+    use super::*;
+
+    #[test]
+    fn attach_timeout_is_capped_by_shared_restore_deadline() {
+        let now = Instant::now();
+        let per_call = Duration::from_secs(2);
+        assert_eq!(attach_timeout_within(None, per_call, now), Some(per_call));
+
+        let deadline = now + Duration::from_millis(400);
+        assert_eq!(
+            attach_timeout_within(Some(deadline), per_call, now),
+            Some(Duration::from_millis(400))
+        );
+        let later = now + Duration::from_millis(100);
+        assert_eq!(
+            attach_timeout_within(Some(deadline), per_call, later),
+            Some(Duration::from_millis(300))
+        );
+        // 预算恰好耗尽或已过期：不再等待，调用方直接回退新 Spawn。
+        assert_eq!(attach_timeout_within(Some(deadline), per_call, deadline), None);
+        assert_eq!(
+            attach_timeout_within(Some(deadline), per_call, deadline + Duration::from_millis(1)),
+            None
+        );
+        // 剩余预算高于单次上限时仍按单次上限截断。
+        let far = now + Duration::from_secs(60);
+        assert_eq!(attach_timeout_within(Some(far), per_call, now), Some(per_call));
+    }
+}

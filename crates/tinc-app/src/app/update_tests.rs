@@ -3,14 +3,15 @@
 use super::{
     AUTO_UPDATE_INTERVAL_SECS, UpdateCheckOutcome, UpdateCheckSendGuard, UpdateChecksumError,
     dmg_asset_name, is_newer, normalized_version, parse_github_release_json,
-    parse_release_tag_from_url, parse_semver, parse_sha256_entry, should_auto_check_now,
+    normalized_release_version, parse_release_tag_from_url, parse_semver, parse_sha256_entry,
+    release_asset_url, release_tag_api_url, release_tag_url, should_auto_check_now,
     validate_update_checksum,
 };
 
 #[cfg(target_os = "macos")]
 use super::{
     codesign_requirement, expected_team_identifier, parse_codesign_identity,
-    verify_downloaded_app_identity,
+    validate_bundle_symlinks, verify_downloaded_app_identity,
 };
 
 #[cfg(target_os = "macos")]
@@ -53,11 +54,21 @@ Internal requirements=none
 fn parses_standard_and_prefixed_semver() {
     assert_eq!(parse_semver("0.3.62"), Some((0, 3, 62)));
     assert_eq!(parse_semver("v1.2.3\n"), Some((1, 2, 3)));
-    assert_eq!(parse_semver("V2.0.0-beta.1+exp"), Some((2, 0, 0)));
-    assert_eq!(parse_semver("1.4"), Some((1, 4, 0)));
+    assert_eq!(parse_semver("V0.4.0"), Some((0, 4, 0)));
+    // 发布版本必须严格为 major.minor.patch：后缀、两段版本、前导零与额外字符一律拒绝。
+    assert_eq!(parse_semver("V2.0.0-beta.1+exp"), None);
+    assert_eq!(parse_semver("0.4.0-rc.1"), None);
+    assert_eq!(parse_semver("0.4.0+build"), None);
+    assert_eq!(parse_semver("1.4"), None);
+    assert_eq!(parse_semver("01.2.3"), None);
+    assert_eq!(parse_semver("0.03.62"), None);
+    assert_eq!(parse_semver("0.3.62/../../evil"), None);
+    assert_eq!(parse_semver("0.3.62\n0.3.63"), None);
     assert_eq!(parse_semver(""), None);
     assert_eq!(parse_semver("0.3.62.1"), None);
     assert_eq!(parse_semver("not-a-version"), None);
+    assert_eq!(normalized_release_version(" v0.3.62 "), Some("0.3.62".to_owned()));
+    assert_eq!(normalized_release_version("v0.3.62-rc.1"), None);
 }
 
 #[test]
@@ -107,6 +118,18 @@ fn parses_release_tag_from_redirect_url() {
         parse_release_tag_from_url("https://github.com/neithern/Tinc/releases/tag/latest"),
         None
     );
+    assert_eq!(
+        parse_release_tag_from_url("https://github.com/neithern/Tinc/releases/tag/v0.4.0-rc.1"),
+        None
+    );
+    assert_eq!(
+        parse_release_tag_from_url("https://github.com/neithern/Tinc/releases/tag/v0.4"),
+        None
+    );
+    assert_eq!(
+        parse_release_tag_from_url("https://github.com/neithern/Tinc/releases/tag/v0.4.0%2F.."),
+        None
+    );
 }
 
 #[test]
@@ -122,6 +145,16 @@ fn parses_github_release_json_skipping_prereleases() {
     );
     let pre = r#"{"tag_name":"v0.4.0-rc.1","draft":false,"prerelease":true}"#;
     assert_eq!(parse_github_release_json(pre), None);
+
+    // 即使 release 未标记 prerelease，带后缀或非严格版本的 tag 也必须拒绝。
+    for bad in [
+        r#"{"tag_name":"v0.4.0-rc.1","draft":false,"prerelease":false}"#,
+        r#"{"tag_name":"v0.4.0+build","draft":false,"prerelease":false}"#,
+        r#"{"tag_name":"v0.4","draft":false,"prerelease":false}"#,
+        r#"{"tag_name":"v0.4.0/../../evil","draft":false,"prerelease":false}"#,
+    ] {
+        assert_eq!(parse_github_release_json(bad), None, "{bad}");
+    }
 }
 
 #[test]
@@ -135,6 +168,9 @@ fn formats_dmg_asset_names_and_parses_sha256sums() {
         Some("Tinc-0.3.86-macos-x86_64.dmg".to_owned())
     );
     assert_eq!(dmg_asset_name("0.3.86", "riscv64"), None);
+    assert_eq!(dmg_asset_name("0.3.86-rc.1", "aarch64"), None);
+    assert_eq!(dmg_asset_name("../0.3.86", "aarch64"), None);
+    assert_eq!(dmg_asset_name("0.3.86/../../evil", "aarch64"), None);
 
     let sums = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  Tinc-0.3.86-macos-arm64.dmg\n\
                 fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *Tinc-0.3.86-macos-x86_64.dmg\n";
@@ -147,6 +183,74 @@ fn formats_dmg_asset_names_and_parses_sha256sums() {
         Some("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".to_owned())
     );
     assert_eq!(parse_sha256_entry(sums, "missing.dmg"), None);
+}
+
+#[test]
+fn release_url_builders_reject_traversal_and_non_release_versions() {
+    assert_eq!(
+        release_tag_url("v0.3.86"),
+        "https://github.com/neithern/Tinc/releases/tag/v0.3.86"
+    );
+    assert_eq!(
+        release_tag_url("0.3.86-rc.1"),
+        "https://github.com/neithern/Tinc/releases/latest"
+    );
+    assert_eq!(
+        release_tag_url("../evil"),
+        "https://github.com/neithern/Tinc/releases/latest"
+    );
+    assert_eq!(
+        release_tag_api_url("0.3.86"),
+        Some("https://api.github.com/repos/neithern/Tinc/releases/tags/v0.3.86".to_owned())
+    );
+    assert_eq!(release_tag_api_url("0.3.86-rc.1"), None);
+    assert_eq!(release_tag_api_url("0.3.86/../../x"), None);
+
+    assert_eq!(
+        release_asset_url("v0.3.86", "Tinc-0.3.86-macos-arm64.dmg"),
+        Some(
+            "https://github.com/neithern/Tinc/releases/download/v0.3.86/Tinc-0.3.86-macos-arm64.dmg"
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        release_asset_url("0.3.86", "SHA256SUMS"),
+        Some("https://github.com/neithern/Tinc/releases/download/v0.3.86/SHA256SUMS".to_owned())
+    );
+    for bad_version in [
+        "0.3.86-rc.1",
+        "0.3.86+build",
+        "0.3.86/../../evil",
+        "../0.3.86",
+        "0.3",
+        "0.3.86.1",
+        "0.3.086",
+        "0.3.86%2f..",
+    ] {
+        assert_eq!(
+            release_asset_url(bad_version, "SHA256SUMS"),
+            None,
+            "{bad_version}"
+        );
+    }
+    for bad_filename in [
+        "",
+        "..",
+        "../evil",
+        "dir/file",
+        "dir\\file",
+        ".hidden",
+        "a b",
+        "a?b",
+        "a%2fb",
+        "a..b",
+    ] {
+        assert_eq!(
+            release_asset_url("0.3.86", bad_filename),
+            None,
+            "{bad_filename}"
+        );
+    }
 }
 
 #[test]
@@ -358,4 +462,53 @@ fn update_check_guard_sends_normal_result_once_without_fallback() {
         rx.try_recv(),
         Err(std::sync::mpsc::TryRecvError::Disconnected)
     ));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn bundle_symlink_boundary_rejects_escape_dangling_and_root_links() {
+    use std::os::unix::fs::symlink;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let root = std::env::temp_dir().join(format!(
+        "tinc-update-bundle-scope-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mount = root.join("mount");
+    let app = mount.join("Tinc.app");
+    let resources = app.join("Contents/Resources");
+    let macos = app.join("Contents/MacOS");
+    std::fs::create_dir_all(&resources).unwrap();
+    std::fs::create_dir_all(&macos).unwrap();
+    std::fs::write(macos.join("tinc"), b"binary").unwrap();
+    std::fs::write(resources.join("NOTICE"), b"notice").unwrap();
+    std::fs::write(mount.join("outside.txt"), b"host data").unwrap();
+
+    // 指向 bundle 内部的相对链接合法。
+    let internal = resources.join("current-tinc");
+    symlink("../MacOS/tinc", &internal).unwrap();
+    assert!(validate_bundle_symlinks(&app, &mount).is_ok());
+    std::fs::remove_file(&internal).unwrap();
+
+    // 逃逸到 bundle 之外（虽仍在挂载卷内）的链接必须拒绝。
+    let escape = resources.join("escape");
+    symlink("../../../outside.txt", &escape).unwrap();
+    assert!(validate_bundle_symlinks(&app, &mount).is_err());
+    std::fs::remove_file(&escape).unwrap();
+
+    // 悬空链接无法解析，同样拒绝（避免后续工具跟随未解析链接）。
+    let dangling = resources.join("dangling");
+    symlink("missing-target", &dangling).unwrap();
+    assert!(validate_bundle_symlinks(&app, &mount).is_err());
+    std::fs::remove_file(&dangling).unwrap();
+
+    // Tinc.app 本身是符号链接时拒绝。
+    let app_link = mount.join("TincLink.app");
+    symlink("Tinc.app", &app_link).unwrap();
+    assert!(validate_bundle_symlinks(&app_link, &mount).is_err());
+    std::fs::remove_file(&app_link).unwrap();
+
+    let _ = std::fs::remove_dir_all(&root);
 }

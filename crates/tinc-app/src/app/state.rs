@@ -406,7 +406,11 @@ impl TincState {
         }
     }
 
-    /// 将当前会话状态写入 `state.json`（与上次落盘内容一致时跳过磁盘写入）。
+    /// 将当前会话状态提交给单写者线程写入 `state.json`。
+    ///
+    /// 是否真的需要写盘由写者线程读取磁盘当前内容后判断（内容相同才跳过），而不是在提交时
+    /// 以一次未必成功的异步写入更新去重缓存：这样写入失败后下一次相同保存仍会重试，外部改动/
+    /// 删除过 `state.json` 也会被覆盖修正。相邻的多次提交由进程内 pending 快照按“最新覆盖”合并。
     pub(crate) fn save(&self) {
         let Some(path) = state_path() else {
             return;
@@ -415,21 +419,72 @@ impl TincState {
         // 先记录“已提交”快照：后台写队列尚未落盘时，quick-only 保存也必须读到这一份，
         // 而不是同步重读 state.json 拿到旧内容。
         remember_state_snapshot(path.clone(), self.clone());
-        static LAST_SAVED: OnceLock<Mutex<Option<(PathBuf, String)>>> = OnceLock::new();
-        let last = LAST_SAVED.get_or_init(|| Mutex::new(None));
-        {
-            let guard = last.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((prev_path, prev_out)) = guard.as_ref()
-                && *prev_path == path
-                && *prev_out == out
-            {
-                return;
-            }
-        }
-        *last.lock().unwrap_or_else(|e| e.into_inner()) = Some((path.clone(), out.clone()));
-        // `state.json` 现在保存显式启动命令与 SSH 会话参数，按私有文件（0600）原子写入。
-        crate::paths::enqueue_write_atomic(path, out, true);
+        queue_state_write(path, out);
     }
+}
+
+/// 待写 `state.json` 的合并队列（只保留最新提交快照，由单写者线程串行落盘）。
+struct StateWriteQueue {
+    pending: Option<(PathBuf, String)>,
+    scheduled: bool,
+}
+
+static STATE_WRITE_QUEUE: OnceLock<Mutex<StateWriteQueue>> = OnceLock::new();
+
+fn state_write_queue() -> &'static Mutex<StateWriteQueue> {
+    STATE_WRITE_QUEUE.get_or_init(|| {
+        Mutex::new(StateWriteQueue {
+            pending: None,
+            scheduled: false,
+        })
+    })
+}
+
+/// 提交一份新的 `state.json` 文本：覆盖尚未写入的旧 pending（最新快照胜出），必要时投递单写者任务。
+fn queue_state_write(path: PathBuf, out: String) {
+    let enqueue = {
+        let mut queue = state_write_queue().lock().unwrap_or_else(|e| e.into_inner());
+        queue.pending = Some((path, out));
+        if queue.scheduled {
+            false
+        } else {
+            queue.scheduled = true;
+            true
+        }
+    };
+    if enqueue {
+        crate::paths::enqueue_write_task(drain_state_writes);
+    }
+}
+
+/// 写者线程任务：把 pending 的最新快照与磁盘当前内容比较后原子写入；失败不记录“已保存”，
+/// 后续相同快照仍会重新尝试。
+fn drain_state_writes() {
+    loop {
+        let pending = { state_write_queue().lock().unwrap_or_else(|e| e.into_inner()).pending.take() };
+        let Some((path, out)) = pending else {
+            let mut queue = state_write_queue().lock().unwrap_or_else(|e| e.into_inner());
+            if queue.pending.is_none() {
+                queue.scheduled = false;
+                break;
+            }
+            continue;
+        };
+        if let Err(err) = write_state_if_changed(&path, &out) {
+            eprintln!("tinc: failed to persist session state: {err}");
+        }
+    }
+}
+
+/// 仅当磁盘上的 `state.json` 与待写内容不同时才写（读取/比较发生在单写者线程，不阻塞 UI）。
+fn write_state_if_changed(path: &std::path::Path, out: &str) -> std::io::Result<()> {
+    if let Ok(existing) = std::fs::read_to_string(path)
+        && existing == out
+    {
+        return Ok(());
+    }
+    // `state.json` 保存显式启动命令与 SSH 会话参数，按私有文件（0600）原子写入。
+    crate::paths::write_atomic(path, out, true)
 }
 
 /// 进程内最近一次读取/提交的权威 `TincState`（按路径缓存）。
@@ -1252,5 +1307,38 @@ mod tests {
         let on_disk = TincState::parse_str(&std::fs::read_to_string(&path).unwrap());
         assert_eq!(on_disk.search_history, vec!["stale"]);
         assert!(cached_state_for(std::path::Path::new("/other/state.json")).is_none());
+    }
+
+    #[test]
+    fn state_save_dedupes_by_disk_content_and_retries_after_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let first = "{\"version\": 1}\n";
+        let latest = "{\"version\": 2}\n";
+
+        // 连续提交只保留最新快照（pending 合并）。
+        queue_state_write(path.clone(), first.to_owned());
+        queue_state_write(path.clone(), latest.to_owned());
+        crate::paths::flush_async_writes();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), latest);
+
+        // 外部改动 state.json 后，相同的后续快照仍应覆盖它，不能被“上次已写过”的缓存跳过。
+        std::fs::write(&path, "{}\n").unwrap();
+        queue_state_write(path.clone(), latest.to_owned());
+        crate::paths::flush_async_writes();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), latest);
+
+        // 写盘失败的快照不能被记为“已保存”：修复路径后相同的后续保存必须重新尝试并成功。
+        let blocker = dir.path().join("blocked");
+        std::fs::write(&blocker, "not a directory").unwrap();
+        let blocked_path = blocker.join("state.json");
+        queue_state_write(blocked_path.clone(), first.to_owned());
+        crate::paths::flush_async_writes();
+        assert!(!blocked_path.exists());
+        std::fs::remove_file(&blocker).unwrap();
+        std::fs::create_dir(&blocker).unwrap();
+        queue_state_write(blocked_path.clone(), first.to_owned());
+        crate::paths::flush_async_writes();
+        assert_eq!(std::fs::read_to_string(&blocked_path).unwrap(), first);
     }
 }

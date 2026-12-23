@@ -38,6 +38,11 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(80);
 /// 本地与远端粘贴缓存文件的保留时长（7 天）。
 const KEEP_DURATION: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+/// 取消上传时等待远端脚本自行清理半截文件的宽限窗口。
+const CANCEL_CLEANUP_GRACE: Duration = Duration::from_secs(2);
+/// 取消后额外执行一次远端 `rm -f` 兜底清理的最长等待时间。
+const CANCEL_REMOTE_CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// 窗格关联的 SSH 连接信息（用于复用 `ControlMaster` 上传文件）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SshSession {
@@ -596,6 +601,113 @@ fn build_upload_items(payload: UploadPayload) -> Result<(Vec<UploadItem>, u64), 
     }
 }
 
+/// 构造 SSH 上传/取消清理共用的 `ssh` 命令（ControlMaster 参数选择保持一致）。
+fn ssh_upload_command(
+    session: &SshSession,
+    batch_control: Option<&str>,
+    remote_cmd: &str,
+) -> Command {
+    let mut cmd = Command::new("ssh");
+    cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-T"]);
+    if let Some(cp) = &session.control_path {
+        cmd.args(["-o", "ControlMaster=auto"]);
+        cmd.args(["-o", &format!("ControlPath={cp}")]);
+        cmd.args(["-o", "ControlPersist=no"]);
+    } else if let Some(cp) = batch_control {
+        cmd.args(["-o", "ControlMaster=auto"]);
+        cmd.args(["-o", &format!("ControlPath={cp}")]);
+        cmd.args(["-o", "ControlPersist=30"]);
+    }
+    cmd.args(&session.ssh_args);
+    cmd.arg(remote_cmd);
+    cmd
+}
+
+/// 取消上传时先关闭 stdin，让远端脚本按既有字节数校验路径自清理半截文件；
+/// 宽限期内未退出才强杀本地 `ssh`（随后仍会尝试一次远端 `rm -f` 兜底）。
+fn reap_cancelled_upload(child: &mut std::process::Child, grace: Duration) {
+    let deadline = Instant::now() + grace;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
+}
+
+/// 构造远端清理命令：删除本次上传在 `.../tinc/paste` 下生成的指定文件名。
+/// 与上传脚本共用同一条 POSIX `sh` 与 `${XDG_CACHE_HOME:-$HOME/.cache}` 约定，不引入新的远端依赖。
+fn remote_upload_cleanup_command(files: &[String]) -> String {
+    let mut quoted = String::new();
+    for file in files {
+        quoted.push(' ');
+        quoted.push_str(&crate::paths::shell_quote_single(file));
+    }
+    format!(
+        concat!(
+            r#"sh -c 'd="${{XDG_CACHE_HOME:-$HOME/.cache}}/tinc/paste"; "#,
+            r#"for f in "$@"; do rm -f -- "$d/$f" 2>/dev/null; done; exit 0' _"#,
+            "{}"
+        ),
+        quoted
+    )
+}
+
+/// 取消/中断上传后尽力在远端删除本次已写入的半截或已完整的目标文件（失败静默，best-effort）。
+fn cleanup_remote_upload_files(session: &SshSession, batch_control: Option<&str>, files: &[String]) {
+    if files.is_empty() {
+        return;
+    }
+    let remote_cmd = remote_upload_cleanup_command(files);
+    let mut cmd = ssh_upload_command(session, batch_control, &remote_cmd);
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    let Ok(mut child) = cmd.spawn() else {
+        return;
+    };
+    let deadline = Instant::now() + CANCEL_REMOTE_CLEANUP_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            }
+        }
+    }
+}
+
+/// 取消当前文件上传的统一收尾：宽限等待远端自清理 → 兜底远端删除（含本批已完成文件与当前目标）→ 返回 Cancelled。
+fn abort_upload_for_cancel(
+    child: &mut std::process::Child,
+    session: &SshSession,
+    batch_control: Option<&str>,
+    uploaded_names: &[String],
+    current: &str,
+    host: &str,
+) -> (String, Option<UploadOutcome>) {
+    reap_cancelled_upload(child, CANCEL_CLEANUP_GRACE);
+    let mut files = uploaded_names.to_vec();
+    files.push(current.to_owned());
+    cleanup_remote_upload_files(session, batch_control, &files);
+    (host.to_owned(), Some(UploadOutcome::Cancelled))
+}
 /// 在后台线程按 64 KiB 分块将本地文件或截图 PNG 流式上传到 SSH 远端主机，支持实时进度上报与取消。
 /// 返回 `(解析后的主机名, 上传结果)`；当 `DetectFromPs` 探测失败且为图片时，已直接落盘本地并发送
 /// `PasteEvent::LocalImageSaved`，此时返回 `None`。
@@ -695,6 +807,8 @@ fn upload_to_remote(
     let mut sent_total: u64 = 0;
     let mut chunk_buf = vec![0u8; UPLOAD_CHUNK_SIZE];
     let mut uploaded = Vec::with_capacity(file_count);
+    // 本批已成功写入的远端文件名（取消时连同当前目标一并 best-effort 清理，避免留下无主文件）。
+    let mut uploaded_names: Vec<String> = Vec::with_capacity(file_count);
 
     let emit_progress = |sent: u64,
                          file_name: &str,
@@ -731,6 +845,7 @@ fn upload_to_remote(
 
     for (idx, item) in items.into_iter().enumerate() {
         if ctx.cancel.load(Ordering::Relaxed) {
+            cleanup_remote_upload_files(&session, batch_control.as_deref(), &uploaded_names);
             return (host, Some(UploadOutcome::Cancelled));
         }
         if idx > 0 {
@@ -764,19 +879,7 @@ fn upload_to_remote(
             size = item.size,
         );
 
-        let mut cmd = Command::new("ssh");
-        cmd.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-T"]);
-        if let Some(cp) = &session.control_path {
-            cmd.args(["-o", "ControlMaster=auto"]);
-            cmd.args(["-o", &format!("ControlPath={cp}")]);
-            cmd.args(["-o", "ControlPersist=no"]);
-        } else if let Some(cp) = &batch_control {
-            cmd.args(["-o", "ControlMaster=auto"]);
-            cmd.args(["-o", &format!("ControlPath={cp}")]);
-            cmd.args(["-o", "ControlPersist=30"]);
-        }
-        cmd.args(&session.ssh_args);
-        cmd.arg(&remote_cmd);
+        let mut cmd = ssh_upload_command(&session, batch_control.as_deref(), &remote_cmd);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -797,8 +900,8 @@ fn upload_to_remote(
                         Ok(f) => f,
                         Err(e) => {
                             drop(stdin);
-                            let _ = child.kill();
-                            let _ = child.wait();
+                            reap_cancelled_upload(&mut child, CANCEL_CLEANUP_GRACE);
+                            cleanup_remote_upload_files(&session, batch_control.as_deref(), std::slice::from_ref(&remote_file));
                             let msg = crate::i18n::tr_fmt!("读取 {} 失败：{e}", "Failed to read {}: {e}"; path.display());
                             return (host, Some(UploadOutcome::Failed(msg)));
                         }
@@ -806,17 +909,15 @@ fn upload_to_remote(
                     loop {
                         if ctx.cancel.load(Ordering::Relaxed) {
                             drop(stdin);
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            return (host, Some(UploadOutcome::Cancelled));
+                            return abort_upload_for_cancel(&mut child, &session, batch_control.as_deref(), &uploaded_names, &remote_file, &host);
                         }
                         let n = match file.read(&mut chunk_buf) {
                             Ok(0) => break,
                             Ok(n) => n,
                             Err(e) => {
                                 drop(stdin);
-                                let _ = child.kill();
-                                let _ = child.wait();
+                                reap_cancelled_upload(&mut child, CANCEL_CLEANUP_GRACE);
+                                cleanup_remote_upload_files(&session, batch_control.as_deref(), std::slice::from_ref(&remote_file));
                                 let msg = crate::i18n::tr_fmt!("读取 {} 失败：{e}", "Failed to read {}: {e}"; path.display());
                                 return (host, Some(UploadOutcome::Failed(msg)));
                             }
@@ -833,9 +934,7 @@ fn upload_to_remote(
                     for chunk in bytes.chunks(UPLOAD_CHUNK_SIZE) {
                         if ctx.cancel.load(Ordering::Relaxed) {
                             drop(stdin);
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            return (host, Some(UploadOutcome::Cancelled));
+                            return abort_upload_for_cancel(&mut child, &session, batch_control.as_deref(), &uploaded_names, &remote_file, &host);
                         }
                         if let Err(e) = stdin.write_all(chunk) {
                             write_err = Some(e);
@@ -849,9 +948,7 @@ fn upload_to_remote(
         }
 
         if ctx.cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return (host, Some(UploadOutcome::Cancelled));
+            return abort_upload_for_cancel(&mut child, &session, batch_control.as_deref(), &uploaded_names, &remote_file, &host);
         }
 
         let stdout_handle = child.stdout.take().map(|mut out| {
@@ -870,9 +967,7 @@ fn upload_to_remote(
         });
         let status = loop {
             if ctx.cancel.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                return (host, Some(UploadOutcome::Cancelled));
+                return abort_upload_for_cancel(&mut child, &session, batch_control.as_deref(), &uploaded_names, &remote_file, &host);
             }
             match child.try_wait() {
                 Ok(Some(st)) => break st,
@@ -886,7 +981,7 @@ fn upload_to_remote(
             }
         };
         if ctx.cancel.load(Ordering::Relaxed) {
-            return (host, Some(UploadOutcome::Cancelled));
+            return abort_upload_for_cancel(&mut child, &session, batch_control.as_deref(), &uploaded_names, &remote_file, &host);
         }
         let stdout_bytes = stdout_handle
             .and_then(|h| h.join().ok())
@@ -926,6 +1021,7 @@ fn upload_to_remote(
             );
         }
         uploaded.push(remote_path);
+        uploaded_names.push(remote_file);
     }
 
     (host, Some(UploadOutcome::Done(uploaded)))
@@ -1506,5 +1602,87 @@ mod paste_cache_tests {
             0o777
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod upload_cancel_tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("tinc-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn remote_upload_cleanup_command_removes_quoted_names_under_paste_dir() {
+        let base = temp_dir("upload-cleanup-test");
+        let paste = base.join("tinc").join("paste");
+        std::fs::create_dir_all(&paste).unwrap();
+        let names = vec![
+            "123-abc.txt".to_owned(),
+            "name with space.txt".to_owned(),
+            "quote's.png".to_owned(),
+        ];
+        for name in &names {
+            std::fs::write(paste.join(name), b"x").unwrap();
+        }
+        std::fs::write(paste.join("keep.txt"), b"x").unwrap();
+
+        let cmd = remote_upload_cleanup_command(&names);
+        let status = Command::new("sh")
+            .arg("-c")
+            .arg(&cmd)
+            .env("XDG_CACHE_HOME", &base)
+            .status()
+            .expect("run cleanup script");
+        assert!(status.success());
+        for name in &names {
+            assert!(
+                !paste.join(name).exists(),
+                "{name} should be removed by cleanup command"
+            );
+        }
+        assert!(paste.join("keep.txt").exists(), "unrelated file must remain");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reap_cancelled_upload_waits_for_grace_then_kills_stuck_child() {
+        let mut quick = Command::new("sh")
+            .args(["-c", "exit 0"])
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        reap_cancelled_upload(&mut quick, Duration::from_secs(2));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "exited child should be reaped immediately"
+        );
+        assert!(quick.try_wait().unwrap().is_some());
+
+        let mut stuck = Command::new("sh")
+            .args(["-c", "exec sleep 5"])
+            .stdin(Stdio::null())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        reap_cancelled_upload(&mut stuck, Duration::from_millis(150));
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(100),
+            "should wait grace before killing: {elapsed:?}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "should not wait for full sleep: {elapsed:?}"
+        );
+        assert!(
+            stuck.try_wait().unwrap().is_some(),
+            "stuck child must be killed and reaped"
+        );
     }
 }

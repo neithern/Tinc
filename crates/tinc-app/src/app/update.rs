@@ -47,10 +47,13 @@ fn releases_latest_api_url() -> String {
     format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest")
 }
 
-/// 构造指定版本 Release API URL（用于拉取更新日志）。
-fn release_tag_api_url(version: &str) -> String {
-    let clean = normalized_version(version);
-    format!("https://api.github.com/repos/{GITHUB_REPO}/releases/tags/v{clean}")
+/// 构造指定版本 Release API URL（用于拉取更新日志）；版本号必须是严格的
+/// `major.minor.patch` 发布版本，否则返回 `None`。
+fn release_tag_api_url(version: &str) -> Option<String> {
+    let clean = normalized_release_version(version)?;
+    Some(format!(
+        "https://api.github.com/repos/{GITHUB_REPO}/releases/tags/v{clean}"
+    ))
 }
 
 /// 程序内查看更新日志时默认合并展示的最近正式版本数。
@@ -63,13 +66,33 @@ fn releases_list_api_url(limit: usize) -> String {
 
 /// 构造指定版本 Release 页面 URL。
 pub(crate) fn release_tag_url(version: &str) -> String {
-    let clean = normalized_version(version);
-    format!("https://github.com/{GITHUB_REPO}/releases/tag/v{clean}")
+    match normalized_release_version(version) {
+        Some(clean) => format!("https://github.com/{GITHUB_REPO}/releases/tag/v{clean}"),
+        None => releases_latest_url(),
+    }
 }
 
-/// 构造指定版本 Release 附件的下载 URL。
-fn release_asset_url(version: &str, filename: &str) -> String {
-    format!("https://github.com/{GITHUB_REPO}/releases/download/v{version}/{filename}")
+/// 附件文件名白名单：只允许单段、非隐藏的 ASCII 文件名字符，禁止 `..`/路径分隔符。
+fn safe_asset_filename(filename: &str) -> bool {
+    !filename.is_empty()
+        && filename.len() <= 128
+        && !filename.starts_with('.')
+        && !filename.contains("..")
+        && filename
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+}
+
+/// 构造指定版本 Release 附件的下载 URL；版本号或文件名非法时返回 `None`，
+/// 防止任何路径穿越/查询串注入进入下载地址或临时文件路径。
+fn release_asset_url(version: &str, filename: &str) -> Option<String> {
+    let clean = normalized_release_version(version)?;
+    if !safe_asset_filename(filename) {
+        return None;
+    }
+    Some(format!(
+        "https://github.com/{GITHUB_REPO}/releases/download/v{clean}/{filename}"
+    ))
 }
 
 /// 跨窗口共享的应用更新状态（驱动「设置 → 关于」内联状态与操作按钮）。
@@ -915,7 +938,7 @@ fn fetch_github_release_api(api_url: &str) -> Option<String> {
 
 /// 按版本号拉取对应 GitHub Release 的 `(html_url, cleaned_notes)`。
 fn fetch_release_notes_for_tag(version: &str) -> Option<(String, String)> {
-    let body = fetch_github_release_api(&release_tag_api_url(version))?;
+    let body = fetch_github_release_api(&release_tag_api_url(version)?)?;
     let (_, url, notes) = parse_github_release_json(&body)?;
     Some((url, notes?))
 }
@@ -1009,10 +1032,7 @@ fn fetch_latest_release() -> Option<(String, String, Option<String>)> {
 fn parse_release_tag_from_url(url: &str) -> Option<String> {
     let (_, after) = url.split_once("/releases/tag/")?;
     let tag = after.split(['?', '#', '/']).next()?.trim();
-    if tag.is_empty() || parse_semver(tag).is_none() {
-        return None;
-    }
-    Some(normalized_version(tag))
+    normalized_release_version(tag)
 }
 
 /// 从 GitHub Releases API JSON 响应中提取 `(version, html_url, cleaned_notes)`。
@@ -1031,8 +1051,7 @@ fn parse_github_release_value(val: &Json) -> Option<(String, String, Option<Stri
         return None;
     }
     let raw_tag = obj.get("tag_name").and_then(Json::as_str)?;
-    parse_semver(raw_tag)?;
-    let version = normalized_version(raw_tag);
+    let version = normalized_release_version(raw_tag)?;
     let url = obj
         .get("html_url")
         .and_then(Json::as_str)
@@ -1053,8 +1072,7 @@ fn dmg_asset_name(version: &str, arch: &str) -> Option<String> {
         "x86_64" => "x86_64",
         _ => return None,
     };
-    let clean = normalized_version(version);
-    parse_semver(&clean)?;
+    let clean = normalized_release_version(version)?;
     Some(format!("Tinc-{clean}-macos-{suffix}.dmg"))
 }
 
@@ -1159,7 +1177,13 @@ fn download_and_install_update(
         release_url: release_url.to_owned(),
     };
 
-    let clean_ver = normalized_version(version);
+    let Some(clean_ver) = normalized_release_version(version) else {
+        return fail(tr(
+            "更新版本号格式无效，已取消更新",
+            "Invalid update version format; update cancelled",
+        )
+        .to_owned());
+    };
     let Some(dmg_name) = dmg_asset_name(&clean_ver, std::env::consts::ARCH) else {
         return fail(
             tr("当前系统架构暂不支持自动更新", "Automatic update is unsupported on this architecture")
@@ -1185,7 +1209,12 @@ fn download_and_install_update(
     let _ = std::fs::remove_file(&dmg_path);
     let _ = std::fs::remove_file(&sums_path);
 
-    let dmg_url = release_asset_url(&clean_ver, &dmg_name);
+    let Some(dmg_url) = release_asset_url(&clean_ver, &dmg_name) else {
+        return fail(
+            tr("更新下载地址无效，已取消更新", "Invalid update download URL; update cancelled")
+                .to_owned(),
+        );
+    };
     let total = fetch_content_length(&dmg_url);
     on_progress(0, total, false);
 
@@ -1261,7 +1290,13 @@ fn download_and_install_update(
         }
     }
 
-    let sums_url = release_asset_url(&clean_ver, "SHA256SUMS");
+    let Some(sums_url) = release_asset_url(&clean_ver, "SHA256SUMS") else {
+        let _ = std::fs::remove_file(&dmg_path);
+        return fail(
+            tr("更新校验文件地址无效，已取消安装", "Invalid update checksum URL; installation cancelled")
+                .to_owned(),
+        );
+    };
     let sums_fetched = Command::new(http_client_bin())
         .args([
             "--fail",
@@ -1665,6 +1700,82 @@ enum UpdateInstallError {
     Filesystem,
 }
 
+/// 校验挂载后的 `Tinc.app`：根必须是真实目录，且内部每个符号链接规范化后的真实目标
+/// 仍位于 `Tinc.app` 内（不能逃逸到 bundle/mount 之外的宿主路径）。
+/// 在 codesign 验证与 ditto 复制之前调用，拒绝恶意 DMG 用符号链接把校验/复制引向宿主文件。
+#[cfg(target_os = "macos")]
+fn validate_bundle_symlinks(bundle_root: &Path, mount_root: &Path) -> Result<(), String> {
+    let meta = std::fs::symlink_metadata(bundle_root).map_err(|e| {
+        crate::i18n::tr_fmt!(
+            "无法读取更新包目录 {}：{e}",
+            "Failed to inspect update bundle {}: {e}";
+            bundle_root.display()
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(crate::i18n::tr(
+            "更新包中的 Tinc.app 不是真实目录（疑似符号链接），已拒绝安装",
+            "Tinc.app in the update image is not a real directory (symlink suspected); installation rejected",
+        )
+        .to_owned());
+    }
+    let bundle_canon = std::fs::canonicalize(bundle_root).map_err(|e| {
+        crate::i18n::tr_fmt!(
+            "无法解析更新包目录 {}：{e}",
+            "Failed to resolve update bundle {}: {e}";
+            bundle_root.display()
+        )
+    })?;
+    let mount_canon = std::fs::canonicalize(mount_root).map_err(|e| {
+        crate::i18n::tr_fmt!(
+            "无法解析更新挂载目录 {}：{e}",
+            "Failed to resolve update mount {}: {e}";
+            mount_root.display()
+        )
+    })?;
+    if !bundle_canon.starts_with(&mount_canon) {
+        return Err(crate::i18n::tr(
+            "更新包 Tinc.app 位于挂载目录之外，已拒绝安装",
+            "Update bundle Tinc.app is outside the mounted image; installation rejected",
+        )
+        .to_owned());
+    }
+    let mut dirs = vec![bundle_root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let entries = std::fs::read_dir(&dir).map_err(|e| {
+            crate::i18n::tr_fmt!(
+                "读取更新包目录 {} 失败：{e}",
+                "Failed to read update bundle directory {}: {e}";
+                dir.display()
+            )
+        })?;
+        for entry in entries {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if meta.file_type().is_symlink() {
+                let target = std::fs::canonicalize(&path).map_err(|e| {
+                    crate::i18n::tr_fmt!(
+                        "更新包包含无法解析的符号链接 {}：{e}",
+                        "Update bundle contains an unresolvable symlink {}: {e}";
+                        path.display()
+                    )
+                })?;
+                if !target.starts_with(&bundle_canon) {
+                    return Err(crate::i18n::tr_fmt!(
+                        "更新包符号链接逃逸出 Tinc.app：{} -> {}",
+                        "Update bundle symlink escapes Tinc.app: {} -> {}";
+                        path.display(),
+                        target.display()
+                    ));
+                }
+            } else if meta.is_dir() {
+                dirs.push(path);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 fn install_app_from_dmg(
     dmg_path: &Path,
@@ -1700,6 +1811,7 @@ fn install_app_from_dmg(
     if !src_app.is_dir() {
         return Err(UpdateInstallError::Filesystem);
     }
+    validate_bundle_symlinks(&src_app, &mount_dir).map_err(UpdateInstallError::Trust)?;
     verify_downloaded_app_with_codesign(&src_app, &expected_team)
         .map_err(UpdateInstallError::Trust)?;
 
@@ -1749,21 +1861,52 @@ fn normalized_version(raw: &str) -> String {
     raw.trim().trim_start_matches(['v', 'V']).to_owned()
 }
 
-/// 将语义化版本号解析为 `(major, minor, patch)`，忽略 `-prerelease` / `+build` 后缀。
+/// 严格解析发布版本号：仅接受 `major.minor.patch` 三段数字（可选单个 `v`/`V` 前缀），
+/// 拒绝 `-prerelease`/`+build` 后缀、两段版本、前导零、额外字符与路径分隔符。
+/// 发布 workflow 只生成这种核心 SemVer；严格模式保证后续 URL/文件名仅由数字和点组成。
 fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
-    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
-    let core = trimmed.split(['-', '+']).next()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return None;
+    }
+    let core = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    if core.is_empty() || core.len() > 63 {
+        return None;
+    }
     let mut parts = core.split('.');
-    let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next()?.parse::<u64>().ok()?;
-    let patch = match parts.next() {
-        Some(p) => p.parse::<u64>().ok()?,
-        None => 0,
-    };
+    let major = parse_release_part(parts.next()?)?;
+    let minor = parse_release_part(parts.next()?)?;
+    let patch = parse_release_part(parts.next()?)?;
     if parts.next().is_some() {
         return None;
     }
     Some((major, minor, patch))
+}
+
+/// 解析版本号的一段：非空、至多 20 位 ASCII 数字、无前导零（`0` 除外）。
+fn parse_release_part(part: &str) -> Option<u64> {
+    if part.is_empty()
+        || part.len() > 20
+        || !part.bytes().all(|b| b.is_ascii_digit())
+        || (part.len() > 1 && part.starts_with('0'))
+    {
+        return None;
+    }
+    part.parse::<u64>().ok()
+}
+
+/// 返回通过严格校验后的规范版本核心（去掉首尾空白与单个 `v`/`V` 前缀）。
+fn normalized_release_version(raw: &str) -> Option<String> {
+    parse_semver(raw)?;
+    let trimmed = raw.trim();
+    let core = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    Some(core.to_owned())
 }
 
 /// 判断 `remote` 是否严格高于 `local`。

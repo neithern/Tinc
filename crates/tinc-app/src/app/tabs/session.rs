@@ -15,6 +15,11 @@ fn detach_daemon_for_move(
     dc.detach(session_id, DAEMON_DETACH_ACK_TIMEOUT)
 }
 
+/// 会话恢复时 daemon 窗格 Attach 的共享总预算（启动恢复与延迟标签页整批恢复各用一份）。
+/// 预算耗尽后尚未附加的窗格直接回退新 Spawn，避免 N 个保活窗格 × 2s 逐次阻塞；
+/// 跨窗口移入（`append_saved_tab`）等正常后续 Attach 仍沿用单次 2s 上限。
+const RESTORE_ATTACH_TOTAL_BUDGET: Duration = Duration::from_secs(2);
+
 impl TincApp {
     /// 标记会话状态已变更，延迟防抖后自动写回 `state.json`（防强杀/断电丢失工作区）。
     pub(crate) fn mark_state_dirty(&mut self) {
@@ -222,6 +227,8 @@ impl TincApp {
             self.transport_state.hc_runtime.available
         };
         let active_tab_idx = saved.active.min(saved.tabs.len().saturating_sub(1));
+        // 本次恢复的全部 daemon Attach 共享同一截止时刻（含活动标签内多个分屏窗格）。
+        let attach_deadline = Some(Instant::now() + RESTORE_ATTACH_TOTAL_BUDGET);
         for (tab_idx, saved_tab) in saved.tabs.into_iter().enumerate() {
             let is_active_tab = tab_idx == active_tab_idx;
             self.restore_tab_from_saved(
@@ -237,6 +244,7 @@ impl TincApp {
                 &args,
                 body,
                 default_size,
+                attach_deadline,
             );
         }
         if !self.tabs_state.session_lifecycle.deferred_tab_spawns.is_empty() {
@@ -270,6 +278,7 @@ impl TincApp {
         args: &[Vec<u8>],
         body: Rect,
         default_size: Size,
+        attach_deadline: Option<Instant>,
     ) -> Option<usize> {
         if saved_tab.panes.is_empty() {
             return None;
@@ -391,6 +400,7 @@ impl TincApp {
                     scrollback,
                     integration.clone(),
                     is_active_pane,
+                    attach_deadline,
                 );
                 pane.output = output_name;
             } else {
@@ -544,6 +554,7 @@ impl TincApp {
             &args,
             body,
             default_size,
+            None,
         ) {
             if activate {
                 self.tabs_state.active = index;
@@ -572,9 +583,11 @@ impl TincApp {
         scrollback: u32,
         integration: Option<Vec<u8>>,
         is_active_pane: bool,
+        attach_deadline: Option<Instant>,
     ) -> Option<String> {
-        let attached_daemon = daemon_session
-            .is_some_and(|sid| self.try_attach_daemon_pane(pane_id, sid, daemon_socket, size));
+        let attached_daemon = daemon_session.is_some_and(|sid| {
+            self.try_attach_daemon_pane(pane_id, sid, daemon_socket, size, attach_deadline)
+        });
         if attached_daemon {
             return None;
         }
@@ -616,6 +629,8 @@ impl TincApp {
 
     /// 执行单个延迟后台标签页内全部窗格的 PTY/`hc` 拉起（已关闭的窗格自动跳过）。
     fn execute_deferred_tab_spawn(&mut self, batch: DeferredTabSpawn) {
+        // 延迟标签页恢复时同样按整批共享预算，避免多窗格逐个 2s 阻塞。
+        let attach_deadline = Some(Instant::now() + RESTORE_ATTACH_TOTAL_BUDGET);
         let mut spawned_any = false;
         for item in batch.panes {
             match item {
@@ -647,6 +662,7 @@ impl TincApp {
                         scrollback,
                         integration,
                         is_active_pane,
+                        attach_deadline,
                     );
                     if let Some(pane) = self.pane_by_id_mut(pane_id) {
                         pane.size = size;
