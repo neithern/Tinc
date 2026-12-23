@@ -44,10 +44,73 @@ impl TincApp {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn resize_edge_at(&self, x: f32, y: f32) -> Option<winit::window::ResizeDirection> {
+        let suppress = self
+            .window_host
+            .window
+            .as_ref()
+            .is_some_and(|w| w.is_maximized() || w.fullscreen().is_some());
+        if suppress {
+            return None;
+        }
+        let (w, h) = self.window_host.window_geometry.window_size;
+        crate::linux_chrome::resize_direction(w, h, 4.0, x, y)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn window_control_at(&self, x: f32, y: f32) -> bool {
+        self.tabs_state
+            .header_state
+            .header_hits
+            .iter()
+            .any(|(r, h)| matches!(h, HeaderHit::WinControl(_)) && r.contains(x, y))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn window_control_at(&self, _x: f32, _y: f32) -> bool {
+        false
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn trigger_window_control(&mut self, control: crate::linux_chrome::WindowControl) {
+        use crate::linux_chrome::WindowControl;
+        match control {
+            WindowControl::Menu => {
+                if !self.window_host.flags.is_settings_window {
+                    self.open_settings();
+                }
+            }
+            WindowControl::Minimize => {
+                if let Some(window) = &self.window_host.window {
+                    window.set_minimized(true);
+                }
+            }
+            WindowControl::Maximize => {
+                if let Some(window) = &self.window_host.window {
+                    window.set_maximized(!window.is_maximized());
+                }
+            }
+            WindowControl::Close => {
+                self.request_close_window();
+            }
+        }
+    }
+
     pub(super) fn update_cursor_icon(&self) {
         let Some(window) = &self.window_host.window else {
             return;
         };
+        #[cfg(not(target_os = "macos"))]
+        if self.pointer.drag == Drag::None
+            && let Some(dir) = self.resize_edge_at(
+                self.pointer.input_state.mouse.0,
+                self.pointer.input_state.mouse.1,
+            )
+        {
+            window.set_cursor(crate::linux_chrome::resize_cursor(dir));
+            return;
+        }
         let icon = if matches!(self.pointer.drag, Drag::Scrollbar { .. })
             || self.runtime_caches.render_cache.scrollbars.hovered.is_some()
         {
@@ -107,7 +170,19 @@ impl TincApp {
 
     /// 处理鼠标移动。
     pub fn on_cursor_moved(&mut self, x: f32, y: f32) {
+        #[cfg(not(target_os = "macos"))]
+        let prev_resize_edge = self.resize_edge_at(
+            self.pointer.input_state.mouse.0,
+            self.pointer.input_state.mouse.1,
+        );
         self.pointer.input_state.mouse = (x, y);
+        #[cfg(not(target_os = "macos"))]
+        if self.pointer.drag == Drag::None {
+            let cur_resize_edge = self.resize_edge_at(x, y);
+            if cur_resize_edge != prev_resize_edge {
+                self.update_cursor_icon();
+            }
+        }
         if let Drag::Scrollbar { target, grab } = self.pointer.drag {
             self.drag_scrollbar(target, y, grab);
             return;
@@ -297,6 +372,7 @@ impl TincApp {
 
         if self.tabs_state.search_state.global_find.is_none()
             && !self.sidebar_button_rect().contains(x, y)
+            && !self.window_control_at(x, y)
             && self.in_agent_sidebar(x, y)
         {
             let sb = self
@@ -597,6 +673,10 @@ impl TincApp {
             HeaderHit::InlineAgentContinue => {
                 self.toggle_inline_agent_continue();
             }
+            #[cfg(not(target_os = "macos"))]
+            HeaderHit::WinControl(ctrl) => {
+                self.trigger_window_control(ctrl);
+            }
             HeaderHit::Tab(_)
             | HeaderHit::NewAgentTab
             | HeaderHit::ConnectMenu
@@ -632,6 +712,16 @@ impl TincApp {
             self.request_redraw();
             return;
         }
+        #[cfg(not(target_os = "macos"))]
+        if state == ElementState::Pressed
+            && button == MouseButton::Left
+            && let Some(dir) = self.resize_edge_at(x, y)
+        {
+            if let Some(window) = &self.window_host.window {
+                let _ = window.drag_resize_window(dir);
+            }
+            return;
+        }
         if self.window_host.confirm.is_some() {
             self.on_mouse_confirm(state, button, x, y);
             return;
@@ -663,6 +753,7 @@ impl TincApp {
 
         if self.tabs_state.search_state.global_find.is_none()
             && !self.sidebar_button_rect().contains(x, y)
+            && !self.window_control_at(x, y)
             && self.in_agent_sidebar(x, y)
         {
             if button == MouseButton::Left {

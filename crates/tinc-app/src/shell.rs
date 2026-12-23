@@ -224,6 +224,9 @@ pub(crate) enum TincEvent {
         pane_id: u16,
         bytes: Vec<u8>,
     },
+    /// 非 macOS 后台读取 GTK/GNOME 窗口按钮排布完成。
+    #[cfg(not(target_os = "macos"))]
+    WindowControlsChanged(crate::linux_chrome::WindowControls),
 }
 
 struct WindowSlot {
@@ -301,6 +304,9 @@ pub struct TincShell {
     pending_upgrade_notice: Option<String>,
     /// 跨窗口共享的软件更新实时状态。
     update_state: crate::app::update::UpdateUiState,
+    /// 非 macOS 自绘顶栏窗口按钮排布（跟随 GTK/GNOME `button-layout`）。
+    #[cfg(not(target_os = "macos"))]
+    window_controls: crate::linux_chrome::WindowControls,
 }
 
 /// 创建 [`TincShell`] 所需的冷启动初始化参数包。
@@ -401,6 +407,14 @@ impl TincShell {
             false
         };
         let shortcuts = Arc::new(crate::app::shortcuts::ShortcutMap::from_prefs(&prefs));
+        #[cfg(not(target_os = "macos"))]
+        {
+            let ctrl_proxy = proxy.clone();
+            let _ = crate::worker::run_blocking(move || {
+                let controls = crate::linux_chrome::detect_gtk_button_layout();
+                let _ = ctrl_proxy.send_event(TincEvent::WindowControlsChanged(controls));
+            });
+        }
         startup_trace.mark("shell_ready");
         Self {
             proxy,
@@ -444,6 +458,8 @@ impl TincShell {
             auto_update_not_before: std::time::Instant::now() + std::time::Duration::from_secs(3),
             pending_upgrade_notice: None,
             update_state: crate::app::update::UpdateUiState::default(),
+            #[cfg(not(target_os = "macos"))]
+            window_controls: crate::linux_chrome::WindowControls::default(),
         }
     }
 

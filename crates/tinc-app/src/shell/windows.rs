@@ -102,6 +102,11 @@ fn base_window_attributes(
             .with_title_hidden(true)
             .with_fullsize_content_view(true);
     }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // 非 macOS 使用应用自绘顶栏与窗口按钮，禁用 GTK/系统原生边框与标题栏。
+        attrs = attrs.with_decorations(false);
+    }
     attrs
 }
 
@@ -220,6 +225,8 @@ impl TincShell {
             prewarm_pending,
         });
         app.adopt_shortcuts(Arc::clone(&self.shortcuts));
+        #[cfg(not(target_os = "macos"))]
+        app.adopt_window_controls(self.window_controls.clone());
         app.adopt_update_state(self.update_state.clone());
         if let Some(agents) = &self.installed_agents {
             app.adopt_installed_agents(agents.clone());

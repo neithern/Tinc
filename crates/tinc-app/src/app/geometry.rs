@@ -396,8 +396,16 @@ impl TincApp {
             0.0
         }
         #[cfg(not(target_os = "macos"))]
-        {
-            let _ = fullscreen;
+        if !fullscreen {
+            let left_count = self.window_host.platform_state.window_controls.left.len();
+            if left_count > 0 {
+                ISLAND_MARGIN
+                    + 6.0
+                    + crate::linux_chrome::WindowControls::group_width(left_count)
+            } else {
+                0.0
+            }
+        } else {
             0.0
         }
     }

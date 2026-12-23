@@ -209,6 +209,8 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         } else {
             tooltip::draw(app, frame);
         }
+        #[cfg(not(target_os = "macos"))]
+        draw_window_border(app, frame, full);
         return;
     }
     let bg_animating = app.tabs_state.agent_panel.motion.is_some()
@@ -224,6 +226,8 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             app.settings.backdrop = Some(base);
             settings::draw(app, frame, false);
             tooltip::draw(app, frame);
+            #[cfg(not(target_os = "macos"))]
+            draw_window_border(app, frame, full);
             return;
         }
         draw_window_chrome_bg(app, frame, full);
@@ -238,6 +242,8 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         }
         settings::draw(app, frame, false);
         tooltip::draw(app, frame);
+        #[cfg(not(target_os = "macos"))]
+        draw_window_border(app, frame, full);
         return;
     }
     app.settings.invalidate_backdrop();
@@ -255,6 +261,29 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     } else {
         tooltip::draw(app, frame);
     }
+    #[cfg(not(target_os = "macos"))]
+    draw_window_border(app, frame, full);
+}
+
+/// 非 macOS 无边框窗口外缘 1px 细边框（最大化与全屏时隐藏）。
+#[cfg(not(target_os = "macos"))]
+fn draw_window_border(app: &App, frame: &mut Frame<'_>, full: Rect) {
+    let suppress = app
+        .window_host
+        .window
+        .as_ref()
+        .is_some_and(|w| w.is_maximized() || w.fullscreen().is_some());
+    if suppress || full.w <= 2.0 || full.h <= 2.0 {
+        return;
+    }
+    let border = app.theme_state.palette.separator;
+    frame.rect(Rect::new(full.x, full.y, full.w, 1.0), border);
+    frame.rect(Rect::new(full.x, full.bottom() - 1.0, full.w, 1.0), border);
+    frame.rect(Rect::new(full.x, full.y + 1.0, 1.0, full.h - 2.0), border);
+    frame.rect(
+        Rect::new(full.right() - 1.0, full.y + 1.0, 1.0, full.h - 2.0),
+        border,
+    );
 }
 
 /// 绘制窗口外框底色：
@@ -380,6 +409,43 @@ pub(in crate::view) fn draw_button(
     }
     if hovered {
         frame.rect_clipped(rect, radius, p.hover, clip);
+    }
+}
+
+/// 非 macOS 顶栏窗口控制按钮（菜单 / 最小化 / 最大化或还原 / 关闭）。
+#[cfg(not(target_os = "macos"))]
+pub(in crate::view) fn draw_window_control_button(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    rect: Rect,
+    clip: Rect,
+    control: crate::linux_chrome::WindowControl,
+    hovered: bool,
+    maximized: bool,
+) {
+    use crate::linux_chrome::WindowControl;
+    let c = center(rect);
+    let color = if control == WindowControl::Close && hovered {
+        frame.rect_clipped(rect, rect.h / 2.0, p.error, clip);
+        Color::hex(0xFFFFFF)
+    } else {
+        draw_button(frame, p, rect, clip, hovered, false);
+        if hovered { p.text } else { p.text_muted }
+    };
+    match control {
+        WindowControl::Menu => {
+            let hw = 5.5;
+            let dy = 3.5;
+            let strokes = [
+                Stroke::Line(c.0 - hw, c.1 - dy, c.0 + hw, c.1 - dy),
+                Stroke::Line(c.0 - hw, c.1, c.0 + hw, c.1),
+                Stroke::Line(c.0 - hw, c.1 + dy, c.0 + hw, c.1 + dy),
+            ];
+            frame.stroke(&strokes, 1.25, color, clip);
+        }
+        WindowControl::Minimize => icons::minimize(frame, c, 9.0, color, clip),
+        WindowControl::Maximize => icons::maximize(frame, c, 9.0, maximized, color, clip),
+        WindowControl::Close => icons::close(frame, c, 8.0, color, clip),
     }
 }
 

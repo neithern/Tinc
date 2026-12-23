@@ -13,6 +13,8 @@ pub(crate) mod cli;
 pub(crate) mod i18n;
 /// 本地 Unix Socket IPC 通道。
 pub(crate) mod ipc;
+/// 非 macOS 无边框窗口控制按钮、GTK `button-layout` 解析与边缘缩放。
+pub(crate) mod linux_chrome;
 /// 内置 stdio JSON-RPC 2.0 MCP Server。
 pub(crate) mod mcp;
 /// macOS 原生菜单栏与右键菜单。

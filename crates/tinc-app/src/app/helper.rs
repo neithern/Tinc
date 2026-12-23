@@ -1184,11 +1184,15 @@ impl TincApp {
                         )
                     });
                     let mut changed = false;
+                    #[cfg(target_os = "macos")]
                     let mut tab_label = String::new();
                     if let Some(tab) = self.pane_by_id_mut(id) {
                         changed = tab.status != status;
                         tab.status = status.clone();
-                        tab_label = tab.label().to_owned();
+                        #[cfg(target_os = "macos")]
+                        {
+                            tab_label = tab.label().to_owned();
+                        }
                         if notify && !is_viewed {
                             tab.status_seen = false;
                         }
@@ -1258,6 +1262,8 @@ impl TincApp {
                     redraw_bell
                 }
                 Event::Notify { title, body } => {
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = (&title, &body);
                     if !self.window_host.flags.focused {
                         self.request_attention();
                     }

@@ -86,6 +86,8 @@ impl TincApp {
                 traffic_lights: None,
                 #[cfg(target_os = "macos")]
                 published_selection: None,
+                #[cfg(not(target_os = "macos"))]
+                window_controls: crate::linux_chrome::WindowControls::default(),
         });
         let initial_shared_history = state::SharedUiState {
             search_history: search_history.clone(),

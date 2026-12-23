@@ -202,6 +202,18 @@ impl TincApp {
         }
     }
 
+    /// 应用从桌面环境读取到的窗口控制按钮排布（GTK/GNOME `button-layout`）。
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn adopt_window_controls(
+        &mut self,
+        controls: crate::linux_chrome::WindowControls,
+    ) {
+        if self.window_host.platform_state.window_controls != controls {
+            self.window_host.platform_state.window_controls = controls;
+            self.request_redraw();
+        }
+    }
+
     /// 采用外壳广播的共享快捷键表（多窗口零拷贝共享 `Arc<ShortcutMap>`）。
     pub(crate) fn adopt_shortcuts(&mut self, shortcuts: Arc<shortcuts::ShortcutMap>) {
         self.prefs_state.shortcuts = shortcuts;

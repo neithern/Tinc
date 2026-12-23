@@ -8,8 +8,10 @@
 /// 终端内联图片（Kitty 图形协议）所需的位图解码、解压与缩放接口。
 pub mod image {
     /// 允许解码的最大像素数（宽 × 高，1 亿像素，与 `winc-preview` 对齐）。
+    #[cfg(target_os = "macos")]
     const PIXELS_MAX: u64 = 100_000_000;
     /// 解码后保留的最大边长（像素，与 `winc-preview` 对齐）。
+    #[cfg(target_os = "macos")]
     const KEEP_MAX: u32 = 2560;
 
     /// 解码后的位图：直通 RGBA8（不预乘 alpha）。

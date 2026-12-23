@@ -106,13 +106,25 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         frame.rect_clipped(nav, [r, 0.0, 0.0, r], p.group_bg, card);
     }
 
-    // 左侧顶部搜索框（独立窗口在 macOS 非全屏时下移至红绿灯下方，对齐 Winc `46fedcf85`）。
+    // 左侧顶部搜索框（独立窗口在 macOS 非全屏或非 macOS 左置窗口按钮时下移至顶栏下方，对齐 Winc `46fedcf85`）。
     let is_fullscreen = app
         .window_host.window
         .as_ref()
         .is_some_and(|w| w.fullscreen().is_some());
+    #[cfg(not(target_os = "macos"))]
+    let is_maximized = app
+        .window_host
+        .window
+        .as_ref()
+        .is_some_and(|w| w.is_maximized());
+    #[cfg(not(target_os = "macos"))]
+    let has_left_win_controls = standalone
+        && !is_fullscreen
+        && !app.window_host.platform_state.window_controls.left.is_empty();
+    #[cfg(target_os = "macos")]
+    let has_left_win_controls = false;
     let (search_inset, search_top) = if standalone {
-        let top = if cfg!(target_os = "macos") && !is_fullscreen {
+        let top = if (cfg!(target_os = "macos") && !is_fullscreen) || has_left_win_controls {
             SETTINGS_HEADER
         } else {
             12.0
@@ -121,6 +133,18 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     } else {
         (12.0, 12.0)
     };
+    #[cfg(not(target_os = "macos"))]
+    if has_left_win_controls {
+        let mut lx = nav.x + 12.0;
+        let ly = nav.y + (SETTINGS_HEADER - BUTTON) / 2.0;
+        for &ctrl in &app.window_host.platform_state.window_controls.left {
+            let rect = Rect::new(lx, ly, BUTTON, BUTTON);
+            let hovered = app.settings.hover == Some(Hit::WinControl(ctrl));
+            draw_window_control_button(frame, p, rect, nav, ctrl, hovered, is_maximized);
+            app.settings.hits.push((rect, Hit::WinControl(ctrl)));
+            lx += BUTTON + TAB_GAP;
+        }
+    }
     let search = Rect::new(
         nav.x + search_inset,
         nav.y + search_top,
@@ -182,7 +206,31 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     let page_title_end = ui_text(frame, app, hx + 20.0, header, page_title, p.text, header);
 
     let open_right = if standalone {
-        header.right() - SETTINGS_PAD
+        #[cfg(not(target_os = "macos"))]
+        {
+            let right_ctrls = &app.window_host.platform_state.window_controls.right;
+            if !is_fullscreen && !right_ctrls.is_empty() {
+                let group_w =
+                    crate::linux_chrome::WindowControls::group_width(right_ctrls.len());
+                let start_x = header.right() - SETTINGS_PAD - group_w;
+                let ry = header.y + (header.h - BUTTON) / 2.0;
+                let mut rx = start_x;
+                for &ctrl in right_ctrls {
+                    let rect = Rect::new(rx, ry, BUTTON, BUTTON);
+                    let hovered = app.settings.hover == Some(Hit::WinControl(ctrl));
+                    draw_window_control_button(frame, p, rect, header, ctrl, hovered, is_maximized);
+                    app.settings.hits.push((rect, Hit::WinControl(ctrl)));
+                    rx += BUTTON + TAB_GAP;
+                }
+                start_x - 8.0
+            } else {
+                header.right() - SETTINGS_PAD
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            header.right() - SETTINGS_PAD
+        }
     } else {
         let close = Rect::new(
             header.right() - SETTINGS_PAD - BUTTON,

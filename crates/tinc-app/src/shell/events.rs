@@ -377,6 +377,13 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     }
                 }
             }
+            #[cfg(not(target_os = "macos"))]
+            TincEvent::WindowControlsChanged(controls) => {
+                self.window_controls = controls.clone();
+                for slot in &mut self.windows {
+                    slot.app.adopt_window_controls(controls.clone());
+                }
+            }
         }
         self.drop_closed(event_loop);
     }

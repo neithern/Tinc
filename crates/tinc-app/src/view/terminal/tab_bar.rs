@@ -25,7 +25,31 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     // 作为标签栏左边界下限，避免动画中段标签页闪现到红绿灯下方。
     let left = header.x.max(sidebar_btn.right() + bar_gap);
 
-    let find = Rect::new(header.right() - BUTTONS_END - BUTTON, button_y, BUTTON, BUTTON);
+    #[cfg(not(target_os = "macos"))]
+    let (fullscreen, maximized) = app
+        .window_host
+        .window
+        .as_ref()
+        .map_or((false, false), |w| (w.fullscreen().is_some(), w.is_maximized()));
+    #[cfg(not(target_os = "macos"))]
+    let right_controls_w = if fullscreen {
+        0.0
+    } else {
+        crate::linux_chrome::WindowControls::group_width(
+            app.window_host.platform_state.window_controls.right.len(),
+        )
+    };
+    #[cfg(target_os = "macos")]
+    let right_controls_w = 0.0;
+
+    let find_right = header.right()
+        - BUTTONS_END
+        - if right_controls_w > 0.0 {
+            right_controls_w + bar_gap
+        } else {
+            0.0
+        };
+    let find = Rect::new(find_right - BUTTON, button_y, BUTTON, BUTTON);
     let connect = Rect::new(find.x - bar_gap - BUTTON, button_y, BUTTON, BUTTON);
     let new_agent = Rect::new(connect.x - bar_gap - BUTTON, button_y, BUTTON, BUTTON);
     let broadcast_pill = app.active_tab_broadcast().map(|total| {
@@ -120,6 +144,29 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
         &mut hits,
         |f, c, col, clip| icons::sidebar(f, c, app.tabs_state.agent_panel.open, col, clip),
     );
+
+    #[cfg(not(target_os = "macos"))]
+    if !fullscreen {
+        let controls = &app.window_host.platform_state.window_controls;
+        let mut lx = ISLAND_MARGIN + 6.0;
+        for &ctrl in &controls.left {
+            let rect = Rect::new(lx, button_y, BUTTON, BUTTON);
+            let hovered = app.tabs_state.header_state.hover_state.hover
+                == Some(HeaderHit::WinControl(ctrl));
+            draw_window_control_button(frame, p, rect, full_header, ctrl, hovered, maximized);
+            hits.push((rect, HeaderHit::WinControl(ctrl)));
+            lx += BUTTON + bar_gap;
+        }
+        let mut rx = find_right + bar_gap;
+        for &ctrl in &controls.right {
+            let rect = Rect::new(rx, button_y, BUTTON, BUTTON);
+            let hovered = app.tabs_state.header_state.hover_state.hover
+                == Some(HeaderHit::WinControl(ctrl));
+            draw_window_control_button(frame, p, rect, header, ctrl, hovered, maximized);
+            hits.push((rect, HeaderHit::WinControl(ctrl)));
+            rx += BUTTON + bar_gap;
+        }
+    }
 
     app.tabs_state.header_state.header_hits = hits;
 }

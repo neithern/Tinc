@@ -409,6 +409,9 @@ pub(crate) struct PlatformState {
     /// 已公开给 macOS 辅助功能接口的选区标识。
     #[cfg(target_os = "macos")]
     pub(crate) published_selection: Option<PublishedSelection>,
+    /// 非 macOS 自绘顶栏窗口控制按钮排布（跟随 GTK/GNOME `button-layout`）。
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) window_controls: crate::linux_chrome::WindowControls,
 }
 
 /// 跨窗口共享的最近搜索词与最近远程连接主机历史。

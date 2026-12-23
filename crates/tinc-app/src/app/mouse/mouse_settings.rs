@@ -28,6 +28,11 @@ impl TincApp {
         if !hit.is_some_and(settings::is_keyboard_navigable) {
             self.settings.keyboard_hit = None;
         }
+        #[cfg(not(target_os = "macos"))]
+        if let Some(settings::Hit::WinControl(control)) = hit {
+            self.trigger_window_control(control);
+            return;
+        }
         let header_h = crate::theme::SETTINGS_HEADER;
         if self.window_host.flags.is_settings_window
             && matches!(hit, None | Some(settings::Hit::Card))

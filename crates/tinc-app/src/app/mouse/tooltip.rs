@@ -170,6 +170,8 @@ impl TincApp {
                     None,
                 )
             }
+            #[cfg(not(target_os = "macos"))]
+            HeaderHit::WinControl(ctrl) => (self.window_control_tooltip(ctrl), None),
             HeaderHit::Tab(_)
             | HeaderHit::Restart
             | HeaderHit::FindBar
@@ -183,13 +185,38 @@ impl TincApp {
         })
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn window_control_tooltip(&self, control: crate::linux_chrome::WindowControl) -> &'static str {
+        use crate::linux_chrome::WindowControl;
+        let maximized = self
+            .window_host
+            .window
+            .as_ref()
+            .is_some_and(|w| w.is_maximized());
+        match control {
+            WindowControl::Menu => tr("设置", "Settings"),
+            WindowControl::Minimize => tr("最小化", "Minimize"),
+            WindowControl::Maximize => {
+                if maximized {
+                    tr("还原", "Restore")
+                } else {
+                    tr("最大化", "Maximize")
+                }
+            }
+            WindowControl::Close => tr("关闭窗口", "Close Window"),
+        }
+    }
+
     /// 返回设置页按钮对应的工具提示文案与快捷键（与 Winc 保持一致）。
     pub(super) fn settings_tooltip_spec(
+        &self,
         hit: settings::Hit,
     ) -> Option<(&'static str, Option<Cow<'static, str>>)> {
         Some(match hit {
             settings::Hit::Close => (tr("关闭", "Close"), Some(Cow::Borrowed("Esc"))),
             settings::Hit::RefreshAgents => (tr("重新检测", "Refresh"), None),
+            #[cfg(not(target_os = "macos"))]
+            settings::Hit::WinControl(ctrl) => (self.window_control_tooltip(ctrl), None),
             _ => return None,
         })
     }
@@ -229,7 +256,7 @@ impl TincApp {
         if self.settings.open {
             let hit = self.settings.hover?;
             let rect = self.settings.rect_of(hit)?;
-            if let Some((label, shortcut)) = Self::settings_tooltip_spec(hit) {
+            if let Some((label, shortcut)) = self.settings_tooltip_spec(hit) {
                 return Some((rect, Cow::Borrowed(label), shortcut));
             }
             if let Some(desc) = settings::setting_key_for_hit(hit)

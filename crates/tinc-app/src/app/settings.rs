@@ -566,6 +566,9 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 52] = [
 pub(crate) enum Hit {
     /// 右上角关闭按钮（`×`）。
     Close,
+    /// 非 macOS 独立设置窗口自绘控制按钮（菜单 / 最小化 / 最大化 / 关闭）。
+    #[cfg(not(target_os = "macos"))]
+    WinControl(crate::linux_chrome::WindowControl),
     /// 卡片外的全屏半透明遮罩（点击关闭设置，但不触发关闭按钮的工具提示）。
     Backdrop,
     /// 左侧顶部搜索框。
@@ -716,11 +719,19 @@ pub(crate) enum Hit {
 
 /// 是否适合成为设置页键盘导航的焦点项（遮罩/卡片/关闭按钮走 Escape/直接关闭路径）。
 pub(crate) const fn is_keyboard_navigable(hit: Hit) -> bool {
+    #[cfg(not(target_os = "macos"))]
+    if matches!(hit, Hit::WinControl(_)) {
+        return false;
+    }
     !matches!(hit, Hit::Backdrop | Hit::Card | Hit::Close | Hit::Row(_))
 }
 
 /// 搜索态下只在这些正文控件间循环，保证 Tab/↑↓ 直接进入搜索结果而不是先经过导航栏。
 pub(crate) const fn is_keyboard_result_hit(hit: Hit) -> bool {
+    #[cfg(not(target_os = "macos"))]
+    if matches!(hit, Hit::WinControl(_)) {
+        return false;
+    }
     !matches!(
         hit,
         Hit::Backdrop
@@ -1412,11 +1423,14 @@ impl SettingsUi {
 mod actions;
 pub(crate) mod prefs;
 
+#[cfg(target_os = "macos")]
 pub(crate) use actions::{
-    agent_menu_entries, apply_hit, apply_setting_choice, choose_primary_font,
-    default_agent_menu_entries, default_shell_menu_entries, format_shell_command, is_changed,
-    is_setting_enabled, setting_choice_label, setting_menu_entries, start_folder_menu_entries,
-    term_font_menu_entries, toggle_fallback_font, ui_font_menu_entries,
+    agent_menu_entries, default_agent_menu_entries, default_shell_menu_entries,
+    setting_menu_entries, start_folder_menu_entries, term_font_menu_entries, ui_font_menu_entries,
+};
+pub(crate) use actions::{
+    apply_hit, apply_setting_choice, choose_primary_font, format_shell_command, is_changed,
+    is_setting_enabled, setting_choice_label, toggle_fallback_font,
 };
 pub(crate) use prefs::{
     AgentNotifyMode, BellMode, Osc52Policy, QuickTerminalHotkey, QuickTerminalPosition, TincPrefs,

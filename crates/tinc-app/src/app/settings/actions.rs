@@ -612,6 +612,8 @@ pub(crate) fn apply_hit(
         Hit::CancelShortcutRecord => HitEffect::CancelShortcutRecord,
         Hit::Row(_) => HitEffect::None,
         Hit::Card => HitEffect::None,
+        #[cfg(not(target_os = "macos"))]
+        Hit::WinControl(_) => HitEffect::None,
     }
 }
 

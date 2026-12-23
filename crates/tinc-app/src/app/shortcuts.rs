@@ -709,10 +709,27 @@ impl ShortcutAction {
         const CMD_MAC: ModMask = ModMask::SUPER;
         const CMD_OTHER: ModMask = ModMask::CTRL.union(ModMask::SHIFT);
         let cmd = if is_macos { CMD_MAC } else { CMD_OTHER };
-        let cmd_shift = cmd.union(ModMask::SHIFT);
-        let cmd_alt = cmd.union(ModMask::ALT);
-        let cmd_ctrl_alt = cmd_alt.union(ModMask::CTRL);
-        let cmd_ctrl_shift = cmd_shift.union(ModMask::CTRL);
+        // 非 macOS 下主修饰键已包含 `Ctrl+Shift`，次级修饰键改用 `Ctrl+Alt+Shift` / `Ctrl+Alt` 避免默认快捷键冲突。
+        let cmd_shift = if is_macos {
+            cmd.union(ModMask::SHIFT)
+        } else {
+            ModMask::CTRL.union(ModMask::ALT).union(ModMask::SHIFT)
+        };
+        let cmd_alt = if is_macos {
+            cmd.union(ModMask::ALT)
+        } else {
+            ModMask::CTRL.union(ModMask::ALT)
+        };
+        let cmd_ctrl_alt = if is_macos {
+            cmd_alt.union(ModMask::CTRL)
+        } else {
+            ModMask::CTRL.union(ModMask::ALT).union(ModMask::SHIFT)
+        };
+        let cmd_ctrl_shift = if is_macos {
+            cmd_shift.union(ModMask::CTRL)
+        } else {
+            ModMask::CTRL.union(ModMask::ALT)
+        };
 
         match self {
             Self::OpenSettings => Some(KeyChord::new(cmd, K::Char(b','))),

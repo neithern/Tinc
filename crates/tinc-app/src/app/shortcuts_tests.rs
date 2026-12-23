@@ -441,7 +441,8 @@ fn apply_override_and_reset_all_maintain_sparse_diff_and_legacy_sync() {
     reset_all_shortcuts(&mut prefs);
     assert!(prefs.shortcuts.is_empty());
     assert_eq!(prefs.quick_terminal_hotkey, QuickTerminalHotkey::platform_default());
-    assert!(!ShortcutMap::from_prefs_for(&prefs, true).has_any_override(true));
+    let host_macos = cfg!(target_os = "macos");
+    assert!(!ShortcutMap::from_prefs_for(&prefs, host_macos).has_any_override(host_macos));
 }
 
 #[test]

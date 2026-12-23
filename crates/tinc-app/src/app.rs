@@ -25,7 +25,9 @@ mod keyboard;
 mod links;
 pub(crate) use links::{open_paths_with_system, open_url};
 pub(crate) mod ssh_config;
-use ssh_config::{SshUrlSpec, local_ssh_hosts_cached, parse_ssh_url_spec};
+#[cfg(target_os = "macos")]
+use ssh_config::local_ssh_hosts_cached;
+use ssh_config::{SshUrlSpec, parse_ssh_url_spec};
 pub(crate) mod agent_panel;
 pub(crate) mod inline_agent;
 pub(crate) mod ipc_ops;
@@ -301,6 +303,9 @@ pub(crate) enum HeaderHit {
     ConnectMenu,
     /// 顶栏右侧 Agent 状态总览面板按钮。
     AgentPanel,
+    /// 非 macOS 自绘窗口控制按钮（菜单 / 最小化 / 最大化 / 关闭）。
+    #[cfg(not(target_os = "macos"))]
+    WinControl(crate::linux_chrome::WindowControl),
     /// 窗格右上角的锁定状态指示点（点击解锁指定窗格）。
     LockPane(u16),
     /// 窗格右上角浮动工具栏：向右拆分指定窗格。
@@ -1137,7 +1142,6 @@ impl TincApp {
         }
     }
 
-    #[cfg(target_os = "macos")]
     fn active_text_field(&self) -> Option<&TextField> {
         match self.focus {
             Focus::Find => self.tabs_state.search_state.find.as_ref().map(|f| &f.field),
