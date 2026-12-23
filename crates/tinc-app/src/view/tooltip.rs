@@ -58,8 +58,8 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     app.tabs_state.header_state.hover_state.tooltip.last = Some((rect, label, shortcut));
 }
 
-/// 绘制单个工具提示卡片：单行高 26px、左右留白 10px、快捷键右对齐间距 16px，居中贴在锚点下方 6px
-/// （下方放不下时自动翻到上方）。
+/// 绘制单个工具提示卡片：基础单行高 26px、左右留白 10px、快捷键右对齐间距 16px，居中贴在锚点下方 6px
+/// （下方放不下时自动翻到上方）。无快捷键的长文案（如设置说明）自动折行，最多展示 6 行。
 pub(in crate::view) fn draw_card(
     app: &App,
     frame: &mut Frame<'_>,
@@ -74,10 +74,23 @@ pub(in crate::view) fn draw_card(
     let shortcut_w = shortcut.map_or(0.0, |s| frame.measure(font, s));
     let extra = if shortcut.is_some() { 16.0 + shortcut_w } else { 0.0 };
     let max_label_w = (win_w - 36.0 - extra).clamp(80.0, 420.0);
-    let display_label = truncate_end(frame, label, app.theme_state.fonts.ui_small, max_label_w);
-    let label_w = frame.measure(font, &display_label);
+    let lines: Vec<String> = if shortcut.is_none() && frame.measure(font, label) > max_label_w {
+        let mut measure = |s: &str| frame.measure(font, s);
+        let mut lines = wrap_tooltip_lines(label, max_label_w, &mut measure);
+        let max_lines = (((win_h - 16.0) / TIP_LINE).floor() as usize).clamp(1, 6);
+        if lines.len() > max_lines {
+            lines.truncate(max_lines);
+            if let Some(last) = lines.last_mut() {
+                *last = truncate_end(frame, last, app.theme_state.fonts.ui_small, max_label_w).into_owned();
+            }
+        }
+        lines
+    } else {
+        vec![truncate_end(frame, label, app.theme_state.fonts.ui_small, max_label_w).into_owned()]
+    };
+    let label_w = lines.iter().map(|line| frame.measure(font, line)).fold(0.0_f32, f32::max);
     let width = (label_w + extra + 20.0).ceil();
-    let height = 8.0 + TIP_LINE;
+    let height = 8.0 + TIP_LINE * lines.len() as f32;
     let x = (button.x + (button.w - width) / 2.0).clamp(4.0, (win_w - width - 4.0).max(4.0));
     let down = button.bottom() + 6.0;
     let y = if down + height <= win_h {
@@ -90,11 +103,74 @@ pub(in crate::view) fn draw_card(
     frame.with_opacity(opacity, |frame| {
         draw_card_frame(frame, p, rect, RADIUS_ROW);
         frame.rounded(rect, RADIUS_ROW, p.popup_bg.alpha(1.0));
-        let row = Rect::new(rect.x, rect.y + 4.0, rect.w, TIP_LINE);
-        ui_text_small(frame, app, rect.x + 10.0, row, &display_label, p.text, rect);
+        for (i, line) in lines.iter().enumerate() {
+            let row = Rect::new(rect.x, rect.y + 4.0 + i as f32 * TIP_LINE, rect.w, TIP_LINE);
+            ui_text_small(frame, app, rect.x + 10.0, row, line, p.text, rect);
+        }
         if let Some(key) = shortcut {
+            let row = Rect::new(rect.x, rect.y + 4.0, rect.w, TIP_LINE);
             let sx = rect.right() - 10.0 - shortcut_w;
             ui_text_small(frame, app, sx, row, key, p.text_dim, rect);
         }
     });
+}
+
+/// 按字符宽度折行（保留显式换行）；仅用于悬停提示卡，宽字符/emoji 由 `measure` 统一计量。
+fn wrap_tooltip_lines(
+    label: &str,
+    max_w: f32,
+    measure: &mut dyn FnMut(&str) -> f32,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for para in label.split('\n') {
+        if para.is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        if measure(para) <= max_w {
+            out.push(para.to_owned());
+            continue;
+        }
+        let mut cur = String::new();
+        for ch in para.chars() {
+            cur.push(ch);
+            if measure(&cur) > max_w && cur.chars().count() > 1 {
+                cur.pop();
+                out.push(std::mem::take(&mut cur));
+                cur.push(ch);
+            }
+        }
+        if !cur.is_empty() {
+            out.push(cur);
+        }
+    }
+    if out.is_empty() {
+        out.push(String::new());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrap_tooltip_lines;
+
+    #[test]
+    fn wrap_tooltip_lines_keeps_long_description_complete_and_bounded() {
+        let mut measure = |s: &str| s.chars().count() as f32 * 10.0;
+        let label = "Continue the last session on follow-up prompts in the same pane & folder";
+        let lines = wrap_tooltip_lines(label, 100.0, &mut measure);
+        assert!(lines.len() > 1);
+        assert!(lines.iter().all(|line| measure(line) <= 100.0));
+        assert_eq!(lines.concat(), label);
+    }
+
+    #[test]
+    fn wrap_tooltip_lines_preserves_short_labels_and_wide_characters() {
+        let mut measure = |s: &str| s.chars().count() as f32 * 10.0;
+        assert_eq!(wrap_tooltip_lines("短说明", 100.0, &mut measure), vec!["短说明"]);
+        let lines = wrap_tooltip_lines("中文说明需要按显示宽度折行并完整保留", 60.0, &mut measure);
+        assert!(lines.len() > 1);
+        assert!(lines.iter().all(|line| measure(line) <= 60.0));
+        assert_eq!(lines.concat(), "中文说明需要按显示宽度折行并完整保留");
+    }
 }

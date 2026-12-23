@@ -340,7 +340,20 @@ impl TincState {
         let Ok(text) = std::fs::read_to_string(&path) else {
             return Self::default();
         };
-        Self::parse_str(&text)
+        let state = Self::parse_str(&text);
+        remember_state_snapshot(path, state.clone());
+        state
+    }
+
+    /// 返回仅剩下拉终端时用于保留普通窗口字段的权威状态：优先用进程内最近一次 `load` 或 `save`
+    /// 的提交快照（`save` 是异步写盘，磁盘可能仍是旧内容），仅在没有缓存时才同步读盘一次。
+    pub(crate) fn latest_loaded_or_saved() -> Self {
+        if let Some(path) = state_path()
+            && let Some(state) = cached_state_for(&path)
+        {
+            return state;
+        }
+        Self::load()
     }
 
     /// 序列化为 `state.json` 文本。
@@ -399,6 +412,9 @@ impl TincState {
             return;
         };
         let out = self.to_json_string();
+        // 先记录“已提交”快照：后台写队列尚未落盘时，quick-only 保存也必须读到这一份，
+        // 而不是同步重读 state.json 拿到旧内容。
+        remember_state_snapshot(path.clone(), self.clone());
         static LAST_SAVED: OnceLock<Mutex<Option<(PathBuf, String)>>> = OnceLock::new();
         let last = LAST_SAVED.get_or_init(|| Mutex::new(None));
         {
@@ -414,6 +430,28 @@ impl TincState {
         // `state.json` 现在保存显式启动命令与 SSH 会话参数，按私有文件（0600）原子写入。
         crate::paths::enqueue_write_atomic(path, out, true);
     }
+}
+
+/// 进程内最近一次读取/提交的权威 `TincState`（按路径缓存）。
+static LAST_STATE: OnceLock<Mutex<Option<(PathBuf, TincState)>>> = OnceLock::new();
+
+fn last_state_cache() -> &'static Mutex<Option<(PathBuf, TincState)>> {
+    LAST_STATE.get_or_init(|| Mutex::new(None))
+}
+
+/// 记住一份权威 `TincState` 快照（由 `TincState::load` / `TincState::save` 调用）。
+pub(crate) fn remember_state_snapshot(path: PathBuf, state: TincState) {
+    *last_state_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some((path, state));
+}
+
+/// 返回内存中针对 `path` 的最近权威快照（若有）。
+pub(crate) fn cached_state_for(path: &std::path::Path) -> Option<TincState> {
+    last_state_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|(cached_path, _)| cached_path.as_path() == path)
+        .map(|(_, state)| state.clone())
 }
 
 fn parse_saved_window(obj: &BTreeMap<String, Json>) -> SavedWindow {
@@ -1188,5 +1226,31 @@ mod tests {
         };
         let merged = merge_shared_ui_state(&base, &source, &target);
         assert_eq!(merged.search_history, vec!["b", "c", "a"]);
+    }
+
+    #[test]
+    fn authoritative_snapshot_cache_wins_over_stale_disk_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let stale = TincState {
+            search_history: vec!["stale".to_owned()],
+            ..Default::default()
+        };
+        std::fs::write(&path, stale.to_json_string()).unwrap();
+
+        let submitted = TincState {
+            search_history: vec!["submitted".to_owned()],
+            ..Default::default()
+        };
+        remember_state_snapshot(path.clone(), submitted.clone());
+
+        assert_eq!(
+            cached_state_for(&path).map(|state| state.to_json_string()),
+            Some(submitted.to_json_string()),
+            "quick-only save must see the last submitted snapshot, not stale disk"
+        );
+        let on_disk = TincState::parse_str(&std::fs::read_to_string(&path).unwrap());
+        assert_eq!(on_disk.search_history, vec!["stale"]);
+        assert!(cached_state_for(std::path::Path::new("/other/state.json")).is_none());
     }
 }

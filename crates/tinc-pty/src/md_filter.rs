@@ -12,6 +12,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -294,7 +295,22 @@ fn is_executable_file(path: &Path) -> bool {
 /// 查找与当前可执行文件同目录（穿透符号链接）或位于 `$PATH` / 常见安装目录中的 `acp-tty`。
 ///
 /// 供 `tinc-pty` 旁路过滤与 `tinc-app` 启动/探测统一复用。
+///
+/// 成功解析到的路径缓存在 `OnceLock` 中，避免每个 OSC 7502 块都扫一遍 `$PATH`；
+/// 缓存路径失效（被卸载/挪走）时会重新解析，不缓存未找到结果。
 pub fn resolve_acp_tty_binary() -> Option<PathBuf> {
+    static ACP_TTY_BINARY: OnceLock<PathBuf> = OnceLock::new();
+    if let Some(cached) = ACP_TTY_BINARY.get()
+        && is_executable_file(cached)
+    {
+        return Some(cached.clone());
+    }
+    let resolved = resolve_acp_tty_binary_uncached()?;
+    let _ = ACP_TTY_BINARY.set(resolved.clone());
+    Some(resolved)
+}
+
+fn resolve_acp_tty_binary_uncached() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe() {
         let real = std::fs::canonicalize(&exe).unwrap_or(exe);
         if let Some(dir) = real.parent() {

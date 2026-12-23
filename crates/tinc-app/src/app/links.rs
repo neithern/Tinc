@@ -576,15 +576,78 @@ fn resolve_local_cached_or_sync(raw: &str, cwd: &[u8]) -> Option<(PathBuf, bool)
     resolved
 }
 
+/// 是否允许交给系统默认应用打开的外部 URL scheme（Windows 分支使用）。
+///
+/// 终端输出可由任意进程/远端会话控制，必须拒绝 `file:`、`cmd`/脚本协议等非预期 scheme；
+/// 仅允许浏览器与邮件客户端常用的 `http`、`https`、`mailto`，并拒绝空白/控制字符。
+#[cfg(any(windows, test))]
+fn is_allowed_external_url(uri: &str) -> bool {
+    if uri.is_empty() || uri.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Some((scheme, rest)) = uri.split_once(':') else {
+        return false;
+    };
+    match scheme.to_ascii_lowercase().as_str() {
+        "http" | "https" => rest.starts_with("//") && rest.len() > 2,
+        "mailto" => !rest.is_empty(),
+        _ => false,
+    }
+}
+
+/// Windows 上通过 `ShellExecuteW` 直接打开 URL 或本地路径，避免经过 `cmd.exe` 解释元字符。
+#[cfg(windows)]
+mod win_open {
+    #![allow(unsafe_code)]
+
+    use std::ffi::{c_void, OsStr};
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            lp_operation: *const u16,
+            lp_file: *const u16,
+            lp_parameters: *const u16,
+            lp_directory: *const u16,
+            show_cmd: i32,
+        ) -> *mut c_void;
+    }
+
+    fn wide_null(text: &OsStr) -> Vec<u16> {
+        text.encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    /// 返回 ShellExecuteW 是否报告成功（返回值 > 32）。
+    pub(super) fn open_target(target: &OsStr) -> bool {
+        let operation = wide_null(OsStr::new("open"));
+        let file = wide_null(target);
+        // SAFETY: 指针均指向以 NUL 结尾的 UTF-16 缓冲区且在调用期间存活；
+        // ShellExecuteW 只读取这些参数，不保留指针，也不要求 COM 初始化。
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                operation.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1, // SW_SHOWNORMAL
+            )
+        };
+        (result as isize) > 32
+    }
+}
+
 pub(crate) fn open_url(uri: &str) {
     #[cfg(target_os = "macos")]
     let _ = std::process::Command::new("open").arg(uri).spawn();
     #[cfg(target_os = "linux")]
     let _ = std::process::Command::new("xdg-open").arg(uri).spawn();
     #[cfg(windows)]
-    let _ = std::process::Command::new("cmd")
-        .args(["/C", "start", "", uri])
-        .spawn();
+    if is_allowed_external_url(uri) {
+        let _ = win_open::open_target(std::ffi::OsStr::new(uri));
+    }
 }
 
 /// 使用系统默认应用打开一个或多个本地文件（如图片）。
@@ -605,10 +668,7 @@ pub(crate) fn open_paths_with_system(paths: &[PathBuf]) {
     #[cfg(windows)]
     {
         for path in paths {
-            let _ = std::process::Command::new("cmd")
-                .args(["/C", "start", ""])
-                .arg(path)
-                .spawn();
+            let _ = win_open::open_target(path.as_os_str());
         }
     }
 }
@@ -865,6 +925,31 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    #[test]
+    fn external_url_scheme_allowlist_rejects_command_and_file_schemes() {
+        for allowed in [
+            "https://example.com/path?a=1&b=2",
+            "http://example.com",
+            "HTTPS://example.com",
+            "mailto:user@example.com?subject=hi",
+        ] {
+            assert!(is_allowed_external_url(allowed), "{allowed}");
+        }
+        for rejected in [
+            "file:///etc/passwd",
+            "cmd:calc.exe",
+            "javascript:alert(1)",
+            "https://example.com/\ncalc",
+            "https://",
+            "mailto:",
+            "not-a-url",
+            "",
+        ] {
+            assert!(!is_allowed_external_url(rejected), "{rejected}");
         }
     }
 }

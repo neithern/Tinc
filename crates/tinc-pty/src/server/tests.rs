@@ -11,7 +11,7 @@ use winc_pty::Terminal;
 use winc_pty::client::Poll;
 use winc_pty::protocol::{FromHelper, Size, ToHelper};
 
-use super::session::{MAX_RECORD_BYTES, Session, admit};
+use super::session::{MAX_RECORD_BYTES, PasteBatch, Session, admit};
 use super::spawn::resolve_spawn_cwd;
 use super::{DaemonServer, ServerConfig, run_server};
 use crate::client::DaemonClient;
@@ -563,21 +563,67 @@ fn input_admission_accepts_or_rejects_whole_batch() {
     let mut pasting = None;
     // 本批总共放不下：整批拒绝，中间分块不会漏进来。
     assert!(!admit(&mut pasting, (max - 1) as usize, 2, 1));
-    assert_eq!(pasting, Some(false));
+    assert_eq!(
+        pasting,
+        Some(PasteBatch {
+            admitted: false,
+            remaining: 1
+        })
+    );
     assert!(!admit(&mut pasting, 0, 2, 0));
     assert_eq!(pasting, None, "rest=0 closes the batch");
 
     // 新的一批超出上限：拒绝；恰好放下：接受。
     assert!(!admit(&mut pasting, 0, 0, max + 1));
-    assert_eq!(pasting, Some(false));
+    assert_eq!(
+        pasting,
+        Some(PasteBatch {
+            admitted: false,
+            remaining: max + 1
+        })
+    );
     assert!(!admit(&mut pasting, 0, 0, 0));
     assert!(admit(&mut pasting, 10, 10, max - 20));
-    assert_eq!(pasting, Some(true));
-    assert!(
-        admit(&mut pasting, 0, max as usize, 0),
-        "already-admitted batch keeps all chunks"
+    assert_eq!(
+        pasting,
+        Some(PasteBatch {
+            admitted: true,
+            remaining: max - 20
+        })
     );
+    // 后续分块只消耗预留额度；即使客户端谎报新的 rest，也不能扩大已预留容量。
+    assert!(admit(&mut pasting, 0, 100, 1));
+    assert_eq!(
+        pasting,
+        Some(PasteBatch {
+            admitted: true,
+            remaining: max - 120
+        })
+    );
+    // 超出剩余预留额度的块被拒绝，后续分块保持 false 直到该批结束（rest=0）。
+    assert!(!admit(&mut pasting, 0, max as usize, 1));
+    assert!(!admit(&mut pasting, 0, 0, 0));
     assert_eq!(pasting, None);
+
+    // 被中断后残留的 Some(admitted=true) 也不能接纳超出剩余额度的新块。
+    assert!(admit(&mut pasting, 0, 10, 5));
+    assert_eq!(
+        pasting,
+        Some(PasteBatch {
+            admitted: true,
+            remaining: 5
+        })
+    );
+    assert!(!admit(&mut pasting, 0, 100, 0));
+    assert_eq!(pasting, None);
+
+    // 残留 Some(admitted=true) 且队列已接近上限时，后续大块也会被 reject（防御性双重校验）。
+    let mut stale = Some(PasteBatch {
+        admitted: true,
+        remaining: 100,
+    });
+    assert!(!admit(&mut stale, (max - 10) as usize, 50, 0));
+    assert_eq!(stale, None);
 }
 
 #[test]
@@ -745,6 +791,7 @@ fn attach_and_detach_respect_session_ownership() {
     srv.clients.insert(2, ClientConn::new(s2));
 
     let attach = |tab: u16| CtrlRequest::Attach {
+        request_id: 100,
         session_id: "own-1".to_owned(),
         tab,
         cols: 80,
@@ -780,6 +827,7 @@ fn attach_and_detach_respect_session_ownership() {
             session_id,
             ok: false,
             reason: Some(reason),
+            ..
         } => {
             assert_eq!(session_id, "own-1");
             assert!(
@@ -829,6 +877,11 @@ fn attach_and_detach_respect_session_ownership() {
         "owner detach should succeed: {ctrl1:?}"
     );
     assert_eq!(srv.sessions["own-1"].attached, None);
+    // 新所有者附加时必须清除上一批残留的粘贴接纳状态。
+    srv.sessions.get_mut("own-1").unwrap().pasting = Some(PasteBatch {
+        admitted: false,
+        remaining: 1,
+    });
 
     srv.handle_ctrl_request(2, attach(2));
     srv.flush_all_clients();
@@ -841,8 +894,13 @@ fn attach_and_detach_respect_session_ownership() {
         "attach after owner detach should succeed: {ctrl2:?}"
     );
     assert_eq!(srv.sessions["own-1"].attached, Some((2, 2)));
+    assert_eq!(srv.sessions["own-1"].pasting, None);
 
     // 旧 owner 迟到的 Detach 不得清掉新 owner。
+    srv.sessions.get_mut("own-1").unwrap().pasting = Some(PasteBatch {
+        admitted: true,
+        remaining: 7,
+    });
     srv.handle_ctrl_request(
         1,
         CtrlRequest::Detach {
@@ -857,4 +915,158 @@ fn attach_and_detach_respect_session_ownership() {
         "stale owner detach should be rejected: {ctrl1:?}"
     );
     assert_eq!(srv.sessions["own-1"].attached, Some((2, 2)));
+    assert!(
+        srv.sessions["own-1"].pasting.is_some(),
+        "non-owner detach must not reset the owner's active paste batch"
+    );
+
+    // 当前 owner Detach 成功时清除粘贴批次状态。
+    srv.handle_ctrl_request(
+        2,
+        CtrlRequest::Detach {
+            session_id: "own-1".to_owned(),
+            request_id: 44,
+        },
+    );
+    srv.flush_all_clients();
+    let (_pty2, ctrl2) = read_from_peer(&mut p2);
+    assert!(
+        matches!(
+            ctrl2.as_slice(),
+            [CtrlResponse::Ack {
+                request_id: 44,
+                ok: true,
+                ..
+            }]
+        ),
+        "owner detach should succeed: {ctrl2:?}"
+    );
+    assert_eq!(srv.sessions["own-1"].attached, None);
+    assert_eq!(srv.sessions["own-1"].pasting, None);
+
+    // 客户端断开连接同样会清除粘贴批次状态。
+    srv.handle_ctrl_request(2, attach(2));
+    srv.flush_all_clients();
+    let _ = read_from_peer(&mut p2);
+    srv.sessions.get_mut("own-1").unwrap().pasting = Some(PasteBatch {
+        admitted: false,
+        remaining: 9,
+    });
+    srv.clients.get_mut(&2).unwrap().closed = true;
+    srv.drop_closed_clients();
+    assert_eq!(srv.sessions["own-1"].attached, None);
+    assert_eq!(srv.sessions["own-1"].pasting, None);
+}
+
+#[test]
+fn attach_and_resize_clamp_unreasonable_terminal_sizes() {
+    use super::conn::ClientConn;
+
+    let (s1, mut p1) = UnixStream::pair().expect("client socket pair");
+    s1.set_nonblocking(true).expect("server nonblocking");
+    p1.set_nonblocking(true).expect("peer nonblocking");
+    let mut srv = DaemonServer::new(Duration::from_secs(60));
+    srv.sessions.insert(
+        "size-1".to_owned(),
+        make_test_session("size-1", None, None, None),
+    );
+    srv.clients.insert(1, ClientConn::new(s1));
+
+    srv.handle_ctrl_request(
+        1,
+        CtrlRequest::Attach {
+            request_id: 1,
+            session_id: "size-1".to_owned(),
+            tab: 1,
+            cols: u16::MAX,
+            rows: u16::MAX,
+            pixel_w: 0,
+            pixel_h: 0,
+        },
+    );
+    srv.flush_all_clients();
+    let (_pty, ctrl) = read_from_peer(&mut p1);
+    assert!(
+        matches!(
+            ctrl.as_slice(),
+            [CtrlResponse::AttachResult { ok: true, .. }, ..]
+        ),
+        "oversized Attach should be clamped and succeed: {ctrl:?}"
+    );
+    {
+        let sess = &srv.sessions["size-1"];
+        assert_eq!(
+            (sess.cols, sess.rows),
+            (super::MAX_TERMINAL_COLS, super::MAX_TERMINAL_ROWS)
+        );
+        assert_eq!(
+            (sess.term.cols(), sess.term.rows()),
+            (
+                usize::from(super::MAX_TERMINAL_COLS),
+                usize::from(super::MAX_TERMINAL_ROWS)
+            )
+        );
+    }
+
+    // 直接 Resize 路径同样不能绕过安全上限。
+    srv.handle_pty_message(
+        1,
+        ToHelper::Resize {
+            tab: 1,
+            size: Size {
+                cols: u16::MAX,
+                rows: u16::MAX,
+                width: 0,
+                height: 0,
+            },
+        },
+    );
+    {
+        let sess = &srv.sessions["size-1"];
+        assert_eq!(
+            (sess.term.cols(), sess.term.rows()),
+            (
+                usize::from(super::MAX_TERMINAL_COLS),
+                usize::from(super::MAX_TERMINAL_ROWS)
+            )
+        );
+    }
+
+    // 合法尺寸保持原样。
+    srv.handle_pty_message(
+        1,
+        ToHelper::Resize {
+            tab: 1,
+            size: Size {
+                cols: 120,
+                rows: 40,
+                width: 960,
+                height: 640,
+            },
+        },
+    );
+    {
+        let sess = &srv.sessions["size-1"];
+        assert_eq!((sess.cols, sess.rows), (120, 40));
+        assert_eq!((sess.term.cols(), sess.term.rows()), (120, 40));
+    }
+
+    // Spawn 的初始终端尺寸走同一钳制函数，0 也归一到 1x1。
+    let clamped = super::clamp_terminal_size(Size {
+        cols: u16::MAX,
+        rows: u16::MAX,
+        width: 0,
+        height: 0,
+    });
+    assert_eq!(
+        (clamped.cols, clamped.rows),
+        (super::MAX_TERMINAL_COLS, super::MAX_TERMINAL_ROWS)
+    );
+    let tiny = super::clamp_terminal_size(Size {
+        cols: 0,
+        rows: 0,
+        width: 0,
+        height: 0,
+    });
+    assert_eq!((tiny.cols, tiny.rows), (1, 1));
 }

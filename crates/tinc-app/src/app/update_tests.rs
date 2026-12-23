@@ -1,9 +1,10 @@
 //! `app/update.rs` 内联测试模块，按模块治理要求独立成文件。
 
 use super::{
-    AUTO_UPDATE_INTERVAL_SECS, UpdateChecksumError, dmg_asset_name, is_newer,
-    normalized_version, parse_github_release_json, parse_release_tag_from_url, parse_semver,
-    parse_sha256_entry, should_auto_check_now, validate_update_checksum,
+    AUTO_UPDATE_INTERVAL_SECS, UpdateCheckOutcome, UpdateCheckSendGuard, UpdateChecksumError,
+    dmg_asset_name, is_newer, normalized_version, parse_github_release_json,
+    parse_release_tag_from_url, parse_semver, parse_sha256_entry, should_auto_check_now,
+    validate_update_checksum,
 };
 
 #[cfg(target_os = "macos")]
@@ -297,4 +298,64 @@ fn verifies_downloaded_identity_and_rejects_untrusted_signatures() {
         "Identifier=com.example.tinc\nTeamIdentifier=AB12CD34EF\nAuthority=Developer ID Application: Example (AB12CD34EF)\n",
     );
     assert!(verify_downloaded_app_identity(&wrong_id, "AB12CD34EF").is_err());
+}
+
+#[test]
+fn panicking_update_check_worker_delivers_failure_with_flags_and_wake() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wake_count = Arc::clone(&wakes);
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        wake_count.fetch_add(1, Ordering::SeqCst);
+    });
+
+    let handle = std::thread::spawn(move || {
+        let _guard = UpdateCheckSendGuard::new(tx, wake, true, true);
+        panic!("simulated update-check worker panic");
+    });
+    assert!(handle.join().is_err());
+
+    let result = rx.recv().expect("guard must send a failure result");
+    assert!(result.manual);
+    assert!(result.suppress_toast);
+    assert!(matches!(result.outcome, UpdateCheckOutcome::Failed));
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        rx.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    ));
+}
+
+#[test]
+fn update_check_guard_sends_normal_result_once_without_fallback() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let (tx, rx) = std::sync::mpsc::channel();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let wake_count = Arc::clone(&wakes);
+    let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        wake_count.fetch_add(1, Ordering::SeqCst);
+    });
+    let mut guard = UpdateCheckSendGuard::new(tx, wake, false, false);
+    guard.send_result(UpdateCheckOutcome::UpToDate {
+        current: "0.4.16".to_owned(),
+    });
+    drop(guard);
+
+    let result = rx.recv().expect("normal result");
+    assert!(!result.manual);
+    assert!(!result.suppress_toast);
+    assert!(matches!(
+        result.outcome,
+        UpdateCheckOutcome::UpToDate { ref current } if current == "0.4.16"
+    ));
+    assert_eq!(wakes.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        rx.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Disconnected)
+    ));
 }

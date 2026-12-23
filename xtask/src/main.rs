@@ -108,26 +108,53 @@ pub(crate) fn run(cmd: &mut Command) -> Result<(), String> {
     Ok(())
 }
 
-/// 校验 Tinc 自有源码与 shim 下指向 `vendor/winc` 的全部符号链接是否有效。
+/// 符号链接相对 `vendor/winc` 的校验结果。
+#[derive(Debug, PartialEq, Eq)]
+enum SymlinkScope {
+    /// 目标存在且规范化后位于 `vendor/winc` 内。
+    Valid,
+    /// 目标不存在（悬空链接）。
+    Dangling,
+    /// 目标存在但逃逸出 `vendor/winc`。
+    OutsideVendor(PathBuf),
+}
+
+/// 校验单个符号链接：必须存在，且规范化后的真实目标位于 `vendor/winc` 内。
+fn classify_symlink(vendor_root: &Path, link: &Path) -> SymlinkScope {
+    match std::fs::canonicalize(link) {
+        Err(_) => SymlinkScope::Dangling,
+        Ok(target) if target.starts_with(vendor_root) => SymlinkScope::Valid,
+        Ok(target) => SymlinkScope::OutsideVendor(target),
+    }
+}
+
+/// 校验 Tinc 自有源码与 shim 下指向 `vendor/winc` 的全部符号链接：
+/// 目标必须存在，且经规范化的真实路径不得逃逸出 `vendor/winc`。
 ///
-/// 仅检查 `vendor/winc` 目录存在会漏掉上游删除目录后遗留的悬空链接；这里递归遍历每一个链接。
-/// 覆盖 `crates/tinc-app/src` 与新增的 `shims/winc-json`、`shims/winc-core-min`。
+/// 仅检查 `vendor/winc` 目录存在会漏掉上游删除目录后遗留的悬空链接；仅检查目标存在
+/// 会漏掉被改指到仓库外任意路径的符号链接。这里递归遍历每一个链接并做双重校验。
+/// 覆盖 `crates/tinc-app/src`、`shims` 与 `xtask/src`；当前所有 tracked 链接均指向
+/// `vendor/winc`，因此没有额外例外。
 fn check_links() -> Result<(), String> {
-    let winc = root().join("vendor/winc/crates/winc-app/src");
+    let root_dir = root();
+    let winc = root_dir.join("vendor/winc/crates/winc-app/src");
     if !winc.is_dir() {
         return Err(format!(
             "缺少上游子仓目录 {}，请先执行 `git submodule update --init --recursive`",
             winc.display()
         ));
     }
+    let vendor_root = std::fs::canonicalize(root_dir.join("vendor/winc"))
+        .map_err(|e| format!("无法解析 vendor/winc 路径：{e}"))?;
     // 扫描所有 Tinc 自有的符号链接目录：主应用源码 + 两个用于依赖收口的 shim。
     let mut dirs = vec![
-        root().join("crates/tinc-app/src"),
-        root().join("shims"),
-        root().join("xtask/src"),
+        root_dir.join("crates/tinc-app/src"),
+        root_dir.join("shims"),
+        root_dir.join("xtask/src"),
     ];
     let mut checked = 0usize;
     let mut dangling = Vec::new();
+    let mut outside = Vec::new();
     while let Some(dir) = dirs.pop() {
         let entries = std::fs::read_dir(&dir)
             .map_err(|e| format!("读取 {} 失败：{e}", dir.display()))?;
@@ -136,20 +163,43 @@ fn check_links() -> Result<(), String> {
             let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
             if meta.file_type().is_symlink() {
                 checked += 1;
-                if std::fs::metadata(&path).is_err() {
-                    dangling.push(path);
+                match classify_symlink(&vendor_root, &path) {
+                    SymlinkScope::Valid => {}
+                    SymlinkScope::Dangling => dangling.push(path),
+                    SymlinkScope::OutsideVendor(target) => outside.push((path, target)),
                 }
             } else if meta.is_dir() {
                 dirs.push(path);
             }
         }
     }
-    if !dangling.is_empty() {
+    if !dangling.is_empty() || !outside.is_empty() {
+        let rel = |path: &Path| {
+            path.strip_prefix(&root_dir)
+                .unwrap_or(path)
+                .display()
+                .to_string()
+        };
         dangling.sort();
-        let mut msg = format!("发现 {} 个悬空符号链接：", dangling.len());
-        for path in dangling {
-            let rel = path.strip_prefix(root()).unwrap_or(&path);
-            msg.push_str(&format!("\n  {}", rel.display()));
+        outside.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut msg = String::new();
+        if !dangling.is_empty() {
+            msg.push_str(&format!("发现 {} 个悬空符号链接：", dangling.len()));
+            for path in &dangling {
+                msg.push_str(&format!("\n  {}", rel(path)));
+            }
+        }
+        if !outside.is_empty() {
+            if !msg.is_empty() {
+                msg.push('\n');
+            }
+            msg.push_str(&format!(
+                "发现 {} 个指向 vendor/winc 之外的符号链接：",
+                outside.len()
+            ));
+            for (path, target) in &outside {
+                msg.push_str(&format!("\n  {} -> {}", rel(path), target.display()));
+            }
         }
         return Err(msg);
     }
@@ -158,4 +208,63 @@ fn check_links() -> Result<(), String> {
         winc.display()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+    #[test]
+    fn classify_symlink_accepts_only_targets_inside_vendor_winc() {
+        let root = std::env::temp_dir().join(format!(
+            "tinc-xtask-symlink-scope-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let vendor_file = root.join("vendor/winc/crates/winc-app/src/ok.rs");
+        let outside_file = root.join("outside/evil.rs");
+        let scan = root.join("scan");
+        std::fs::create_dir_all(vendor_file.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(outside_file.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&scan).unwrap();
+        std::fs::write(&vendor_file, "").unwrap();
+        std::fs::write(&outside_file, "").unwrap();
+
+        let vendor_root = std::fs::canonicalize(root.join("vendor/winc")).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let good = scan.join("good.rs");
+            let dangling = scan.join("dangling.rs");
+            let outside = scan.join("outside.rs");
+            symlink("../vendor/winc/crates/winc-app/src/ok.rs", &good).unwrap();
+            symlink("../vendor/winc/crates/winc-app/src/missing.rs", &dangling).unwrap();
+            symlink("../outside/evil.rs", &outside).unwrap();
+
+            assert_eq!(classify_symlink(&vendor_root, &good), SymlinkScope::Valid);
+            assert_eq!(
+                classify_symlink(&vendor_root, &dangling),
+                SymlinkScope::Dangling
+            );
+            match classify_symlink(&vendor_root, &outside) {
+                SymlinkScope::OutsideVendor(target) => {
+                    assert_eq!(target, std::fs::canonicalize(&outside_file).unwrap());
+                }
+                other => panic!("expected OutsideVendor, got {other:?}"),
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn repository_symlinks_stay_within_vendor_scope() {
+        if root().join("vendor/winc").is_dir() {
+            check_links().unwrap();
+        }
+    }
 }

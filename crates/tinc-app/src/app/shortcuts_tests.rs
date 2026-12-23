@@ -463,3 +463,24 @@ fn duplicate_custom_shortcuts_disable_later_bindings_deterministically() {
     assert!(map.label(ShortcutAction::NewTab).is_empty());
     assert_eq!(map.lookup(chord, ShortcutScope::Terminal), Some(ShortcutAction::NewWindow));
 }
+
+#[test]
+fn global_and_in_app_duplicate_shortcuts_are_deduplicated_in_enum_order() {
+    let mut prefs = TincPrefs::default();
+    let shared = "Opt+Cmd+K";
+    prefs
+        .shortcuts
+        .insert(ShortcutAction::NewWindow.id().to_owned(), shared.to_owned());
+    prefs.shortcuts.insert(
+        ShortcutAction::ToggleQuickTerminal.id().to_owned(),
+        shared.to_owned(),
+    );
+
+    let map = ShortcutMap::from_prefs_for(&prefs, true);
+    let chord = KeyChord::parse(shared).unwrap();
+    // NewWindow 先于 ToggleQuickTerminal；冲突时后者（Global）必须一并禁用，
+    // 不能因为 Global 不进入反向表而让两个动作都保留同一个地址。
+    assert_eq!(map.chord(ShortcutAction::NewWindow), Some(chord));
+    assert_eq!(map.chord(ShortcutAction::ToggleQuickTerminal), None);
+    assert!(map.label(ShortcutAction::ToggleQuickTerminal).is_empty());
+}

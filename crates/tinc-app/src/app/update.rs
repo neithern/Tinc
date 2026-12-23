@@ -147,6 +147,59 @@ pub(crate) struct UpdateCheckResult {
     outcome: UpdateCheckOutcome,
 }
 
+/// 更新检查线程的兜底发送器：worker 正常返回时发送真实结果；若中途 panic，
+/// `Drop` 会把带 `manual`/`suppress_toast` 的 `Failed` 结果补发并唤醒主线程，
+/// 避免通道断开导致手动检查静默回落为 `Idle`。
+struct UpdateCheckSendGuard {
+    tx: mpsc::Sender<UpdateCheckResult>,
+    wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+    manual: bool,
+    suppress_toast: bool,
+    sent: bool,
+}
+
+impl UpdateCheckSendGuard {
+    fn new(
+        tx: mpsc::Sender<UpdateCheckResult>,
+        wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+        manual: bool,
+        suppress_toast: bool,
+    ) -> Self {
+        Self {
+            tx,
+            wake,
+            manual,
+            suppress_toast,
+            sent: false,
+        }
+    }
+
+    /// 发送正常完成的结果并唤醒主线程；之后 `Drop` 不会再补发失败。
+    fn send_result(&mut self, outcome: UpdateCheckOutcome) {
+        self.sent = true;
+        let _ = self.tx.send(UpdateCheckResult {
+            manual: self.manual,
+            suppress_toast: self.suppress_toast,
+            outcome,
+        });
+        (self.wake)();
+    }
+}
+
+impl Drop for UpdateCheckSendGuard {
+    fn drop(&mut self) {
+        if self.sent {
+            return;
+        }
+        let _ = self.tx.send(UpdateCheckResult {
+            manual: self.manual,
+            suppress_toast: self.suppress_toast,
+            outcome: UpdateCheckOutcome::Failed,
+        });
+        (self.wake)();
+    }
+}
+
 /// 后台下载与安装更新的完成结果。
 #[derive(Debug, Clone)]
 pub(super) enum UpdateDownloadResult {
@@ -389,13 +442,9 @@ impl TincApp {
         if std::thread::Builder::new()
             .name("tinc-update-check".to_owned())
             .spawn(move || {
+                let mut guard = UpdateCheckSendGuard::new(tx, wake, manual, suppress_toast);
                 let outcome = check_for_updates_blocking();
-                let _ = tx.send(UpdateCheckResult {
-                    manual,
-                    suppress_toast,
-                    outcome,
-                });
-                wake();
+                guard.send_result(outcome);
             })
             .is_err()
         {
@@ -417,7 +466,9 @@ impl TincApp {
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.runtime_caches.update_channels.check_rx = None;
-                self.handle_update_outcome(false, false, UpdateCheckOutcome::Failed);
+                // 正常 worker panic 已由 UpdateCheckSendGuard 转为带原始 flags 的 Failed；
+                // 这里兜底通道异常断开，不再静默 Idle：按手动检查可见失败处理。
+                self.handle_update_outcome(true, false, UpdateCheckOutcome::Failed);
                 true
             }
             Err(mpsc::TryRecvError::Empty) => false,

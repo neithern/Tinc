@@ -1044,26 +1044,28 @@ impl ShortcutMap {
         mut by_action: [Option<KeyChord>; ShortcutAction::COUNT],
         is_macos: bool,
     ) -> Self {
-        let mut by_chord = Vec::with_capacity(ShortcutAction::COUNT);
+        // 收集所有作用域（含 Global）的绑定做冲突去重：手改 config 可能让
+        // `ToggleQuickTerminal` 与普通动作共用组合键，不能因 Global 不进入
+        // 反向查表就跳过冲突处理。
+        let mut bindings = Vec::with_capacity(ShortcutAction::COUNT);
         for action in ShortcutAction::ALL {
-            if action.scope() == ShortcutScope::Global {
-                continue;
-            }
             if let Some(chord) = by_action[action.index()] {
-                by_chord.push((chord, action));
+                bindings.push((chord, action));
             }
         }
-        by_chord.sort_unstable();
+        bindings.sort_unstable();
         // 手改 config 可能出现同一组合键绑定到多个动作：按动作枚举顺序保留第一项，
         // 其余置空，避免 `lookup` 静默按枚举顺序命中、设置页却同时显示两个绑定。
-        let mut deduped = Vec::with_capacity(by_chord.len());
+        let mut deduped = Vec::with_capacity(bindings.len());
         let mut previous: Option<KeyChord> = None;
-        for (chord, action) in by_chord {
+        for (chord, action) in bindings {
             if previous == Some(chord) {
                 by_action[action.index()] = None;
             } else {
                 previous = Some(chord);
-                deduped.push((chord, action));
+                if action.scope() != ShortcutScope::Global {
+                    deduped.push((chord, action));
+                }
             }
         }
         let by_chord = deduped;

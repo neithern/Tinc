@@ -10,6 +10,16 @@ pub(crate) use helper_tail::{
     helper_path, integration_dir, local_env, os_bytes, pty_msg_meta, pty_theme,
 };
 
+/// 单轮 `poll_terminal` 消费辅助进程/守护进程消息的时间片预算（所有传输共享）。
+const POLL_BUDGET: Duration = Duration::from_millis(5);
+/// 辅助进程 `Frame` 触发的 Agent 面板缓存失效最小间隔。
+const PANEL_FRAME_INVAL_INTERVAL: Duration = Duration::from_millis(150);
+
+/// 纯函数判断单轮时间片是否耗尽（在取消息前与每处理一条消息后各判定一次）。
+fn poll_budget_exhausted(elapsed: Duration, budget: Duration) -> bool {
+    elapsed >= budget
+}
+
 /// 单个窗格应使用的底层传输路由。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PaneRoute {
@@ -725,18 +735,25 @@ impl TincApp {
     }
 
     /// 收取辅助进程与保活守护进程发来的待处理消息（所有传输共享单轮 5ms 时间片预算）。
+    ///
+    /// 取消息前与处理**每一条**消息后都检查时间片，避免连续多条重消息（`Frame`/`History`/find）
+    /// 合计突破预算；超时后置 `hit_budget` 并经 `wake` 续轮处理剩余消息。
     pub fn poll_terminal(&mut self) {
-        const POLL_BUDGET: Duration = Duration::from_millis(5);
-        const PANEL_FRAME_INVAL_INTERVAL: Duration = Duration::from_millis(150);
-
         self.drain_daemon_ctrl_events();
         let mut changed = false;
         let mut invalidate_panel = false;
         let mut frame_only_msg = false;
         let started = Instant::now();
-        let mut count = 0usize;
         let mut hit_budget = false;
-        while let Some(poll) = self.transport_state.client.as_ref().map(PtyTransport::poll) {
+        // 先检查预算再 `poll()`：`poll()` 会取走一条消息，超时后不能弹出却不处理。
+        loop {
+            if poll_budget_exhausted(started.elapsed(), POLL_BUDGET) {
+                hit_budget = true;
+                break;
+            }
+            let Some(poll) = self.transport_state.client.as_ref().map(PtyTransport::poll) else {
+                break;
+            };
             match poll {
                 Poll::Message(msg) => {
                     self.process_polled_message(
@@ -745,8 +762,7 @@ impl TincApp {
                         &mut invalidate_panel,
                         &mut frame_only_msg,
                     );
-                    count += 1;
-                    if count & 31 == 0 && started.elapsed() >= POLL_BUDGET {
+                    if poll_budget_exhausted(started.elapsed(), POLL_BUDGET) {
                         hit_budget = true;
                         break;
                     }
@@ -770,7 +786,14 @@ impl TincApp {
         }
         // 共享同一时间片预算轮询副 Pipe 与副 Daemon 连接（同窗混排或升级共存场景）。
         if !hit_budget && self.transport_state.daemon_pool.aux_pipe.is_some() {
-            while let Some(poll) = self.transport_state.daemon_pool.aux_pipe.as_ref().map(Client::poll) {
+            loop {
+                if poll_budget_exhausted(started.elapsed(), POLL_BUDGET) {
+                    hit_budget = true;
+                    break;
+                }
+                let Some(poll) = self.transport_state.daemon_pool.aux_pipe.as_ref().map(Client::poll) else {
+                    break;
+                };
                 match poll {
                     Poll::Message(msg) => {
                         self.process_polled_message(
@@ -779,8 +802,7 @@ impl TincApp {
                             &mut invalidate_panel,
                             &mut frame_only_msg,
                         );
-                        count += 1;
-                        if count & 31 == 0 && started.elapsed() >= POLL_BUDGET {
+                        if poll_budget_exhausted(started.elapsed(), POLL_BUDGET) {
                             hit_budget = true;
                             break;
                         }
@@ -801,8 +823,14 @@ impl TincApp {
             let aux_keys: Vec<PathBuf> = self.transport_state.daemon_pool.aux_daemons.keys().cloned().collect();
             let mut dead_keys = Vec::new();
             'aux: for key in aux_keys {
-                while let Some(poll) = self.transport_state.daemon_pool.aux_daemons.get(&key).map(DaemonClient::poll)
-                {
+                loop {
+                    if poll_budget_exhausted(started.elapsed(), POLL_BUDGET) {
+                        hit_budget = true;
+                        break 'aux;
+                    }
+                    let Some(poll) = self.transport_state.daemon_pool.aux_daemons.get(&key).map(DaemonClient::poll) else {
+                        break;
+                    };
                     match poll {
                         Poll::Message(msg) => {
                             self.process_polled_message(
@@ -811,8 +839,7 @@ impl TincApp {
                                 &mut invalidate_panel,
                                 &mut frame_only_msg,
                             );
-                            count += 1;
-                            if count & 31 == 0 && started.elapsed() >= POLL_BUDGET {
+                            if poll_budget_exhausted(started.elapsed(), POLL_BUDGET) {
                                 hit_budget = true;
                                 break 'aux;
                             }
@@ -1485,6 +1512,24 @@ impl TincApp {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod poll_budget_tests {
+    use super::{POLL_BUDGET, poll_budget_exhausted};
+    use std::time::Duration;
+
+    #[test]
+    fn poll_budget_is_exhausted_at_or_after_limit_only() {
+        assert!(!poll_budget_exhausted(Duration::ZERO, POLL_BUDGET));
+        assert!(!poll_budget_exhausted(Duration::from_micros(4_999), POLL_BUDGET));
+        assert!(poll_budget_exhausted(POLL_BUDGET, POLL_BUDGET));
+        assert!(poll_budget_exhausted(
+            POLL_BUDGET + Duration::from_millis(1),
+            POLL_BUDGET
+        ));
+        assert_eq!(POLL_BUDGET, Duration::from_millis(5));
     }
 }
 

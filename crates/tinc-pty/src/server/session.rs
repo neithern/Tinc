@@ -25,8 +25,8 @@ pub(super) struct Session {
     pub(super) credit: bool,
     pub(super) eof: bool,
     pub(super) input: VecDeque<u8>,
-    /// 同一批输入是否已被整批接纳；发送端用 `rest` 表示本批还有多少字节未到。
-    pub(super) pasting: Option<bool>,
+    /// 当前粘贴批的接纳决定与尚未到达的预留额度；发送端用 `rest` 表示本批还有多少字节未到。
+    pub(super) pasting: Option<PasteBatch>,
     pub(super) title: String,
     pub(super) cwd: String,
     pub(super) last_status: Option<ProgramStatus>,
@@ -63,11 +63,41 @@ fn append_record_buf(record_buf: &mut VecDeque<u8>, bytes: &[u8]) {
 /// 整批输入一起收下或一起拒绝；`rest` 是同一批后面还剩的字节数。
 ///
 /// 只丢弃中间几段会让粘贴出现缺口，缺少结尾的 bracketed-paste 也没有办法收尾。
-pub(super) fn admit(pasting: &mut Option<bool>, pending: usize, len: usize, rest: u64) -> bool {
-    let keep = pasting.unwrap_or_else(|| {
-        pending as u64 + len as u64 + rest <= super::MAX_PENDING_INPUT as u64
+///
+/// 首批按 `pending + len + rest <= MAX_PENDING_INPUT` 预留容量；后续分块只消耗预留额度，
+/// 不再信任客户端新给的 `rest`（超出预留的块会被拒绝），因此恶意/错误的 `rest` 无法绕过上限。
+/// 整批结束后恢复 `None`；所有权变化/连接断开/会话终止时由调用方显式重置。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct PasteBatch {
+    pub(super) admitted: bool,
+    pub(super) remaining: u64,
+}
+
+pub(super) fn admit(
+    pasting: &mut Option<PasteBatch>,
+    pending: usize,
+    len: usize,
+    rest: u64,
+) -> bool {
+    let (keep, remaining) = match *pasting {
+        Some(batch) => (
+            batch.admitted
+                && len as u64 <= batch.remaining
+                && (pending as u64).saturating_add(len as u64) <= super::MAX_PENDING_INPUT as u64,
+            batch.remaining.saturating_sub(len as u64),
+        ),
+        None => (
+            (pending as u64)
+                .saturating_add(len as u64)
+                .saturating_add(rest)
+                <= super::MAX_PENDING_INPUT as u64,
+            rest,
+        ),
+    };
+    *pasting = (rest > 0).then_some(PasteBatch {
+        admitted: keep,
+        remaining,
     });
-    *pasting = (rest > 0).then_some(keep);
     keep
 }
 
@@ -75,6 +105,14 @@ impl Session {
     /// 使用当前队列长度调用 [`admit`] 的便捷入口。
     pub(super) fn admit_input(&mut self, len: usize, rest: u64) -> bool {
         admit(&mut self.pasting, self.input.len(), len, rest)
+    }
+
+    /// 已接纳且尚未到达的整批输入预留额度，用于在追加终端自动回复时不挤占粘贴容量。
+    pub(super) fn paste_reserved(&self) -> usize {
+        match self.pasting {
+            Some(batch) if batch.admitted => usize::try_from(batch.remaining).unwrap_or(usize::MAX),
+            _ => 0,
+        }
     }
 
     pub(super) fn write_input_nonblocking(&mut self) {
@@ -140,6 +178,13 @@ impl Session {
     }
 
     pub(super) fn resize(&mut self, size: Size) {
+        // 协议尺寸来自客户端 u16，直接交给 Terminal 会按 rows×cols 分配；钳制到安全范围。
+        let size = Size {
+            cols: size.cols.clamp(1, super::MAX_TERMINAL_COLS),
+            rows: size.rows.clamp(1, super::MAX_TERMINAL_ROWS),
+            width: size.width,
+            height: size.height,
+        };
         self.cols = size.cols;
         self.rows = size.rows;
         self.term.resize(size);
@@ -243,6 +288,7 @@ impl Session {
         self.record_save = false;
         self.record_buf.clear();
         self.attached = None;
+        self.pasting = None;
         self.input.clear();
         if let Some(pid) = self.child_pid {
             // SAFETY: `pid` 是由 `setsid()` 创建的会话首进程，`-pid` 向其整个进程组发送 SIGHUP/SIGTERM。

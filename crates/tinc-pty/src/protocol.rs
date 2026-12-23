@@ -16,7 +16,9 @@ use winc_pty::protocol::{IDLE_BUFFER, Message};
 ///
 /// v2：`Detach` / `Kill` / `PruneDetached` 请求携带 `request_id`，`Ack` 原样回显，
 /// 防止超时后迟到的旧 Ack 被下一次等待误消费。
-pub const PROTOCOL_VERSION: u32 = 2;
+/// v3：`Hello` / `HelloAck` 与 `Attach` / `AttachResult` 同样携带并回显 `request_id`，
+/// 防止迟到的旧握手/附加响应满足后续等待。
+pub const PROTOCOL_VERSION: u32 = 3;
 /// 帧类型：透传 `winc_pty::protocol` 消息（`ToHelper` / `FromHelper`）。
 pub const FRAME_PTY: u8 = 0x01;
 /// 帧类型：Tinc 会话管理控制帧（`CtrlRequest` / `CtrlResponse`）。
@@ -64,11 +66,12 @@ impl std::error::Error for ProtocolError {}
 #[allow(dead_code)]
 pub enum CtrlRequest {
     /// 版本握手。
-    Hello { protocol_ver: u32 },
+    Hello { protocol_ver: u32, request_id: u32 },
     /// 查询所有受管会话。
     ListSessions,
     /// 将指定会话附加到当前窗口的 `tab` 编号并同步终端尺寸。
     Attach {
+        request_id: u32,
         session_id: String,
         tab: u16,
         cols: u16,
@@ -102,17 +105,26 @@ pub struct SessionInfo {
 #[allow(dead_code)]
 pub enum CtrlResponse {
     /// 握手响应。
-    HelloAck { pid: u32, session_count: usize },
+    HelloAck {
+        request_id: u32,
+        pid: u32,
+        session_count: usize,
+    },
     /// 当前所有受管会话列表。
     SessionList(Vec<SessionInfo>),
     /// 附加会话结果。
     AttachResult {
+        request_id: u32,
         session_id: String,
         ok: bool,
         reason: Option<String>,
     },
     /// 通用确认响应；`request_id` 回显请求 ID，防止超时后的旧 Ack 被下一次等待误消费。
-    Ack { request_id: u32, ok: bool, reason: Option<String> },
+    Ack {
+        request_id: u32,
+        ok: bool,
+        reason: Option<String>,
+    },
     /// 新会话创建通知（返回 `tab -> session_id` 映射供客户端持久化）。
     SessionCreated { tab: u16, session_id: String },
 }
@@ -172,7 +184,8 @@ pub fn encode_frame(
     if payload.is_empty() || payload.len() > limit {
         return Err(ProtocolError("invalid frame payload length"));
     }
-    let len_u32 = u32::try_from(payload.len()).map_err(|_| ProtocolError("frame length overflow"))?;
+    let len_u32 =
+        u32::try_from(payload.len()).map_err(|_| ProtocolError("frame length overflow"))?;
     out.reserve(FRAME_HEADER_LEN + payload.len());
     out.push(frame_type);
     out.extend_from_slice(&len_u32.to_be_bytes());
@@ -181,10 +194,7 @@ pub fn encode_frame(
 }
 
 /// 直接复用 `winc_pty::protocol::Message::encode` 将上游消息封装为 `FRAME_PTY` 帧。
-pub fn encode_pty_message<M: Message>(
-    msg: &M,
-    out: &mut Vec<u8>,
-) -> Result<(), ProtocolError> {
+pub fn encode_pty_message<M: Message>(msg: &M, out: &mut Vec<u8>) -> Result<(), ProtocolError> {
     let mut inner = Vec::new();
     msg.encode(&mut inner);
     encode_frame(FRAME_PTY, &inner, out)
@@ -351,20 +361,22 @@ impl<'a> BinReader<'a> {
 }
 
 /// 将 [`CtrlRequest`] 编码为 `FRAME_CTRL` 外层帧追加到 `out`。
-pub fn encode_ctrl_request(
-    req: &CtrlRequest,
-    out: &mut Vec<u8>,
-) -> Result<(), ProtocolError> {
+pub fn encode_ctrl_request(req: &CtrlRequest, out: &mut Vec<u8>) -> Result<(), ProtocolError> {
     let mut payload = Vec::with_capacity(64);
     match req {
-        CtrlRequest::Hello { protocol_ver } => {
+        CtrlRequest::Hello {
+            protocol_ver,
+            request_id,
+        } => {
             payload.push(req_tag::HELLO);
             put_u32(&mut payload, *protocol_ver);
+            put_u32(&mut payload, *request_id);
         }
         CtrlRequest::ListSessions => {
             payload.push(req_tag::LIST_SESSIONS);
         }
         CtrlRequest::Attach {
+            request_id,
             session_id,
             tab,
             cols,
@@ -373,6 +385,7 @@ pub fn encode_ctrl_request(
             pixel_h,
         } => {
             payload.push(req_tag::ATTACH);
+            put_u32(&mut payload, *request_id);
             put_str(&mut payload, session_id)?;
             put_u16(&mut payload, *tab);
             put_u16(&mut payload, *cols);
@@ -380,12 +393,18 @@ pub fn encode_ctrl_request(
             put_u16(&mut payload, *pixel_w);
             put_u16(&mut payload, *pixel_h);
         }
-        CtrlRequest::Detach { session_id, request_id } => {
+        CtrlRequest::Detach {
+            session_id,
+            request_id,
+        } => {
             payload.push(req_tag::DETACH);
             put_str(&mut payload, session_id)?;
             put_u32(&mut payload, *request_id);
         }
-        CtrlRequest::Kill { session_id, request_id } => {
+        CtrlRequest::Kill {
+            session_id,
+            request_id,
+        } => {
             payload.push(req_tag::KILL);
             put_str(&mut payload, session_id)?;
             put_u32(&mut payload, *request_id);
@@ -405,9 +424,11 @@ pub fn decode_ctrl_request(payload: &[u8]) -> Result<CtrlRequest, ProtocolError>
     let req = match r.u8()? {
         req_tag::HELLO => CtrlRequest::Hello {
             protocol_ver: r.u32()?,
+            request_id: r.u32()?,
         },
         req_tag::LIST_SESSIONS => CtrlRequest::ListSessions,
         req_tag::ATTACH => CtrlRequest::Attach {
+            request_id: r.u32()?,
             session_id: r.string()?,
             tab: r.u16()?,
             cols: r.u16()?,
@@ -434,14 +455,16 @@ pub fn decode_ctrl_request(payload: &[u8]) -> Result<CtrlRequest, ProtocolError>
 
 /// 将 [`CtrlResponse`] 编码为 `FRAME_CTRL` 外层帧追加到 `out`。
 #[allow(dead_code)]
-pub fn encode_ctrl_response(
-    resp: &CtrlResponse,
-    out: &mut Vec<u8>,
-) -> Result<(), ProtocolError> {
+pub fn encode_ctrl_response(resp: &CtrlResponse, out: &mut Vec<u8>) -> Result<(), ProtocolError> {
     let mut payload = Vec::with_capacity(64);
     match resp {
-        CtrlResponse::HelloAck { pid, session_count } => {
+        CtrlResponse::HelloAck {
+            request_id,
+            pid,
+            session_count,
+        } => {
             payload.push(resp_tag::HELLO_ACK);
+            put_u32(&mut payload, *request_id);
             put_u32(&mut payload, *pid);
             let count = u32::try_from(*session_count)
                 .map_err(|_| ProtocolError("session count overflow"))?;
@@ -463,16 +486,22 @@ pub fn encode_ctrl_response(
             }
         }
         CtrlResponse::AttachResult {
+            request_id,
             session_id,
             ok,
             reason,
         } => {
             payload.push(resp_tag::ATTACH_RESULT);
+            put_u32(&mut payload, *request_id);
             put_str(&mut payload, session_id)?;
             payload.push(u8::from(*ok));
             put_opt_str(&mut payload, reason.as_deref())?;
         }
-        CtrlResponse::Ack { request_id, ok, reason } => {
+        CtrlResponse::Ack {
+            request_id,
+            ok,
+            reason,
+        } => {
             payload.push(resp_tag::ACK);
             put_u32(&mut payload, *request_id);
             payload.push(u8::from(*ok));
@@ -492,6 +521,7 @@ pub fn decode_ctrl_response(payload: &[u8]) -> Result<CtrlResponse, ProtocolErro
     let mut r = BinReader::new(payload);
     let resp = match r.u8()? {
         resp_tag::HELLO_ACK => CtrlResponse::HelloAck {
+            request_id: r.u32()?,
             pid: r.u32()?,
             session_count: r.u32()? as usize,
         },
@@ -515,6 +545,7 @@ pub fn decode_ctrl_response(payload: &[u8]) -> Result<CtrlResponse, ProtocolErro
             CtrlResponse::SessionList(items)
         }
         resp_tag::ATTACH_RESULT => CtrlResponse::AttachResult {
+            request_id: r.u32()?,
             session_id: r.string()?,
             ok: r.bool()?,
             reason: r.opt_string()?,
@@ -577,9 +608,11 @@ mod tests {
         let requests = [
             CtrlRequest::Hello {
                 protocol_ver: PROTOCOL_VERSION,
+                request_id: 1,
             },
             CtrlRequest::ListSessions,
             CtrlRequest::Attach {
+                request_id: 2,
                 session_id: "sess-01".to_owned(),
                 tab: 3,
                 cols: 100,
@@ -610,6 +643,7 @@ mod tests {
 
         let responses = [
             CtrlResponse::HelloAck {
+                request_id: 3,
                 pid: 4242,
                 session_count: 2,
             },
@@ -634,11 +668,13 @@ mod tests {
                 },
             ]),
             CtrlResponse::AttachResult {
+                request_id: 4,
                 session_id: "s1".to_owned(),
                 ok: false,
                 reason: Some("not found".to_owned()),
             },
             CtrlResponse::AttachResult {
+                request_id: 5,
                 session_id: "s1".to_owned(),
                 ok: true,
                 reason: None,
@@ -734,7 +770,7 @@ mod tests {
     #[test]
     fn socket_paths_include_protocol_version_and_pid() {
         let sock = daemon_socket_path(12345);
-        assert!(sock.ends_with(&format!("daemon-v{PROTOCOL_VERSION}-12345.sock")));
-        assert!(active_pointer_path().ends_with(&format!("active-v{PROTOCOL_VERSION}.path")));
+        assert!(sock.ends_with(format!("daemon-v{PROTOCOL_VERSION}-12345.sock")));
+        assert!(active_pointer_path().ends_with(format!("active-v{PROTOCOL_VERSION}.path")));
     }
 }

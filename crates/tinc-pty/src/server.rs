@@ -52,9 +52,7 @@ use self::conn::ClientConn;
 #[cfg(unix)]
 use self::session::{HANGUP_GRACE, Session};
 #[cfg(unix)]
-use self::spawn::{
-    inject_shell_integration, resolve_executable, spawn_unix_pty, user_login_shell,
-};
+use self::spawn::{inject_shell_integration, resolve_executable, spawn_unix_pty, user_login_shell};
 #[cfg(unix)]
 use super::protocol::{
     CtrlRequest, CtrlResponse, PROTOCOL_VERSION, RawFrame, SessionInfo, active_pointer_path,
@@ -69,6 +67,22 @@ const READ_BUDGET: usize = 1 << 20;
 const BACKGROUND_BUDGET: usize = 8 << 10;
 #[cfg(unix)]
 const MAX_PENDING_INPUT: usize = 16 << 20;
+/// 单个终端允许的最大列数/行数（防御畸形客户端用 `u16::MAX` 尺寸触发巨量终端分配）。
+#[cfg(unix)]
+const MAX_TERMINAL_COLS: u16 = 1000;
+#[cfg(unix)]
+const MAX_TERMINAL_ROWS: u16 = 400;
+
+/// 新建会话的初始尺寸钳制到安全范围（至少 1x1）；合法终端尺寸保持不变。
+#[cfg(unix)]
+fn clamp_terminal_size(size: Size) -> Size {
+    Size {
+        cols: size.cols.clamp(1, MAX_TERMINAL_COLS),
+        rows: size.rows.clamp(1, MAX_TERMINAL_ROWS),
+        width: size.width,
+        height: size.height,
+    }
+}
 /// 单次 `read_client` 最多处理的入站字节数；聊天型客户端分多轮消费，避免饿死其他会话。
 const CLIENT_READ_BUDGET: usize = 256 << 10;
 #[cfg(unix)]
@@ -372,12 +386,15 @@ impl DaemonServer {
 
     fn handle_ctrl_request(&mut self, client_id: u64, req: CtrlRequest) {
         match req {
-            CtrlRequest::Hello { protocol_ver } => {
+            CtrlRequest::Hello {
+                protocol_ver,
+                request_id,
+            } => {
                 if protocol_ver != PROTOCOL_VERSION {
                     self.queue_client_ctrl(
                         client_id,
                         &CtrlResponse::Ack {
-                            request_id: 0,
+                            request_id,
                             ok: false,
                             reason: Some(format!(
                                 "protocol mismatch: expected {PROTOCOL_VERSION}, got {protocol_ver}"
@@ -393,6 +410,7 @@ impl DaemonServer {
                     .count();
                 if let Some(c) = self.clients.get_mut(&client_id) {
                     c.queue_ctrl(&CtrlResponse::HelloAck {
+                        request_id,
                         pid: self.pid,
                         session_count,
                     });
@@ -417,6 +435,7 @@ impl DaemonServer {
                 self.queue_client_ctrl(client_id, &CtrlResponse::SessionList(list));
             }
             CtrlRequest::Attach {
+                request_id,
                 session_id,
                 tab,
                 cols,
@@ -431,6 +450,7 @@ impl DaemonServer {
                         self.queue_client_ctrl(
                             client_id,
                             &CtrlResponse::AttachResult {
+                                request_id,
                                 session_id,
                                 ok: false,
                                 reason: Some("session is closing".to_owned()),
@@ -444,6 +464,7 @@ impl DaemonServer {
                         self.queue_client_ctrl(
                             client_id,
                             &CtrlResponse::AttachResult {
+                                request_id,
                                 session_id,
                                 ok: false,
                                 reason: Some(
@@ -457,6 +478,7 @@ impl DaemonServer {
                     self.queue_client_ctrl(
                         client_id,
                         &CtrlResponse::AttachResult {
+                            request_id,
                             session_id,
                             ok: false,
                             reason: Some("session not found".to_owned()),
@@ -470,12 +492,15 @@ impl DaemonServer {
                     && let Some(prev) = self.sessions.get_mut(&prev_sid)
                 {
                     prev.attached = None;
+                    prev.pasting = None;
                 }
                 let Some(sess) = self.sessions.get_mut(&session_id) else {
                     return;
                 };
                 sess.attached = Some((client_id, tab));
                 sess.credit = true;
+                // 新附加/所有者变更视为上一批粘贴被中断，不接受旧批次的残留接纳状态。
+                sess.pasting = None;
                 if cols > 0 && rows > 0 && (cols != sess.cols || rows != sess.rows) {
                     sess.resize(Size {
                         cols,
@@ -499,6 +524,7 @@ impl DaemonServer {
                 let proc_name = proc_now.map(|(_, name)| name);
                 if let Some(c) = self.clients.get_mut(&client_id) {
                     c.queue_ctrl(&CtrlResponse::AttachResult {
+                        request_id,
                         session_id,
                         ok: true,
                         reason: None,
@@ -552,6 +578,7 @@ impl DaemonServer {
                         ),
                         _ => {
                             sess.attached = None;
+                            sess.pasting = None;
                             (true, None)
                         }
                     }
@@ -567,7 +594,10 @@ impl DaemonServer {
                     },
                 );
             }
-            CtrlRequest::Kill { session_id, request_id } => {
+            CtrlRequest::Kill {
+                session_id,
+                request_id,
+            } => {
                 let found = if let Some(sess) = self.sessions.get_mut(&session_id) {
                     sess.initiate_kill();
                     true
@@ -615,6 +645,8 @@ impl DaemonServer {
                     );
                     return;
                 }
+                // 初始终端尺寸同样来自客户端 u16；钳制后再交给 Terminal/openpty 分配。
+                let size = clamp_terminal_size(size);
                 let prog_bytes = program
                     .filter(|p| !p.is_empty())
                     .or_else(|| {
@@ -920,9 +952,15 @@ impl DaemonServer {
             sess.drain_md_filter();
             // 先处理终端自动回复（如 DA1/CPR 查询）写回 PTY。
             let responses = sess.term.take_responses();
+            let reserved = sess.paste_reserved();
             if !responses.is_empty()
                 && sess.master.is_some()
-                && sess.input.len() + responses.len() <= MAX_PENDING_INPUT
+                && sess
+                    .input
+                    .len()
+                    .saturating_add(responses.len())
+                    .saturating_add(reserved)
+                    <= MAX_PENDING_INPUT
             {
                 sess.input.extend(responses);
                 sess.write_input_nonblocking();
@@ -1117,6 +1155,7 @@ impl DaemonServer {
             for sess in self.sessions.values_mut() {
                 if sess.attached.is_some_and(|(c, _)| c == cid) {
                     sess.attached = None;
+                    sess.pasting = None;
                 }
             }
         }

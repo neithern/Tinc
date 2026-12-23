@@ -177,11 +177,7 @@ impl TincApp {
                     return;
                 }
                 if (is_page_down || is_page_up) && !in_settings_field {
-                    let step = 240.0;
-                    let delta = if is_page_down { step } else { -step };
-                    self.settings.scroll = (self.settings.scroll + delta)
-                        .clamp(0.0, self.settings.max_scroll);
-                    self.settings.keyboard_hit = None;
+                    self.scroll_settings_keyboard_page(is_page_down);
                     self.request_redraw();
                     return;
                 }

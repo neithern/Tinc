@@ -49,10 +49,12 @@ pub fn next_ctrl_request_id() -> u32 {
 
 fn ack_request_id(req: &CtrlRequest) -> Option<u32> {
     match req {
-        CtrlRequest::Detach { request_id, .. }
+        CtrlRequest::Hello { request_id, .. }
+        | CtrlRequest::Attach { request_id, .. }
+        | CtrlRequest::Detach { request_id, .. }
         | CtrlRequest::Kill { request_id, .. }
         | CtrlRequest::PruneDetached { request_id } => Some(*request_id),
-        _ => None,
+        CtrlRequest::ListSessions => None,
     }
 }
 
@@ -145,7 +147,10 @@ impl DaemonWriter {
                     return Err(if ready == 0 {
                         "pty-daemon write timed out".to_owned()
                     } else {
-                        format!("pty-daemon write poll failed: {}", io::Error::last_os_error())
+                        format!(
+                            "pty-daemon write poll failed: {}",
+                            io::Error::last_os_error()
+                        )
                     });
                 }
                 Err(err) => {
@@ -294,10 +299,7 @@ impl DaemonClient {
     }
 
     /// 连接到指定 Unix Domain Socket 路径，并启动后台读线程在收到终端帧/控制响应时触发 `wake`。
-    pub fn connect_socket_with_wake(
-        path: &Path,
-        wake: Option<WakeFn>,
-    ) -> Result<Self, String> {
+    pub fn connect_socket_with_wake(path: &Path, wake: Option<WakeFn>) -> Result<Self, String> {
         #[cfg(unix)]
         {
             let stream = UnixStream::connect(path)
@@ -475,8 +477,7 @@ impl DaemonClient {
                         }
                         _ => true,
                     }
-            })
-                && let Some(resp) = inbox.ctrl_inbox.remove(idx)
+            }) && let Some(resp) = inbox.ctrl_inbox.remove(idx)
             {
                 return Ok(resp);
             }
@@ -500,17 +501,31 @@ impl DaemonClient {
     /// 执行协议握手，返回 `(daemon_pid, session_count)`。
     #[allow(dead_code)]
     pub fn hello(&self, timeout: Duration) -> Result<(u32, usize), String> {
+        let request_id = next_ctrl_request_id();
         match self.send_ctrl_and_wait_matching(
             &CtrlRequest::Hello {
                 protocol_ver: PROTOCOL_VERSION,
+                request_id,
             },
-            |r| matches!(r, CtrlResponse::HelloAck { .. } | CtrlResponse::Ack { ok: false, .. }),
+            |r| match r {
+                CtrlResponse::HelloAck {
+                    request_id: rid, ..
+                } => *rid == request_id,
+                CtrlResponse::Ack {
+                    request_id: rid,
+                    ok: false,
+                    ..
+                } => *rid == request_id,
+                _ => false,
+            },
             timeout,
         )? {
-            CtrlResponse::HelloAck { pid, session_count } => Ok((pid, session_count)),
-            CtrlResponse::Ack { ok: false, reason, .. } => {
-                Err(reason.unwrap_or_else(|| "pty-daemon handshake rejected".to_owned()))
-            }
+            CtrlResponse::HelloAck {
+                pid, session_count, ..
+            } => Ok((pid, session_count)),
+            CtrlResponse::Ack {
+                ok: false, reason, ..
+            } => Err(reason.unwrap_or_else(|| "pty-daemon handshake rejected".to_owned())),
             other => Err(format!("unexpected hello response: {other:?}")),
         }
     }
@@ -537,8 +552,10 @@ impl DaemonClient {
         size: Size,
         timeout: Duration,
     ) -> Result<(), String> {
+        let request_id = next_ctrl_request_id();
         match self.send_ctrl_and_wait_matching(
             &CtrlRequest::Attach {
+                request_id,
                 session_id: session_id.to_owned(),
                 tab,
                 cols: size.cols,
@@ -546,7 +563,10 @@ impl DaemonClient {
                 pixel_w: size.width,
                 pixel_h: size.height,
             },
-            |r| matches!(r, CtrlResponse::AttachResult { session_id: sid, .. } if sid == session_id),
+            |r| {
+                matches!(r, CtrlResponse::AttachResult { request_id: rid, session_id: sid, .. }
+                    if *rid == request_id && sid == session_id)
+            },
             timeout,
         )? {
             CtrlResponse::AttachResult { ok: true, .. } => Ok(()),
@@ -570,9 +590,9 @@ impl DaemonClient {
             timeout,
         )? {
             CtrlResponse::Ack { ok: true, .. } => Ok(()),
-            CtrlResponse::Ack { ok: false, reason, .. } => {
-                Err(reason.unwrap_or_else(|| "detach failed".to_owned()))
-            }
+            CtrlResponse::Ack {
+                ok: false, reason, ..
+            } => Err(reason.unwrap_or_else(|| "detach failed".to_owned())),
             other => Err(format!("unexpected detach response: {other:?}")),
         }
     }
@@ -590,9 +610,9 @@ impl DaemonClient {
             timeout,
         )? {
             CtrlResponse::Ack { ok: true, .. } => Ok(()),
-            CtrlResponse::Ack { ok: false, reason, .. } => {
-                Err(reason.unwrap_or_else(|| "kill failed".to_owned()))
-            }
+            CtrlResponse::Ack {
+                ok: false, reason, ..
+            } => Err(reason.unwrap_or_else(|| "kill failed".to_owned())),
             other => Err(format!("unexpected kill response: {other:?}")),
         }
     }
@@ -607,9 +627,9 @@ impl DaemonClient {
             timeout,
         )? {
             CtrlResponse::Ack { ok: true, .. } => Ok(()),
-            CtrlResponse::Ack { ok: false, reason, .. } => {
-                Err(reason.unwrap_or_else(|| "prune_detached failed".to_owned()))
-            }
+            CtrlResponse::Ack {
+                ok: false, reason, ..
+            } => Err(reason.unwrap_or_else(|| "prune_detached failed".to_owned())),
             other => Err(format!("unexpected prune_detached response: {other:?}")),
         }
     }
@@ -720,7 +740,8 @@ mod tests {
                             assert_eq!(
                                 decode_ctrl_request(&p).unwrap(),
                                 CtrlRequest::Hello {
-                                    protocol_ver: PROTOCOL_VERSION
+                                    protocol_ver: PROTOCOL_VERSION,
+                                    request_id: 77,
                                 }
                             );
                             got_ctrl = true;
@@ -738,6 +759,7 @@ mod tests {
             let mut reply = Vec::new();
             encode_ctrl_response(
                 &CtrlResponse::HelloAck {
+                    request_id: 77,
                     pid: 99,
                     session_count: 1,
                 },
@@ -761,6 +783,7 @@ mod tests {
         client
             .send_ctrl(&CtrlRequest::Hello {
                 protocol_ver: PROTOCOL_VERSION,
+                request_id: 77,
             })
             .expect("send_ctrl");
         client.send(&ToHelper::Clear { tab: 5 }).expect("send");
@@ -780,6 +803,7 @@ mod tests {
         assert_eq!(
             client.poll_ctrl(),
             Some(CtrlResponse::HelloAck {
+                request_id: 77,
                 pid: 99,
                 session_count: 1
             })
@@ -790,10 +814,8 @@ mod tests {
 
     #[test]
     fn send_ctrl_and_wait_matching_preserves_unmatched_session_created() {
-        let sock = std::env::temp_dir().join(format!(
-            "tinc-pty-client-match-{}.sock",
-            std::process::id()
-        ));
+        let sock =
+            std::env::temp_dir().join(format!("tinc-pty-client-match-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&sock);
         let listener = UnixListener::bind(&sock).expect("bind test socket");
 
@@ -808,12 +830,16 @@ mod tests {
                 }
                 dec.push(&buf[..n]);
                 if let Ok(Some(RawFrame::Ctrl(payload))) = dec.next_frame()
-                    && let Ok(CtrlRequest::Attach { session_id, .. }) =
-                        decode_ctrl_request(&payload)
+                    && let Ok(CtrlRequest::Attach {
+                        request_id,
+                        session_id,
+                        ..
+                    }) = decode_ctrl_request(&payload)
                 {
                     let mut reply = Vec::new();
                     encode_ctrl_response(
                         &CtrlResponse::AttachResult {
+                            request_id,
                             session_id,
                             ok: true,
                             reason: None,
@@ -879,27 +905,172 @@ mod tests {
                 assert!(n > 0);
                 dec.push(&buf[..n]);
                 if let Ok(Some(RawFrame::Ctrl(payload))) = dec.next_frame()
-                    && let Ok(CtrlRequest::Detach { request_id, .. }) = decode_ctrl_request(&payload)
+                    && let Ok(CtrlRequest::Detach { request_id, .. }) =
+                        decode_ctrl_request(&payload)
                 {
                     let wrong_id = request_id.wrapping_add(1);
                     let mut reply = Vec::new();
                     encode_ctrl_response(
-                        &CtrlResponse::Ack { request_id: wrong_id, ok: true, reason: None },
+                        &CtrlResponse::Ack {
+                            request_id: wrong_id,
+                            ok: true,
+                            reason: None,
+                        },
                         &mut reply,
-                    ).unwrap();
+                    )
+                    .unwrap();
                     encode_ctrl_response(
-                        &CtrlResponse::Ack { request_id, ok: false, reason: Some("correct request id".to_owned()) },
+                        &CtrlResponse::Ack {
+                            request_id,
+                            ok: false,
+                            reason: Some("correct request id".to_owned()),
+                        },
                         &mut reply,
-                    ).unwrap();
-                    peer.write_all(&reply).expect("write corrupted then correct ack");
+                    )
+                    .unwrap();
+                    peer.write_all(&reply)
+                        .expect("write corrupted then correct ack");
                     break;
                 }
             }
         });
         let client = DaemonClient::connect_socket(&sock).expect("connect");
         // 先到的 Ack 携带旧/错误 request_id：即使 ok=true 也不能被本次 detach 接受。
-        let err = client.detach("s-target-1", Duration::from_secs(2)).unwrap_err();
-        assert!(err.contains("correct request id"), "unexpected error: {err}");
+        let err = client
+            .detach("s-target-1", Duration::from_secs(2))
+            .unwrap_err();
+        assert!(
+            err.contains("correct request id"),
+            "unexpected error: {err}"
+        );
+        server_thread.join().expect("server");
+        let _ = std::fs::remove_file(&sock);
+    }
+
+    #[test]
+    fn hello_and_attach_ignore_stale_responses_with_wrong_request_id() {
+        let sock = std::env::temp_dir().join(format!(
+            "tinc-pty-client-stale-hello-attach-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).expect("bind test socket");
+        let server_thread = std::thread::spawn(move || {
+            let (mut peer, _) = listener.accept().expect("accept");
+            let mut dec = FrameDecoder::default();
+            let mut buf = [0u8; 4096];
+            let (mut saw_hello, mut saw_attach) = (false, false);
+            while !(saw_hello && saw_attach) {
+                let n = peer.read(&mut buf).expect("read");
+                assert!(n > 0);
+                dec.push(&buf[..n]);
+                while let Some(frame) = dec.next_frame().expect("frame") {
+                    let RawFrame::Ctrl(payload) = frame else {
+                        continue;
+                    };
+                    match decode_ctrl_request(&payload).unwrap() {
+                        CtrlRequest::Hello { request_id, .. } => {
+                            saw_hello = true;
+                            let stale = request_id.wrapping_add(1);
+                            let mut reply = Vec::new();
+                            encode_ctrl_response(
+                                &CtrlResponse::HelloAck {
+                                    request_id: stale,
+                                    pid: 1,
+                                    session_count: 0,
+                                },
+                                &mut reply,
+                            )
+                            .unwrap();
+                            encode_ctrl_response(
+                                &CtrlResponse::Ack {
+                                    request_id: stale,
+                                    ok: false,
+                                    reason: Some("stale hello ack".to_owned()),
+                                },
+                                &mut reply,
+                            )
+                            .unwrap();
+                            encode_ctrl_response(
+                                &CtrlResponse::HelloAck {
+                                    request_id,
+                                    pid: 777,
+                                    session_count: 3,
+                                },
+                                &mut reply,
+                            )
+                            .unwrap();
+                            peer.write_all(&reply).expect("write hello replies");
+                        }
+                        CtrlRequest::Attach {
+                            request_id,
+                            session_id,
+                            ..
+                        } => {
+                            saw_attach = true;
+                            let stale = request_id.wrapping_add(1);
+                            let mut reply = Vec::new();
+                            encode_ctrl_response(
+                                &CtrlResponse::AttachResult {
+                                    request_id: stale,
+                                    session_id: session_id.clone(),
+                                    ok: false,
+                                    reason: Some("stale attach result".to_owned()),
+                                },
+                                &mut reply,
+                            )
+                            .unwrap();
+                            encode_ctrl_response(
+                                &CtrlResponse::AttachResult {
+                                    request_id,
+                                    session_id,
+                                    ok: true,
+                                    reason: None,
+                                },
+                                &mut reply,
+                            )
+                            .unwrap();
+                            peer.write_all(&reply).expect("write attach replies");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+
+        let client = DaemonClient::connect_socket(&sock).expect("connect");
+        let (pid, session_count) = client
+            .hello(Duration::from_secs(2))
+            .expect("hello must ignore stale Ack/HelloAck with another request id");
+        assert_eq!((pid, session_count), (777, 3));
+        client
+            .attach(
+                "s-target-1",
+                1,
+                Size {
+                    cols: 80,
+                    rows: 24,
+                    width: 0,
+                    height: 0,
+                },
+                Duration::from_secs(2),
+            )
+            .expect("attach must ignore stale AttachResult with another request id");
+
+        // 错误 request_id 的旧响应不能被消费，仍按到达顺序留在 ctrl_inbox 中。
+        let stale: Vec<CtrlResponse> = std::iter::from_fn(|| client.poll_ctrl()).collect();
+        assert_eq!(
+            stale.len(),
+            3,
+            "stale responses should remain queued: {stale:?}"
+        );
+        assert!(matches!(stale[0], CtrlResponse::HelloAck { .. }));
+        assert!(matches!(stale[1], CtrlResponse::Ack { ok: false, .. }));
+        assert!(matches!(
+            stale[2],
+            CtrlResponse::AttachResult { ok: false, .. }
+        ));
+
         server_thread.join().expect("server");
         let _ = std::fs::remove_file(&sock);
     }

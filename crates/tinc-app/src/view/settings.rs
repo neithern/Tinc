@@ -253,6 +253,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
             }
         }
     });
+    add_setting_row_hover_targets(app, body, x, w);
 
     let content_h = (end_y + app.settings.scroll) - body.y + SETTINGS_BOTTOM;
     app.settings.max_scroll = (content_h - body.h).max(0.0);
@@ -303,6 +304,60 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     app.settings.hits.push((card, Hit::Card));
     if !standalone {
         app.settings.hits.push((full, Hit::Backdrop));
+    }
+}
+
+/// 为带说明的单控件设置行补一个行级 hover/点击目标：复用该行唯一控件的 `Hit`，
+/// 使鼠标悬停在标题或说明文字上时也能通过 `settings.hit_at` 进入相同的说明 Tooltip。
+/// 多控件行（步进 / 分段 / 主题网格等）跳过，避免标签点击误触发某个子控件；
+/// 复用同一 Hit 不会新增键盘 Tab 停靠点（循环焦点按 Hit 去重）。
+fn add_setting_row_hover_targets(app: &mut App, body: Rect, x: f32, w: f32) {
+    let content_left = x + SETTINGS_INSET;
+    let content_right = x + w - SETTINGS_INSET;
+    let mut aliases: Vec<(Rect, Hit)> = Vec::new();
+    for key in ALL_SETTINGS {
+        if setting_desc(key).is_none() {
+            continue;
+        }
+        let mut control: Option<(Rect, Hit)> = None;
+        let mut multiple = false;
+        let mut seen: Vec<Hit> = Vec::new();
+        for &(rect, hit) in &app.settings.hits {
+            if crate::app::settings::setting_key_for_hit(hit) != Some(key)
+                || matches!(hit, Hit::Reset(_))
+            {
+                continue;
+            }
+            if seen.contains(&hit) {
+                continue;
+            }
+            seen.push(hit);
+            if control.is_some() {
+                multiple = true;
+                break;
+            }
+            control = Some((rect, hit));
+        }
+        if multiple {
+            continue;
+        }
+        let Some((control_rect, hit)) = control else {
+            continue;
+        };
+        let row_h = setting_row_height(key);
+        let center_y = control_rect.y + control_rect.h * 0.5;
+        let row = Rect::new(
+            content_left,
+            center_y - row_h * 0.5,
+            (control_rect.x - 8.0 - content_left).max(0.0),
+            row_h,
+        );
+        if row.w >= 16.0 && row.x + row.w <= content_right + 1.0 {
+            aliases.push((row, hit));
+        }
+    }
+    for (rect, hit) in aliases {
+        push_clipped_hit(&mut app.settings.hits, rect, body, hit);
     }
 }
 
