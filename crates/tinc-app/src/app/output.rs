@@ -25,7 +25,7 @@ pub(super) struct OutputStart {
 impl TincApp {
     /// 保存终端最近输出的目录；下拉终端、关闭了恢复输出，或无状态路径时返回 `None`。
     pub(super) fn terminal_outputs_dir(&self) -> Option<PathBuf> {
-        if self.is_quick_terminal || self.config.terminal_restore_output == Some(false) {
+        if self.flags.is_quick_terminal || self.config.terminal_restore_output == Some(false) {
             return None;
         }
         winc_config::terminal_outputs_dir(state::state_path().as_deref()?)
@@ -54,8 +54,8 @@ impl TincApp {
         welcome: Vec<u8>,
         replay_path: PathBuf,
     ) {
-        let shell = self.shell.clone();
-        let wake = Arc::clone(&self.wake);
+        let shell = self.window_host.shell.clone();
+        let wake = Arc::clone(&self.window_host.wake);
         let loaded = std::thread::Builder::new()
             .name(format!("tinc-replay-{pane_id}"))
             .spawn(move || {
@@ -64,7 +64,7 @@ impl TincApp {
                 wake();
             });
         if loaded.is_ok() {
-            self.pending_replays
+            self.session_lifecycle.pending_replays
                 .insert(pane_id, PendingReplaySpawn { spawn, welcome });
         } else {
             // 线程创建失败：退回无回放启动，至少不丢失 Spawn。
@@ -78,7 +78,7 @@ impl TincApp {
 
     /// 后台回放就绪：补上回放与欢迎输出后发出延迟的 Spawn。
     pub(crate) fn complete_deferred_replay(&mut self, pane_id: u16, mut bytes: Vec<u8>) {
-        let Some(mut pending) = self.pending_replays.remove(&pane_id) else {
+        let Some(mut pending) = self.session_lifecycle.pending_replays.remove(&pane_id) else {
             return;
         };
         if self.pane_by_id(pane_id).is_none() {

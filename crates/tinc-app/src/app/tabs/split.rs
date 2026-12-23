@@ -49,7 +49,7 @@ impl TincApp {
         };
         let tab = &self.tabs[tab_idx];
         let body = self.body_rect();
-        if self.pending_spawns.is_empty() {
+        if self.session_lifecycle.pending_spawns.is_empty() {
             if tab.pane_count() >= MAX_PANES_PER_TAB {
                 return Err(SplitLimit::Panes);
             }
@@ -59,7 +59,7 @@ impl TincApp {
                 .map_or(Ok(()), |layout| layout.check_split_axis_in(body, pane_id, axis));
         }
         let pending_splits: Vec<(u16, SplitAxis, Option<u16>)> = self
-            .pending_spawns
+            .session_lifecycle.pending_spawns
             .iter()
             .filter_map(|req| req.split_into.map(|(p, a)| (p, a, req.id)))
             .filter(|&(parent_id, _, _)| tab.panes().any(|pane| pane.id == parent_id))
@@ -95,7 +95,7 @@ impl TincApp {
         self.check_split_pane_axis(pane_id, axis)?;
         let id = prealloc_id.then(|| self.alloc_pane_id());
         self.finish_rename(true);
-        self.pending_spawns.push(PendingSpawn {
+        self.session_lifecycle.pending_spawns.push(PendingSpawn {
             id,
             cwd,
             split_into: Some((pane_id, axis)),

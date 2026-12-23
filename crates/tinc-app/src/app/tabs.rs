@@ -110,7 +110,7 @@ impl TincApp {
 
     /// 关闭除 `keep_index` 与已固定标签外的所有其他标签。
     pub(crate) fn close_other_tabs(&mut self, keep_index: usize) {
-        let busy: Vec<String> = if self.crashed {
+        let busy: Vec<String> = if self.flags.crashed {
             Vec::new()
         } else {
             self.tabs
@@ -120,7 +120,7 @@ impl TincApp {
                 .flat_map(|(_, tab)| tab.panes())
                 .filter(|p| {
                     !self
-                        .hc_panes
+                        .hc_runtime.panes
                         .get(&p.id)
                         .is_some_and(|hp| hp.mode == hc::HcMode::Attached)
                 })
@@ -164,68 +164,68 @@ impl TincApp {
     /// 分配一个不与 `0`（布局哨兵）、现存窗格或待启动窗格碰撞的新窗格 ID。
     pub(super) fn alloc_pane_id(&mut self) -> u16 {
         for _ in 0..u16::MAX {
-            self.next_id = self.next_id.wrapping_add(1);
-            let cand = self.next_id;
+            self.request_state.next_id = self.request_state.next_id.wrapping_add(1);
+            let cand = self.request_state.next_id;
             if cand != 0
                 && self.pane_by_id(cand).is_none()
-                && !self.pending_spawns.iter().any(|p| p.id == Some(cand))
+                && !self.session_lifecycle.pending_spawns.iter().any(|p| p.id == Some(cand))
             {
                 return cand;
             }
         }
-        self.next_id = self.next_id.wrapping_add(1).max(1);
-        self.next_id
+        self.request_state.next_id = self.request_state.next_id.wrapping_add(1).max(1);
+        self.request_state.next_id
     }
 
     fn cleanup_pane_metadata(&mut self, id: u16) {
-        if self.rect_select == Some(id) {
-            self.rect_select = None;
+        if self.pointer.rect_select == Some(id) {
+            self.pointer.rect_select = None;
         }
-        self.pane_ssh.remove(&id);
-        self.pane_tags.remove(&id);
-        self.pane_shell_titles.remove(&id);
-        self.pane_command_titles.remove(&id);
-        self.locked_panes.remove(&id);
-        self.external_writes.remove(&id);
-        self.bell_flashes.remove(&id);
-        self.requests.retain(|_, &mut (tab_id, _)| tab_id != id);
+        self.paste_state.pane_ssh.remove(&id);
+        self.pane_ui.pane_tags.remove(&id);
+        self.pane_ui.pane_shell_titles.remove(&id);
+        self.pane_ui.pane_command_titles.remove(&id);
+        self.pane_ui.locked_panes.remove(&id);
+        self.pane_ui.external_writes.remove(&id);
+        self.pane_ui.bell_flashes.remove(&id);
+        self.request_state.requests.retain(|_, &mut (tab_id, _)| tab_id != id);
         self.notify_ipc_waiters(id, WaitEvent::Closed);
-        if self.find.as_ref().is_some_and(|f| f.tab == id) {
+        if self.search_state.find.as_ref().is_some_and(|f| f.tab == id) {
             self.close_find();
         }
-        if self.rename.as_deref().is_some_and(|(tid, _)| *tid == id) {
-            self.rename = None;
+        if self.search_state.rename.as_deref().is_some_and(|(tid, _)| *tid == id) {
+            self.search_state.rename = None;
             self.settle_focus();
         }
     }
 
     /// 重新启动当前已退出或断开的终端窗格（或重启已退出的辅助进程）。
     pub fn restart_active_tab(&mut self) {
-        if self.crashed {
+        if self.flags.crashed {
             let cwd = self
                 .tabs
                 .get(self.active)
                 .map(|t| t.cwd.clone())
                 .unwrap_or_default();
-            if !self.is_quick_terminal
+            if !self.flags.is_quick_terminal
                 && let Some(snapshot) = self.snapshot_state()
                 && !snapshot.tabs.is_empty()
             {
-                self.restore_state = Some(Box::new(snapshot));
+                self.session_lifecycle.restore_state = Some(Box::new(snapshot));
             }
             let old_ids: Vec<u16> = self.tabs.iter().flat_map(|t| t.panes()).map(|p| p.id).collect();
             for old_id in old_ids {
                 self.cleanup_pane_metadata(old_id);
             }
             self.clear_all_inline_agents();
-            self.hc_panes.clear();
+            self.hc_runtime.panes.clear();
             self.tabs.clear();
             self.split_layouts.clear();
-            self.deferred_tab_spawns.clear();
-            self.deferred_tab_spawn_at = None;
+            self.session_lifecycle.deferred_tab_spawns.clear();
+            self.timers.deferred_tab_spawn_at = None;
             self.active = 0;
-            if self.restore_state.is_none() {
-                self.pending_spawns.push(PendingSpawn {
+            if self.session_lifecycle.restore_state.is_none() {
+                self.session_lifecycle.pending_spawns.push(PendingSpawn {
                     id: None,
                     cwd,
                     split_into: None,
@@ -258,7 +258,7 @@ impl TincApp {
         let explicit = saved_shell.as_deref().and_then(terminal::command_words);
         let (program, args) = self.spawn_shell(explicit);
         let new_id = self.alloc_pane_id();
-        let env = local_env(&self.config, self.window_key, new_id);
+        let env = local_env(&self.config, self.window_host.window_key, new_id);
         let output = self.start_pane_output(None);
         let (output_name, record) = match output {
             Some(out) => (Some(out.name), Some(out.record)),
@@ -295,13 +295,13 @@ impl TincApp {
         };
         self.spawn_local_on_routed_transport(new_id, &spawn_msg);
         self.kill_or_close_pane_transport(old_id, had_output);
-        if let Some(tag) = self.pane_tags.remove(&old_id) {
-            self.pane_tags.insert(new_id, tag);
+        if let Some(tag) = self.pane_ui.pane_tags.remove(&old_id) {
+            self.pane_ui.pane_tags.insert(new_id, tag);
         }
-        if self.locked_panes.remove(&old_id) {
-            self.locked_panes.insert(new_id);
+        if self.pane_ui.locked_panes.remove(&old_id) {
+            self.pane_ui.locked_panes.insert(new_id);
         }
-        self.hc_panes.remove(&old_id);
+        self.hc_runtime.panes.remove(&old_id);
         self.discard_inline_agent_for_pane(old_id);
         self.cleanup_pane_metadata(old_id);
         self.invalidate_agent_panel_cache();
@@ -325,7 +325,7 @@ impl TincApp {
 
     /// 重新打开最近关闭的标签页（`⇧⌘T`，沿用原工作目录）。
     pub(crate) fn reopen_closed_tab(&mut self) {
-        if let Some(cwd) = self.closed_tabs.pop() {
+        if let Some(cwd) = self.session_lifecycle.closed_tabs.pop() {
             self.new_tab(cwd);
         }
     }
@@ -403,7 +403,7 @@ impl TincApp {
         } else if self.focus == Focus::AgentPanel {
             self.set_focus(Focus::Terminal);
         }
-        self.pending_spawns.push(PendingSpawn {
+        self.session_lifecycle.pending_spawns.push(PendingSpawn {
             id: None,
             cwd,
             split_into: None,
@@ -431,7 +431,7 @@ impl TincApp {
         } else if self.focus == Focus::AgentPanel {
             self.set_focus(Focus::Terminal);
         }
-        self.pending_spawns.push(PendingSpawn {
+        self.session_lifecycle.pending_spawns.push(PendingSpawn {
             id: None,
             cwd: Vec::new(),
             split_into: None,
@@ -496,7 +496,7 @@ impl TincApp {
                 }
             }
         }
-        if let Some(window) = &self.window {
+        if let Some(window) = &self.window_host.window {
             window.focus_window();
         }
     }
@@ -526,20 +526,20 @@ impl TincApp {
 
     /// 判断指定窗格是否处于锁定保护状态（拒绝外部 IPC 写入）。
     pub(crate) fn is_pane_locked(&self, id: u16) -> bool {
-        self.locked_panes.contains(&id)
+        self.pane_ui.locked_panes.contains(&id)
     }
 
     /// 判断当前活动窗格是否已锁定。
     pub(crate) fn active_pane_locked(&self) -> bool {
         self.tabs
             .get(self.active)
-            .is_some_and(|t| self.locked_panes.contains(&t.id))
+            .is_some_and(|t| self.pane_ui.locked_panes.contains(&t.id))
     }
 
     /// 切换指定窗格的锁定保护状态。
     pub(crate) fn toggle_lock_pane(&mut self, id: u16) {
-        if !self.locked_panes.remove(&id) {
-            self.locked_panes.insert(id);
+        if !self.pane_ui.locked_panes.remove(&id) {
+            self.pane_ui.locked_panes.insert(id);
         }
         self.invalidate_agent_panel_cache();
         self.request_redraw();
@@ -566,12 +566,12 @@ impl TincApp {
 
     /// 返回指定窗格外部写入高亮的当前不透明度（0.0–1.0）。
     pub(crate) fn external_write_alpha(&self, id: u16) -> f32 {
-        Self::flash_alpha(&self.external_writes, id, EXTERNAL_WRITE_FLASH)
+        Self::flash_alpha(&self.pane_ui.external_writes, id, EXTERNAL_WRITE_FLASH)
     }
 
     /// 返回指定窗格终端响铃视觉闪烁的当前不透明度（0.0–1.0）。
     pub(crate) fn bell_flash_alpha(&self, id: u16) -> f32 {
-        Self::flash_alpha(&self.bell_flashes, id, BELL_FLASH)
+        Self::flash_alpha(&self.pane_ui.bell_flashes, id, BELL_FLASH)
     }
 
 
@@ -587,14 +587,14 @@ impl TincApp {
 
     /// 请求关闭当前窗口；若仍有程序在运行且启用了关闭前确认，则弹出窗口内确认浮层。
     pub fn request_close_window(&mut self) {
-        if self.is_settings_window {
+        if self.flags.is_settings_window {
             self.flush_pending_config_saves();
-            self.should_close = true;
+            self.flags.should_close = true;
             return;
         }
-        if self.is_quick_terminal {
+        if self.flags.is_quick_terminal {
             #[cfg(target_os = "macos")]
-            if let Some(window) = &self.window {
+            if let Some(window) = &self.window_host.window {
                 crate::macos::hide_quick_window(
                     window,
                     false,
@@ -606,14 +606,14 @@ impl TincApp {
         }
         // `herdr-core` 与内置 `pty-daemon` 托管的窗格在关闭窗口时仅断开附加，进程会在后台继续保活，
         // 因此仅非保活的本地前台进程会因关窗被终止并需要确认。
-        let (local_busy, kept_busy) = if self.crashed {
+        let (local_busy, kept_busy) = if self.flags.crashed {
             (Vec::new(), 0)
         } else {
             split_busy_panes(self.tabs.iter().flat_map(|t| t.panes()).map(|p| {
-                let kept_by_daemon = self.daemon_pool.pane_sessions.contains_key(&p.id)
+                let kept_by_daemon = self.transport_state.daemon_pool.pane_sessions.contains_key(&p.id)
                     && self.should_keep_daemon_pane_on_close(p);
                 (
-                    self.hc_panes.contains_key(&p.id) || kept_by_daemon,
+                    self.hc_runtime.panes.contains_key(&p.id) || kept_by_daemon,
                     self.busy_pane_confirm_title(p),
                 )
             }))
@@ -631,8 +631,8 @@ impl TincApp {
                     "另有 {kept_busy} 个保活终端将在后台继续运行。",
                     "{kept_busy} persistent terminal(s) will keep running in the background."
                 ));
-            } else if self.hc_config.backend == hc::TerminalBackend::Local
-                && self.hc_config.local_keep_alive == hc::LocalKeepAlive::Off
+            } else if self.hc_runtime.config.backend == hc::TerminalBackend::Local
+                && self.hc_runtime.config.local_keep_alive == hc::LocalKeepAlive::Off
             {
                 detail.push(' ');
                 detail.push_str(crate::i18n::tr(
@@ -649,15 +649,15 @@ impl TincApp {
             );
             return;
         }
-        self.should_close = true;
+        self.flags.should_close = true;
     }
 
     /// 关闭当前活动终端窗格；若为标签内最后一个窗格则关闭整个标签。
     pub fn close_active_pane(&mut self) {
         let Some(id) = self.tabs.get(self.active).map(|t| t.id) else {
-            if self.is_quick_terminal {
+            if self.flags.is_quick_terminal {
                 #[cfg(target_os = "macos")]
-                if let Some(window) = &self.window {
+                if let Some(window) = &self.window_host.window {
                     crate::macos::hide_quick_window(
                         window,
                         false,
@@ -666,7 +666,7 @@ impl TincApp {
                     );
                 }
             } else {
-                self.should_close = true;
+                self.flags.should_close = true;
             }
             return;
         };
@@ -676,10 +676,10 @@ impl TincApp {
     /// 关闭指定终端窗格（有前台进程且未关闭二次确认时先弹出确认框）。
     pub(super) fn close_pane_with_confirm(&mut self, id: u16) {
         let is_attached_hc = self
-            .hc_panes
+            .hc_runtime.panes
             .get(&id)
             .is_some_and(|hp| hp.mode == hc::HcMode::Attached);
-        if !self.crashed
+        if !self.flags.crashed
             && !is_attached_hc
             && self.config.terminal_confirm_close != Some(false)
             && let Some(name) = self
@@ -705,13 +705,13 @@ impl TincApp {
             return;
         };
         let ids: Vec<u16> = tab.panes().map(|p| p.id).collect();
-        let busy: Vec<String> = if self.crashed {
+        let busy: Vec<String> = if self.flags.crashed {
             Vec::new()
         } else {
             tab.panes()
                 .filter(|p| {
                     !self
-                        .hc_panes
+                        .hc_runtime.panes
                         .get(&p.id)
                         .is_some_and(|hp| hp.mode == hc::HcMode::Attached)
                 })
@@ -736,19 +736,19 @@ impl TincApp {
 
     pub(super) fn close_pane_by_id(&mut self, id: u16) {
         let Some(index) = self.tab_index_for_pane(id) else {
-            // `!self.ready` 期间通过 IPC 预分配但尚未落地的窗格：直接取消待启动项。
-            self.pending_spawns.retain(|req| req.id != Some(id));
+            // `!self.flags.ready` 期间通过 IPC 预分配但尚未落地的窗格：直接取消待启动项。
+            self.session_lifecycle.pending_spawns.retain(|req| req.id != Some(id));
             return;
         };
         let had_output = self.pane_by_id(id).is_some_and(|p| p.output.is_some());
-        self.pane_ssh.remove(&id);
-        self.dsh_seen_tool_blocks.retain(|&(pane, _)| pane != id);
+        self.paste_state.pane_ssh.remove(&id);
+        self.pane_ui.dsh_seen_tool_blocks.retain(|&(pane, _)| pane != id);
         self.discard_inline_agent_for_pane(id);
-        if let Some(hp) = self.hc_panes.remove(&id)
+        if let Some(hp) = self.hc_runtime.panes.remove(&id)
             && hp.mode == hc::HcMode::Owned
             && !hp.addr.is_empty()
         {
-            hc::spawn_kill(self.hc_config.clone(), hp.addr);
+            hc::spawn_kill(self.hc_runtime.config.clone(), hp.addr);
         }
         // 先将窗格从 `self.tabs` 移除，再发关闭/清理并释放空闲传输，
         // 防止期间排空的 `SessionCreated` 看到窗格仍在 `self.tabs` 中而误写回 `pane_sessions`。
@@ -756,10 +756,10 @@ impl TincApp {
         if let Some(pos) = all.iter().position(|t| t.id == id) {
             let removed = all.remove(pos);
             if all.is_empty() {
-                if self.closed_tabs.len() >= 10 {
-                    self.closed_tabs.remove(0);
+                if self.session_lifecycle.closed_tabs.len() >= 10 {
+                    self.session_lifecycle.closed_tabs.remove(0);
                 }
-                self.closed_tabs.push(removed.cwd);
+                self.session_lifecycle.closed_tabs.push(removed.cwd);
                 if index < self.split_layouts.len() {
                     self.split_layouts.remove(index);
                 }
@@ -793,12 +793,12 @@ impl TincApp {
     /// 移除标签后若当前窗口已无剩余标签且无待启动任务，处理下拉终端隐藏补建或普通窗口关闭；
     /// 返回 `true` 表示已按空窗口收尾，无需再同步尺寸或恢复行内 Agent。
     fn handle_empty_tabs_after_removal(&mut self) -> bool {
-        if !self.tabs.is_empty() || !self.pending_spawns.is_empty() {
+        if !self.tabs.is_empty() || !self.session_lifecycle.pending_spawns.is_empty() {
             return false;
         }
-        if self.is_quick_terminal {
+        if self.flags.is_quick_terminal {
             #[cfg(target_os = "macos")]
-            if let Some(window) = &self.window {
+            if let Some(window) = &self.window_host.window {
                 crate::macos::hide_quick_window(
                     window,
                     false,
@@ -808,9 +808,9 @@ impl TincApp {
             }
             self.new_tab(Vec::new());
         } else {
-            self.client = None;
-            self.ready = false;
-            self.should_close = true;
+            self.transport_state.client = None;
+            self.flags.ready = false;
+            self.flags.should_close = true;
         }
         true
     }
@@ -825,18 +825,18 @@ impl TincApp {
             } else if self.focus == Focus::AgentPanel {
                 self.set_focus(Focus::Terminal);
             }
-            self.preedit.clear();
-            self.preedit_cursor = None;
+            self.ime.preedit.clear();
+            self.ime.preedit_cursor = None;
             self.ime.field_preedit.clear();
             self.clear_main_hover();
-            self.hover_link_key = None;
+            self.hover_state.hover_link_key = None;
             self.dismiss_tooltip();
             self.active = index;
             let pane_id = self.tabs[index].id;
             self.spawn_deferred_tab_for_pane(pane_id);
             self.mark_pane_seen(pane_id);
             if self
-                .find
+                .search_state.find
                 .as_ref()
                 .is_some_and(|f| f.tab != self.tabs[index].id)
             {
@@ -901,12 +901,12 @@ impl TincApp {
             self.mark_pane_seen(pane_id);
         }
         self.invalidate_agent_panel_cache();
-        self.preedit.clear();
-        self.preedit_cursor = None;
+        self.ime.preedit.clear();
+        self.ime.preedit_cursor = None;
         self.ime.field_preedit.clear();
         if self.focus == Focus::Find
             && (self
-                .find
+                .search_state.find
                 .as_ref()
                 .is_some_and(|f| self.tabs.get(self.active).is_some_and(|t| t.id != f.tab))
                 || self.find_bar_rect().is_none())
@@ -929,9 +929,9 @@ impl TincApp {
         let mut field = TextField::default();
         field.set_text(tab.label());
         field.select_all();
-        self.rename = Some(Box::new((tab.id, field)));
-        self.preedit.clear();
-        self.preedit_cursor = None;
+        self.search_state.rename = Some(Box::new((tab.id, field)));
+        self.ime.preedit.clear();
+        self.ime.preedit_cursor = None;
         self.ime.field_preedit.clear();
         self.set_focus(Focus::Rename);
         self.reset_blink();
@@ -940,7 +940,7 @@ impl TincApp {
 
     /// 结束标签重命名（`commit` 为真时应用新名字）。
     pub(super) fn finish_rename(&mut self, commit: bool) {
-        let Some(boxed) = self.rename.take() else {
+        let Some(boxed) = self.search_state.rename.take() else {
             return;
         };
         let (id, field) = *boxed;
@@ -1062,7 +1062,7 @@ impl TincApp {
             self.focus_pane(at);
         }
         self.mark_pane_seen(pane_id);
-        if let Some(window) = &self.window {
+        if let Some(window) = &self.window_host.window {
             window.focus_window();
         }
         self.request_redraw();

@@ -18,26 +18,26 @@ impl TincApp {
     }
 
     fn request_redraw_inner(&mut self, cause: perf::RedrawCause, blink_only: bool) {
-        let Some(window) = &self.window else {
+        let Some(window) = &self.window_host.window else {
             return;
         };
-        let was_dirty = self.dirty;
+        let was_dirty = self.flags.dirty;
         if !blink_only {
-            self.blink_only_redraw = false;
+            self.blink.only_redraw = false;
             if matches!(cause, perf::RedrawCause::Pty) {
                 self.settings.invalidate_backdrop_pty(Instant::now());
             } else {
-                self.pty_redraw_at = None;
+                self.timers.pty_redraw_at = None;
             }
         }
-        if let Some(perf) = &mut self.perf {
+        if let Some(perf) = &mut self.render_cache.perf {
             perf.record_request(was_dirty, cause);
         }
         if was_dirty {
             return;
         }
-        self.blink_only_redraw = blink_only;
-        self.dirty = true;
+        self.blink.only_redraw = blink_only;
+        self.flags.dirty = true;
         if !self.is_hidden() {
             window.request_redraw();
         }
@@ -45,20 +45,20 @@ impl TincApp {
 
     /// 记录一处参与闪烁的光标矩形（完整帧期间由 `view::fields` 调用，供 `damage_next_frame` 局部重绘）。
     pub(crate) fn note_blink_rect(&self, rect: Rect) {
-        if !self.blink_only_redraw && rect.w > 0.0 && rect.h > 0.0 {
-            self.blink_rects.borrow_mut().push(rect.inset(-1.0, -1.0));
+        if !self.blink.only_redraw && rect.w > 0.0 && rect.h > 0.0 {
+            self.blink.rects.borrow_mut().push(rect.inset(-1.0, -1.0));
         }
     }
 
     /// 按当前显示器刷新率刷新缓存帧间隔（30–120Hz，未检测到时默认 60Hz）。
     pub(crate) fn refresh_frame_interval(&mut self) {
         let mhz = self
-            .window
+            .window_host.window
             .as_ref()
             .and_then(|w| w.current_monitor())
             .and_then(|m| m.refresh_rate_millihertz())
             .map(|v| v.clamp(30_000, 120_000));
-        self.cached_frame_interval = match mhz {
+        self.render_cache.window_cache.frame_interval = match mhz {
             Some(rate) => Duration::from_nanos(1_000_000_000_000 / u64::from(rate)),
             None => Duration::from_micros(16_667),
         };
@@ -66,7 +66,7 @@ impl TincApp {
 
     /// 返回已缓存的显示器目标帧间隔。
     fn frame_interval(&self) -> Duration {
-        self.cached_frame_interval
+        self.render_cache.window_cache.frame_interval
     }
 
     /// 返回纯 PTY 突发输出合并使用的帧间隔（高刷屏上限 60Hz，低刷屏保持原生刷新率）。
@@ -90,7 +90,7 @@ impl TincApp {
     fn has_display_link(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
-            self.window.is_some() && !self.display_link_unavailable
+            self.window_host.window.is_some() && !self.platform_state.display_link_unavailable
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -100,35 +100,35 @@ impl TincApp {
 
     /// 同步缓存的窗口最小化状态（仅在窗口生命周期事件与绘制入口刷新，避免 `about_to_wait` 频繁查询 `AppKit`）。
     pub(crate) fn refresh_minimized(&mut self) {
-        self.cached_minimized = self
-            .window
+        self.render_cache.window_cache.minimized = self
+            .window_host.window
             .as_ref()
             .is_some_and(|w| w.is_minimized() == Some(true));
     }
 
     /// 返回已缓存的窗口最小化状态。
     pub(super) fn is_minimized(&self) -> bool {
-        self.cached_minimized
+        self.render_cache.window_cache.minimized
     }
 
     /// 窗口是否完全不可见（最小化或被其他窗口完全遮挡）。
     pub(crate) fn is_hidden(&self) -> bool {
-        self.is_minimized() || self.cached_occluded
+        self.is_minimized() || self.render_cache.window_cache.occluded
     }
 
     /// 回收当前窗口的渲染离屏与排版临时缓存（窗口完全遮挡、最小化或下拉终端收起时调用）。
     pub(crate) fn release_offscreen_caches(&mut self) {
         self.settings.invalidate_backdrop();
-        self.text_cache.borrow_mut().release();
-        if self.is_settings_window || self.settings.open {
+        self.render_cache.text_cache.borrow_mut().release();
+        if self.flags.is_settings_window || self.settings.open {
             crate::view::clear_about_logo_caches();
         }
     }
 
     /// 响应系统窗口遮挡状态变化：完全遮挡时立即停止 `DisplayLink`（0 FPS）并回收离屏缓存，重新可见时按需重绘。
     pub(crate) fn on_occluded(&mut self, occluded: bool) {
-        let was_occluded = self.cached_occluded;
-        self.cached_occluded = occluded;
+        let was_occluded = self.render_cache.window_cache.occluded;
+        self.render_cache.window_cache.occluded = occluded;
         self.refresh_minimized();
         if occluded {
             self.set_display_link_running(false);
@@ -136,12 +136,12 @@ impl TincApp {
         } else if should_redraw_on_unoccluded(
             was_occluded,
             self.is_minimized(),
-            self.dirty || self.pty_pending_redraw,
+            self.flags.dirty || self.timers.pty_pending_redraw,
             self.has_active_animation()
                 || (self.animations_enabled() && self.has_animated_agent_status()),
         ) {
-            self.dirty = false;
-            self.pty_pending_redraw = false;
+            self.flags.dirty = false;
+            self.timers.pty_pending_redraw = false;
             self.request_redraw();
         }
     }
@@ -150,30 +150,30 @@ impl TincApp {
         #[cfg(target_os = "macos")]
         {
             if !running {
-                if self.display_link_running {
-                    self.display_link_running = false;
-                    if let Some(link) = &mut self.display_link {
+                if self.platform_state.display_link_running {
+                    self.platform_state.display_link_running = false;
+                    if let Some(link) = &mut self.platform_state.display_link {
                         link.set_running(false);
                     }
                 }
                 return;
             }
-            if self.display_link.is_none()
-                && !self.display_link_unavailable
-                && let Some(window) = &self.window
+            if self.platform_state.display_link.is_none()
+                && !self.platform_state.display_link_unavailable
+                && let Some(window) = &self.window_host.window
             {
                 let redraw_win = Arc::clone(window);
-                self.display_link = crate::macos::DisplayLink::new(window, move || {
+                self.platform_state.display_link = crate::macos::DisplayLink::new(window, move || {
                     redraw_win.request_redraw();
                 });
-                if self.display_link.is_none() {
-                    self.display_link_unavailable = true;
+                if self.platform_state.display_link.is_none() {
+                    self.platform_state.display_link_unavailable = true;
                 }
             }
-            if let Some(link) = &mut self.display_link
-                && !self.display_link_running
+            if let Some(link) = &mut self.platform_state.display_link
+                && !self.platform_state.display_link_running
             {
-                self.display_link_running = true;
+                self.platform_state.display_link_running = true;
                 link.set_running(true);
             }
         }
@@ -189,15 +189,15 @@ impl TincApp {
         let settle = Duration::from_millis(20);
         let entering = [
             self.agent_panel.popover_entered.map(|(_, at)| at),
-            self.error.is_some().then_some(self.error_entered).flatten(),
-            self.toolbar_entered.map(|(_, at)| at),
-            self.confirm.as_ref().map(|c| c.entered),
-            self.global_find.as_ref().map(|g| g.entered),
+            self.toast.error.is_some().then_some(self.toast.entered).flatten(),
+            self.header_state.toolbar_entered.map(|(_, at)| at),
+            self.window_host.confirm.as_ref().map(|c| c.entered),
+            self.search_state.global_find.as_ref().map(|g| g.entered),
         ];
         let leaving = [
             self.agent_panel.popover_leaving.map(|(_, _, at)| at),
-            self.error_leaving.as_ref().map(|(_, _, _, at)| *at),
-            self.toolbar_leaving.map(|(_, at)| at),
+            self.toast.leaving.as_ref().map(|(_, _, _, at)| *at),
+            self.header_state.toolbar_leaving.map(|(_, at)| at),
         ];
         entering
             .into_iter()
@@ -208,7 +208,7 @@ impl TincApp {
                 .flatten()
                 .any(|at| at.elapsed() < agent_panel::POPUP_OUT + settle)
             || self
-                .upload_progress
+                .paste_state.upload_progress
                 .as_deref()
                 .and_then(paste::UploadProgress::visible_elapsed)
                 .is_some_and(|vis| vis < agent_panel::POPUP_IN + settle)
@@ -216,15 +216,15 @@ impl TincApp {
 
     /// 当前窗口是否正显示按需后台探测转菊花（仅实际可见时驱动动画，避免后台窗口空转）。
     fn has_visible_probe_spinner(&self) -> bool {
-        self.pending_connect_menu.is_some()
-            || (self.agents_probe_started_at.is_some()
-                && (self.pending_new_agent_tab_menu.is_some()
+        self.probes.pending_connect_menu.is_some()
+            || (self.probes.agents_probe_started_at.is_some()
+                && (self.probes.pending_new_agent_tab_menu.is_some()
                     || self
                         .inline_agent
                         .active
                         .as_ref()
                         .is_some_and(|p| p.target_agent.is_none())
-                    || ((self.is_settings_window || self.settings.open)
+                    || ((self.flags.is_settings_window || self.settings.open)
                         && self.settings.page == settings::Page::Agent)))
     }
 
@@ -234,9 +234,9 @@ impl TincApp {
             return false;
         }
 
-        if matches!(self.drag, Drag::None) {
+        if matches!(self.pointer.drag, Drag::None) {
             if self
-                .tooltip
+                .hover_state.tooltip
                 .leaving
                 .as_ref()
                 .is_some_and(|(_, _, _, at)| at.elapsed() < TOOLTIP_FADE)
@@ -244,7 +244,7 @@ impl TincApp {
                 return true;
             }
             if self
-                .tooltip
+                .hover_state.tooltip
                 .since
                 .is_some_and(|s| s.elapsed() >= TOOLTIP_DELAY && self.tooltip_opacity() < 1.0)
             {
@@ -257,16 +257,16 @@ impl TincApp {
             .is_some_and(|(_, at)| at.elapsed() < agent_panel::SIDEBAR_ANIM)
             || self.has_active_popup_animation()
             || self.has_visible_probe_spinner()
-            || self.scrollbars.has_active_animation()
+            || self.render_cache.scrollbars.has_active_animation()
         {
             return true;
         }
         if self
-            .external_writes
+            .pane_ui.external_writes
             .values()
             .any(|at| at.elapsed() < EXTERNAL_WRITE_FLASH)
             || self
-                .bell_flashes
+                .pane_ui.bell_flashes
                 .values()
                 .any(|at| at.elapsed() < BELL_FLASH)
         {
@@ -278,7 +278,7 @@ impl TincApp {
     /// 调整 macOS 红绿灯按钮位置使其在顶栏中垂直居中，并按窗口更新红绿灯右沿偏移。
     pub(crate) fn place_traffic_lights(&mut self) {
         #[cfg(target_os = "macos")]
-        if let Some(lights) = &self.traffic_lights {
+        if let Some(lights) = &self.platform_state.traffic_lights {
             let zoom = f64::from(self.config.ui_zoom.unwrap_or(100)) / 100.0;
             lights.set_zoom(zoom);
             lights.place();
@@ -288,28 +288,28 @@ impl TincApp {
     /// 按刷新率合并高频 PTY 输出重绘；空闲首帧立即绘制以保持输入零延迟。
     pub(super) fn schedule_pty_redraw(&mut self) {
         let now = Instant::now();
-        if self.dirty {
+        if self.flags.dirty {
             self.settings.invalidate_backdrop_pty(now);
             return;
         }
-        if let Some(last) = self.last_draw {
+        if let Some(last) = self.render_cache.window_cache.last_draw {
             let next = last + self.pty_frame_interval();
             if now < next {
                 self.settings.invalidate_backdrop_pty(now);
                 if self.has_display_link() {
-                    self.pty_pending_redraw = true;
+                    self.timers.pty_pending_redraw = true;
                     self.set_display_link_running(true);
                 }
                 if !self.has_display_link() {
-                    self.pty_pending_redraw = false;
-                    self.pty_redraw_at =
-                        Some(self.pty_redraw_at.map_or(next, |cur| cur.min(next)));
+                    self.timers.pty_pending_redraw = false;
+                    self.timers.pty_redraw_at =
+                        Some(self.timers.pty_redraw_at.map_or(next, |cur| cur.min(next)));
                 }
                 return;
             }
         }
-        self.pty_redraw_at = None;
-        self.pty_pending_redraw = false;
+        self.timers.pty_redraw_at = None;
+        self.timers.pty_pending_redraw = false;
         self.request_redraw_with(perf::RedrawCause::Pty);
     }
 
@@ -318,32 +318,32 @@ impl TincApp {
     pub fn redraw(&mut self) {
         self.refresh_minimized();
         if self.is_hidden() {
-            self.blink_only_redraw = false;
+            self.blink.only_redraw = false;
             self.set_display_link_running(false);
-            self.pty_redraw_at = None;
-            if self.pty_pending_redraw {
-                self.dirty = true;
-                self.pty_pending_redraw = false;
+            self.timers.pty_redraw_at = None;
+            if self.timers.pty_pending_redraw {
+                self.flags.dirty = true;
+                self.timers.pty_pending_redraw = false;
             } else if self.is_minimized() {
-                self.dirty = false;
+                self.flags.dirty = false;
             }
             return;
         }
         #[cfg(target_os = "macos")]
-        if self.display_link_running
-            && !self.dirty
-            && !self.pty_pending_redraw
+        if self.platform_state.display_link_running
+            && !self.flags.dirty
+            && !self.timers.pty_pending_redraw
             && !self.has_active_animation()
         {
             self.set_display_link_running(false);
             return;
         }
         #[cfg(target_os = "macos")]
-        if self.display_link_running
-            && !self.dirty
-            && self.pty_pending_redraw
+        if self.platform_state.display_link_running
+            && !self.flags.dirty
+            && self.timers.pty_pending_redraw
             && !self.has_active_animation()
-            && let Some(last) = self.last_draw
+            && let Some(last) = self.render_cache.window_cache.last_draw
             && should_defer_pty_vsync(
                 Instant::now().saturating_duration_since(last),
                 self.pty_frame_interval(),
@@ -351,57 +351,57 @@ impl TincApp {
         {
             return;
         }
-        let pty_tick = std::mem::take(&mut self.pty_pending_redraw);
+        let pty_tick = std::mem::take(&mut self.timers.pty_pending_redraw);
         let frame_start = Instant::now();
-        let t_redraw = self.perf.is_some().then_some(frame_start);
+        let t_redraw = self.render_cache.perf.is_some().then_some(frame_start);
         if pty_tick
-            && !self.dirty
-            && let Some(perf) = &mut self.perf
+            && !self.flags.dirty
+            && let Some(perf) = &mut self.render_cache.perf
         {
             perf.record_request(false, perf::RedrawCause::Pty);
         }
-        self.dirty = false;
-        self.pty_redraw_at = None;
-        self.last_draw = Some(frame_start);
-        let Some(mut renderer) = self.renderer.take() else {
+        self.flags.dirty = false;
+        self.timers.pty_redraw_at = None;
+        self.render_cache.window_cache.last_draw = Some(frame_start);
+        let Some(mut renderer) = self.window_host.renderer.take() else {
             return;
         };
-        self.window_size = renderer.logical_size();
-        let partial_blink = self.blink_only_redraw
+        self.window_geometry.window_size = renderer.logical_size();
+        let partial_blink = self.blink.only_redraw
             && !pty_tick
             && !self.has_active_animation()
-            && !self.blink_rects.borrow().is_empty();
+            && !self.blink.rects.borrow().is_empty();
         if partial_blink {
-            for &rect in self.blink_rects.borrow().iter() {
+            for &rect in self.blink.rects.borrow().iter() {
                 renderer.damage_next_frame(rect);
             }
         } else {
-            self.blink_only_redraw = false;
-            self.blink_rects.borrow_mut().clear();
+            self.blink.only_redraw = false;
+            self.blink.rects.borrow_mut().clear();
         }
         let t_draw = t_redraw.map(|_| Instant::now());
         let _ = renderer.draw(|frame| {
             crate::view::draw(self, frame);
         });
-        self.blink_only_redraw = false;
+        self.blink.only_redraw = false;
         let draw_us = t_draw.map_or(0, |t| t.elapsed().as_micros() as u64);
-        self.renderer = Some(renderer);
+        self.window_host.renderer = Some(renderer);
         let ime_allowed = self.takes_ime();
-        if self.ime_allowed != Some(ime_allowed) {
-            self.ime_allowed = Some(ime_allowed);
-            if let Some(window) = &self.window {
+        if self.ime.allowed != Some(ime_allowed) {
+            self.ime.allowed = Some(ime_allowed);
+            if let Some(window) = &self.window_host.window {
                 window.set_ime_allowed(ime_allowed);
             }
             if !ime_allowed {
-                self.last_ime_cursor = None;
-                self.preedit.clear();
+                self.ime.last_cursor = None;
+                self.ime.preedit.clear();
                 self.ime.field_preedit.clear();
-                self.preedit_cursor = None;
+                self.ime.preedit_cursor = None;
             }
         }
-        if ime_allowed && self.ime_cursor != self.last_ime_cursor {
-            self.last_ime_cursor = self.ime_cursor;
-            if let (Some(window), Some(rect)) = (&self.window, self.ime_cursor) {
+        if ime_allowed && self.ime.cursor != self.ime.last_cursor {
+            self.ime.last_cursor = self.ime.cursor;
+            if let (Some(window), Some(rect)) = (&self.window_host.window, self.ime.cursor) {
                 let zoom = f64::from(self.ui_zoom_factor());
                 window.set_ime_cursor_area(
                     LogicalPosition::new(f64::from(rect.x) * zoom, f64::from(rect.y) * zoom),
@@ -416,7 +416,7 @@ impl TincApp {
         #[cfg(target_os = "macos")]
         self.publish_selection();
         #[cfg(target_os = "macos")]
-        if self.display_link_running && !pty_tick && !self.has_active_animation() {
+        if self.platform_state.display_link_running && !pty_tick && !self.has_active_animation() {
             self.set_display_link_running(false);
         }
         if let Some(start) = t_redraw {
@@ -424,7 +424,7 @@ impl TincApp {
             let (panes, rows) = self.tabs.get(self.active).map_or((0, 0), |tab| {
                 (tab.pane_count(), tab.panes().map(|p| p.grid_rows()).sum())
             });
-            if let Some(perf) = &mut self.perf {
+            if let Some(perf) = &mut self.render_cache.perf {
                 perf.record_frame(draw_us, redraw_us, panes, rows);
             }
         }
@@ -436,13 +436,13 @@ impl TincApp {
         let mut due: Option<Instant> = None;
         let mut redraw = false;
 
-        if !self.ipc_waiters.is_empty() {
+        if !self.request_state.ipc_waiters.is_empty() {
             // 原地移除超时项；没有超时时不分配也不重排整个队列。
             let mut i = 0;
-            while i < self.ipc_waiters.len() {
-                let deadline = self.ipc_waiters[i].deadline;
+            while i < self.request_state.ipc_waiters.len() {
+                let deadline = self.request_state.ipc_waiters[i].deadline;
                 if now >= deadline {
-                    let waiter = self.ipc_waiters.swap_remove(i);
+                    let waiter = self.request_state.ipc_waiters.swap_remove(i);
                     let _ = waiter.reply.send(crate::ipc::json_error("wait_timeout"));
                 } else {
                     due = Some(due.map_or(deadline, |d| d.min(deadline)));
@@ -451,7 +451,7 @@ impl TincApp {
             }
         }
 
-        if let Some((_, _, at)) = self.pending_ssh_drops {
+        if let Some((_, _, at)) = self.runtime_caches.pending_ssh_drops {
             if now >= at {
                 self.flush_pending_ssh_drops();
                 redraw = true;
@@ -459,11 +459,11 @@ impl TincApp {
                 due = Some(due.map_or(at, |d| d.min(at)));
             }
         }
-        if let Some(at) = self.agent_panel_inval_due {
+        if let Some(at) = self.runtime_caches.agent_panel_inval_due {
             if now >= at {
-                self.agent_panel_inval_due = None;
+                self.runtime_caches.agent_panel_inval_due = None;
                 self.invalidate_agent_panel_cache();
-                self.last_agent_panel_frame_inval = Some(now);
+                self.runtime_caches.last_agent_panel_frame_inval = Some(now);
                 let outcome = self.sync_agent_snapshots();
                 if outcome.needs_redraw(
                     self.agent_panel.open || self.agent_panel.popover_anchor.is_some(),
@@ -490,28 +490,29 @@ impl TincApp {
                 due = Some(due.map_or(at, |d| d.min(at)));
             }
         }
-        if !self.approve_cooldowns.is_empty() {
-            let before = self.approve_cooldowns.len();
-            self.approve_cooldowns.retain(|_, &mut until| now < until);
-            if self.approve_cooldowns.len() != before {
+        if !self.runtime_caches.approve_cooldowns.is_empty() {
+            let before = self.runtime_caches.approve_cooldowns.len();
+            self.runtime_caches.approve_cooldowns.retain(|_, &mut until| now < until);
+            if self.runtime_caches.approve_cooldowns.len() != before {
                 redraw = true;
             }
-            if let Some(next_cd) = self.approve_cooldowns.values().copied().min() {
+            if let Some(next_cd) = self.runtime_caches.approve_cooldowns.values().copied().min() {
                 due = Some(due.map_or(next_cd, |d| d.min(next_cd)));
             }
         }
 
-        if self.error.is_some() && !self.tabs.is_empty() {
+        if self.toast.error.is_some() && !self.tabs.is_empty() {
             // 带恢复动作的 Toast 不自动消失（包括 OSC 52 写入许可这类 Info 级提示），
             // 避免 6–20 秒后唯一入口丢失；用户执行动作、点关闭或后续提示替换时再清除。
-            let persistent_action = self.error_action.is_some();
+            let persistent_action = self.toast.action.is_some();
             if !persistent_action {
                 let hovered_toast = matches!(
                     self.hover,
                     Some(HeaderHit::Toast | HeaderHit::DismissError | HeaderHit::ErrorAction)
                 );
                 let until = self
-                    .error_until
+                    .toast
+                    .until
                     .get_or_insert_with(|| now + Duration::from_secs(6));
                 if hovered_toast {
                     let min_until = now + Duration::from_secs(2);
@@ -528,17 +529,17 @@ impl TincApp {
                     due = Some(due.map_or(next, |d| d.min(next)));
                 }
             }
-        } else if self.error.is_none() {
-            self.error_until = None;
-            self.error_action = None;
+        } else if self.toast.error.is_none() {
+            self.toast.until = None;
+            self.toast.action = None;
         }
-        if self.scrollbars.expire_holds(now) {
+        if self.render_cache.scrollbars.expire_holds(now) {
             redraw = true;
         }
-        if let Some(sb_wake) = self.scrollbars.next_hold_wake() {
+        if let Some(sb_wake) = self.render_cache.scrollbars.next_hold_wake() {
             due = Some(due.map_or(sb_wake, |d| d.min(sb_wake)));
         }
-        if let Some(up) = &self.upload_progress
+        if let Some(up) = &self.paste_state.upload_progress
             && !up.visible()
         {
             let show_at = up.started_at + paste::PROGRESS_SHOW_DELAY;
@@ -549,9 +550,9 @@ impl TincApp {
             }
         }
 
-        if let Some(at) = self.frame_due {
+        if let Some(at) = self.timers.frame_due {
             if now >= at {
-                self.frame_due = None;
+                self.timers.frame_due = None;
                 self.note_window_frame();
                 self.mark_state_dirty();
             } else {
@@ -559,9 +560,9 @@ impl TincApp {
             }
         }
 
-        if let Some(at) = self.state_save_due {
+        if let Some(at) = self.timers.state_save_due {
             if now >= at {
-                self.state_save_due = None;
+                self.timers.state_save_due = None;
                 if !self.tabs.is_empty() {
                     self.save_state();
                 }
@@ -570,12 +571,12 @@ impl TincApp {
             }
         }
 
-        if let Some(at) = self.config_save_due {
+        if let Some(at) = self.timers.config_save_due {
             if now >= at {
-                self.config_save_due = None;
+                self.timers.config_save_due = None;
                 if let Some(path) = crate::paths::config_path() {
                     let cfg = (*self.config).clone();
-                    let saved = std::mem::replace(&mut *self.saved_config, (*self.config).clone());
+                    let saved = std::mem::replace(&mut *self.config_snapshots.saved_config, (*self.config).clone());
                     crate::paths::enqueue_write_task(move || {
                         let _ = cfg.save_to(&path, &saved);
                     });
@@ -589,26 +590,26 @@ impl TincApp {
             due = Some(due.map_or(at, |d| d.min(at)));
         }
 
-        if let Some(at) = self.prefs_save_due {
+        if let Some(at) = self.timers.prefs_save_due {
             if now >= at {
-                self.prefs_save_due = None;
+                self.timers.prefs_save_due = None;
                 self.prefs.save();
             } else {
                 due = Some(due.map_or(at, |d| d.min(at)));
             }
         }
 
-        if matches!(self.drag, Drag::Select)
-            && let Some(at) = self.auto_scroll_at
+        if matches!(self.pointer.drag, Drag::Select)
+            && let Some(at) = self.timers.auto_scroll_at
         {
             if now >= at {
                 let grid = self.grid_rect_for(self.active_pane_rect());
-                let (mx, my) = self.mouse;
+                let (mx, my) = self.input_state.mouse;
                 let delta = if my < grid.y {
-                    ((grid.y - my) / self.fonts.terminal_line_height.max(1.0))
+                    ((grid.y - my) / self.theme_state.fonts.terminal_line_height.max(1.0))
                         .clamp(1.0, 5.0)
                 } else if my > grid.bottom() {
-                    -((my - grid.bottom()) / self.fonts.terminal_line_height.max(1.0))
+                    -((my - grid.bottom()) / self.theme_state.fonts.terminal_line_height.max(1.0))
                         .clamp(1.0, 5.0)
                 } else {
                     0.0
@@ -626,11 +627,11 @@ impl TincApp {
                     }
                     self.fetch_missing_history();
                     let next = now + Duration::from_millis(40);
-                    self.auto_scroll_at = Some(next);
+                    self.timers.auto_scroll_at = Some(next);
                     due = Some(due.map_or(next, |d| d.min(next)));
                     redraw = true;
                 } else {
-                    self.auto_scroll_at = None;
+                    self.timers.auto_scroll_at = None;
                 }
             } else {
                 due = Some(due.map_or(at, |d| d.min(at)));
@@ -639,7 +640,7 @@ impl TincApp {
 
         let animations = self.animations_enabled();
         let use_display_link = self.has_display_link();
-        let mut run_display_link = self.pty_pending_redraw;
+        let mut run_display_link = self.timers.pty_pending_redraw;
         let mut anim_running = false;
 
         if let Some((_, at)) = self.agent_panel.motion {
@@ -657,12 +658,12 @@ impl TincApp {
             self.agent_panel.popover_leaving = None;
             redraw = true;
         }
-        if self.error_leaving.as_ref().is_some_and(|(_, _, _, at)| expire_leaving(*at)) {
-            self.error_leaving = None;
+        if self.toast.leaving.as_ref().is_some_and(|(_, _, _, at)| expire_leaving(*at)) {
+            self.toast.leaving = None;
             redraw = true;
         }
-        if self.toolbar_leaving.is_some_and(|(_, at)| expire_leaving(at)) {
-            self.toolbar_leaving = None;
+        if self.header_state.toolbar_leaving.is_some_and(|(_, at)| expire_leaving(at)) {
+            self.header_state.toolbar_leaving = None;
             redraw = true;
         }
         if animations && (self.has_active_popup_animation() || self.has_visible_probe_spinner()) {
@@ -688,7 +689,7 @@ impl TincApp {
                 && !hidden
                 && let Some(delay) = self.settings.about_logo_next_delay()
             {
-                let next = self.last_draw.map_or(now, |last| last + delay);
+                let next = self.render_cache.window_cache.last_draw.map_or(now, |last| last + delay);
                 if now >= next {
                     redraw = true;
                     let after = now + delay;
@@ -702,11 +703,11 @@ impl TincApp {
         if should_schedule_agent_anim_wake(
             animations,
             self.is_minimized(),
-            self.cached_occluded,
+            self.render_cache.window_cache.occluded,
             self.has_visible_animated_agent_status(),
         ) {
             let delay = agent_panel::agent_status_anim_interval(self.focused);
-            let next = self.last_draw.map_or(now, |last| last + delay);
+            let next = self.render_cache.window_cache.last_draw.map_or(now, |last| last + delay);
             if now >= next {
                 redraw = true;
                 let after = now + delay;
@@ -716,14 +717,14 @@ impl TincApp {
             }
         }
 
-        if matches!(self.drag, Drag::None) {
-            if let Some(since) = self.tooltip.since {
+        if matches!(self.pointer.drag, Drag::None) {
+            if let Some(since) = self.hover_state.tooltip.since {
                 let show_at = since + TOOLTIP_DELAY;
                 if now < show_at {
                     due = Some(due.map_or(show_at, |d| d.min(show_at)));
                 } else {
-                    if !self.tooltip.shown {
-                        self.tooltip.shown = true;
+                    if !self.hover_state.tooltip.shown {
+                        self.hover_state.tooltip.shown = true;
                         redraw = true;
                     }
                     if self.tooltip_opacity() < 1.0 {
@@ -737,9 +738,9 @@ impl TincApp {
                     }
                 }
             }
-            if let Some((_, _, _, at)) = &self.tooltip.leaving {
+            if let Some((_, _, _, at)) = &self.hover_state.tooltip.leaving {
                 if !animations || now.duration_since(*at) >= TOOLTIP_FADE {
-                    self.tooltip.leaving = None;
+                    self.hover_state.tooltip.leaving = None;
                     redraw = true;
                 } else if use_display_link {
                     run_display_link = true;
@@ -751,8 +752,8 @@ impl TincApp {
             }
         }
         for (map, duration) in [
-            (&mut self.external_writes, EXTERNAL_WRITE_FLASH),
-            (&mut self.bell_flashes, BELL_FLASH),
+            (&mut self.pane_ui.external_writes, EXTERNAL_WRITE_FLASH),
+            (&mut self.pane_ui.bell_flashes, BELL_FLASH),
         ] {
             let (r, dl, exp) =
                 tick_flash_map(map, duration, now, animations, use_display_link);
@@ -775,7 +776,7 @@ impl TincApp {
             }
         }
 
-        if let Some(find) = &self.find {
+        if let Some(find) = &self.search_state.find {
             let needs_tick = find.scan.is_some()
                 || (find.stale && find.refreshed.is_none_or(|t| now >= t + FIND_REFRESH));
             if needs_tick {
@@ -788,7 +789,7 @@ impl TincApp {
                     due = Some(due.map_or(next, |d| d.min(next)));
                 }
             }
-            if let Some(find) = &self.find
+            if let Some(find) = &self.search_state.find
                 && find.scan.is_none()
                 && find.stale
             {
@@ -809,9 +810,9 @@ impl TincApp {
         }
 
         let mut redraw_pty = false;
-        if let Some(at) = self.pty_redraw_at {
+        if let Some(at) = self.timers.pty_redraw_at {
             if now >= at {
-                self.pty_redraw_at = None;
+                self.timers.pty_redraw_at = None;
                 redraw_pty = true;
             } else {
                 due = Some(due.map_or(at, |d| d.min(at)));
@@ -840,18 +841,18 @@ impl TincApp {
             };
         let mut blink_redraw = false;
         if needs_blink {
-            if now >= self.blink_at {
+            if now >= self.blink.at {
                 self.blink.visible = !self.blink.visible;
-                self.blink_at = now + BLINK;
+                self.blink.at = now + BLINK;
                 blink_redraw = true;
             }
-            due = Some(due.map_or(self.blink_at, |d| d.min(self.blink_at)));
+            due = Some(due.map_or(self.blink.at, |d| d.min(self.blink.at)));
         } else if !self.blink.visible {
             self.blink.visible = true;
             blink_redraw = true;
         }
 
-        if let Some(perf) = &mut self.perf {
+        if let Some(perf) = &mut self.render_cache.perf {
             perf.maybe_report(now);
         }
         if redraw_pty {

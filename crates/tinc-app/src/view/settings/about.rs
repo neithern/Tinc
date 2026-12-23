@@ -12,7 +12,7 @@ pub(super) fn draw_about_page(
     w: f32,
     y: f32,
 ) -> f32 {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
 
     // 居中产品头部。
@@ -23,7 +23,7 @@ pub(super) fn draw_about_page(
         .flatten();
     draw_tinc_logo(frame, logo, clip, logo_ms);
 
-    let name_size = app.fonts.ui + 7.0;
+    let name_size = app.theme_state.fonts.ui + 7.0;
     let name = "Tinc";
     let name_row = Rect::new(x, logo.bottom() + 10.0, w, 28.0);
     let nw = frame.measure(Font::ui(name_size), name);
@@ -42,7 +42,7 @@ pub(super) fn draw_about_page(
     } else {
         format!("版本 {}", winc_version::VERSION)
     };
-    let vw = frame.measure(Font::ui(app.fonts.ui), &ver_text);
+    let vw = frame.measure(Font::ui(app.theme_state.fonts.ui), &ver_text);
     let ver_area = Rect::new(
         (x + (w - vw - 16.0) / 2.0).round(),
         name_row.bottom() + 2.0,
@@ -70,8 +70,8 @@ pub(super) fn draw_about_page(
         let title_end = ui_text(frame, app, row.x + SETTINGS_INSET, row, title, p.text, clip);
         let room = (row.right() - SETTINGS_INSET - (title_end + 14.0)).max(0.0);
         if room > 8.0 {
-            let shown = truncate_end(frame, desc, app.fonts.ui_small, room);
-            let dw = frame.measure(Font::ui(app.fonts.ui_small), &shown);
+            let shown = truncate_end(frame, desc, app.theme_state.fonts.ui_small, room);
+            let dw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), &shown);
             ui_text_small(
                 frame,
                 app,
@@ -190,7 +190,7 @@ pub(super) fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: 
     use crate::app::update::UpdateUiState;
     use crate::i18n::is_en;
 
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let end = ui_text(
         frame,
@@ -315,7 +315,7 @@ pub(super) fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: 
 fn draw_release_notes_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
     use crate::app::update::UpdateUiState;
 
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let end = ui_text(
         frame,

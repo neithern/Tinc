@@ -9,10 +9,14 @@ pub mod hc;
 /// 轻量级渲染性能采样（由 `TINC_PERF` 环境变量启用）。
 mod perf;
 mod confirm;
+mod clipboard;
+pub(crate) use clipboard::Clipboard;
 pub(crate) use confirm::{ConfirmAction, ConfirmDialog, ConfirmHit};
 pub(crate) mod find;
 pub(crate) mod geometry;
 mod render_loop;
+mod init;
+mod ui_state;
 pub(crate) mod tabs;
 mod hc_ops;
 pub(crate) mod helper;
@@ -84,49 +88,6 @@ impl SplitLimit {
     }
 }
 
-/// 轻量系统剪贴板文本句柄（macOS 直连 `NSPasteboard`，避免引入 `arboard` 与重复 `objc2-app-kit`）。
-pub(crate) struct Clipboard;
-
-impl Clipboard {
-    pub(crate) fn new() -> Result<Self, ()> {
-        #[cfg(target_os = "macos")]
-        {
-            Ok(Self)
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Err(())
-        }
-    }
-
-    pub(crate) fn get_text(&mut self) -> Result<String, ()> {
-        #[cfg(target_os = "macos")]
-        {
-            crate::macos::clipboard_text().ok_or(())
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            Err(())
-        }
-    }
-
-    pub(crate) fn set_text(&mut self, text: impl AsRef<str>) -> Result<(), ()> {
-        #[cfg(target_os = "macos")]
-        {
-            if crate::macos::set_clipboard_text(text.as_ref()) {
-                Ok(())
-            } else {
-                Err(())
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = text;
-            Err(())
-        }
-    }
-}
-
 use cpui_render::{Color, Font, FontSystem, Metrics, Rect, Renderer};
 use winc_config::{Config, OptionAsMeta, TerminalRightClick, ThemeChoice, WindowFrame};
 use winc_editor::TextSearch;
@@ -159,6 +120,9 @@ use terminal::{
     logical_text, put_group, take_group,
 };
 
+pub(crate) use ui_state::*;
+pub use ui_state::ThemeState;
+
 /// 供零拷贝挂载的 `winc-app` 子模块（如 `app/terminal/cursor.rs`）和 `crate::view` 统一引用的别名。
 pub(crate) type App = TincApp;
 
@@ -182,11 +146,30 @@ pub enum OpenTarget {
 #[derive(Debug, Default)]
 pub(crate) struct Scrollbars;
 
-/// 光标闪烁状态（字段名对齐 `winc-app` 供零拷贝挂载的 `grid.rs` 直接访问）。
-#[derive(Debug, Clone, Copy)]
+/// 光标闪烁状态（`visible` 字段名对齐 `winc-app` 供零拷贝挂载的 `grid.rs` 直接访问）。
+#[derive(Debug)]
 pub(crate) struct Blink {
     /// 当前周期内光标是否可见。
     pub(crate) visible: bool,
+    /// 下次光标翻转时刻。
+    pub(crate) at: Instant,
+    /// 下一帧是否仅因光标闪烁翻转触发。
+    pub(crate) only_redraw: bool,
+    /// 上一次完整帧记录的闪烁光标逻辑矩形（含 1px 抗锯齿外扩）。
+    pub(crate) rects: std::cell::RefCell<Vec<Rect>>,
+}
+
+/// 渲染热路径复用的文本/标识符/标记临时缓冲。
+#[derive(Debug, Default)]
+pub(crate) struct ScratchState {
+    /// 渲染热路径复用的单缓冲文本暂存区（消除逐帧 `format!()` 临时堆分配）。
+    pub(crate) text: std::cell::RefCell<String>,
+    /// 绘制 `draw_panes` 时复用的窗格 ID 临时缓冲。
+    pub(crate) pane_ids: Vec<u16>,
+    /// 绘制 `draw_header_tabs` 时复用的标签宽度临时缓冲。
+    pub(crate) tab_names: Vec<f32>,
+    /// 绘制 `draw_pane` 时复用的行内选区/查找标记临时缓冲。
+    pub(crate) marks: Vec<(usize, usize, cpui_render::Color)>,
 }
 
 /// 输入法单行输入框组字状态（字段名对齐 `winc-app` 供零拷贝挂载的 `view/fields.rs` 直接访问）。
@@ -194,6 +177,16 @@ pub(crate) struct Blink {
 pub(crate) struct ImeState {
     /// 单行输入框（查找、重命名、设置搜索）输入法组字文本。
     pub(crate) field_preedit: String,
+    /// 终端输入法组字文本。
+    pub(crate) preedit: String,
+    /// 终端组字内光标字节范围。
+    pub(crate) preedit_cursor: Option<(usize, usize)>,
+    /// 当前输入法候选框锚点。
+    pub(crate) cursor: Option<Rect>,
+    /// 上次提交给系统的候选框锚点。
+    pub(crate) last_cursor: Option<Rect>,
+    /// 上次提交给系统的输入法启停状态。
+    pub(crate) allowed: Option<bool>,
 }
 
 
@@ -415,7 +408,7 @@ pub(crate) enum Drag {
 
 /// 向辅助进程请求历史行的用途。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReqKind {
+pub(crate) enum ReqKind {
     View,
     Copy,
     Find,
@@ -423,7 +416,7 @@ enum ReqKind {
 }
 
 /// 正在通过 IPC 事件驱动等待窗格状态变化的请求。
-struct IpcWaiter {
+pub(crate) struct IpcWaiter {
     pane: u16,
     until: crate::ipc::WaitCondition,
     baseline_block_id: Option<u32>,
@@ -444,7 +437,7 @@ enum WaitEvent {
 
 /// 连击状态记录。
 #[derive(Debug, Clone, Copy)]
-struct Click {
+pub(crate) struct Click {
     at: Instant,
     x: f32,
     y: f32,
@@ -661,341 +654,93 @@ pub(crate) struct PendingReplaySpawn {
 
 /// Tinc 单窗口状态：只保留终端主窗口必需字段。
 pub struct TincApp {
-    /// 窗口编号（由外壳分配，用于 `TINC_WINDOW` 环境变量与 IPC 标识）。
-    pub(crate) window_key: u32,
-    /// CPUI 渲染器（声明在 `window` 之前，确保析构时先释放渲染层再释放系统窗口；装箱以缩小 `TincApp` 体积并避免每帧 `take()` 拷贝）。
-    pub renderer: Option<Box<Renderer>>,
-    /// 系统窗口句柄。
-    pub window: Option<Arc<Window>>,
-    /// 窗口内非阻塞确认浮层（关闭运行中终端、多行粘贴确认）。
-    pub(crate) confirm: Option<Box<ConfirmDialog>>,
-    /// 字体系统与字形缓存。
-    pub font_system: FontSystem,
+    /// 共享主题、配色、字体与文本度量等外观状态（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) theme_state: Box<ThemeState>,
+    /// 窗口句柄、渲染器、字体系统、剪贴板与外壳桥接等宿主依赖（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) window_host: Box<WindowHost>,
     /// Tinc 独立用户配置（`config.json`）。
     pub config: Box<Config>,
-    /// 上次从文件读写时的配置快照（用于增量写回 `config.json`）。
-    saved_config: Box<Config>,
-    /// 上一次已应用到字体/缩放/输出录制的配置快照（避免 `save_config()` 先改 `self.config` 后漏检变更）。
-    applied_config: Box<Config>,
-    /// 共享主题列表（内置 + 用户主题）。
-    pub(crate) themes: Arc<Themes>,
-    /// 当前系统外观是否为深色。
-    system_dark: bool,
-    /// 当前配色。
-    pub palette: Arc<Palette>,
-    /// 终端窗格区域配色（按 `terminal.theme` 独立解析，默认为跟随 `palette`）。
-    pub terminal_palette: Arc<Palette>,
-    /// 字号与行高。
-    pub fonts: ViewFonts,
-    /// 字体度量。
-    pub(crate) metrics: TextMetrics,
-    /// 是否需要重绘。
-    pub dirty: bool,
+    /// 配置文件读写基线与已应用配置快照（装箱收敛字段并缩小 `TincApp` 体积）。
+    config_snapshots: Box<ConfigSnapshots>,
+    /// 重绘/就绪/崩溃/窗口类型/关闭与预热等窗口生命周期标志（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) flags: Box<WindowFlags>,
+    /// 窗口逻辑尺寸、稳定化的窗口框架与圆角半径（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) window_geometry: Box<WindowGeometry>,
     /// 窗口是否持有焦点。
     pub focused: bool,
-    /// 窗口渲染逻辑尺寸（已除以 `ui_zoom`，用于界面布局）。
-    pub window_size: (f32, f32),
-    /// 最近一次稳定记录的窗口逻辑尺寸与位置（不含 `ui_zoom`，对齐 Winc `WindowFrame`）。
-    window_frame: Option<WindowFrame>,
-    /// 等待窗口大小/位置动画稳定后再记录的截止时刻。
-    frame_due: Option<Instant>,
-    /// 会话状态变更后的防抖自动保存截止时刻。
-    state_save_due: Option<Instant>,
-    /// 配置变更后的防抖写回 `config.json` 截止时刻。
-    config_save_due: Option<Instant>,
-    /// 偏好变更后的防抖写回 `config.json` 截止时刻。
-    prefs_save_due: Option<Instant>,
-    /// 当前鼠标位置（逻辑像素）。
-    pub mouse: (f32, f32),
-    /// 当前键盘修饰键状态。
-    pub modifiers: ModifiersState,
-    /// 当前按住的左/右 Option 键状态（与 Winc 保持一致）。
-    option_side: (bool, bool),
+    /// 渲染、防抖保存与输入滚动等运行时定时状态（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) timers: Box<RuntimeTimers>,
+    /// 鼠标位置、键盘修饰键与 Option 键按下状态（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) input_state: Box<InputState>,
     /// 本机探测到的可用 Shell 列表。
     pub(crate) shells: Vec<ShellChoice>,
-    /// 本机已安装 AI Agent 的紧凑位掩码缓存（首次按需探测或设置页探测后同步，仅占 4 字节）。
-    pub(crate) installed_agents_mask: u32,
-    /// 本机已安装 AI Agent 是否至少完成过一次探测（未探测前按需异步触发，避免冷启动开销）。
-    pub(crate) agents_probed: bool,
-    /// 首次点击顶栏「新建 Agent 终端」按钮时尚未完成探测时暂存的按钮区域，探测完成后自动弹出菜单。
-    pub(crate) pending_new_agent_tab_menu: Option<Rect>,
-    /// 本机已安装 AI Agent 异步探测的开始时刻（驱动触发按钮转菊花动效，探测完成后清零停帧）。
-    pub(crate) agents_probe_started_at: Option<Instant>,
-    /// 「连接到…」菜单所需的 `~/.ssh/config` 与 `hc` 可用性是否已完成首次按需探测。
-    pub(crate) connect_probed: bool,
-    /// 完整本地 Shell 列表（`/etc/shells` 等）是否已完成首次按需探测。
-    pub(crate) shells_probed: bool,
-    /// 首次点击顶栏「连接到…」按钮时尚未完成探测时暂存的按钮区域，探测完成后自动弹出菜单。
-    pub(crate) pending_connect_menu: Option<Rect>,
+    /// 本机探测结果与待弹出菜单（装箱收敛字段并缩小 `TincApp` 常驻体积）。
+    pub(crate) probes: Box<ProbeState>,
     /// 当前键盘焦点。
     pub(crate) focus: Focus,
-    /// 光标闪烁可见状态。
-    pub(crate) blink: Blink,
-    /// 下次光标翻转时刻。
-    blink_at: Instant,
-    /// 下一帧是否仅因光标闪烁翻转触发（满足条件时配合 `damage_next_frame` 局部重绘）。
-    blink_only_redraw: bool,
-    /// 上一次完整帧记录的闪烁光标逻辑矩形（含 1px 抗锯齿外扩）。
-    blink_rects: std::cell::RefCell<Vec<Rect>>,
-    /// 拖选超出视口上下边界时的下次自动滚动时刻。
-    auto_scroll_at: Option<Instant>,
-    /// 终端输入法组字文本。
-    pub(crate) preedit: String,
-    /// 单行输入框输入法组字状态。
-    pub(crate) ime: ImeState,
-    /// 输入法组字内光标字节范围。
-    pub(crate) preedit_cursor: Option<(usize, usize)>,
-    /// 上一帧记录的输入法候选框锚点矩形。
-    pub(crate) ime_cursor: Option<Rect>,
-    /// 上次提交给系统的候选框锚点。
-    last_ime_cursor: Option<Rect>,
-    /// 上次提交给系统的输入法启停状态。
-    ime_allowed: Option<bool>,
-    /// 已处理过默认自动折叠的 `acp-tty` 工具块 `(pane_id, block_id)`，避免覆盖用户手动展开。
-    dsh_seen_tool_blocks: std::collections::HashSet<(u16, u32)>,
+    /// 光标闪烁可见状态与翻转时刻（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) blink: Box<Blink>,
+    /// 终端与单行输入框的输入法组字/候选框状态（装箱以缩小 `TincApp` 常驻体积）。
+    pub(crate) ime: Box<ImeState>,
     /// 设置浮层状态（仅设置窗口或打开设置时活跃，装箱以减小普通终端窗口常驻内存）。
     pub(crate) settings: Box<settings::SettingsUi>,
-    /// 顶栏及查找条命中缓存。
-    pub(crate) header_hits: Vec<(Rect, HeaderHit)>,
+    /// 顶栏命中缓存、标签条滚动/布局与窗格工具栏动画状态（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) header_state: Box<HeaderState>,
+
     /// 当前鼠标悬停的顶栏按钮/标签。
     pub(crate) hover: Option<HeaderHit>,
-    /// 按钮悬停工具提示状态。
-    pub(crate) tooltip: TooltipState,
-    /// 当前鼠标悬停的拆分分隔线序号。
-    pub(crate) hover_split: Option<usize>,
-    /// 当前鼠标悬停的活动标签内窗格 ID（用于显示窗格右上角浮动工具栏）。
-    pub(crate) hover_pane: Option<u16>,
-    /// 窗格右上角浮动工具栏最近一次滑入的窗格 ID 与时间戳（复用 `popup_enter_motion`）。
-    pub(crate) toolbar_entered: Option<(u16, Instant)>,
-    /// 窗格右上角浮动工具栏离开时淡出的窗格 ID 与时间戳（复用 `popup_leave_opacity`）。
-    pub(crate) toolbar_leaving: Option<(u16, Instant)>,
-    /// 当前鼠标悬停的命令块色带序号。
-    pub(crate) hover_band: Option<usize>,
-    /// 当前鼠标是否悬停在吸顶命令行上。
-    pub(crate) hover_sticky: bool,
-    /// 当前按住 `⌘` 悬停的链接（OSC 8 或纯文本网址）。
-    pub(crate) hover_link: Option<HoveredLink>,
-    /// 上一次悬停链接检测的缓存键 `(pane_id, line_no, col, link_mod)`，同格移动直接复用 `hover_link`。
-    pub(crate) hover_link_key: Option<(u16, u64, usize, bool)>,
-    /// 当前正在进行的拖动。
-    pub(crate) drag: Drag,
-    /// 标签栏横向滚动量（逻辑像素）。
-    pub(crate) tab_scroll: f32,
-    /// 标签栏最大横向滚动量（逻辑像素）。
-    pub(crate) tab_max_scroll: f32,
-    /// 上一帧标签栏可见区域。
-    pub(crate) tab_area: Rect,
-    /// 上一帧各顶栏标签的绘制矩形（用于拖动排序）。
-    pub(crate) tab_rects: Vec<Rect>,
-    /// 上次鼠标上报的格子坐标。
-    last_mouse_cell: Option<(u16, u16)>,
-    /// 连击判定记录。
-    last_click: Option<Click>,
-    /// 顶栏空白处连击记录（双击缩放）。
-    title_click: Option<Instant>,
-    /// 左键按在顶栏/浮层一次性动作按钮上时记录的目标（松开仍在同一按钮才触发）。
-    deferred_header_hit: Option<HeaderHit>,
-    /// 左键按在确认弹窗按钮上时记录的目标（松开仍在同一按钮才触发）。
-    deferred_confirm_hit: Option<ConfirmHit>,
-    /// `⌘/Ctrl+滚轮` 缩放字号的累积量。
-    wheel_zoom_acc: f32,
-    /// 当前触控板手势是否从开始即处于字号缩放模式。
-    wheel_zooming: bool,
-    /// 双指捏合缩放字号的累积相对缩放量。
-    pinch_acc: f32,
-    /// `tinc-pty` 客户端传输层（直连管道或本地保活守护进程）。
-    pub(crate) client: Option<helper::PtyTransport>,
-    /// 同窗混排与跨版本守护进程连接池（装箱仅占 8 字节）。
-    pub(crate) daemon_pool: Box<helper::DaemonPool>,
-    /// `tinc-pty` 握手是否完成。
-    pub ready: bool,
-    /// 辅助进程是否意外退出（展示重启按钮）。
-    pub(crate) crashed: bool,
+    /// 悬停工具提示、链接检测、窗口控件与 Hint 模式状态（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) hover_state: Box<HoverState>,
+    /// `tinc-pty` 传输客户端与同窗混排守护进程连接池（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) transport_state: Box<TransportState>,
+    /// 鼠标指针/拖动/连击/缩放蓄力等输入交互状态（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) pointer: Box<PointerState>,
+
     /// 已打开的终端标签。
     pub(crate) tabs: Vec<TermTab>,
     /// 与 `tabs` 平行维护的嵌套分屏布局树与单窗格最大化状态。
     pub(crate) split_layouts: Vec<TabLayout>,
-    /// 最近关闭的标签工作目录栈（最多保留 10 条，供 `⇧⌘T` 恢复）。
-    pub(super) closed_tabs: Vec<Vec<u8>>,
+    /// 标签恢复、待新建/待错峰拉起队列与崩溃回放会话生命周期状态（装箱收敛字段并缩小 `TincApp` 体积）。
+    session_lifecycle: Box<SessionLifecycle>,
+
     /// 当前活动标签下标。
     pub active: usize,
-    /// 待新建的终端队列。
-    pub(crate) pending_spawns: Vec<PendingSpawn>,
-    /// 恢复会话时后台标签页的错峰/按需拉起队列（按标签分组，避免多标签同时拉起 Login Shell 造成惊群）。
-    deferred_tab_spawns: std::collections::VecDeque<tabs::DeferredTabSpawn>,
-    /// 下一个后台标签页错峰拉起的预定时刻。
-    deferred_tab_spawn_at: Option<Instant>,
-    /// 启动待恢复的单窗口会话（握手完成后应用）。
-    restore_state: Option<Box<state::SavedWindow>>,
-    /// 新版本首次启动时待写入首个活动终端窗格的 `--help` 欢迎字节流（可选绑定目标窗格 ID）。
-    welcome_replay: Option<(Option<u16>, Vec<u8>)>,
-    /// 已建好 Spawn 但尚在后台读取崩溃回放的窗格（等 `ReplayReady` 后发出）。
-    #[allow(clippy::box_collection)] // 用 8 字节字段保住 `TincApp` 的 4096 B inline 体积预算。
-    pending_replays: Box<std::collections::HashMap<u16, PendingReplaySpawn>>,
-    /// 正在重命名的标签 `(tab_id, field)`。
-    pub(crate) rename: Option<Box<(u16, TextField)>>,
-    /// 查找条状态。
-    pub(crate) find: Option<Box<TermFind>>,
-    /// 跨标签/跨窗格全局查找浮层状态（`⇧⌘F`）。
-    pub(crate) global_find: Option<Box<GlobalFindState>>,
+    /// 标签重命名、查找条与全局查找浮层状态（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) search_state: Box<SearchState>,
+
     /// 终端行内 `?` / `？` 无交互 Agent 快捷指令状态、跨窗格草稿与历史（整体装箱仅占 8 B）。
     pub(crate) inline_agent: Box<inline_agent::InlineAgentState>,
-    /// 键盘 URL/路径 Hint 模式状态（`⇧⌘U`）。
-    pub(crate) link_hints: Option<LinkHintState>,
-    /// 跨窗口共享的最近搜索词列表（最新的在前）。
-    pub(crate) search_history: Vec<String>,
-    /// 跨窗口共享的最近连接远程主机列表（SSH / Herdr 机器，最新的在前）。
-    pub(crate) recent_remotes: Vec<String>,
-    /// 下一个终端编号。
-    next_id: u16,
-    /// 下一个历史行请求编号。
-    next_request: u32,
-    /// 尚未返回的历史行请求：`req_id -> (tab_id, kind)`。
-    requests: HashMap<u32, (u16, ReqKind)>,
-    /// 正在等待窗格状态/命令完成的事件驱动 IPC 请求。
-    ipc_waiters: Vec<IpcWaiter>,
-    /// 窗格语义标签映射表（`pane_id -> tag`，供 Agent 按角色/任务名定位窗格）。
-    pub(crate) pane_tags: HashMap<u16, String>,
-    /// 各窗格在空闲 Shell 状态下最近一次由 Shell 设置的 OSC 标题，供命令/Agent 退出后恢复。
-    pub(crate) pane_shell_titles: HashMap<u16, String>,
-    /// 各窗格在命令/Agent 运行期间设置的 OSC 标题，用于在退出回到 Shell 后清理残留标题。
-    pub(crate) pane_command_titles: HashMap<u16, String>,
-    /// 已锁定的窗格编号集合（锁定后拒绝外部 IPC 写入）。
-    pub(crate) locked_panes: HashSet<u16>,
-    /// 外部写入高亮记录（`pane_id -> 写入时刻`，用于边框与角标淡出提示）。
-    pub(crate) external_writes: HashMap<u16, Instant>,
-    /// 终端响铃视觉闪烁记录（`pane_id -> 响铃时刻`，用于短暂边缘闪烁提示）。
-    pub(crate) bell_flashes: HashMap<u16, Instant>,
+    /// 跨窗口共享的最近搜索词与最近远程连接主机历史（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) shared_history: Box<SharedHistory>,
+    /// 终端/历史请求与事件驱动 IPC 等待者簿记（装箱收敛字段并缩小 `TincApp` 体积）。
+    request_state: Box<RequestState>,
+
+    /// 窗格语义标签、标题缓存、锁定/写入/响铃等窗格运行时状态（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) pane_ui: Box<PaneUiState>,
+
     /// Agent 状态总览面板状态。
     pub(crate) agent_panel: agent_panel::AgentPanelUi,
-    /// Tinc 独立 `herdr-core` 后端配置（`config.json` 的 `"tinc"."hc"` 子节）。
-    pub(crate) hc_config: hc::HcConfig,
     /// Tinc 独立交互偏好（`config.json` 的 `"tinc"` 节）。
     pub(crate) prefs: settings::TincPrefs,
     /// 当前生效的快捷键查找表（`Arc` 共享，仅占 8 字节内联空间）。
     pub(crate) shortcuts: Arc<shortcuts::ShortcutMap>,
-    /// 待确认的普通左键原地单击位置（用于松开时无拖动则移动命令行光标）。
-    pending_click_move: Option<Point>,
-    /// 当前正在进行矩形（列）选择的窗格编号。
-    pub(crate) rect_select: Option<u16>,
-    /// 当前窗口四角圆角半径（物理转逻辑前的窗口系统值，全屏时归零），供岛屿卡片做同心圆角。
-    pub(crate) corner_radii: [f32; 4],
-    /// 当前窗口是否为全局下拉终端（Quick Terminal）。
-    pub(crate) is_quick_terminal: bool,
-    /// 当前窗口是否为独立单例设置窗口。
-    pub(crate) is_settings_window: bool,
-    /// 当前环境是否检测到可用的 `hc` 可执行文件。
-    pub(crate) hc_available: bool,
-    /// 由 `herdr-core` 托管的窗格旁路状态表（按窗格编号索引）。
-    hc_panes: HashMap<u16, hc::HcPane>,
-    /// 递增的 `hc_panes` 代际号（用于丢弃已关闭/重建窗格的过期异步事件）。
-    next_hc_gen: u64,
-    /// `hc ls` 菜单异步查询是否正在进行中（防止连点重复派生子进程）。
-    hc_live_in_flight: bool,
-    /// `hc machine ls` 菜单异步查询是否正在进行中（防止连点重复派生子进程）。
-    hc_machines_in_flight: bool,
-    /// Agent 面板最近一次因 `Frame` 触发缓存失效的时刻（用于高频输出期间节流）。
-    last_agent_panel_frame_inval: Option<Instant>,
-    /// Agent 面板因 `Frame` 节流延迟到窗口尾帧补刷的到期时刻。
-    agent_panel_inval_due: Option<Instant>,
-    /// Agent 面板「一键批准」点击后的短冷却截止时刻（防止在进程状态更新前重复连点）。
-    approve_cooldowns: HashMap<u16, Instant>,
-    /// 多文件拖入 SSH 窗格时的短时间批次聚合 `(pane_id, paths, flush_at)`。
-    pending_ssh_drops: Option<(u16, Vec<PathBuf>, Instant)>,
-    /// 后台 `hc` 任务事件发送端。
-    hc_tx: mpsc::Sender<hc::HcEvent>,
-    /// 后台 `hc` 任务事件接收端。
-    hc_rx: mpsc::Receiver<hc::HcEvent>,
-    /// 最近一次 `hc ls --json` 缓存的运行中终端列表，供附加菜单点击索引。
-    hc_live_cache: Vec<hc::HcLiveItem>,
-    /// 最近一次 `hc machine ls --json` 缓存的远程机器列表，供远端新建菜单点击索引。
-    hc_machines_cache: Vec<hc::HcMachine>,
-    /// 最近一次从本机 `~/.ssh/config` 扫描出的 SSH 主机缓存，供「连接至…」菜单点击索引。
-    ssh_hosts_cache: Vec<String>,
-    /// Tinc 主动发起的 SSH 窗格会话信息（用于连接复用与文件远端上传）。
-    pane_ssh: HashMap<u16, paste::SshSession>,
-    /// 后台远端文件上传事件发送端。
-    paste_tx: mpsc::Sender<paste::PasteEvent>,
-    /// 后台远端文件上传事件接收端。
-    paste_rx: mpsc::Receiver<paste::PasteEvent>,
-    /// 当前正在进行的 SSH 远端文件上传进度（由右上角 Toast 显示）。
-    pub(crate) upload_progress: Option<Box<paste::UploadProgress>>,
-    /// 远端上传任务递增序号（用于丢弃旧任务的延迟进度事件）。
-    upload_seq: u64,
-    /// 启动或运行期错误信息。
-    pub error: Option<String>,
-    /// 当前右上角 Toast 的显式级别。
-    pub(crate) error_level: NoticeLevel,
-    /// 当前右上角 Toast 的业务来源标记。
-    pub(crate) error_tag: NoticeTag,
-    /// 非致命错误提示浮条的自动消失时刻。
-    error_until: Option<Instant>,
-    /// 右上角 Toast 出现时刻（用于与 Winc 一致的滑入淡入动画）。
-    pub(crate) error_entered: Option<Instant>,
-    /// 正在原地淡出的右上角 Toast `(正文, 可选操作按钮, 开始淡出时刻)`。
-    pub(crate) error_leaving: Option<LeavingToast>,
-    /// 右上角 Toast 附带的可选操作按钮（按钮文案，目标 URL）。
-    pub(crate) error_action: Option<ToastAction>,
-    /// 剪贴板句柄。
-    clipboard: Option<Clipboard>,
-    /// 是否已请求关闭窗口。
-    pub should_close: bool,
-    /// 唤醒辅助进程消息处理的回调。
-    wake: Arc<dyn Fn() + Send + Sync>,
-    /// 向外壳事件循环发送异步通知的统一桥接器。
-    shell: crate::shell::ShellBridge,
-    /// 按当前显示器刷新率缓存的帧间隔（默认 60Hz），避免高频 PTY 期间重复查询 `AppKit`。
-    cached_frame_interval: Duration,
-    /// 缓存的窗口最小化状态，避免 `about_to_wait` 每轮遍历窗口触发 `AppKit` FFI 查询。
-    cached_minimized: bool,
-    /// 缓存的窗口完全遮挡状态（`WindowEvent::Occluded`），遮挡时停帧以实现 0 FPS 零后台开销。
-    cached_occluded: bool,
-    /// 顶栏与侧边栏文本测量/截断的帧间缓存（字号/缩放变化时清空）。
-    pub(crate) text_cache: std::cell::RefCell<crate::view::TextLayoutCache>,
-    /// 渲染热路径复用的单缓冲文本暂存区（消除逐帧 `format!()` 临时堆分配）。
-    pub(crate) scratch_text: std::cell::RefCell<String>,
-    /// 绘制 `draw_panes` 时复用的窗格 ID 临时缓冲。
-    pub(crate) scratch_pane_ids: Vec<u16>,
-    /// 绘制 `draw_header_tabs` 时复用的标签宽度临时缓冲。
-    pub(crate) scratch_tab_names: Vec<f32>,
-    /// 绘制 `draw_pane` 时复用的行内选区/查找标记临时缓冲。
-    pub(crate) scratch_marks: Vec<(usize, usize, cpui_render::Color)>,
-    /// 窗口内所有滚动条的每帧轨道登记与悬停/拖动加粗过渡状态。
-    pub(crate) scrollbars: geometry::ScrollbarUiState,
-    /// 其他已打开的普通终端窗口 `(window_key, 显示标题)`（供标签右键「移至窗口」菜单使用）。
-    pub(crate) other_windows: Vec<(u32, String)>,
-    /// 上一次执行 `redraw` 的时刻（用于按显示器刷新率合并连续 PTY 输出帧）。
-    last_draw: Option<Instant>,
-    /// 延迟到下一个刷新周期触发的 PTY 重绘时刻（无 `DisplayLink` 时的退回路径）。
-    pty_redraw_at: Option<Instant>,
-    /// 按需启用的渲染性能采样器（`TINC_PERF`）。
-    perf: Option<Box<perf::PerfStats>>,
-    /// macOS 14+ 显示器刷新同步链接（VSync 60–120Hz，用于合并高频 PTY 输出与平滑 UI 动画）。
-    #[cfg(target_os = "macos")]
-    display_link: Option<crate::macos::DisplayLink>,
-    /// 显示链接当前是否处于运行状态（空闲时自动暂停，零后台开销）。
-    #[cfg(target_os = "macos")]
-    display_link_running: bool,
-    /// 首次按需创建 `DisplayLink` 失败后标记为不可用，避免后续重复尝试创建。
-    #[cfg(target_os = "macos")]
-    display_link_unavailable: bool,
-    /// 是否有尚未在下一 `VSync` 帧绘制的 PTY 输出变更。
-    pty_pending_redraw: bool,
-    /// 后台检查更新结果接收端。
-    update_check_rx: Option<mpsc::Receiver<update::UpdateCheckResult>>,
-    /// 后台更新下载与安装结果接收端。
-    update_download_rx: Option<mpsc::Receiver<update::UpdateDownloadMessage>>,
-    /// 后台按需拉取当前版本更新日志接收端。
-    release_notes_rx: Option<mpsc::Receiver<update::ReleaseNotesResult>>,
-    /// macOS 窗口红绿灯管理器（复用 `winc-app/src/macos/window.rs`，含全屏过渡恢复）。
-    #[cfg(target_os = "macos")]
-    pub(crate) traffic_lights: Option<crate::macos::TrafficLights>,
-    /// 后台预热的 `tinc-pty` 传输仍在握手阶段：窗口先完成首帧展示，就绪后由 `PrewarmReady` 无缝挂接。
-    prewarm_pending: bool,
-    /// 本窗口最近已处理的后台链接探测代数（避免多窗口共用全局 Bool 互相吞掉刷新信号）。
-    last_link_probe_gen: u64,
-    #[cfg(target_os = "macos")]
-    published_selection: Option<PublishedSelection>,
+    /// `herdr-core` 托管窗格、异步任务通道与菜单缓存（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) hc_runtime: Box<HcRuntime>,
+
+    /// Agent 面板节流、批准冷却、SSH 拖入批次与跨窗口/主机菜单缓存等辅助运行时状态（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) runtime_caches: Box<RuntimeCaches>,
+
+    /// 远端 SSH 上传会话、通道与当前进度（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) paste_state: Box<PasteState>,
+
+    /// 右上角 Toast 的完整状态（装箱收敛字段、同时减少 `TincApp` 常驻体积）。
+    pub(crate) toast: Box<ToastState>,
+    /// 文本/滚动条缓存、临时缓冲、窗口刷新缓存与性能采样等渲染辅助状态（装箱收敛字段并缩小 `TincApp` 体积）。
+    pub(crate) render_cache: Box<RenderCache>,
+    /// 显示器刷新链接、窗口红绿灯与辅助功能公开选区等 mac 平台状态（装箱收敛字段并缩小 `TincApp` 体积）。
+    platform_state: Box<PlatformState>,
+    /// 后台检查更新、下载安装与更新日志的异步结果通道（装箱收敛字段并缩小 `TincApp` 体积）。
+    update_channels: Box<UpdateChannels>,
 }
 
 /// 独立设置窗口在指定缩放倍数下的最小尺寸（逻辑像素，对齐 Winc `647ecbb58`）。
@@ -1007,7 +752,7 @@ pub(crate) fn settings_window_min(zoom: f32) -> (f64, f64) {
 /// 已公开给 macOS 辅助功能接口的选区标识（与 Winc `selected::Picked` 一致）。
 #[cfg(target_os = "macos")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PublishedSelection {
+pub(crate) enum PublishedSelection {
     Nothing,
     Terminal { id: u16, from: Point, to: Point },
     Field { focus: Focus, len: usize, start: usize, end: usize },
@@ -1032,345 +777,35 @@ pub(crate) struct TincAppInit {
     pub(crate) prewarm_pending: bool,
 }
 
+// 直接零拷贝挂载的 vendor `view` 源码仍以 `app.palette` / `app.fonts` / `app.metrics` 访问;
+// 将外观状态集中到 `ThemeState` 后，用 Deref 保持这些字段读取路径不变。
+impl std::ops::Deref for TincApp {
+    type Target = ThemeState;
+
+    fn deref(&self) -> &Self::Target {
+        &self.theme_state
+    }
+}
+
+impl std::ops::DerefMut for TincApp {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.theme_state
+    }
+}
+
 impl TincApp {
-    /// 创建一个新的 Tinc 窗口状态。
-    pub(crate) fn new(init: TincAppInit) -> Self {
-        let TincAppInit {
-            window_key,
-            config,
-            themes,
-            font_system,
-            wake,
-            shell,
-            restore_state,
-            shared_state,
-            shells,
-            prefs,
-            hc_config,
-            hc_available,
-            is_settings_window,
-            prewarmed_client,
-            prewarm_pending,
-        } = init;
-        let prewarm_pending = prewarm_pending && prewarmed_client.is_none();
-        let state::SharedUiState {
-            search_history,
-            recent_remotes,
-        } = shared_state;
-        let mut fonts = ViewFonts::of(&config);
-        apply_terminal_line_height(&mut fonts, prefs.terminal_line_height);
-        let metrics = TextMetrics::placeholder(&fonts);
-        #[cfg(target_os = "macos")]
-        let system_dark = crate::macos::system_is_dark();
-        #[cfg(not(target_os = "macos"))]
-        let system_dark = true;
-        let dark = match config.theme.unwrap_or(ThemeChoice::Auto) {
-            ThemeChoice::Dark => true,
-            ThemeChoice::Light => false,
-            ThemeChoice::Auto => system_dark,
-        };
-        let palette = palette_for(&config, &themes, dark);
-        let terminal_palette = terminal_palette_for(&config, &themes, dark);
-        let window_frame = restore_state.as_ref().and_then(|s| s.window);
-        let has_restore = config.terminal_restore_session != Some(false)
-            && restore_state.as_ref().is_some_and(|s| !s.tabs.is_empty());
-        let pending_spawns = if has_restore || is_settings_window {
-            Vec::new()
-        } else {
-            vec![PendingSpawn {
-                id: None,
-                cwd: Vec::new(),
-                split_into: None,
-                shell: None,
-                tag: None,
-                env: Vec::new(),
-                ssh_session: None,
-            }]
-        };
-        let saved_config = config.clone();
-        let applied_config = config.clone();
-        let mut agent_panel = agent_panel::AgentPanelUi::default();
-        if has_restore
-            && let Some(saved) = restore_state.as_ref()
-        {
-            agent_panel.restore_layout(saved.agent_sidebar_open, saved.agent_sidebar_width);
-        }
-        let restore_state = has_restore.then_some(restore_state).flatten();
-        let (hc_tx, hc_rx) = mpsc::channel();
-        let (paste_tx, paste_rx) = mpsc::channel();
-        Self {
-            window_key,
-            renderer: None,
-            window: None,
-            confirm: None,
-            font_system,
-            config: Box::new(config),
-            saved_config: Box::new(saved_config),
-            applied_config: Box::new(applied_config),
-            themes,
-            system_dark,
-            palette,
-            terminal_palette,
-            fonts,
-            metrics,
-            dirty: false,
-            focused: true,
-            window_size: (1024.0, 768.0),
-            window_frame,
-            frame_due: None,
-            state_save_due: None,
-            config_save_due: None,
-            prefs_save_due: None,
-            mouse: (0.0, 0.0),
-            modifiers: ModifiersState::empty(),
-            option_side: (false, false),
-            shells,
-            focus: Focus::Terminal,
-            blink: Blink { visible: true },
-            blink_at: Instant::now() + BLINK,
-            blink_only_redraw: false,
-            blink_rects: std::cell::RefCell::new(Vec::new()),
-            auto_scroll_at: None,
-            preedit: String::new(),
-            ime: ImeState::default(),
-            preedit_cursor: None,
-            ime_cursor: None,
-            last_ime_cursor: None,
-            ime_allowed: None,
-            dsh_seen_tool_blocks: std::collections::HashSet::new(),
-            settings: Box::new(settings::SettingsUi::default()),
-            header_hits: Vec::new(),
-            hover: None,
-            tooltip: TooltipState::default(),
-            hover_split: None,
-            hover_pane: None,
-            toolbar_entered: None,
-            toolbar_leaving: None,
-            hover_band: None,
-            hover_sticky: false,
-            hover_link: None,
-            hover_link_key: None,
-            drag: Drag::None,
-            tab_scroll: 0.0,
-            tab_max_scroll: 0.0,
-            tab_area: Rect::new(0.0, 0.0, 0.0, 0.0),
-            tab_rects: Vec::new(),
-            last_mouse_cell: None,
-            last_click: None,
-            title_click: None,
-            deferred_header_hit: None,
-            deferred_confirm_hit: None,
-            wheel_zoom_acc: 0.0,
-            wheel_zooming: false,
-            pinch_acc: 0.0,
-            client: prewarmed_client,
-            daemon_pool: Box::default(),
-            pending_replays: Box::default(),
-            ready: false,
-            crashed: false,
-            tabs: Vec::new(),
-            split_layouts: Vec::new(),
-            closed_tabs: Vec::new(),
-            active: 0,
-            pending_spawns,
-            deferred_tab_spawns: std::collections::VecDeque::new(),
-            deferred_tab_spawn_at: None,
-            restore_state: restore_state.map(Box::new),
-            welcome_replay: None,
-            rename: None,
-            find: None,
-            global_find: None,
-            inline_agent: Box::default(),
-            link_hints: None,
-            search_history,
-            recent_remotes,
-            next_id: 0,
-            next_request: 0,
-            requests: HashMap::new(),
-            ipc_waiters: Vec::new(),
-            pane_tags: HashMap::new(),
-            pane_shell_titles: HashMap::new(),
-            pane_command_titles: HashMap::new(),
-            locked_panes: HashSet::new(),
-            external_writes: HashMap::new(),
-            bell_flashes: HashMap::new(),
-            agent_panel,
-            hc_config,
-            shortcuts: Arc::new(shortcuts::ShortcutMap::from_prefs(&prefs)),
-            prefs,
-            pending_click_move: None,
-            rect_select: None,
-            corner_radii: [0.0; 4],
-            is_quick_terminal: false,
-            is_settings_window,
-            hc_available,
-            installed_agents_mask: 0,
-            agents_probed: false,
-            pending_new_agent_tab_menu: None,
-            agents_probe_started_at: None,
-            connect_probed: false,
-            shells_probed: false,
-            pending_connect_menu: None,
-            hc_panes: HashMap::new(),
-            next_hc_gen: 1,
-            hc_live_in_flight: false,
-            hc_machines_in_flight: false,
-            last_agent_panel_frame_inval: None,
-            agent_panel_inval_due: None,
-            approve_cooldowns: HashMap::new(),
-            pending_ssh_drops: None,
-            hc_tx,
-            hc_rx,
-            hc_live_cache: Vec::new(),
-            hc_machines_cache: Vec::new(),
-            ssh_hosts_cache: Vec::new(),
-            pane_ssh: HashMap::new(),
-            paste_tx,
-            paste_rx,
-            upload_progress: None,
-            upload_seq: 0,
-            error: None,
-            error_level: NoticeLevel::Error,
-            error_tag: NoticeTag::Default,
-            error_until: None,
-            error_entered: None,
-            error_leaving: None,
-            error_action: None,
-            clipboard: None,
-            should_close: false,
-            wake,
-            shell,
-            cached_frame_interval: Duration::from_micros(16_667),
-            cached_minimized: false,
-            cached_occluded: false,
-            text_cache: std::cell::RefCell::new(crate::view::TextLayoutCache::default()),
-            scratch_text: std::cell::RefCell::new(String::with_capacity(64)),
-            scratch_pane_ids: Vec::new(),
-            scratch_tab_names: Vec::new(),
-            scratch_marks: Vec::new(),
-            scrollbars: geometry::ScrollbarUiState::default(),
-            other_windows: Vec::new(),
-            last_draw: None,
-            pty_redraw_at: None,
-            perf: perf::PerfStats::from_env(window_key).map(Box::new),
-            #[cfg(target_os = "macos")]
-            display_link: None,
-            #[cfg(target_os = "macos")]
-            display_link_running: false,
-            #[cfg(target_os = "macos")]
-            display_link_unavailable: false,
-            pty_pending_redraw: false,
-            update_check_rx: None,
-            update_download_rx: None,
-            release_notes_rx: None,
-            prewarm_pending,
-            last_link_probe_gen: 0,
-            #[cfg(target_os = "macos")]
-            traffic_lights: None,
-            #[cfg(target_os = "macos")]
-            published_selection: None,
-        }
-    }
-
-    /// 同步最新应用更新状态到本窗口的设置界面并按需触发重绘。
-    pub(crate) fn adopt_update_state(&mut self, state: update::UpdateUiState) {
-        if self.settings.update_state != state {
-            self.settings.update_state = state;
-            if self.settings.open || self.is_settings_window {
-                self.request_redraw();
-            }
-        }
-    }
-
-    /// 绑定系统窗口并初始化渲染器与 `tinc-pty`；`show_background` 为真时以不抢焦方式显示（供多窗口错峰恢复）。
-    pub fn attach_window(&mut self, window: Arc<Window>, show_background: bool) {
-        if show_background {
-            self.focused = false;
-        }
-        if self.is_quick_terminal {
-            self.agent_panel.open = false;
-        }
-        if let Some(theme) = window.theme() {
-            self.apply_system_theme(theme);
-        }
-        let base_bg = if self.is_settings_window {
-            self.palette.editor_bg
-        } else {
-            self.palette.frame_bg
-        };
-        match Renderer::with_font_system(
-            window.clone(),
-            base_bg,
-            self.font_system.clone(),
-        ) {
-            Ok(mut renderer) => {
-                let zoom = f32::from(self.config.ui_zoom.unwrap_or(100)) / 100.0;
-                renderer.set_zoom(zoom);
-                self.window_size = renderer.logical_size();
-                self.renderer = Some(Box::new(renderer));
-                self.measure_fonts();
-            }
-            Err(err) => {
-                self.error = Some(crate::i18n::tr_fmt!("渲染器初始化失败：{err}", "Failed to initialize renderer: {err}"));
-                self.error_level = NoticeLevel::Error;
-            }
-        }
-        self.window = Some(window.clone());
-        self.apply_window_appearance();
-        #[cfg(target_os = "macos")]
-        {
-            let lights_win = Arc::clone(&window);
-            self.traffic_lights = crate::macos::TrafficLights::new(
-                &window,
-                f64::from(HEADER_HEIGHT),
-                f64::from(crate::theme::TRAFFIC_LIGHT_LEFT),
-                move || lights_win.request_redraw(),
-            );
-        }
-        self.place_traffic_lights();
-        self.sync_window_corners();
-        self.refresh_frame_interval();
-        self.refresh_minimized();
-        self.note_window_frame();
-        if !self.is_settings_window {
-            if self.has_any_transport() {
-                self.broadcast_theme();
-                self.poll_terminal();
-            } else if !self.prewarm_pending {
-                self.start_helper();
-                if self.has_any_transport() {
-                    self.poll_terminal();
-                }
-            }
-        }
-        // 先在窗口显示前绘制首帧再显示，避免最大化启动或首帧丢失导致白屏/全空（对齐 Winc）。
-        self.redraw();
-        if !self.is_quick_terminal {
-            #[cfg(target_os = "macos")]
-            if show_background {
-                crate::macos::show_window_background(&window);
-            } else {
-                window.set_visible(true);
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let _ = show_background;
-                window.set_visible(true);
-            }
-        }
-    }
 
     /// 按需懒初始化系统剪贴板句柄，避免在冷启动首帧前触碰剪贴板服务。
     pub(super) fn clipboard_mut(&mut self) -> Option<&mut Clipboard> {
-        if self.clipboard.is_none() {
-            self.clipboard = Clipboard::new().ok();
+        if self.window_host.clipboard.is_none() {
+            self.window_host.clipboard = Clipboard::new().ok();
         }
-        self.clipboard.as_mut()
+        self.window_host.clipboard.as_mut()
     }
 
     /// 同步系统窗口四角圆角半径（全屏时为 `0`），供岛屿卡片计算同心圆角。
     pub(crate) fn sync_window_corners(&mut self) {
-        self.corner_radii = match &self.window {
+        self.window_geometry.corner_radii = match &self.window_host.window {
             Some(window) if window.fullscreen().is_some() => [0.0; 4],
             #[cfg(target_os = "macos")]
             Some(window) => crate::macos::window_corner_radii(window),
@@ -1385,13 +820,13 @@ impl TincApp {
             self.note_window_frame();
             self.mark_state_dirty();
         } else {
-            self.frame_due = Some(Instant::now() + FRAME_SETTLE);
+            self.timers.frame_due = Some(Instant::now() + FRAME_SETTLE);
         }
     }
 
     /// 窗口位置变化处理。
     pub fn on_moved(&mut self) {
-        self.title_click = None;
+        self.pointer.title_click = None;
         self.refresh_frame_interval();
         self.refresh_minimized();
         self.window_frame_changed();
@@ -1399,7 +834,7 @@ impl TincApp {
 
     /// 记录窗口当前实际逻辑大小和位置（对齐 Winc `note_window_frame`，不受 `ui_zoom` 影响）。
     fn note_window_frame(&mut self) {
-        let Some(window) = &self.window else {
+        let Some(window) = &self.window_host.window else {
             return;
         };
         if window.is_minimized() == Some(true)
@@ -1417,7 +852,7 @@ impl TincApp {
         }
         let size = inner.to_logical::<f64>(scale);
         let at = window.outer_position().ok();
-        self.window_frame = Some(WindowFrame {
+        self.window_geometry.window_frame = Some(WindowFrame {
             position: at.map(|p| (f64::from(p.x), f64::from(p.y))),
             width: size.width,
             height: size.height,
@@ -1431,12 +866,12 @@ impl TincApp {
         if self.config.restore_window == Some(false) {
             return None;
         }
-        if self.frame_due.take().is_some() || self.window_frame.is_none() {
+        if self.timers.frame_due.take().is_some() || self.window_geometry.window_frame.is_none() {
             self.note_window_frame();
         }
-        let window = self.window.as_ref()?;
+        let window = self.window_host.window.as_ref()?;
         let maximized = window.is_maximized();
-        let frame = match self.window_frame {
+        let frame = match self.window_geometry.window_frame {
             Some(frame) => frame,
             // 窗口初始即为最大化且尚未记录正常大小时，仍需保存最大化状态。
             None if maximized => WindowFrame {
@@ -1455,7 +890,7 @@ impl TincApp {
     pub(crate) fn preedit_at(&self, target: Focus) -> &str {
         if self.focus == target {
             match target {
-                Focus::Terminal => self.preedit.as_str(),
+                Focus::Terminal => self.ime.preedit.as_str(),
                 _ => self.ime.field_preedit.as_str(),
             }
         } else {
@@ -1470,7 +905,7 @@ impl TincApp {
 
     /// 返回组字文本内光标所在的有效 UTF-8 字节位置。
     pub(crate) fn preedit_cursor_byte(&self, preedit: &str) -> Option<usize> {
-        let (_, end) = self.preedit_cursor?;
+        let (_, end) = self.ime.preedit_cursor?;
         let mut at = end.min(preedit.len());
         while at > 0 && !preedit.is_char_boundary(at) {
             at -= 1;
@@ -1482,8 +917,8 @@ impl TincApp {
     pub(crate) fn set_focus(&mut self, focus: Focus) {
         if self.focus != focus {
             self.focus = focus;
-            self.preedit.clear();
-            self.preedit_cursor = None;
+            self.ime.preedit.clear();
+            self.ime.preedit_cursor = None;
             self.ime.field_preedit.clear();
         }
         self.settle_focus();
@@ -1491,7 +926,7 @@ impl TincApp {
 
     /// 核对焦点与输入框的一致性：焦点移走时收尾标签改名框与快捷键录制态，输入框已关闭时把焦点交还终端。
     pub(crate) fn settle_focus(&mut self) {
-        if self.rename.is_some() && self.focus != Focus::Rename {
+        if self.search_state.rename.is_some() && self.focus != Focus::Rename {
             self.finish_rename(true);
         }
         if self.settings.recorder.is_some() && self.focus != Focus::ShortcutRecord {
@@ -1506,9 +941,9 @@ impl TincApp {
         }
         let stale = match self.focus {
             Focus::Terminal => false,
-            Focus::Rename => self.rename.is_none(),
-            Focus::Find => self.find.is_none(),
-            Focus::GlobalFind => self.global_find.is_none(),
+            Focus::Rename => self.search_state.rename.is_none(),
+            Focus::Find => self.search_state.find.is_none(),
+            Focus::GlobalFind => self.search_state.global_find.is_none(),
             Focus::SettingsSearch | Focus::SettingsHcPath | Focus::SettingsAgentArgs => {
                 !self.settings.open
             }
@@ -1518,8 +953,8 @@ impl TincApp {
         };
         if stale {
             self.focus = Focus::Terminal;
-            self.preedit.clear();
-            self.preedit_cursor = None;
+            self.ime.preedit.clear();
+            self.ime.preedit_cursor = None;
             self.ime.field_preedit.clear();
         }
     }
@@ -1527,12 +962,12 @@ impl TincApp {
     /// 重置光标闪烁周期，使光标立即可见。
     fn reset_blink(&mut self) {
         self.blink.visible = true;
-        self.blink_at = Instant::now() + BLINK;
+        self.blink.at = Instant::now() + BLINK;
     }
 
     /// 当前焦点是否接受输入法输入（无弹窗且处于活跃终端或单行输入框）。
     pub(super) fn takes_ime(&self) -> bool {
-        if self.confirm.is_some() {
+        if self.window_host.confirm.is_some() {
             return false;
         }
         if self.settings.open {
@@ -1542,9 +977,9 @@ impl TincApp {
             );
         }
         match self.focus {
-            Focus::Find => self.find.is_some(),
-            Focus::GlobalFind => self.global_find.is_some(),
-            Focus::Rename => self.rename.is_some(),
+            Focus::Find => self.search_state.find.is_some(),
+            Focus::GlobalFind => self.search_state.global_find.is_some(),
+            Focus::Rename => self.search_state.rename.is_some(),
             Focus::InlineAgent => self.inline_agent.active.is_some(),
             Focus::SettingsSearch
             | Focus::SettingsHcPath
@@ -1554,16 +989,16 @@ impl TincApp {
             Focus::Terminal => self
                 .tabs
                 .get(self.active)
-                .is_some_and(|t| t.ended.is_none() && !self.crashed),
+                .is_some_and(|t| t.ended.is_none() && !self.flags.crashed),
         }
     }
 
     /// 返回当前持有焦点的单行输入框可变引用（查找、标签重命名、设置搜索）。
     pub(super) fn focused_field_mut(&mut self) -> Option<&mut TextField> {
         match self.focus {
-            Focus::Find => self.find.as_mut().map(|f| &mut f.field),
-            Focus::GlobalFind => self.global_find.as_mut().map(|g| &mut g.field),
-            Focus::Rename => self.rename.as_deref_mut().map(|(_, f)| f),
+            Focus::Find => self.search_state.find.as_mut().map(|f| &mut f.field),
+            Focus::GlobalFind => self.search_state.global_find.as_mut().map(|g| &mut g.field),
+            Focus::Rename => self.search_state.rename.as_deref_mut().map(|(_, f)| f),
             Focus::InlineAgent => self.inline_agent.active.as_mut().map(|p| &mut p.field),
             Focus::SettingsSearch => self.settings.open.then_some(&mut self.settings.search),
             Focus::SettingsHcPath => self.settings.open.then_some(&mut self.settings.hc_path),
@@ -1577,18 +1012,18 @@ impl TincApp {
     /// 设置新版本首次启动时待写入活动终端窗格的帮助输出。
     pub(crate) fn set_welcome_help_replay(&mut self, bytes: Vec<u8>) {
         if !bytes.is_empty() {
-            self.welcome_replay = Some((None, bytes));
+            self.session_lifecycle.welcome_replay = Some((None, bytes));
         }
     }
 
     /// 取出待写入指定窗格的新版本欢迎帮助输出（若绑定了其他窗格则保留不消费）。
     pub(super) fn take_welcome_replay_for(&mut self, pane_id: u16) -> Vec<u8> {
         let matches = self
-            .welcome_replay
+            .session_lifecycle.welcome_replay
             .as_ref()
             .is_some_and(|(target, _)| target.is_none_or(|id| id == pane_id));
         if matches {
-            self.welcome_replay
+            self.session_lifecycle.welcome_replay
                 .take()
                 .map_or_else(Vec::new, |(_, bytes)| bytes)
         } else {
@@ -1598,9 +1033,9 @@ impl TincApp {
 
     /// 按当前字号与渲染缩放比例重新测量字体度量；字号、字体或缩放比例变化后调用。
     fn measure_fonts(&mut self) {
-        let scale = self.renderer.as_ref().map_or(1.0, |renderer| renderer.scale());
-        self.metrics = TextMetrics::of(&self.font_system, &self.fonts, scale);
-        self.text_cache.borrow_mut().clear();
+        let scale = self.window_host.renderer.as_ref().map_or(1.0, |renderer| renderer.scale());
+        self.theme_state.metrics = TextMetrics::of(&self.window_host.font_system, &self.theme_state.fonts, scale);
+        self.render_cache.text_cache.borrow_mut().clear();
     }
 
     /// 窗口尺寸变化处理。
@@ -1612,10 +1047,10 @@ impl TincApp {
         self.refresh_frame_interval();
         self.window_frame_changed();
         self.place_traffic_lights();
-        let rescaled = self.renderer.as_mut().is_some_and(|renderer| {
+        let rescaled = self.window_host.renderer.as_mut().is_some_and(|renderer| {
             let before = renderer.scale();
             renderer.resize();
-            self.window_size = renderer.logical_size();
+            self.window_geometry.window_size = renderer.logical_size();
             renderer.scale() != before
         });
         if rescaled {
@@ -1674,20 +1109,20 @@ impl TincApp {
         if !focused {
             self.cancel_shortcut_recording();
             self.ime.field_preedit.clear();
-            self.option_side = (false, false);
-            self.modifiers = ModifiersState::empty();
-            self.drag = Drag::None;
-            self.auto_scroll_at = None;
-            self.deferred_header_hit = None;
-            self.deferred_confirm_hit = None;
-            self.wheel_zoom_acc = 0.0;
-            self.wheel_zooming = false;
-            self.pinch_acc = 0.0;
+            self.input_state.option_side = (false, false);
+            self.input_state.modifiers = ModifiersState::empty();
+            self.pointer.drag = Drag::None;
+            self.timers.auto_scroll_at = None;
+            self.pointer.deferred_header_hit = None;
+            self.pointer.deferred_confirm_hit = None;
+            self.pointer.wheel_zoom_acc = 0.0;
+            self.pointer.wheel_zooming = false;
+            self.pointer.pinch_acc = 0.0;
             self.dismiss_tooltip();
             self.clear_main_hover();
             self.dismiss_popover(false);
             self.agent_panel.hover = None;
-            self.hover_link_key = None;
+            self.hover_state.hover_link_key = None;
             self.update_cursor_icon();
             #[cfg(target_os = "macos")]
             self.withdraw_selection();
@@ -1731,15 +1166,15 @@ impl TincApp {
             return;
         }
         let picked = self.picked_selection();
-        if self.published_selection == Some(picked) {
+        if self.platform_state.published_selection == Some(picked) {
             return;
         }
-        self.published_selection = Some(picked);
+        self.platform_state.published_selection = Some(picked);
         let selected = self.selected_for_accessibility(picked).map(|(range, text)| {
             let getter: crate::macos::SelectedText = Box::new(move || text.clone());
             (range, getter)
         });
-        if let Some(window) = &self.window {
+        if let Some(window) = &self.window_host.window {
             crate::macos::publish_selection(window, selected);
         }
     }
@@ -1747,8 +1182,8 @@ impl TincApp {
     /// 窗口失去焦点时撤下已公开的辅助功能选区。
     #[cfg(target_os = "macos")]
     fn withdraw_selection(&mut self) {
-        if self.published_selection.take().is_some()
-            && let Some(window) = &self.window
+        if self.platform_state.published_selection.take().is_some()
+            && let Some(window) = &self.window_host.window
         {
             crate::macos::publish_selection(window, None);
         }
@@ -1757,9 +1192,9 @@ impl TincApp {
     #[cfg(target_os = "macos")]
     fn active_text_field(&self) -> Option<&TextField> {
         match self.focus {
-            Focus::Find => self.find.as_ref().map(|f| &f.field),
-            Focus::GlobalFind => self.global_find.as_ref().map(|g| &g.field),
-            Focus::Rename => self.rename.as_deref().map(|(_, f)| f),
+            Focus::Find => self.search_state.find.as_ref().map(|f| &f.field),
+            Focus::GlobalFind => self.search_state.global_find.as_ref().map(|g| &g.field),
+            Focus::Rename => self.search_state.rename.as_deref().map(|(_, f)| f),
             Focus::InlineAgent => self.inline_agent.active.as_ref().map(|p| &p.field),
             Focus::SettingsSearch => self.settings.open.then_some(&self.settings.search),
             Focus::SettingsHcPath => self.settings.open.then_some(&self.settings.hc_path),
@@ -1831,45 +1266,4 @@ impl TincApp {
 }
 
 #[cfg(test)]
-mod palette_tests {
-    use super::*;
-
-    #[test]
-    fn terminal_theme_follows_app_or_overrides_independently() {
-        let (themes, _) = Themes::load(None);
-        let mut cfg = Config::default();
-
-        // 默认 Auto：跟随应用明暗模式。
-        assert_eq!(
-            terminal_palette_for(&cfg, &themes, true),
-            palette_for(&cfg, &themes, true)
-        );
-        assert_eq!(
-            terminal_palette_for(&cfg, &themes, false),
-            palette_for(&cfg, &themes, false)
-        );
-
-        // 强制深色终端：应用为浅色时仍返回深色主题。
-        cfg.terminal_theme = Some(ThemeChoice::Dark);
-        let forced_dark = terminal_palette_for(&cfg, &themes, false);
-        assert_eq!(forced_dark, palette_for(&cfg, &themes, true));
-        assert_ne!(forced_dark, palette_for(&cfg, &themes, false));
-
-        // 强制浅色终端：应用为深色时仍返回浅色主题。
-        cfg.terminal_theme = Some(ThemeChoice::Light);
-        let forced_light = terminal_palette_for(&cfg, &themes, true);
-        assert_eq!(forced_light, palette_for(&cfg, &themes, false));
-        assert_ne!(forced_light, palette_for(&cfg, &themes, true));
-    }
-
-    #[test]
-    fn tinc_app_size_stays_compact() {
-        let size = std::mem::size_of::<TincApp>();
-        println!("TincApp inline size = {size} B");
-        assert!(
-            size <= 4096,
-            "TincApp inline size bloated to {size} B (budget <= 4096 B); box cold/heavy fields"
-        );
-    }
-}
-
+mod palette_tests;

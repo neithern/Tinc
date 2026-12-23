@@ -64,7 +64,7 @@
   - `shell/ipc_dispatch.rs`：Unix Socket IPC 路由与窗格定位。
   - `shell/state_sync.rs`：多窗口状态快照落盘与配置/快捷键/搜索历史跨窗口同步；`shell/tests.rs` 单元测试。
 - **应用状态与业务（`app.rs` & `app/`）**：
-  - `app.rs` / `app/appearance.rs` / `app/state.rs`：`TincApp` 核心状态、主题调色板/字体/窗口外观与配置 `adopt_*` 同步、会话持久化。
+  - `app.rs` / `app/init.rs` / `app/clipboard.rs` / `app/appearance.rs` / `app/state.rs`：`TincApp` 核心状态、窗口构造与挂载、剪贴板系统句柄、主题调色板/字体/窗口外观与配置 `adopt_*` 同步、会话持久化；主题与体积守卫测试独立在 `app/palette_tests.rs`。
   - `app/render_loop.rs`：VSync `DisplayLink` 帧合并、光标闪烁 `damage_next_frame` 局部增量重绘、防抖刷盘与定时唤醒。
   - `app/tabs.rs` / `app/layout.rs` / `app/geometry.rs`：多标签与跨窗口移动标签、嵌套分屏树、命中区域计算与统一滚动条自动隐藏/悬停加粗状态机（`ScrollbarUiState`）。
   - `app/terminal.rs` & `app/terminal/` / `app/find.rs`：终端状态、OSC 133/7501、链接定位、单窗格与全局查找。
@@ -73,7 +73,7 @@
   - `app/settings.rs` & `app/settings/{actions,prefs}.rs` / `app/shortcuts.rs` / `app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs` / `app/update.rs`。
 - **视图与平台桥接**：
   - `view.rs` & `view/{terminal,agent_panel,agent_icons,settings,confirm,tooltip}`。
-  - `ipc.rs`（含零中间分配 `JsonWriter`）、`mcp.rs`、`cli.rs`、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance}.rs`、`paths.rs`、`i18n.rs`。
+  - `ipc.rs`（含零中间分配 `JsonWriter`）、`mcp.rs`、`cli.rs`、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`paths.rs`、`i18n.rs`。
 
 ### `crates/tinc-pty/src/`
 - `server.rs`：`ServerConfig`、`DaemonServer` 调度与 `run_server` / `run_stdio_pipe` 主循环。

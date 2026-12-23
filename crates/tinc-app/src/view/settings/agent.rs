@@ -18,7 +18,7 @@ pub(super) fn draw_agent_page(
     w: f32,
     y: f32,
 ) -> f32 {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
 
     // 1. 快捷指令分组 + 底部紧凑命令模板预览行。
@@ -90,7 +90,7 @@ pub(super) fn draw_agent_page(
         btn_size,
         btn_size,
     );
-    let refreshing = app.agents_probe_started_at.is_some();
+    let refreshing = app.probes.agents_probe_started_at.is_some();
     let refresh_hovered = !refreshing && app.settings.hover == Some(Hit::RefreshAgents);
     draw_button(frame, p, refresh_btn, clip, refresh_hovered, false);
     let refresh_color = if refresh_hovered { p.text } else { p.text_dim };
@@ -118,7 +118,7 @@ pub(super) fn draw_agent_page(
     let mut ry = y;
     if installed.is_empty() {
         let empty_row = Rect::new(x, ry, w, SETTINGS_ROW);
-        let empty_text = if app.agents_probe_started_at.is_some() {
+        let empty_text = if app.probes.agents_probe_started_at.is_some() {
             tr("正在检测已安装的 AI Agent…", "Detecting installed AI Agents…")
         } else {
             tr("未检测到已安装的 AI Agent", "No installed AI Agents detected")
@@ -153,15 +153,15 @@ pub(super) fn draw_default_agent_row(
     row: Rect,
     clip: Rect,
 ) {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let size = app.fonts.ui;
+    let size = app.theme_state.fonts.ui;
     let (selected_kind, main, more): (Option<AgentKind>, &str, &str) = match app.prefs.default_agent {
         None => (None, tr("自动选择（首个已安装）", "Auto (First Installed)"), ""),
         Some(kind) => {
-            let probing_initial = (!app.agents_probed || app.agents_probe_started_at.is_some())
+            let probing_initial = (!app.probes.agents_probed || app.probes.agents_probe_started_at.is_some())
                 && app.settings.installed_agents.is_empty()
-                && app.installed_agents_mask == 0;
+                && app.probes.installed_agents_mask == 0;
             let installed = probing_initial || app.is_agent_locally_installed(kind);
             if installed {
                 (Some(kind), kind.display_name(), "")
@@ -241,7 +241,7 @@ pub(super) fn draw_agent_extra_args_row(
     row: Rect,
     clip: Rect,
 ) {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let ctrl_w = 240.0_f32.min((row.w * 0.48).max(120.0));
     let rect = Rect::new(
@@ -274,7 +274,7 @@ pub(super) fn draw_agent_extra_args_row(
     let caret = draw_bar_field(app, frame, area, &mut field, placeholder, focused);
     app.settings.agent_extra_args = field;
     if caret.is_some() {
-        app.ime_cursor = caret;
+        app.ime.cursor = caret;
     }
     let visible = rect.intersect(clip);
     if visible.h > 0.0 && visible.w > 0.0 {
@@ -284,7 +284,7 @@ pub(super) fn draw_agent_extra_args_row(
 
 /// 绘制紧凑无交互命令模板预览行（随默认 Agent、权限模式与附加参数实时联动，右侧提供一键复制按钮）。
 fn draw_command_preview_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let label = tr("命令预览", "Preview");
     let label_end = ui_text_small(
@@ -313,7 +313,7 @@ fn draw_command_preview_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, cli
     let px = label_end + 12.0;
     let max_w = (btn.x - 10.0 - px).max(0.0);
     if max_w > 16.0 {
-        let shown = truncate_end(frame, &preview, app.fonts.ui_small, max_w);
+        let shown = truncate_end(frame, &preview, app.theme_state.fonts.ui_small, max_w);
         ui_text_small(frame, app, px, row, &shown, p.text_muted, clip);
     }
     let hovered = app.settings.hover == Some(Hit::CopyCommandPreview);
@@ -341,7 +341,7 @@ fn draw_agent_integration_row(
     status: AgentStatus,
     clip: Rect,
 ) {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let icon_size = 15.0;
     let icon_rect = Rect::new(
@@ -390,7 +390,7 @@ fn draw_agent_integration_row(
     let hint_x = title_end + 10.0;
     let hint_max_w = (install_btn.x - 10.0 - hint_x).max(0.0);
     if hint_max_w > 12.0 {
-        let shown = truncate_end(frame, &hint, app.fonts.ui_small, hint_max_w);
+        let shown = truncate_end(frame, &hint, app.theme_state.fonts.ui_small, hint_max_w);
         ui_text_small(frame, app, hint_x, row, &shown, hint_color, clip);
     }
 

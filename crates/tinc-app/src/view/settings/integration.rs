@@ -11,7 +11,7 @@ pub(super) fn draw_integration_page(
     w: f32,
     y: f32,
 ) -> f32 {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
 
     // 1. Shell 分组。
@@ -133,7 +133,7 @@ pub(super) fn draw_action_row_tail(
     let hint_x = title_end + 10.0;
     let hint_max_w = (btn.x - 10.0 - hint_x).max(0.0);
     if hint_max_w > 12.0 {
-        let shown = truncate_end(frame, tail.hint, app.fonts.ui_small, hint_max_w);
+        let shown = truncate_end(frame, tail.hint, app.theme_state.fonts.ui_small, hint_max_w);
         ui_text_small(frame, app, hint_x, row, &shown, tail.hint_color, clip);
     }
     let hovered = app.settings.hover == Some(tail.hit);
@@ -167,7 +167,7 @@ pub(super) fn draw_local_keep_alive_row(
     label: &str,
     clip: Rect,
 ) {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let x = row.x + SETTINGS_INSET;
     let content_w = (row.w - SETTINGS_INSET * 2.0).max(0.0);
@@ -178,7 +178,7 @@ pub(super) fn draw_local_keep_alive_row(
         (LocalKeepAlive::BusyOnly, tr("仅活跃", "Active Only")),
         (LocalKeepAlive::All, tr("全部", "All")),
     ];
-    let font = Font::ui(app.fonts.ui_small);
+    let font = Font::ui(app.theme_state.fonts.ui_small);
     let mut widths = [0.0f32; 3];
     let mut total_w = 0.0f32;
     for (i, (_, text)) in choices.iter().enumerate() {
@@ -197,7 +197,7 @@ pub(super) fn draw_local_keep_alive_row(
 
     let reset_hit = is_changed(
         &app.config,
-        &app.hc_config,
+        &app.hc_runtime.config,
         &app.prefs,
         SettingKey::LocalKeepAlive,
     )
@@ -228,7 +228,7 @@ pub(super) fn draw_local_keep_alive_row(
             track.h - SEGMENT_SPACING * 2.0,
         )
     };
-    let current = app.hc_config.local_keep_alive;
+    let current = app.hc_runtime.config.local_keep_alive;
     let active_idx = choices.iter().position(|(c, _)| *c == current);
     controls::segment_track(
         frame,
@@ -264,7 +264,7 @@ pub(super) fn draw_local_keep_alive_row(
     if let Some(desc) = setting_desc_for(app, SettingKey::LocalKeepAlive) {
         let desc_rect = Rect::new(row.x, top_rect.bottom() + 1.0, row.w, 18.0);
         if content_w > 8.0 {
-            let shown = truncate_end(frame, &desc, app.fonts.ui_small, content_w);
+            let shown = truncate_end(frame, &desc, app.theme_state.fonts.ui_small, content_w);
             ui_text_small(frame, app, x, desc_rect, &shown, p.text_muted, clip);
         }
     }
@@ -279,7 +279,7 @@ pub(super) fn draw_pty_daemon_status_row(
 ) {
     use std::fmt::Write as _;
 
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let busy = app.settings.pty_daemon_pruning;
     let status = app.settings.pty_daemon_status;
@@ -294,7 +294,7 @@ pub(super) fn draw_pty_daemon_status_row(
         clip,
     );
 
-    let mut hint_buf = std::mem::take(&mut *app.scratch_text.borrow_mut());
+    let mut hint_buf = std::mem::take(&mut *app.render_cache.scratch.text.borrow_mut());
     hint_buf.clear();
     let hint_color = if busy {
         hint_buf.push_str(tr("正在清理后台会话…", "Pruning detached sessions…"));
@@ -354,14 +354,14 @@ pub(super) fn draw_pty_daemon_status_row(
         },
         clip,
     );
-    *app.scratch_text.borrow_mut() = hint_buf;
+    *app.render_cache.scratch.text.borrow_mut() = hint_buf;
 }
 
 /// 绘制 `herdr-core` 安装状态与一键安装/更新按钮。
 pub(super) fn draw_hc_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
     use crate::app::hc;
 
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let busy = app.settings.hc_installing;
     let installed_path = app.settings.hc_bin_path.as_deref();
@@ -408,7 +408,7 @@ pub(super) fn draw_hc_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect
 
 #[cfg(target_os = "macos")]
 pub(super) fn draw_default_terminal_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let is_default = app.settings.default_terminal;
     let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, tr("默认终端", "Default Terminal"), p.text, clip);
@@ -444,7 +444,7 @@ pub(super) fn draw_default_terminal_row(app: &mut App, frame: &mut Frame<'_>, ro
 pub(super) fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
     use crate::shell_command::InstallStatus;
 
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let status = app.settings.shell_command_status;
     let busy = app.settings.shell_command_busy;
@@ -552,7 +552,7 @@ pub(super) fn draw_start_folder_row(app: &mut App, frame: &mut Frame<'_>, row: R
 
 /// 绘制「hc 路径」文本输入行（留空时显示「自动检测」占位符，Enter 或失焦自动保存）。
 pub(super) fn draw_hc_path_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let ctrl_w = 220.0_f32.min((row.w * 0.44).max(120.0));
     let rect = Rect::new(
@@ -597,7 +597,7 @@ pub(super) fn draw_hc_path_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, 
     );
     app.settings.hc_path = field;
     if caret.is_some() {
-        app.ime_cursor = caret;
+        app.ime.cursor = caret;
     }
     let visible = rect.intersect(clip);
     if visible.h > 0.0 && visible.w > 0.0 {
@@ -607,7 +607,7 @@ pub(super) fn draw_hc_path_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, 
 
 /// 绘制内置 MCP Server 行（提供一键复制 JSON 配置片段）。
 fn draw_mcp_server_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let end = ui_text(
         frame,
@@ -656,7 +656,7 @@ fn draw_mcp_server_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Re
 
 /// 绘制远程 Hooks 行（一键复制可在 SSH / tmux 主机执行的 OSC 7501 安装脚本）。
 fn draw_remote_hooks_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let end = ui_text(
         frame,

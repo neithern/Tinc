@@ -43,7 +43,7 @@ fn draw_shortcut_card(
         return y;
     }
 
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let card = Rect::new(x, y, w, total_h);
     frame.rect_clipped(card, RADIUS_CARD, p.group_bg, clip);
@@ -111,10 +111,10 @@ fn draw_reset_all_button(
     w: f32,
     clip: Rect,
 ) {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let label = tr("全部恢复默认", "Reset All");
-    let tw = frame.measure(Font::ui(app.fonts.ui_small), label);
+    let tw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), label);
     let bw = (tw + 14.0).ceil();
     let bh = 22.0;
     let btn = Rect::new(
@@ -216,9 +216,9 @@ fn draw_shortcut_pill(
     recording: Option<Option<ShortcutPending>>,
     is_macos: bool,
 ) -> f32 {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let font = Font::ui(app.fonts.ui_small);
+    let font = Font::ui(app.theme_state.fonts.ui_small);
     let hit = Hit::RecordShortcut(action);
     let hovered = app.settings.hover == Some(hit);
 
@@ -229,19 +229,19 @@ fn draw_shortcut_pill(
         // 录制态：若当前按住了修饰键，实时展示按住的修饰键帽 + `…`；否则展示引导提示。
         let mut live_caps = [""; 5];
         let mut live_len = 0usize;
-        if app.modifiers.control_key() {
+        if app.input_state.modifiers.control_key() {
             live_caps[live_len] = if is_macos { "⌃" } else { "Ctrl" };
             live_len += 1;
         }
-        if app.modifiers.alt_key() {
+        if app.input_state.modifiers.alt_key() {
             live_caps[live_len] = if is_macos { "⌥" } else { "Alt" };
             live_len += 1;
         }
-        if app.modifiers.shift_key() {
+        if app.input_state.modifiers.shift_key() {
             live_caps[live_len] = if is_macos { "⇧" } else { "Shift" };
             live_len += 1;
         }
-        if app.modifiers.super_key() {
+        if app.input_state.modifiers.super_key() {
             live_caps[live_len] = if is_macos { "⌘" } else { "Super" };
             live_len += 1;
         }
@@ -357,8 +357,8 @@ fn draw_keycaps_in_rect(
     keys: &[&str],
     clip: Rect,
 ) {
-    let p = &*app.palette;
-    let font = Font::ui(app.fonts.ui_small);
+    let p = &*app.theme_state.palette;
+    let font = Font::ui(app.theme_state.fonts.ui_small);
     let mut right = pill.right() - 6.0;
     let cy = pill.y + (pill.h - CHIP_H) / 2.0;
     for &part in keys.iter().rev() {
@@ -367,7 +367,7 @@ fn draw_keycaps_in_rect(
         let chip = Rect::new(right, cy, cw, CHIP_H);
         frame.rect_clipped(chip, RADIUS_ROW, p.selected_inactive, clip);
         let tx = (chip.x + (chip.w - tw) / 2.0).round();
-        caps_label(frame, app, app.fonts.ui_small, (tx, chip), part, p.text, clip);
+        caps_label(frame, app, app.theme_state.fonts.ui_small, (tx, chip), part, p.text, clip);
         right -= KEYCAP_GAP;
     }
 }
@@ -380,9 +380,9 @@ fn draw_pending_banner(
     pending: ShortcutPending,
     clip: Rect,
 ) {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let font = Font::ui(app.fonts.ui_small);
+    let font = Font::ui(app.theme_state.fonts.ui_small);
     let is_error = matches!(pending, ShortcutPending::Forbidden(_));
     let accent = if is_error { p.error } else { p.warning };
 
@@ -493,7 +493,7 @@ fn draw_pending_banner(
 
     let msg_x = banner.x + 8.0;
     let msg_max_w = (right - 8.0 - msg_x).max(24.0);
-    let shown = truncate_end(frame, &msg, app.fonts.ui_small, msg_max_w);
+    let shown = truncate_end(frame, &msg, app.theme_state.fonts.ui_small, msg_max_w);
     ui_text_small(frame, app, msg_x, banner, &shown, accent, clip);
 }
 

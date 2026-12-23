@@ -1,0 +1,414 @@
+//! `TincApp` 的装箱状态子结构（从 `app.rs` 拆出以缩小主实现文件）。
+
+use super::*;
+
+/// 右上角 Toast 的正文、级别、操作按钮与动画生命周期状态。
+#[derive(Debug, Default)]
+pub(crate) struct ToastState {
+    /// 启动或运行期错误信息。
+    pub(crate) error: Option<String>,
+    /// 当前 Toast 的显式级别。
+    pub(crate) level: NoticeLevel,
+    /// 当前 Toast 的业务来源标记。
+    pub(crate) tag: NoticeTag,
+    /// 非致命提示浮条的自动消失时刻。
+    pub(crate) until: Option<Instant>,
+    /// Toast 出现时刻（用于滑入淡入动画）。
+    pub(crate) entered: Option<Instant>,
+    /// 正在原地淡出的 Toast `(正文, 可选操作按钮, 开始淡出时刻)`。
+    pub(crate) leaving: Option<LeavingToast>,
+    /// Toast 附带的可选操作按钮。
+    pub(crate) action: Option<ToastAction>,
+}
+
+/// 本机 Agent / Shell / 连接菜单的按需探测缓存。
+#[derive(Debug, Default)]
+pub(crate) struct ProbeState {
+    /// 本机已安装 AI Agent 的紧凑位掩码缓存。
+    pub(crate) installed_agents_mask: u32,
+    /// 本机已安装 AI Agent 是否至少完成过一次探测。
+    pub(crate) agents_probed: bool,
+    /// 首次点击「新建 Agent 终端」时暂存的按钮区域，待探测完成后自动弹出菜单。
+    pub(crate) pending_new_agent_tab_menu: Option<Rect>,
+    /// Agent 异步探测的开始时刻（驱动触发按钮的菊花动效）。
+    pub(crate) agents_probe_started_at: Option<Instant>,
+    /// 「连接到…」菜单所需的 `~/.ssh/config` 与 `hc` 可用性是否已探测。
+    pub(crate) connect_probed: bool,
+    /// 本地 Shell 列表是否已完成首次按需探测。
+    pub(crate) shells_probed: bool,
+    /// 首次点击「连接到…」按钮时暂存的按钮区域。
+    pub(crate) pending_connect_menu: Option<Rect>,
+}
+
+/// 渲染帧、防抖写盘、输入滚动与后台拉起等运行时定时状态。
+#[derive(Debug, Default)]
+pub(crate) struct RuntimeTimers {
+    /// 等待窗口大小/位置动画稳定后再记录的截止时刻。
+    pub(crate) frame_due: Option<Instant>,
+    /// 会话状态变更后的防抖自动保存截止时刻。
+    pub(crate) state_save_due: Option<Instant>,
+    /// 配置变更后的防抖写回 `config.json` 截止时刻。
+    pub(crate) config_save_due: Option<Instant>,
+    /// 偏好变更后的防抖写回 `config.json` 截止时刻。
+    pub(crate) prefs_save_due: Option<Instant>,
+    /// 拖选超出视口上下边界时的下次自动滚动时刻。
+    pub(crate) auto_scroll_at: Option<Instant>,
+    /// 下一个后台标签页错峰拉起的预定时刻。
+    pub(crate) deferred_tab_spawn_at: Option<Instant>,
+    /// 延迟到下一个刷新周期触发的 PTY 重绘时刻（无 `DisplayLink` 时的退回路径）。
+    pub(crate) pty_redraw_at: Option<Instant>,
+    /// 是否有尚未在下一 `VSync` 帧绘制的 PTY 输出变更。
+    pub(crate) pty_pending_redraw: bool,
+}
+
+/// 鼠标指针、拖动、连击判定与滚轮/捏合缩放的运行时状态。
+#[derive(Debug)]
+pub(crate) struct PointerState {
+    /// 当前正在进行的拖动。
+    pub(crate) drag: Drag,
+    /// 上次鼠标上报的格子坐标。
+    pub(crate) last_mouse_cell: Option<(u16, u16)>,
+    /// 连击判定记录。
+    pub(crate) last_click: Option<Click>,
+    /// 顶栏空白处连击记录（双击缩放）。
+    pub(crate) title_click: Option<Instant>,
+    /// 左键按在顶栏/浮层一次性动作按钮上时记录的目标（松开仍在同一按钮才触发）。
+    pub(crate) deferred_header_hit: Option<HeaderHit>,
+    /// 左键按在确认弹窗按钮上时记录的目标（松开仍在同一按钮才触发）。
+    pub(crate) deferred_confirm_hit: Option<ConfirmHit>,
+    /// `⌘/Ctrl+滚轮` 缩放字号的累积量。
+    pub(crate) wheel_zoom_acc: f32,
+    /// 当前触控板手势是否从开始即处于字号缩放模式。
+    pub(crate) wheel_zooming: bool,
+    /// 双指捏合缩放字号的累积相对缩放量。
+    pub(crate) pinch_acc: f32,
+    /// 待确认的普通左键原地单击位置（用于松开时无拖动则移动命令行光标）。
+    pub(crate) pending_click_move: Option<Point>,
+    /// 当前正在进行矩形（列）选择的窗格编号。
+    pub(crate) rect_select: Option<u16>,
+}
+
+
+/// 顶栏命中缓存、标签条滚动/布局与浮动工具栏过渡状态。
+#[derive(Debug)]
+pub(crate) struct HeaderState {
+    /// 顶栏及查找条命中缓存。
+    pub(crate) header_hits: Vec<(Rect, HeaderHit)>,
+    /// 窗格右上角浮动工具栏最近一次滑入的窗格 ID 与时间戳。
+    pub(crate) toolbar_entered: Option<(u16, Instant)>,
+    /// 窗格右上角浮动工具栏离开时淡出的窗格 ID 与时间戳。
+    pub(crate) toolbar_leaving: Option<(u16, Instant)>,
+    /// 标签栏横向滚动量（逻辑像素）。
+    pub(crate) tab_scroll: f32,
+    /// 标签栏最大横向滚动量（逻辑像素）。
+    pub(crate) tab_max_scroll: f32,
+    /// 上一帧标签栏可见区域。
+    pub(crate) tab_area: Rect,
+    /// 上一帧各顶栏标签的绘制矩形（用于拖动排序）。
+    pub(crate) tab_rects: Vec<Rect>,
+}
+
+
+/// 远端 SSH 上传会话、通道与进度状态。
+#[derive(Debug)]
+pub(crate) struct PasteState {
+    /// Tinc 主动发起的 SSH 窗格会话信息（用于连接复用与文件远端上传）。
+    pub(crate) pane_ssh: HashMap<u16, paste::SshSession>,
+    /// 后台远端文件上传事件发送端。
+    pub(crate) paste_tx: mpsc::Sender<paste::PasteEvent>,
+    /// 后台远端文件上传事件接收端。
+    pub(crate) paste_rx: mpsc::Receiver<paste::PasteEvent>,
+    /// 当前正在进行的 SSH 远端文件上传进度（由右上角 Toast 显示）。
+    pub(crate) upload_progress: Option<Box<paste::UploadProgress>>,
+    /// 远端上传任务递增序号（用于丢弃旧任务的延迟进度事件）。
+    pub(crate) upload_seq: u64,
+}
+
+
+/// `herdr-core`（`hc`）托管窗格、异步事件通道与菜单缓存等运行时状态。
+#[derive(Debug)]
+pub(crate) struct HcRuntime {
+    /// 由 `herdr-core` 托管的窗格旁路状态表（按窗格编号索引）。
+    pub(crate) panes: HashMap<u16, hc::HcPane>,
+    /// 递增的窗格代际号（用于丢弃已关闭/重建窗格的过期异步事件）。
+    pub(crate) next_gen: u64,
+    /// `hc ls` 菜单异步查询是否正在进行中。
+    pub(crate) live_in_flight: bool,
+    /// `hc machine ls` 菜单异步查询是否正在进行中。
+    pub(crate) machines_in_flight: bool,
+    /// 后台 `hc` 任务事件发送端。
+    pub(crate) tx: mpsc::Sender<hc::HcEvent>,
+    /// 后台 `hc` 任务事件接收端。
+    pub(crate) rx: mpsc::Receiver<hc::HcEvent>,
+    /// 最近一次 `hc ls --json` 缓存的运行中终端列表。
+    pub(crate) live_cache: Vec<hc::HcLiveItem>,
+    /// 最近一次 `hc machine ls --json` 缓存的远程机器列表。
+    pub(crate) machines_cache: Vec<hc::HcMachine>,
+    /// Tinc 独立 `herdr-core` 后端配置。
+    pub(crate) config: hc::HcConfig,
+    /// 当前环境是否检测到可用的 `hc` 可执行文件。
+    pub(crate) available: bool,
+}
+
+
+/// 悬停工具提示、链接检测、窗口控件与 Hint 模式状态。
+#[derive(Debug)]
+pub(crate) struct HoverState {
+    /// 按钮悬停工具提示状态。
+    pub(crate) tooltip: TooltipState,
+    /// 当前鼠标悬停的拆分分隔线序号。
+    pub(crate) hover_split: Option<usize>,
+    /// 当前鼠标悬停的活动标签内窗格 ID。
+    pub(crate) hover_pane: Option<u16>,
+    /// 当前鼠标悬停的命令块色带序号。
+    pub(crate) hover_band: Option<usize>,
+    /// 当前鼠标是否悬停在吸顶命令行上。
+    pub(crate) hover_sticky: bool,
+    /// 当前按住 `⌘` 悬停的链接（OSC 8 或纯文本网址）。
+    pub(crate) hover_link: Option<HoveredLink>,
+    /// 上一次悬停链接检测的缓存键。
+    pub(crate) hover_link_key: Option<(u16, u64, usize, bool)>,
+    /// 键盘 URL/路径 Hint 模式状态（`⇧⌘U`）。
+    pub(crate) link_hints: Option<LinkHintState>,
+}
+
+
+/// 标签恢复、待新建/待错峰拉起队列与崩溃回放等会话生命周期状态。
+pub(crate) struct SessionLifecycle {
+    /// 最近关闭的标签工作目录栈（最多保留 10 条，供 `⇧⌘T` 恢复）。
+    pub(crate) closed_tabs: Vec<Vec<u8>>,
+    /// 待新建的终端队列。
+    pub(crate) pending_spawns: Vec<PendingSpawn>,
+    /// 恢复会话时后台标签页的错峰/按需拉起队列。
+    pub(crate) deferred_tab_spawns: std::collections::VecDeque<tabs::DeferredTabSpawn>,
+    /// 启动待恢复的单窗口会话（握手完成后应用）。
+    pub(crate) restore_state: Option<Box<state::SavedWindow>>,
+    /// 新版本首次启动时待写入首个活动终端窗格的 `--help` 欢迎字节流。
+    pub(crate) welcome_replay: Option<(Option<u16>, Vec<u8>)>,
+    /// 已建好 Spawn 但尚在后台读取崩溃回放的窗格（等 `ReplayReady` 后发出）。
+    pub(crate) pending_replays: HashMap<u16, PendingReplaySpawn>,
+}
+
+
+/// 标签重命名、终端查找与跨窗格全局查找状态。
+pub(crate) struct SearchState {
+    /// 正在重命名的标签 `(tab_id, field)`。
+    pub(crate) rename: Option<Box<(u16, TextField)>>,
+    /// 查找条状态。
+    pub(crate) find: Option<Box<TermFind>>,
+    /// 跨标签/跨窗格全局查找浮层状态（`⇧⌘F`）。
+    pub(crate) global_find: Option<Box<GlobalFindState>>,
+}
+
+
+/// 显示器刷新间隔、窗口最小化/遮挡与绘制时间缓存。
+pub(crate) struct WindowCache {
+    /// 按当前显示器刷新率缓存的帧间隔（默认 60Hz）。
+    pub(crate) frame_interval: Duration,
+    /// 缓存的窗口最小化状态。
+    pub(crate) minimized: bool,
+    /// 缓存的窗口完全遮挡状态（`WindowEvent::Occluded`）。
+    pub(crate) occluded: bool,
+    /// 上一次执行 `redraw` 的时刻。
+    pub(crate) last_draw: Option<Instant>,
+}
+
+/// 后台检查更新、下载安装与更新日志的异步结果通道。
+pub(crate) struct UpdateChannels {
+    /// 后台检查更新结果接收端。
+    pub(crate) check_rx: Option<mpsc::Receiver<update::UpdateCheckResult>>,
+    /// 后台更新下载与安装结果接收端。
+    pub(crate) download_rx: Option<mpsc::Receiver<update::UpdateDownloadMessage>>,
+    /// 后台按需拉取当前版本更新日志接收端。
+    pub(crate) notes_rx: Option<mpsc::Receiver<update::ReleaseNotesResult>>,
+}
+
+
+/// 窗格语义标签、OSC 标题缓存、锁定与写入/响铃提示等运行时状态。
+pub(crate) struct PaneUiState {
+    /// 已处理过默认自动折叠的 `acp-tty` 工具块 `(pane_id, block_id)`。
+    pub(crate) dsh_seen_tool_blocks: HashSet<(u16, u32)>,
+    /// 窗格语义标签映射表（`pane_id -> tag`）。
+    pub(crate) pane_tags: HashMap<u16, String>,
+    /// 各窗格在空闲 Shell 状态下最近一次 OSC 标题。
+    pub(crate) pane_shell_titles: HashMap<u16, String>,
+    /// 各窗格在命令/Agent 运行期间设置的 OSC 标题。
+    pub(crate) pane_command_titles: HashMap<u16, String>,
+    /// 已锁定的窗格编号集合。
+    pub(crate) locked_panes: HashSet<u16>,
+    /// 外部写入高亮记录（`pane_id -> 写入时刻`）。
+    pub(crate) external_writes: HashMap<u16, Instant>,
+    /// 终端响铃视觉闪烁记录（`pane_id -> 响铃时刻`）。
+    pub(crate) bell_flashes: HashMap<u16, Instant>,
+}
+
+
+/// Agent 面板节流、批准冷却、SSH 拖入批次与菜单/链接探测等辅助运行时缓存。
+pub(crate) struct RuntimeCaches {
+    /// Agent 面板最近一次因 `Frame` 触发缓存失效的时刻。
+    pub(crate) last_agent_panel_frame_inval: Option<Instant>,
+    /// Agent 面板因 `Frame` 节流延迟到窗口尾帧补刷的到期时刻。
+    pub(crate) agent_panel_inval_due: Option<Instant>,
+    /// Agent 面板「一键批准」点击后的短冷却截止时刻。
+    pub(crate) approve_cooldowns: HashMap<u16, Instant>,
+    /// 多文件拖入 SSH 窗格时的短时间批次聚合。
+    pub(crate) pending_ssh_drops: Option<(u16, Vec<PathBuf>, Instant)>,
+    /// 最近一次从本机 `~/.ssh/config` 扫描出的 SSH 主机缓存。
+    pub(crate) ssh_hosts_cache: Vec<String>,
+    /// 其他已打开的普通终端窗口 `(window_key, 显示标题)`。
+    pub(crate) other_windows: Vec<(u32, String)>,
+    /// 本窗口最近已处理的后台链接探测代数。
+    pub(crate) last_link_probe_gen: u64,
+}
+
+
+/// 终端/Pane 历史请求编号、未完成请求与事件驱动 IPC 等待者簿记。
+pub(crate) struct RequestState {
+    /// 下一个终端编号。
+    pub(crate) next_id: u16,
+    /// 下一个历史行请求编号。
+    pub(crate) next_request: u32,
+    /// 尚未返回的历史行请求：`req_id -> (tab_id, kind)`。
+    pub(crate) requests: HashMap<u32, (u16, ReqKind)>,
+    /// 正在等待窗格状态/命令完成的事件驱动 IPC 请求。
+    pub(crate) ipc_waiters: Vec<IpcWaiter>,
+}
+
+
+/// `TincApp` 的窗口生命周期、渲染与传输就绪标志。
+pub(crate) struct WindowFlags {
+    /// 是否需要重绘。
+    pub(crate) dirty: bool,
+    /// `tinc-pty` 握手是否完成。
+    pub(crate) ready: bool,
+    /// 辅助进程是否意外退出（展示重启按钮）。
+    pub(crate) crashed: bool,
+    /// 当前窗口是否为全局下拉终端。
+    pub(crate) is_quick_terminal: bool,
+    /// 当前窗口是否为独立单例设置窗口。
+    pub(crate) is_settings_window: bool,
+    /// 是否已请求关闭窗口。
+    pub(crate) should_close: bool,
+    /// 后台预热的 `tinc-pty` 传输仍在握手阶段。
+    pub(crate) prewarm_pending: bool,
+}
+
+
+/// 窗口逻辑尺寸、稳定化的窗口框架与圆角半径。
+pub(crate) struct WindowGeometry {
+    /// 窗口渲染逻辑尺寸（已除以 `ui_zoom`，用于界面布局）。
+    pub(crate) window_size: (f32, f32),
+    /// 最近一次稳定记录的窗口逻辑尺寸与位置。
+    pub(crate) window_frame: Option<WindowFrame>,
+    /// 当前窗口四角圆角半径。
+    pub(crate) corner_radii: [f32; 4],
+}
+
+/// 鼠标位置、键盘修饰键与 Option 键按下状态。
+pub(crate) struct InputState {
+    /// 当前鼠标位置（逻辑像素）。
+    pub(crate) mouse: (f32, f32),
+    /// 当前键盘修饰键状态。
+    pub(crate) modifiers: ModifiersState,
+    /// 当前按住的左/右 Option 键状态。
+    pub(crate) option_side: (bool, bool),
+}
+
+
+/// 共享主题、系统明暗、配色、字体与文本度量等外观状态。
+pub struct ThemeState {
+    /// 共享主题列表（内置 + 用户主题）。
+    pub(crate) themes: Arc<Themes>,
+    /// 当前系统外观是否为深色。
+    pub(crate) system_dark: bool,
+    /// 当前配色。
+    pub(crate) palette: Arc<Palette>,
+    /// 终端窗格区域配色。
+    pub(crate) terminal_palette: Arc<Palette>,
+    /// 字号与行高。
+    pub(crate) fonts: ViewFonts,
+    /// 字体度量。
+    pub(crate) metrics: TextMetrics,
+}
+
+
+/// 文本/滚动条缓存、绘制临时缓冲、窗口刷新缓存与渲染性能采样器等渲染辅助状态。
+pub(crate) struct RenderCache {
+    /// 显示器刷新、遮挡/最小化与绘制时间缓存。
+    pub(crate) window_cache: Box<WindowCache>,
+    /// 顶栏与侧边栏文本测量/截断的帧间缓存。
+    pub(crate) text_cache: std::cell::RefCell<crate::view::TextLayoutCache>,
+    /// 渲染/绘制热路径复用缓冲。
+    pub(crate) scratch: Box<ScratchState>,
+    /// 窗口内所有滚动条的每帧轨道登记与过渡状态。
+    pub(crate) scrollbars: geometry::ScrollbarUiState,
+    /// 按需启用的渲染性能采样器（`TINC_PERF`）。
+    pub(crate) perf: Option<Box<perf::PerfStats>>,
+}
+
+
+/// macOS 平台相关渲染与窗口状态。
+pub(crate) struct PlatformState {
+    /// macOS 14+ 显示器刷新同步链接。
+    #[cfg(target_os = "macos")]
+    pub(crate) display_link: Option<crate::macos::DisplayLink>,
+    /// 显示链接当前是否处于运行状态。
+    #[cfg(target_os = "macos")]
+    pub(crate) display_link_running: bool,
+    /// 首次按需创建 `DisplayLink` 失败后标记为不可用。
+    #[cfg(target_os = "macos")]
+    pub(crate) display_link_unavailable: bool,
+    /// macOS 窗口红绿灯管理器。
+    #[cfg(target_os = "macos")]
+    pub(crate) traffic_lights: Option<crate::macos::TrafficLights>,
+    /// 已公开给 macOS 辅助功能接口的选区标识。
+    #[cfg(target_os = "macos")]
+    pub(crate) published_selection: Option<PublishedSelection>,
+}
+
+/// 跨窗口共享的最近搜索词与最近远程连接主机历史。
+pub(crate) struct SharedHistory {
+    /// 跨窗口共享的最近搜索词列表（最新的在前）。
+    pub(crate) search_history: Vec<String>,
+    /// 跨窗口共享的最近连接远程主机列表（最新的在前）。
+    pub(crate) recent_remotes: Vec<String>,
+}
+
+
+/// `tinc-pty` 传输客户端与守护进程连接池。
+pub(crate) struct TransportState {
+    /// `tinc-pty` 客户端传输层（直连管道或本地保活守护进程）。
+    pub(crate) client: Option<helper::PtyTransport>,
+    /// 同窗混排与跨版本守护进程连接池。
+    pub(crate) daemon_pool: Box<helper::DaemonPool>,
+}
+
+
+/// 窗口句柄、渲染器、字体系统、剪贴板和外壳桥接等窗口宿主依赖。
+pub(crate) struct WindowHost {
+    /// 窗口编号（由外壳分配，用于 `TINC_WINDOW` 环境变量与 IPC 标识）。
+    pub(crate) window_key: u32,
+    /// CPUI 渲染器。
+    pub(crate) renderer: Option<Box<Renderer>>,
+    /// 系统窗口句柄。
+    pub(crate) window: Option<Arc<Window>>,
+    /// 窗口内非阻塞确认浮层。
+    pub(crate) confirm: Option<Box<ConfirmDialog>>,
+    /// 字体系统与字形缓存。
+    pub(crate) font_system: FontSystem,
+    /// 剪贴板句柄。
+    pub(crate) clipboard: Option<Clipboard>,
+    /// 唤醒辅助进程消息处理的回调。
+    pub(crate) wake: Arc<dyn Fn() + Send + Sync>,
+    /// 向外壳事件循环发送异步通知的统一桥接器。
+    pub(crate) shell: crate::shell::ShellBridge,
+}
+
+
+/// 配置文件读写基线（`saved_config`）与已应用配置快照。
+pub(crate) struct ConfigSnapshots {
+    /// 上次从文件读写时的配置快照（用于增量写回 `config.json`）。
+    pub(crate) saved_config: Box<Config>,
+    /// 上一次已应用配置快照（避免先改配置后漏检变更）。
+    pub(crate) applied_config: Box<Config>,
+}

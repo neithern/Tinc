@@ -723,11 +723,13 @@ pub fn hook_text_input(
 
 
 
+mod announce;
 mod appearance;
 mod menus;
 mod quick_look;
 mod quick_terminal;
 
+pub(crate) use announce::announce;
 pub(crate) use appearance::apply_window_appearance;
 pub use appearance::system_is_dark;
 pub(crate) use menus::{install_menus, suspend_menu_shortcuts, update_menu_shortcuts};

@@ -139,7 +139,7 @@ pub(super) enum UpdateCheckOutcome {
 
 /// 后台检查更新回传给主线程的完整结果。
 #[derive(Debug, Clone)]
-pub(super) struct UpdateCheckResult {
+pub(crate) struct UpdateCheckResult {
     /// 是否由用户手动触发（自动检查仅在发现新版本时提示）。
     manual: bool,
     /// 是否抑制右上角 Toast（由设置窗口前台发起时仅更新设置内联状态）。
@@ -172,7 +172,7 @@ pub(super) enum UpdateDownloadEvent {
 
 /// 后台下载任务回传给主线程的封装消息。
 #[derive(Debug, Clone)]
-pub(super) struct UpdateDownloadMessage {
+pub(crate) struct UpdateDownloadMessage {
     /// 是否抑制右上角 Toast（由设置窗口前台发起时仅更新设置内联状态）。
     suppress_toast: bool,
     event: UpdateDownloadEvent,
@@ -226,7 +226,7 @@ pub(crate) fn download_progress_ratio(
 
 /// 后台按需拉取当前版本更新日志的回传结果。
 #[derive(Debug, Clone)]
-pub(super) struct ReleaseNotesResult {
+pub(crate) struct ReleaseNotesResult {
     version: String,
     url: String,
     notes: Option<String>,
@@ -340,14 +340,14 @@ impl TincApp {
     /// 同步更新状态到当前窗口及所有其他窗口（包含独立设置窗口）。
     fn emit_update_state(&mut self, state: UpdateUiState) {
         self.settings.update_state = state.clone();
-        self.shell.notify_update_state(state);
+        self.window_host.shell.notify_update_state(state);
         self.request_redraw();
     }
 
     /// 触发指定版本的安装更新（macOS 走应用内下载安装，其他平台打开 Release 页面）。
     pub(super) fn trigger_install_update(&self, version: String, release_url: String) {
         if cfg!(target_os = "macos") {
-            self.shell.install_update(version, release_url);
+            self.window_host.shell.install_update(version, release_url);
         } else {
             super::links::open_url(&release_url);
         }
@@ -379,13 +379,13 @@ impl TincApp {
 
     /// 启动后台检查更新任务，`suppress_toast` 为 true 时仅同步设置内联状态不弹 Toast。
     pub(crate) fn start_update_check_with(&mut self, manual: bool, suppress_toast: bool) {
-        if self.update_check_rx.is_some() || self.update_download_rx.is_some() {
+        if self.update_channels.check_rx.is_some() || self.update_channels.download_rx.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        self.update_check_rx = Some(rx);
+        self.update_channels.check_rx = Some(rx);
         self.emit_update_state(UpdateUiState::Checking);
-        let wake = self.wake.clone();
+        let wake = self.window_host.wake.clone();
         if std::thread::Builder::new()
             .name("tinc-update-check".to_owned())
             .spawn(move || {
@@ -399,24 +399,24 @@ impl TincApp {
             })
             .is_err()
         {
-            self.update_check_rx = None;
+            self.update_channels.check_rx = None;
             self.handle_update_outcome(manual, suppress_toast, UpdateCheckOutcome::Failed);
         }
     }
 
     /// 轮询后台检查更新结果；有状态变化时返回 `true`。
     pub(super) fn poll_update_check(&mut self) -> bool {
-        let Some(rx) = self.update_check_rx.as_ref() else {
+        let Some(rx) = self.update_channels.check_rx.as_ref() else {
             return false;
         };
         match rx.try_recv() {
             Ok(result) => {
-                self.update_check_rx = None;
+                self.update_channels.check_rx = None;
                 self.handle_update_outcome(result.manual, result.suppress_toast, result.outcome);
                 true
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                self.update_check_rx = None;
+                self.update_channels.check_rx = None;
                 self.handle_update_outcome(false, false, UpdateCheckOutcome::Failed);
                 true
             }
@@ -435,7 +435,7 @@ impl TincApp {
             UpdateCheckOutcome::Available { latest, url, notes } => {
                 self.prefs.last_update_check_secs = now_unix_secs();
                 self.schedule_prefs_save();
-                self.shell.notify_config();
+                self.window_host.shell.notify_config();
                 self.emit_update_state(UpdateUiState::Available {
                     latest: latest.clone(),
                     release_url: url.clone(),
@@ -462,7 +462,7 @@ impl TincApp {
             UpdateCheckOutcome::UpToDate { current } => {
                 self.prefs.last_update_check_secs = now_unix_secs();
                 self.schedule_prefs_save();
-                self.shell.notify_config();
+                self.window_host.shell.notify_config();
                 self.emit_update_state(UpdateUiState::UpToDate {
                     current: current.clone(),
                 });
@@ -564,19 +564,19 @@ impl TincApp {
             self.show_current_release_notes_dialog(&cached.version, &cached.notes, cached.url.clone());
             return;
         }
-        if self.release_notes_rx.is_some() {
+        if self.update_channels.notes_rx.is_some() {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        self.release_notes_rx = Some(rx);
-        if !self.is_settings_window && self.error_tag != NoticeTag::UpdateDownload {
+        self.update_channels.notes_rx = Some(rx);
+        if !self.flags.is_settings_window && self.toast.tag != NoticeTag::UpdateDownload {
             self.show_notice_level(
                 NoticeLevel::Info,
                 crate::i18n::tr_fmt!("正在获取 v{current} 更新日志…", "Loading v{current} release notes…"),
             );
-            self.error_tag = NoticeTag::LoadingReleaseNotes;
+            self.toast.tag = NoticeTag::LoadingReleaseNotes;
         }
-        let wake = self.wake.clone();
+        let wake = self.window_host.wake.clone();
         let fallback_cached = cached;
         if std::thread::Builder::new()
             .name("tinc-release-notes".to_owned())
@@ -607,20 +607,20 @@ impl TincApp {
             })
             .is_err()
         {
-            self.release_notes_rx = None;
+            self.update_channels.notes_rx = None;
             super::links::open_url(&release_tag_url(winc_version::VERSION));
         }
     }
 
     /// 轮询后台更新日志拉取结果；有状态变化时返回 `true`。
     pub(super) fn poll_release_notes(&mut self) -> bool {
-        let Some(rx) = self.release_notes_rx.as_ref() else {
+        let Some(rx) = self.update_channels.notes_rx.as_ref() else {
             return false;
         };
         match rx.try_recv() {
             Ok(result) => {
-                self.release_notes_rx = None;
-                if self.error_tag == NoticeTag::LoadingReleaseNotes {
+                self.update_channels.notes_rx = None;
+                if self.toast.tag == NoticeTag::LoadingReleaseNotes {
                     self.dismiss_notice();
                 }
                 if let Some(notes) = result.notes {
@@ -631,8 +631,8 @@ impl TincApp {
                 true
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                self.release_notes_rx = None;
-                if self.error_tag == NoticeTag::LoadingReleaseNotes {
+                self.update_channels.notes_rx = None;
+                if self.toast.tag == NoticeTag::LoadingReleaseNotes {
                     self.dismiss_notice();
                 }
                 true
@@ -648,7 +648,7 @@ impl TincApp {
         release_url: String,
         suppress_toast: bool,
     ) {
-        if self.update_download_rx.is_some() {
+        if self.update_channels.download_rx.is_some() {
             return;
         }
         if let UpdateUiState::Available {
@@ -661,7 +661,7 @@ impl TincApp {
             save_cached_release_notes(&version, notes, &release_url, false);
         }
         let (tx, rx) = mpsc::channel();
-        self.update_download_rx = Some(rx);
+        self.update_channels.download_rx = Some(rx);
         self.emit_update_state(UpdateUiState::Downloading {
             version: version.clone(),
             downloaded: 0,
@@ -673,10 +673,10 @@ impl TincApp {
                 NoticeLevel::Info,
                 format_download_status(&version, 0, None, false),
             );
-            self.error_tag = NoticeTag::UpdateDownload;
-            self.error_until = Some(std::time::Instant::now() + Duration::from_secs(180));
+            self.toast.tag = NoticeTag::UpdateDownload;
+            self.toast.until = Some(std::time::Instant::now() + Duration::from_secs(180));
         }
-        let wake = self.wake.clone();
+        let wake = self.window_host.wake.clone();
         let bg_release_url = release_url.clone();
         if std::thread::Builder::new()
             .name("tinc-update-download".to_owned())
@@ -702,7 +702,7 @@ impl TincApp {
             })
             .is_err()
         {
-            self.update_download_rx = None;
+            self.update_channels.download_rx = None;
             let reason =
                 tr("启动更新下载线程失败", "Failed to start update download").to_owned();
             self.fail_update_download(reason, release_url, suppress_toast);
@@ -713,7 +713,7 @@ impl TincApp {
     pub(super) fn poll_update_download(&mut self) -> bool {
         let mut changed = false;
         let mut final_msg: Option<(bool, UpdateDownloadResult)> = None;
-        while let Some(rx) = self.update_download_rx.as_ref() {
+        while let Some(rx) = self.update_channels.download_rx.as_ref() {
             match rx.try_recv() {
                 Ok(msg) => {
                     changed = true;
@@ -733,23 +733,23 @@ impl TincApp {
                                 installing,
                             });
                             if !msg.suppress_toast
-                                && self.error.is_some()
-                                && self.error_tag == NoticeTag::UpdateDownload
+                                && self.toast.error.is_some()
+                                && self.toast.tag == NoticeTag::UpdateDownload
                             {
-                                self.error = Some(status_text);
-                                self.error_until =
+                                self.toast.error = Some(status_text);
+                                self.toast.until =
                                     Some(std::time::Instant::now() + Duration::from_secs(180));
                             }
                         }
                         UpdateDownloadEvent::Done(result) => {
-                            self.update_download_rx = None;
+                            self.update_channels.download_rx = None;
                             final_msg = Some((msg.suppress_toast, result));
                             break;
                         }
                     }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.update_download_rx = None;
+                    self.update_channels.download_rx = None;
                     changed = true;
                     final_msg = Some((
                         false,
@@ -813,7 +813,7 @@ impl TincApp {
     pub(super) fn relaunch_updated_app(&mut self, app_path: &Path) {
         self.flush_pending_config_saves();
         self.save_state();
-        self.shell.relaunch(app_path.to_path_buf());
+        self.window_host.shell.relaunch(app_path.to_path_buf());
     }
 }
 
@@ -1435,163 +1435,5 @@ pub(crate) fn is_newer(remote: &str, local: &str) -> Option<bool> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        AUTO_UPDATE_INTERVAL_SECS, UpdateChecksumError, dmg_asset_name, is_newer,
-        normalized_version, parse_github_release_json, parse_release_tag_from_url, parse_semver,
-        parse_sha256_entry, should_auto_check_now, validate_update_checksum,
-    };
-
-    #[test]
-    fn parses_standard_and_prefixed_semver() {
-        assert_eq!(parse_semver("0.3.62"), Some((0, 3, 62)));
-        assert_eq!(parse_semver("v1.2.3\n"), Some((1, 2, 3)));
-        assert_eq!(parse_semver("V2.0.0-beta.1+exp"), Some((2, 0, 0)));
-        assert_eq!(parse_semver("1.4"), Some((1, 4, 0)));
-        assert_eq!(parse_semver(""), None);
-        assert_eq!(parse_semver("0.3.62.1"), None);
-        assert_eq!(parse_semver("not-a-version"), None);
-    }
-
-    #[test]
-    fn compares_versions_numerically() {
-        assert_eq!(is_newer("0.3.63", "0.3.62"), Some(true));
-        assert_eq!(is_newer("0.3.100", "0.3.62"), Some(true));
-        assert_eq!(is_newer("0.4.0", "0.3.99"), Some(true));
-        assert_eq!(is_newer("1.0.0", "0.99.99"), Some(true));
-        assert_eq!(is_newer("0.3.62", "0.3.62"), Some(false));
-        assert_eq!(is_newer("0.3.61", "0.3.62"), Some(false));
-        assert_eq!(is_newer("invalid", "0.3.62"), None);
-    }
-
-    #[test]
-    fn normalizes_version_prefix() {
-        assert_eq!(normalized_version("  v0.3.62\n"), "0.3.62");
-        assert_eq!(normalized_version("0.3.62"), "0.3.62");
-    }
-
-    #[test]
-    fn daily_auto_check_respects_24h_interval() {
-        let base = 1_700_000_000;
-        assert!(should_auto_check_now(0, base));
-        assert!(!should_auto_check_now(base, base + AUTO_UPDATE_INTERVAL_SECS - 1));
-        assert!(should_auto_check_now(base, base + AUTO_UPDATE_INTERVAL_SECS));
-        assert!(should_auto_check_now(base, base + AUTO_UPDATE_INTERVAL_SECS + 10));
-        assert!(!should_auto_check_now(base + 100, base));
-    }
-
-    #[test]
-    fn parses_release_tag_from_redirect_url() {
-        assert_eq!(
-            parse_release_tag_from_url("https://github.com/neithern/Tinc/releases/tag/v0.3.87"),
-            Some("0.3.87".to_owned())
-        );
-        assert_eq!(
-            parse_release_tag_from_url(
-                "https://github.com/neithern/Tinc/releases/tag/0.4.0?ref=tinc"
-            ),
-            Some("0.4.0".to_owned())
-        );
-        assert_eq!(
-            parse_release_tag_from_url("https://github.com/neithern/Tinc/releases"),
-            None
-        );
-        assert_eq!(
-            parse_release_tag_from_url("https://github.com/neithern/Tinc/releases/tag/latest"),
-            None
-        );
-    }
-
-    #[test]
-    fn parses_github_release_json_skipping_prereleases() {
-        let stable = r####"{"tag_name":"v0.3.90","html_url":"https://github.com/neithern/Tinc/releases/tag/v0.3.90","draft":false,"prerelease":false,"body":"## What's Changed\n\n### 修复\n- **SSH**：修复退出残留\n\n## Install on macOS 11 or later\nDownload dmg"}"####;
-        assert_eq!(
-            parse_github_release_json(stable),
-            Some((
-                "0.3.90".to_owned(),
-                "https://github.com/neithern/Tinc/releases/tag/v0.3.90".to_owned(),
-                Some("修复\n• SSH：修复退出残留".to_owned()),
-            ))
-        );
-        let pre = r#"{"tag_name":"v0.4.0-rc.1","draft":false,"prerelease":true}"#;
-        assert_eq!(parse_github_release_json(pre), None);
-    }
-
-    #[test]
-    fn formats_dmg_asset_names_and_parses_sha256sums() {
-        assert_eq!(
-            dmg_asset_name("v0.3.86", "aarch64"),
-            Some("Tinc-0.3.86-macos-arm64.dmg".to_owned())
-        );
-        assert_eq!(
-            dmg_asset_name("0.3.86", "x86_64"),
-            Some("Tinc-0.3.86-macos-x86_64.dmg".to_owned())
-        );
-        assert_eq!(dmg_asset_name("0.3.86", "riscv64"), None);
-
-        let sums = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  Tinc-0.3.86-macos-arm64.dmg\n\
-                    fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *Tinc-0.3.86-macos-x86_64.dmg\n";
-        assert_eq!(
-            parse_sha256_entry(sums, "Tinc-0.3.86-macos-arm64.dmg"),
-            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_owned())
-        );
-        assert_eq!(
-            parse_sha256_entry(sums, "Tinc-0.3.86-macos-x86_64.dmg"),
-            Some("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".to_owned())
-        );
-        assert_eq!(parse_sha256_entry(sums, "missing.dmg"), None);
-    }
-
-    #[test]
-    fn update_checksum_is_fail_closed_for_unavailable_missing_and_mismatch() {
-        let name = "Tinc-0.3.86-macos-arm64.dmg";
-        let good = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  Tinc-0.3.86-macos-arm64.dmg\n";
-        assert_eq!(
-            validate_update_checksum(false, Some(good), name, |_| true),
-            Err(UpdateChecksumError::Unavailable)
-        );
-        assert_eq!(
-            validate_update_checksum(true, None, name, |_| true),
-            Err(UpdateChecksumError::Unavailable)
-        );
-        assert_eq!(
-            validate_update_checksum(true, Some(good), "other.dmg", |_| true),
-            Err(UpdateChecksumError::MissingEntry)
-        );
-        assert_eq!(
-            validate_update_checksum(true, Some(good), name, |_| false),
-            Err(UpdateChecksumError::Mismatch)
-        );
-        assert_eq!(
-            validate_update_checksum(true, Some(good), name, |expected| expected == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn parses_content_length_and_progress_ratio() {
-        let headers = "HTTP/2 302 \r\ncontent-length: 0\r\n\r\nHTTP/2 200 \r\nContent-Length: 5242880\r\n";
-        assert_eq!(super::parse_content_length_header(headers), Some(5_242_880));
-        assert_eq!(super::parse_content_length_header("HTTP/2 200\r\n"), None);
-        assert_eq!(super::download_progress_ratio(250, Some(1000), false), Some(0.25));
-        assert_eq!(super::download_progress_ratio(1200, Some(1000), false), Some(1.0));
-        assert_eq!(super::download_progress_ratio(0, None, false), None);
-        assert_eq!(super::download_progress_ratio(0, None, true), Some(1.0));
-    }
-
-    #[test]
-    fn merges_recent_github_releases_and_filters_newer_than() {
-        let list = r####"[
-            {"tag_name":"v0.4.8","html_url":"https://github.com/neithern/Tinc/releases/tag/v0.4.8","draft":false,"prerelease":false,"body":"- **进度条**：新增下载进度条"},
-            {"tag_name":"v0.4.8-rc.1","draft":false,"prerelease":true,"body":"- rc"},
-            {"tag_name":"v0.4.7","html_url":"https://github.com/neithern/Tinc/releases/tag/v0.4.7","draft":false,"prerelease":false,"body":"- 按需初始化\n\n## Install on macOS 11 or later\ndmg"},
-            {"tag_name":"v0.4.2","html_url":"https://github.com/neithern/Tinc/releases/tag/v0.4.2","draft":false,"prerelease":false,"body":"- ACP TUI"}
-        ]"####;
-        let (url, merged) = super::parse_github_releases_json(list, Some("0.4.2"), 5).unwrap();
-        assert_eq!(url, "https://github.com/neithern/Tinc/releases/tag/v0.4.8");
-        assert_eq!(merged, "v0.4.8\n• 进度条：新增下载进度条\n\nv0.4.7\n• 按需初始化");
-
-        let (_, all_two) = super::parse_github_releases_json(list, None, 2).unwrap();
-        assert_eq!(all_two, "v0.4.8\n• 进度条：新增下载进度条\n\nv0.4.7\n• 按需初始化");
-    }
-}
+#[path = "update_tests.rs"]
+mod tests;

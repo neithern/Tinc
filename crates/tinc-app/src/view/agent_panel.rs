@@ -33,9 +33,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         return;
     }
 
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let win_h = app.window_size.1.max(0.0);
+    let win_h = app.window_geometry.window_size.1.max(0.0);
     let Some(panel) = app.agent_sidebar_card_rect() else {
         return;
     };
@@ -205,7 +205,7 @@ fn draw_entry_row(
         selected,
         picking_target,
     } = state;
-    let p = &*app.palette;
+    let p = &*app.theme_state.palette;
     let row_hovered = matches!(
         app.agent_panel.hover,
         Some(
@@ -316,7 +316,7 @@ fn draw_entry_row(
     {
         let mut pct_buf = [0u8; 4];
         let pct_label = format_pct_stack(pct.min(100), &mut pct_buf);
-        let pct_w = frame.measure(cpui_render::Font::ui(app.fonts.ui_small), pct_label).ceil();
+        let pct_w = frame.measure(cpui_render::Font::ui(app.theme_state.fonts.ui_small), pct_label).ceil();
         let pct_x = top_right - pct_w;
         let pct_row = Rect::new(pct_x, top_y, pct_w, top_h);
         ui_text_small(frame, app, pct_x, pct_row, pct_label, p.accent, pct_row.intersect(clip));
@@ -325,7 +325,7 @@ fn draw_entry_row(
 
     let top_w = (top_right - text_x - 2.0).max(24.0);
     let top_row = Rect::new(text_x, top_y, top_w, top_h);
-    let shown_heading = truncate_end_cached(app, frame, &entry.heading, app.fonts.ui, top_row.w);
+    let shown_heading = truncate_end_cached(app, frame, &entry.heading, app.theme_state.fonts.ui, top_row.w);
     ui_text(
         frame,
         app,
@@ -385,7 +385,7 @@ fn draw_entry_row(
         (sub_right - text_x).max(24.0),
         BUTTON_SMALL,
     );
-    let shown_sub = truncate_end_cached(app, frame, &entry.subtitle, app.fonts.ui_small, sub_row.w);
+    let shown_sub = truncate_end_cached(app, frame, &entry.subtitle, app.theme_state.fonts.ui_small, sub_row.w);
     ui_text_small(
         frame,
         app,
@@ -423,7 +423,7 @@ fn draw_row_action_btn(
         idle_alpha,
         clip,
     } = btn;
-    let p = &*app.palette;
+    let p = &*app.theme_state.palette;
     let on = app.agent_panel.hover == Some(hit);
     let fill = if on {
         p.accent
@@ -457,8 +457,8 @@ fn tab_bar_popover_anchor(app: &App, prev_open: bool) -> Option<(usize, Rect)> {
     if tab.pane_count() < 2 {
         return None;
     }
-    let rect = *app.tab_rects.get(tab_idx)?;
-    let vis = rect.intersect(app.tab_area);
+    let rect = *app.header_state.tab_rects.get(tab_idx)?;
+    let vis = rect.intersect(app.header_state.tab_area);
     if vis.w <= 4.0 || vis.h <= 4.0 {
         return None;
     }
@@ -469,7 +469,7 @@ fn tab_bar_popover_anchor(app: &App, prev_open: bool) -> Option<(usize, Rect)> {
 pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
     let prev_anchor = app.agent_panel.popover_anchor;
     let next_anchor =
-        if !matches!(app.drag, Drag::None) || app.settings.open || app.confirm.is_some() {
+        if !matches!(app.pointer.drag, Drag::None) || app.settings.open || app.window_host.confirm.is_some() {
             None
         } else {
             tab_bar_popover_anchor(app, prev_anchor.is_some())
@@ -491,7 +491,7 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
     }
     app.agent_panel.popover_anchor = next_anchor;
 
-    if !matches!(app.drag, Drag::None) {
+    if !matches!(app.pointer.drag, Drag::None) {
         return;
     }
     let (tab_idx, badge, leaving_at) = if let Some((t, rect)) = app.agent_panel.popover_anchor {
@@ -512,9 +512,9 @@ pub(super) fn draw_popover(app: &mut App, frame: &mut Frame<'_>) {
     let Some(layout) = app.split_layouts.get(tab_idx) else {
         return;
     };
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let (win_w, win_h) = app.window_size;
+    let (win_w, win_h) = app.window_geometry.window_size;
     let clip = Rect::new(0.0, 0.0, win_w.max(0.0), win_h.max(0.0));
     let body = app.body_rect();
     let width = PANE_GRID_W.min((win_w - 8.0).max(160.0)).round();
@@ -699,7 +699,7 @@ fn popover_cell_subtitle(
         };
     }
 
-    let tag = app.pane_tags.get(&pane.id).map(String::as_str);
+    let tag = app.pane_ui.pane_tags.get(&pane.id).map(String::as_str);
     if let Some(st) = snap
         && !st.summary.is_empty()
     {
@@ -771,7 +771,7 @@ fn draw_popover_cell(
         is_zoomed,
     } = flags;
     use crate::app::agent_panel::AgentVisualState;
-    let is_locked = app.locked_panes.contains(&pane.id);
+    let is_locked = app.pane_ui.locked_panes.contains(&pane.id);
     let snap = app.pane_agent_snapshot(pane.id);
     let active_fill = over(p.frame_bg, p.current_file);
     let base_fill = if is_active_cell {
@@ -940,12 +940,12 @@ fn draw_popover_cell(
             &pane.title,
             pane.label(),
         );
-        let label = truncate_end(frame, heading, app.fonts.ui_small, avail_w);
+        let label = truncate_end(frame, heading, app.theme_state.fonts.ui_small, avail_w);
         ui_text_small(frame, app, tx, top_row, &label, fg, cell_clip);
     }
 
     if two_line {
-        let mut sub_text = app.scratch_text.borrow_mut();
+        let mut sub_text = app.render_cache.scratch.text.borrow_mut();
         let sub_color = popover_cell_subtitle(
             app,
             p,
@@ -963,7 +963,7 @@ fn draw_popover_cell(
             let sub_right = approve_btn.map_or(cell.right() - 7.0, |b| b.x - 4.0);
             let sub_row = Rect::new(cell.x + 7.0, sub_y, (sub_right - (cell.x + 7.0)).max(0.0), sub_h);
             if sub_row.w >= 18.0 {
-                let shown_sub = truncate_end(frame, &sub_text, app.fonts.ui_small, sub_row.w);
+                let shown_sub = truncate_end(frame, &sub_text, app.theme_state.fonts.ui_small, sub_row.w);
                 ui_text_small(frame, app, sub_row.x, sub_row, &shown_sub, sub_color, cell_clip);
             }
         }
@@ -1034,7 +1034,7 @@ fn draw_pane_agent_badge(
         dot_center,
         fallback_dot,
     } = spec;
-    let p = &*app.palette;
+    let p = &*app.theme_state.palette;
     let anim = super::terminal::AgentAnim::from_app(app);
     if let Some(kind) = agent_kind {
         super::terminal::draw_agent_icon_with_status(

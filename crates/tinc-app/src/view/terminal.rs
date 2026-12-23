@@ -55,7 +55,7 @@ pub(super) fn spinner_turn(app: &App) -> f32 {
 
 /// 绘制 Tinc 主窗口的顶栏标签、终端窗格、查找条与浮动提示条。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
-    app.header_hits.clear();
+    app.header_state.header_hits.clear();
     draw_header(app, frame);
     let frame_bg = app.chrome_frame_bg();
     let per_pixel_alpha = app.per_pixel_transparent();
@@ -70,13 +70,13 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
 
 /// 在绘制终端窗格与查找条期间临时切换至独立的 `terminal_palette`（对齐 Winc `d0f3ecfd2`）。
 fn with_terminal_palette(app: &mut App, draw: impl FnOnce(&mut App)) {
-    if std::sync::Arc::ptr_eq(&app.palette, &app.terminal_palette) {
+    if std::sync::Arc::ptr_eq(&app.theme_state.palette, &app.theme_state.terminal_palette) {
         draw(app);
         return;
     }
-    let saved = std::mem::replace(&mut app.palette, std::sync::Arc::clone(&app.terminal_palette));
+    let saved = std::mem::replace(&mut app.theme_state.palette, std::sync::Arc::clone(&app.theme_state.terminal_palette));
     draw(app);
-    app.palette = saved;
+    app.theme_state.palette = saved;
 }
 
 
@@ -114,17 +114,17 @@ fn paint_pane_island(
 
 /// 绘制当前标签的全部拆分窗格及分隔线。
 fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_alpha: bool) {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let body = app.body_rect();
     let pane_bg = app.pane_surface_bg(p.editor_bg);
     if app.tabs.is_empty() {
-        if let Some(err) = app.error.clone() {
+        if let Some(err) = app.toast.error.clone() {
             let corners = app.island_corners(body);
             paint_pane_island(frame, body, corners, frame_bg, per_pixel_alpha, |frame| {
                 frame.surface_clipped(body, 0.0, pane_bg, body);
                 let grid = app.grid_rect_for(body);
-                let row = Rect::new(grid.x, grid.y, grid.w, app.fonts.terminal_line_height);
+                let row = Rect::new(grid.x, grid.y, grid.w, app.theme_state.fonts.terminal_line_height);
                 ui_text(frame, app, grid.x, row, &err, p.error, grid);
             });
         } else if per_pixel_alpha {
@@ -145,14 +145,14 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
         }
     }
     let focused_at = tab.pane_at();
-    let mut pane_ids = std::mem::take(&mut app.scratch_pane_ids);
+    let mut pane_ids = std::mem::take(&mut app.render_cache.scratch.pane_ids);
     pane_ids.clear();
     pane_ids.extend(tab.split_order().into_iter().map(|p| p.id));
     let pane_count = pane_ids.len();
     let zoomed = app.active_tab_zoomed();
     let broadcasting = app.active_tab_broadcast().is_some();
     let find_bar = app.find_bar_rect();
-    let mut marks = std::mem::take(&mut app.scratch_marks);
+    let mut marks = std::mem::take(&mut app.render_cache.scratch.marks);
 
     // 统一维护窗格浮动工具栏的滑入/淡出时间戳（与预览浮窗 `draw_popover` 同一套状态机）。
     let pane_fits_toolbar = |pid: u16| {
@@ -162,12 +162,12 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
             .and_then(|idx| rects.get(idx).copied().flatten())
             .is_some_and(|r| r.w >= 148.0 && r.h >= 60.0)
     };
-    let toolbar_suppressed = app.settings.open || app.confirm.is_some();
+    let toolbar_suppressed = app.settings.open || app.window_host.confirm.is_some();
     let next_toolbar_pane = (!toolbar_suppressed)
-        .then_some(app.hover_pane)
+        .then_some(app.hover_state.hover_pane)
         .flatten()
         .filter(|&pid| pane_fits_toolbar(pid));
-    let prev_toolbar_pane = app.toolbar_entered.map(|(pid, _)| pid);
+    let prev_toolbar_pane = app.header_state.toolbar_entered.map(|(pid, _)| pid);
     if let Some(pid) = next_toolbar_pane {
         if prev_toolbar_pane != Some(pid) {
             if let Some(old_pid) = prev_toolbar_pane
@@ -175,12 +175,12 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
                 && pane_fits_toolbar(old_pid)
                 && !app.is_pane_locked(old_pid)
             {
-                app.toolbar_leaving = Some((old_pid, std::time::Instant::now()));
+                app.header_state.toolbar_leaving = Some((old_pid, std::time::Instant::now()));
             }
-            app.toolbar_entered = Some((pid, std::time::Instant::now()));
+            app.header_state.toolbar_entered = Some((pid, std::time::Instant::now()));
         }
-        if app.toolbar_leaving.is_some_and(|(lpid, _)| lpid == pid) {
-            app.toolbar_leaving = None;
+        if app.header_state.toolbar_leaving.is_some_and(|(lpid, _)| lpid == pid) {
+            app.header_state.toolbar_leaving = None;
         }
     } else {
         if let Some(old_pid) = prev_toolbar_pane
@@ -189,17 +189,17 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
             && pane_fits_toolbar(old_pid)
             && !app.is_pane_locked(old_pid)
         {
-            app.toolbar_leaving = Some((old_pid, std::time::Instant::now()));
+            app.header_state.toolbar_leaving = Some((old_pid, std::time::Instant::now()));
         } else if toolbar_suppressed {
-            app.toolbar_leaving = None;
+            app.header_state.toolbar_leaving = None;
         }
-        app.toolbar_entered = None;
+        app.header_state.toolbar_entered = None;
     }
     if app
-        .toolbar_leaving
+        .header_state.toolbar_leaving
         .is_some_and(|(lpid, _)| !pane_fits_toolbar(lpid))
     {
-        app.toolbar_leaving = None;
+        app.header_state.toolbar_leaving = None;
     }
 
     for (i, &pane_id) in pane_ids.iter().enumerate() {
@@ -215,10 +215,10 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
             let pane_draw =
                 draw_pane(app, frame, pane_id, rect, is_active_pane, pane_focused, &mut marks);
             if is_active_pane && pane_draw.ime_cursor.is_some() {
-                app.ime_cursor = pane_draw.ime_cursor;
+                app.ime.cursor = pane_draw.ime_cursor;
             }
             if let Some(button) = pane_draw.restart_hit {
-                app.header_hits.push((button, HeaderHit::Restart));
+                app.header_state.header_hits.push((button, HeaderHit::Restart));
             }
             let inline_card = pane_draw
                 .inline_anchor
@@ -282,7 +282,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
                 inline_card.or_else(|| pane_focused.then_some(pane_draw.cursor_rect).flatten());
             let leaving_at = (!show_toolbar && !locked)
                 .then(|| {
-                    app.toolbar_leaving
+                    app.header_state.toolbar_leaving
                         .filter(|(pid, _)| *pid == pane_id)
                         .map(|(_, at)| at)
                 })
@@ -290,7 +290,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
             let toolbar_anim = if show_toolbar || leaving_at.is_some() {
                 let entered = show_toolbar
                     .then(|| {
-                        app.toolbar_entered
+                        app.header_state.toolbar_entered
                             .filter(|(pid, _)| *pid == pane_id)
                             .map(|(_, at)| at)
                     })
@@ -300,7 +300,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
                 {
                     Some((true, show_toolbar, op, dy))
                 } else {
-                    app.toolbar_leaving = None;
+                    app.header_state.toolbar_leaving = None;
                     None
                 }
             } else if locked && rect.w >= 40.0 && rect.h >= 40.0 {
@@ -333,13 +333,13 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
                     badge_right = toolbar.x - 8.0;
                 } else if show_toolbar {
                     // 因与光标/行内输入条重叠被抑制时重置进入时间，待光标移开后重新平滑滑入。
-                    app.toolbar_entered = None;
+                    app.header_state.toolbar_entered = None;
                 }
             }
             if flash_alpha > 0.01 {
                 let badge_h = 20.0;
                 let text = tr("Agent 写入", "Agent Write");
-                let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
+                let tw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), text);
                 let bw = (tw + 14.0).ceil();
                 let badge = Rect::new(badge_right - bw, overlay_cy - badge_h / 2.0, bw, badge_h);
                 let badge_bg = over(p.editor_bg.alpha(1.0), p.accent.alpha(0.24));
@@ -357,9 +357,9 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
         });
     }
     marks.clear();
-    app.scratch_marks = marks;
+    app.render_cache.scratch.marks = marks;
     pane_ids.clear();
-    app.scratch_pane_ids = pane_ids;
+    app.render_cache.scratch.pane_ids = pane_ids;
 }
 
 /// 两个矩形是否有正面积重叠（用于检测浮动工具栏是否覆盖终端光标）。
@@ -511,7 +511,7 @@ fn draw_pane_toolbar(
             if interactive && !disabled {
                 let hit_rect = btn_rect.intersect(pane_rect);
                 if hit_rect.w > 0.0 && hit_rect.h > 0.0 {
-                    app.header_hits.push((hit_rect, hit_kind));
+                    app.header_state.header_hits.push((hit_rect, hit_kind));
                 }
             }
         }
@@ -529,7 +529,7 @@ fn draw_pane(
     focused: bool,
     marks: &mut Vec<(usize, usize, Color)>,
 ) -> PaneDrawResult {
-    let p = &*app.palette;
+    let p = &*app.theme_state.palette;
     let Some(group) = app.tabs.get(app.active) else {
         return PaneDrawResult::default();
     };
@@ -537,8 +537,8 @@ fn draw_pane(
         return PaneDrawResult::default();
     };
 
-    let (cell, lh) = (app.metrics.terminal_cell, app.fonts.terminal_line_height);
-    let (ascent, descent) = (app.metrics.terminal.ascent, app.metrics.terminal.descent);
+    let (cell, lh) = (app.theme_state.metrics.terminal_cell, app.theme_state.fonts.terminal_line_height);
+    let (ascent, descent) = (app.theme_state.metrics.terminal.ascent, app.theme_state.metrics.terminal.descent);
     let view = app.grid_rect_for(card);
     let colors = Colors {
         p,
@@ -550,11 +550,11 @@ fn draw_pane(
         frame.rect_clipped(card, 0.0, colors.default_bg(), card);
     }
 
-    let find = app.find.as_ref().filter(|f| f.tab == tab.id);
+    let find = app.search_state.find.as_ref().filter(|f| f.tab == tab.id);
     let jumped = tab
         .jump
         .and_then(|id| tab.blocks.iter().find(|b| b.id == id));
-    let hover_band = if is_active_pane { app.hover_band } else { None };
+    let hover_band = if is_active_pane { app.hover_state.hover_band } else { None };
     let band_clip = Rect::new(card.x, view.y, card.w, view.h);
     let (first, cut) = tab.viewport();
     let origin = view.y - cut * lh;
@@ -674,7 +674,7 @@ fn draw_pane(
         draw_line(app, frame, &colors, line, row, baseline, marks, view);
 
         // 按住 ⌘ 悬停在 OSC 8 或纯文本网址链接上时画强调色下划线（支持折行多段）。
-        if let Some(link) = app.hover_link.as_ref().filter(|l| l.tab == tab.id) {
+        if let Some(link) = app.hover_state.hover_link.as_ref().filter(|l| l.tab == tab.id) {
             for &(line_no, start, end) in &link.spans {
                 if line_no == number && end > start {
                     let under = Rect::new(
@@ -693,7 +693,7 @@ fn draw_pane(
         {
             draw_outcome(app, frame, block, line, row, view);
         }
-        if let Some(hint_state) = app.link_hints.as_ref().filter(|s| s.pane_id == tab.id) {
+        if let Some(hint_state) = app.hover_state.link_hints.as_ref().filter(|s| s.pane_id == tab.id) {
             for hint in &hint_state.hints {
                 if hint.line_no == number && hint.label.starts_with(&hint_state.input) {
                     draw_link_hint_pill(app, frame, hint, view, y, cell, lh);
@@ -754,8 +754,8 @@ fn draw_pane(
     {
         let pill_h = 24.0;
         let max_w = (view.w - 16.0).max(80.0);
-        let text = truncate_end(frame, msg, app.fonts.ui_small, (max_w - 20.0).max(40.0));
-        let tw = frame.measure(Font::ui(app.fonts.ui_small), &text);
+        let text = truncate_end(frame, msg, app.theme_state.fonts.ui_small, (max_w - 20.0).max(40.0));
+        let tw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), &text);
         let pw = (tw + 20.0).min(max_w);
         let pill = Rect::new(
             (card.x + (card.w - pw) / 2.0).round(),
@@ -769,7 +769,7 @@ fn draw_pane(
     }
 
     // 终端已退出或断开时的底部提示 + 「重新启动」按钮。
-    if tab.ended.is_some() || app.crashed {
+    if tab.ended.is_some() || app.flags.crashed {
         if let Some(y) = cursor_y {
             let blank = tab
                 .rows
@@ -853,7 +853,7 @@ fn draw_inline_agent_capsule(
     cursor_rect: Rect,
 ) -> Option<Rect> {
     let mut prompt = app.inline_agent.active.take()?;
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
 
     let pad = 6.0;
@@ -900,7 +900,7 @@ fn draw_inline_agent_capsule(
         };
         let toggle_tag = if prompt.continue_session { "↩" } else { "+" };
         let toggle_btn_w = if prompt.continue_available {
-            let tw = frame.measure(Font::ui(app.fonts.ui_small), toggle_tag);
+            let tw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), toggle_tag);
             (tw + 6.0).ceil().max(btn_h)
         } else {
             0.0
@@ -956,7 +956,7 @@ fn draw_inline_agent_capsule(
             );
             frame.rect_clipped(dot, dot_r, p.warning, pane_rect);
         }
-        push_inline_hit(&mut app.header_hits, badge, HeaderHit::InlineAgentCycle);
+        push_inline_hit(&mut app.header_state.header_hits, badge, HeaderHit::InlineAgentCycle);
 
         // 2. 会话切换按钮（当前 Agent 支持无交互续接且无附加参数冲突时常显单色「↩ / +」）。
         if prompt.continue_available {
@@ -987,7 +987,7 @@ fn draw_inline_agent_capsule(
                 },
                 pane_rect,
             ) {
-                push_inline_hit(&mut app.header_hits, hit, HeaderHit::InlineAgentContinue);
+                push_inline_hit(&mut app.header_state.header_hits, hit, HeaderHit::InlineAgentContinue);
             }
         }
 
@@ -999,7 +999,7 @@ fn draw_inline_agent_capsule(
             field_x = end + 6.0;
         }
 
-        // 行内输入区：直接绘制在终端行上，复用 `app.scratch_text` 零分配占位提示。
+        // 行内输入区：直接绘制在终端行上，复用 `app.render_cache.scratch.text` 零分配占位提示。
         let field_rect = Rect::new(
             field_x,
             card.y,
@@ -1007,19 +1007,19 @@ fn draw_inline_agent_capsule(
             card.h,
         );
         if field_rect.w > 4.0 {
-            let mut placeholder = std::mem::take(&mut *app.scratch_text.borrow_mut());
+            let mut placeholder = std::mem::take(&mut *app.render_cache.scratch.text.borrow_mut());
             placeholder.clear();
             placeholder.push_str(tr("告诉 ", "Tell "));
             placeholder.push_str(kind.display_name());
             placeholder.push_str(tr(" 要做什么…", " what to do…"));
             let caret = draw_bar_field(app, frame, field_rect, &mut prompt.field, &placeholder, focused);
-            *app.scratch_text.borrow_mut() = placeholder;
+            *app.render_cache.scratch.text.borrow_mut() = placeholder;
             if caret.is_some() {
-                app.ime_cursor = caret;
+                app.ime.cursor = caret;
             }
-            push_inline_hit(&mut app.header_hits, field_rect, HeaderHit::InlineAgentField);
+            push_inline_hit(&mut app.header_state.header_hits, field_rect, HeaderHit::InlineAgentField);
         }
-    } else if app.agents_probe_started_at.is_some() {
+    } else if app.probes.agents_probe_started_at.is_some() {
         // 首次按需异步检测本机已安装 Agent 进行中：在左侧绘制转菊花，探测完成后自动切换为输入框。
         icons::spinner(
             frame,
@@ -1031,7 +1031,7 @@ fn draw_inline_agent_capsule(
         );
         let label = tr("正在检测已安装的 AI Agent…", "Detecting installed AI Agents…");
         let text_rect = Rect::new(card.x + 21.0, card.y, (card.w - 25.0).max(40.0), card.h);
-        let shown = truncate_end(frame, label, app.fonts.ui_small, text_rect.w.max(20.0));
+        let shown = truncate_end(frame, label, app.theme_state.fonts.ui_small, text_rect.w.max(20.0));
         ui_text_small(frame, app, text_rect.x, text_rect, &shown, p.text_muted, card);
     } else {
         // 本机未检测到任何已安装 Agent：纯提示行（Agent 需由用户自行安装）。
@@ -1039,11 +1039,11 @@ fn draw_inline_agent_capsule(
         frame.rect_clipped(dot, 2.5, p.warning, card);
         let label = tr("未检测到已安装的 AI Agent", "No installed AI Agents detected");
         let text_rect = Rect::new(card.x + 16.0, card.y, (card.w - 20.0).max(40.0), card.h);
-        let shown = truncate_end(frame, label, app.fonts.ui_small, text_rect.w.max(20.0));
+        let shown = truncate_end(frame, label, app.theme_state.fonts.ui_small, text_rect.w.max(20.0));
         ui_text_small(frame, app, text_rect.x, text_rect, &shown, p.text_muted, card);
     }
 
-    push_inline_hit(&mut app.header_hits, bounds, HeaderHit::InlineAgentCard);
+    push_inline_hit(&mut app.header_state.header_hits, bounds, HeaderHit::InlineAgentCard);
     app.inline_agent.active = Some(prompt);
     Some(bounds)
 }
@@ -1069,8 +1069,8 @@ fn draw_link_hint_pill(
     cell: f32,
     lh: f32,
 ) {
-    let p = &*app.palette;
-    let tw = frame.measure(Font::ui(app.fonts.ui_small), &hint.label);
+    let p = &*app.theme_state.palette;
+    let tw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), &hint.label);
     let pw = (tw + 8.0).max(cell * hint.label.len() as f32 + 4.0);
     let ph = (lh - 2.0).max(14.0);
     let px = (view.x + hint.start_col as f32 * cell)
@@ -1114,7 +1114,7 @@ fn draw_band(
     let Some(block) = index.and_then(|i| tab.blocks.get(i)) else {
         return;
     };
-    let Some(color) = band_color(&app.palette, block) else {
+    let Some(color) = band_color(&app.theme_state.palette, block) else {
         return;
     };
     let line = row.line(tab);
@@ -1143,7 +1143,7 @@ fn draw_fold(
     hover_band: Option<usize>,
     clip: Rect,
 ) {
-    let p = &*app.palette;
+    let p = &*app.theme_state.palette;
     let lit = hover_band == Some(block);
     let (fill, color) = if lit {
         (p.selected, p.text)
@@ -1153,7 +1153,7 @@ fn draw_fold(
     let count = group_digits(hidden);
     let parts = ["⋯", count.as_str(), tr("行", "lines")];
     let gaps = [6.0, 3.0, 0.0];
-    let widths = parts.map(|part| frame.measure(Font::ui(app.fonts.ui), part));
+    let widths = parts.map(|part| frame.measure(Font::ui(app.theme_state.fonts.ui), part));
     let pad = 8.0;
     let w = pad * 2.0 + widths.iter().sum::<f32>() + gaps.iter().sum::<f32>();
     let pill = Rect::new(row.x, row.y + 2.0, w, (row.h - 4.0).max(1.0));
@@ -1187,7 +1187,7 @@ fn draw_outcome(
     row: Rect,
     clip: Rect,
 ) {
-    let p = &*app.palette;
+    let p = &*app.theme_state.palette;
     let Some(exit) = block.exit.filter(|_| block.output.is_some()) else {
         return;
     };
@@ -1199,15 +1199,15 @@ fn draw_outcome(
         return;
     }
     let code = (exit != 0).then(|| exit.to_string());
-    let measure = |frame: &mut Frame<'_>, s: &str| frame.measure(Font::ui(app.fonts.ui), s);
+    let measure = |frame: &mut Frame<'_>, s: &str| frame.measure(Font::ui(app.theme_state.fonts.ui), s);
     let icon = 10.0;
     let code_w = code.as_deref().map_or(0.0, |c| measure(frame, c) + 4.0);
     let time_w = duration.as_deref().map_or(0.0, |d| measure(frame, d) + 8.0);
     let w = icon + code_w + time_w;
     let x = row.right() - w - 4.0;
     let used =
-        cells(line.trimmed()).map(|(_, w)| w).sum::<usize>() as f32 * app.metrics.terminal_cell;
-    if row.x + used + 2.0 * app.metrics.terminal_cell > x {
+        cells(line.trimmed()).map(|(_, w)| w).sum::<usize>() as f32 * app.theme_state.metrics.terminal_cell;
+    if row.x + used + 2.0 * app.theme_state.metrics.terminal_cell > x {
         return;
     }
     let icon_center = (x + icon / 2.0, row.y + row.h / 2.0);
@@ -1237,9 +1237,9 @@ fn draw_sticky(
     card: Rect,
     is_active_pane: bool,
 ) {
-    let p = &*app.palette;
+    let p = &*app.theme_state.palette;
     let view = app.grid_rect_for(card);
-    let lh = app.fonts.terminal_line_height;
+    let lh = app.theme_state.fonts.terminal_line_height;
     let block = &tab.blocks[index];
     let band = app.sticky_band_for(card);
     let covered = frame.covered(band, 0.0);
@@ -1250,7 +1250,7 @@ fn draw_sticky(
     frame.surface_clipped(band, 0.0, colors.default_bg(), card);
     let row = Rect::new(view.x, band.bottom() - lh, view.w, lh);
     let clip = Rect::new(view.x, band.y, view.w, band.h);
-    if is_active_pane && app.hover_sticky {
+    if is_active_pane && app.hover_state.hover_sticky {
         let hover = Rect::new(view.x - 4.0, row.y, view.w + 4.0, lh);
         frame.rect_clipped(hover, RADIUS_ROW, p.hover, band);
     }
@@ -1260,8 +1260,8 @@ fn draw_sticky(
     }
     let baseline = baseline_in(
         row,
-        app.metrics.terminal.ascent,
-        app.metrics.terminal.descent,
+        app.theme_state.metrics.terminal.ascent,
+        app.theme_state.metrics.terminal.descent,
     );
     match tab.sticky_line(index) {
         Some(line) => {
@@ -1269,7 +1269,7 @@ fn draw_sticky(
             draw_outcome(app, frame, block, line, row, clip);
         }
         None => {
-            let mut text = app.scratch_text.borrow_mut();
+            let mut text = app.render_cache.scratch.text.borrow_mut();
             text.clear();
             text.push_str("$ ");
             text.push_str(&block.text);
@@ -1287,8 +1287,8 @@ fn draw_end_notice(
     clip: Rect,
     is_active_pane: bool,
 ) -> Option<Rect> {
-    let p = &*app.palette;
-    let (note, color) = if app.crashed {
+    let p = &*app.theme_state.palette;
+    let (note, color) = if app.flags.crashed {
         (tr("终端辅助进程已退出", "Terminal helper exited").to_owned(), p.error)
     } else {
         match tab.ended? {
@@ -1298,13 +1298,13 @@ fn draw_end_notice(
     };
     frame.surface_clipped(row, 0.0, app.pane_surface_bg(p.editor_bg), clip);
     let label = tr("重新启动", "Restart");
-    let label_w = frame.measure(Font::ui(app.fonts.ui), label);
+    let label_w = frame.measure(Font::ui(app.theme_state.fonts.ui), label);
     let btn_w = label_w + RESTART_ICON + 12.0;
     let note_max_w = (row.w - btn_w - 14.0).max(0.0);
-    let shown_note = truncate_end(frame, &note, app.fonts.ui, note_max_w);
+    let shown_note = truncate_end(frame, &note, app.theme_state.fonts.ui, note_max_w);
     let note_w = if note_max_w > 12.0 {
         ui_text(frame, app, row.x, row, &shown_note, color, clip);
-        frame.measure(Font::ui(app.fonts.ui), &shown_note) + 10.0
+        frame.measure(Font::ui(app.theme_state.fonts.ui), &shown_note) + 10.0
     } else {
         0.0
     };

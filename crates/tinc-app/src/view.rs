@@ -198,13 +198,13 @@ pub(crate) fn setting_description(key: crate::app::settings::SettingKey) -> Opti
 
 /// 绘制一帧 Tinc 窗口：独立设置窗口只绘制设置界面；主窗口绘制左侧 Agent 边栏、顶栏标签、终端窗格、查找条及统一悬停工具提示。
 pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
-    let full = Rect::new(0.0, 0.0, app.window_size.0, app.window_size.1);
-    app.ime_cursor = None;
-    app.scrollbars.begin_frame();
-    if app.is_settings_window {
+    let full = Rect::new(0.0, 0.0, app.window_geometry.window_size.0, app.window_geometry.window_size.1);
+    app.ime.cursor = None;
+    app.render_cache.scrollbars.begin_frame();
+    if app.flags.is_settings_window {
         app.settings.backdrop = None;
         settings::draw(app, frame, false);
-        if app.confirm.is_some() {
+        if app.window_host.confirm.is_some() {
             confirm::draw(app, frame);
         } else {
             tooltip::draw(app, frame);
@@ -212,15 +212,15 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         return;
     }
     let bg_animating = app.agent_panel.motion.is_some()
-        || !app.external_writes.is_empty()
-        || !app.bell_flashes.is_empty()
-        || app.upload_progress.is_some();
-    if app.settings.open && app.confirm.is_none() {
+        || !app.pane_ui.external_writes.is_empty()
+        || !app.pane_ui.bell_flashes.is_empty()
+        || app.paste_state.upload_progress.is_some();
+    if app.settings.open && app.window_host.confirm.is_none() {
         if !bg_animating
             && let Some(base) = app.settings.backdrop.take()
             && base.covers(frame.bounds(), frame.scale())
         {
-            frame.restore(&base, app.palette.scrim_strong.alpha(0.0));
+            frame.restore(&base, app.theme_state.palette.scrim_strong.alpha(0.0));
             app.settings.backdrop = Some(base);
             settings::draw(app, frame, false);
             tooltip::draw(app, frame);
@@ -229,7 +229,7 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         draw_window_chrome_bg(app, frame, full);
         agent_panel::draw(app, frame);
         terminal::draw(app, frame);
-        frame.rect(full, app.palette.scrim_strong);
+        frame.rect(full, app.theme_state.palette.scrim_strong);
         if bg_animating {
             app.settings.invalidate_backdrop();
         } else {
@@ -244,13 +244,13 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     draw_window_chrome_bg(app, frame, full);
     agent_panel::draw(app, frame);
     terminal::draw(app, frame);
-    if !app.settings.open && app.confirm.is_none() {
+    if !app.settings.open && app.window_host.confirm.is_none() {
         agent_panel::draw_popover(app, frame);
     }
     if app.settings.open {
         settings::draw(app, frame, true);
     }
-    if app.confirm.is_some() {
+    if app.window_host.confirm.is_some() {
         confirm::draw(app, frame);
     } else {
         tooltip::draw(app, frame);
@@ -293,8 +293,8 @@ pub(in crate::view) fn baseline_in(rect: Rect, ascent: f32, descent: f32) -> f32
 
 /// 返回字号为 `size` 的界面文本的视觉中心在基线上方的高度（逻辑像素）。
 fn optical_center(app: &App, size: f32) -> f32 {
-    let k = size / app.fonts.ui;
-    (app.metrics.ui.x_height + app.metrics.ui.cap_height) * k / 4.0
+    let k = size / app.theme_state.fonts.ui;
+    (app.theme_state.metrics.ui.x_height + app.theme_state.metrics.ui.cap_height) * k / 4.0
 }
 
 /// 返回字号为 `size` 的界面文本在 `row` 内垂直居中时的基线 y 坐标（逻辑像素，取整）。
@@ -329,7 +329,7 @@ pub(in crate::view) fn caps_label(
     let baseline = if text.chars().any(|c| c >= '\u{2E80}') {
         ui_baseline(app, rect, size)
     } else {
-        let cap = app.metrics.ui.cap_height * size / app.fonts.ui;
+        let cap = app.theme_state.metrics.ui.cap_height * size / app.theme_state.fonts.ui;
         (rect.y + rect.h / 2.0 + cap / 2.0).round()
     };
     frame.text(Font::ui(size), (x, baseline), text, color, clip)
@@ -345,7 +345,7 @@ pub(in crate::view) fn ui_text(
     color: Color,
     clip: Rect,
 ) -> f32 {
-    label(frame, app, app.fonts.ui, (x, row), text, color, clip)
+    label(frame, app, app.theme_state.fonts.ui, (x, row), text, color, clip)
 }
 
 /// 在 `row` 内按小字号垂直居中绘制一段界面文本，返回文本末尾的 x 坐标。
@@ -358,7 +358,7 @@ pub(in crate::view) fn ui_text_small(
     color: Color,
     clip: Rect,
 ) -> f32 {
-    label(frame, app, app.fonts.ui_small, (x, row), text, color, clip)
+    label(frame, app, app.theme_state.fonts.ui_small, (x, row), text, color, clip)
 }
 
 pub(in crate::view) fn center(rect: Rect) -> (f32, f32) {
@@ -402,7 +402,7 @@ pub(in crate::view) fn pill_button_width(
     h_pad: f32,
     min_w: f32,
 ) -> f32 {
-    (frame.measure(Font::ui(app.fonts.ui_small), label) + h_pad)
+    (frame.measure(Font::ui(app.theme_state.fonts.ui_small), label) + h_pad)
         .max(min_w)
         .ceil()
 }
@@ -431,7 +431,7 @@ pub(in crate::view) fn draw_pill_button(
         hovered,
         enabled,
     } = btn;
-    let p = &*app.palette;
+    let p = &*app.theme_state.palette;
     let active_hover = enabled && hovered;
     let (fill, text_color) = match role {
         PillButtonRole::Primary | PillButtonRole::Destructive => {
@@ -468,7 +468,7 @@ pub(in crate::view) fn draw_pill_button(
         ),
     };
     frame.rect_clipped(rect, rect.h / 2.0, fill, clip);
-    let lw = frame.measure(Font::ui(app.fonts.ui_small), label);
+    let lw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), label);
     let tx = (rect.x + (rect.w - lw) / 2.0).round();
     ui_text_small(frame, app, tx, rect, label, text_color, clip);
 }
@@ -495,18 +495,18 @@ pub(in crate::view) fn draw_search_options(
     toggles: [(Rect, bool, bool); 3],
     clip: Rect,
 ) {
-    let p = &*app.palette;
+    let p = &*app.theme_state.palette;
     for (i, (rect, on, hovered)) in toggles.into_iter().enumerate() {
         draw_toggle(frame, p, rect, clip, hovered, on);
         let color = if on { p.accent } else { p.text_muted };
         let (cx, cy) = center(rect);
         match i {
             0 => {
-                let w = frame.measure(Font::ui(app.fonts.ui_small), "Aa");
+                let w = frame.measure(Font::ui(app.theme_state.fonts.ui_small), "Aa");
                 ui_text_small(frame, app, cx - w / 2.0, rect, "Aa", color, clip);
             }
             1 => {
-                let w = frame.measure(Font::ui(app.fonts.ui_small), "ab");
+                let w = frame.measure(Font::ui(app.theme_state.fonts.ui_small), "ab");
                 let raised = Rect::new(rect.x, rect.y - 2.0, rect.w, rect.h);
                 ui_text_small(frame, app, cx - w / 2.0, raised, "ab", color, clip);
                 icons::word_bracket(frame, (cx, cy + 6.0), 13.0, color, clip);
@@ -557,14 +557,14 @@ pub(in crate::view) fn draw_text_button(
     if let Some(fill) = bg {
         frame.rect_clipped(rect, radius, fill, clip);
     }
-    let tw = frame.measure(Font::ui(app.fonts.ui_small), text);
+    let tw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), text);
     let tx = (rect.x + (rect.w - tw) / 2.0).round();
     ui_text_small(frame, app, tx, rect, text, fg, clip);
     let hit = rect.intersect(clip);
     (hit.w > 0.0 && hit.h > 0.0).then_some(hit)
 }
 
-/// 垂直滚动条绘制的几何与滚动状态参数（配色统一读取 `app.palette.scrollbar` / `scrollbar_active`）。
+/// 垂直滚动条绘制的几何与滚动状态参数（配色统一读取 `app.theme_state.palette.scrollbar` / `scrollbar_active`）。
 #[derive(Clone, Copy)]
 pub(in crate::view) struct ScrollbarSpec {
     pub(in crate::view) target: crate::app::geometry::ScrollbarTarget,
@@ -591,15 +591,15 @@ pub(in crate::view) fn draw_scrollbar_thumb(
         max_scroll,
         clip,
     } = spec;
-    let base_color = app.palette.scrollbar;
-    let active_color = app.palette.scrollbar_active;
+    let base_color = app.theme_state.palette.scrollbar;
+    let active_color = app.theme_state.palette.scrollbar_active;
     let hit = Rect::new(
         hit_right - winc_theme::SCROLLBAR_HIT,
         track.y,
         winc_theme::SCROLLBAR_HIT,
         track.h,
     );
-    app.scrollbars.record(crate::app::geometry::ScrollbarTrack {
+    app.render_cache.scrollbars.record(crate::app::geometry::ScrollbarTrack {
         target,
         track,
         hit,
@@ -870,7 +870,7 @@ pub(in crate::view) fn field_box(
     focused: bool,
     error: bool,
 ) {
-    let p = &*app.palette;
+    let p = &*app.theme_state.palette;
     let ring = if error {
         Some(p.error)
     } else if focused {
@@ -1097,7 +1097,7 @@ pub(in crate::view) fn measure_cached(
     size: f32,
     text: &str,
 ) -> f32 {
-    app.text_cache
+    app.render_cache.text_cache
         .borrow_mut()
         .measure_with(size, text, || frame.measure(Font::ui(size), text))
 }
@@ -1110,7 +1110,7 @@ pub(in crate::view) fn truncate_end_cached<'a>(
     size: f32,
     max: f32,
 ) -> Cow<'a, str> {
-    app.text_cache
+    app.render_cache.text_cache
         .borrow_mut()
         .fit_with(size, max, false, text, || truncate_end(frame, text, size, max))
 }
@@ -1123,7 +1123,7 @@ pub(in crate::view) fn ellipsize_cached<'a>(
     size: f32,
     max: f32,
 ) -> Cow<'a, str> {
-    app.text_cache
+    app.render_cache.text_cache
         .borrow_mut()
         .fit_with(size, max, true, text, || ellipsize(frame, text, size, max))
 }

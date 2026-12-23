@@ -16,6 +16,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::*;
 
+mod ssh_control;
+pub(crate) use ssh_control::{close_ssh_control_masters, ssh_args_with_control};
+use ssh_control::BatchControlGuard;
+
 /// 单次上传到远端的最大总字节数（50 MiB，对齐上游 Winc）。
 pub(crate) const MAX_UPLOAD: u64 = 50 << 20;
 
@@ -186,84 +190,6 @@ struct UploadCtx {
     cancel: Arc<AtomicBool>,
     tx: mpsc::Sender<PasteEvent>,
     wake: Arc<dyn Fn() + Send + Sync>,
-}
-
-/// 为 Tinc 发起的 `ssh` 参数注入 OpenSSH `ControlMaster` 复用选项，返回 `(实际启动参数, ControlPath)`。
-///
-/// 显式设置 `ControlPersist=no`，避免 `exit` 退出 SSH 后 OpenSSH 派生常驻后台 `[mux]` 子进程，
-/// 导致应用关闭后 macOS Dock 仍因 `LaunchServices` 关联子进程显示「正在后台运行」。
-pub(crate) fn ssh_args_with_control(base_args: &[String]) -> (Vec<String>, Option<String>) {
-    #[cfg(unix)]
-    if let Some(dir) = crate::paths::ssh_control_dir() {
-        let control_path = format!("{}/%C", dir.to_string_lossy());
-        let mut full = Vec::with_capacity(base_args.len() + 6);
-        full.push("-o".to_owned());
-        full.push("ControlMaster=auto".to_owned());
-        full.push("-o".to_owned());
-        full.push(format!("ControlPath={control_path}"));
-        full.push("-o".to_owned());
-        full.push("ControlPersist=no".to_owned());
-        full.extend(base_args.iter().cloned());
-        return (full, Some(control_path));
-    }
-    (base_args.to_vec(), None)
-}
-
-/// 关闭指定 OpenSSH `ControlPath` 复用主进程并清理残留套接字（套接字不存在时直接跳过）。
-#[cfg(unix)]
-fn close_ssh_control_socket(socket_path: &Path) {
-    if !socket_path.exists() {
-        return;
-    }
-    let Some(path_str) = socket_path.to_str() else {
-        return;
-    };
-    let ok = Command::new("ssh")
-        .args(["-O", "exit", "-o", &format!("ControlPath={path_str}"), "_"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if !ok {
-        let _ = std::fs::remove_file(socket_path);
-    }
-}
-
-/// 退出应用时仅清理 Tinc 批量上传产生的临时 `b-*` OpenSSH 复用套接字，
-/// 避免误杀 `LocalKeepAlive` 保活中的活跃 SSH 终端（后者已通过 `ControlPersist=no` 确保退出即灭）。
-pub(crate) fn close_ssh_control_masters() {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileTypeExt as _;
-        let dir = crate::paths::ssh_control_dir_path();
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return;
-        };
-        let prefix = format!("b-{}-", std::process::id());
-        for entry in entries.flatten() {
-            let is_batch = entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.starts_with(&prefix));
-            if is_batch && entry.file_type().is_ok_and(|ft| ft.is_socket()) {
-                close_ssh_control_socket(&entry.path());
-            }
-        }
-    }
-}
-
-/// 批量上传临时 `ControlMaster` 守卫：上传结束、取消或失败时立即关闭后台 `[mux]` 进程。
-#[cfg(unix)]
-struct BatchControlGuard(Option<PathBuf>);
-
-#[cfg(unix)]
-impl Drop for BatchControlGuard {
-    fn drop(&mut self) {
-        if let Some(path) = self.0.take() {
-            close_ssh_control_socket(&path);
-        }
-    }
 }
 
 /// 从 `user@host:port`、`[ipv6]:port` 或 `~/.ssh/config` 主机别名构造 `SshSession`。
@@ -1026,6 +952,18 @@ fn read_clipboard_image() -> Option<ClipboardImagePayload> {
     }
 }
 
+/// 将需要即时注意的 Toast 同步给 `VoiceOver`；非 macOS 或 Info/Success 级别为空操作。
+fn announce_native_notice(level: NoticeLevel, msg: &str) {
+    #[cfg(target_os = "macos")]
+    match level {
+        NoticeLevel::Error => crate::macos::announce(msg, 90),
+        NoticeLevel::Warning => crate::macos::announce(msg, 50),
+        NoticeLevel::Success | NoticeLevel::Info => {}
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (level, msg);
+}
+
 impl TincApp {
     /// 显示一条自动消失的右上角提示信息（默认为 Error 级别；成功/警告/提示请使用 [`Self::show_notice_level`]）。
     pub(crate) fn show_notice(&mut self, msg: String) {
@@ -1034,14 +972,15 @@ impl TincApp {
 
     /// 按显式严重级别显示一条自动消失的右上角 Toast。
     pub(crate) fn show_notice_level(&mut self, level: NoticeLevel, msg: String) {
+        announce_native_notice(level, &msg);
         let now = Instant::now();
-        self.error = Some(msg);
-        self.error_level = level;
-        self.error_tag = NoticeTag::Default;
-        self.error_action = None;
-        self.error_leaving = None;
-        self.error_entered = Some(now);
-        self.error_until = Some(now + Duration::from_secs(6));
+        self.toast.error = Some(msg);
+        self.toast.level = level;
+        self.toast.tag = NoticeTag::Default;
+        self.toast.action = None;
+        self.toast.leaving = None;
+        self.toast.entered = Some(now);
+        self.toast.until = Some(now + Duration::from_secs(6));
         self.request_redraw();
     }
 
@@ -1053,26 +992,27 @@ impl TincApp {
         action: ToastAction,
         ttl: Duration,
     ) {
+        announce_native_notice(level, &msg);
         let now = Instant::now();
-        self.error = Some(msg);
-        self.error_level = level;
-        self.error_tag = NoticeTag::Default;
-        self.error_action = Some(action);
-        self.error_leaving = None;
-        self.error_entered = Some(now);
-        self.error_until = Some(now + ttl);
+        self.toast.error = Some(msg);
+        self.toast.level = level;
+        self.toast.tag = NoticeTag::Default;
+        self.toast.action = Some(action);
+        self.toast.leaving = None;
+        self.toast.entered = Some(now);
+        self.toast.until = Some(now + ttl);
         self.request_redraw();
     }
 
     /// 若检测到本机已安装 `herdr-core` 但当前仍使用内置 PTY 且未提示过，在普通主窗口顶部展示一次性保活引导。
     pub(crate) fn maybe_show_hc_guide_notice(&mut self) {
-        if self.is_quick_terminal
-            || self.is_settings_window
-            || self.hc_config.backend != hc::TerminalBackend::Local
-            || !self.hc_available
+        if self.flags.is_quick_terminal
+            || self.flags.is_settings_window
+            || self.hc_runtime.config.backend != hc::TerminalBackend::Local
+            || !self.hc_runtime.available
             || self.prefs.hc_guide_dismissed
             || self.tabs.is_empty()
-            || self.error.is_some()
+            || self.toast.error.is_some()
         {
             return;
         }
@@ -1093,10 +1033,10 @@ impl TincApp {
 
     /// 收起当前右上角 Toast（开启动效时原地平滑淡出）。
     pub(crate) fn dismiss_notice(&mut self) {
-        let msg = self.error.take();
-        let level = self.error_level;
-        self.error_tag = NoticeTag::Default;
-        let action = self.error_action.take();
+        let msg = self.toast.error.take();
+        let level = self.toast.level;
+        self.toast.tag = NoticeTag::Default;
+        let action = self.toast.action.take();
         if action
             .as_ref()
             .is_some_and(|a| matches!(a.kind, ToastActionKind::EnableHcBackend))
@@ -1104,23 +1044,23 @@ impl TincApp {
         {
             self.prefs.hc_guide_dismissed = true;
             self.prefs.save();
-            self.shell.notify_config();
+            self.window_host.shell.notify_config();
         }
-        self.error_until = None;
-        self.error_entered = None;
+        self.toast.until = None;
+        self.toast.entered = None;
         if let Some(msg) = msg
             && self.animations_enabled()
         {
-            self.error_leaving = Some((msg, level, action, Instant::now()));
+            self.toast.leaving = Some((msg, level, action, Instant::now()));
         } else {
-            self.error_leaving = None;
+            self.toast.leaving = None;
         }
         self.request_redraw();
     }
 
     /// 取消当前正在进行的 SSH 远端文件上传。
     pub(crate) fn cancel_upload(&mut self) {
-        if let Some(up) = self.upload_progress.take() {
+        if let Some(up) = self.paste_state.upload_progress.take() {
             up.cancel.store(true, Ordering::Relaxed);
             self.request_redraw();
         }
@@ -1131,14 +1071,14 @@ impl TincApp {
     /// 2. `herdr-core`（`hc`）远端机器窗格；
     /// 3. 本地 Shell 中手动运行的 `ssh`（优先 OSC 133 运行中命令块，否则标记由后台 `ps` 探测）。
     fn resolve_pane_ssh(&self, pane_id: u16) -> Option<SshTarget> {
-        if let Some(session) = self.pane_ssh.get(&pane_id) {
+        if let Some(session) = self.paste_state.pane_ssh.get(&pane_id) {
             return Some(SshTarget::Session(session.clone()));
         }
-        if let Some(hp) = self.hc_panes.get(&pane_id)
+        if let Some(hp) = self.hc_runtime.panes.get(&pane_id)
             && let Some((machine, _)) = hp.addr.split_once('/')
             && !machine.is_empty()
         {
-            if let Some(found) = self.hc_machines_cache.iter().find(|m| m.name == machine) {
+            if let Some(found) = self.hc_runtime.machines_cache.iter().find(|m| m.name == machine) {
                 let target = if found.target.is_empty() {
                     found.name.as_str()
                 } else {
@@ -1151,7 +1091,7 @@ impl TincApp {
             }
             return Some(SshTarget::HcMachine {
                 fallback: ssh_session_for_target(machine, Some(machine.to_owned())),
-                hc: self.hc_config.clone(),
+                hc: self.hc_runtime.config.clone(),
                 machine: machine.to_owned(),
             });
         }
@@ -1211,8 +1151,8 @@ impl TincApp {
         if text_empty
             && let Some(img) = read_clipboard_image()
         {
-            let tx = self.paste_tx.clone();
-            let wake = Arc::clone(&self.wake);
+            let tx = self.paste_state.paste_tx.clone();
+            let wake = Arc::clone(&self.window_host.wake);
             let dir = crate::paths::paste_cache_dir();
             let _ = std::thread::Builder::new()
                 .name(format!("tinc-paste-img-{pane_id}"))
@@ -1234,19 +1174,19 @@ impl TincApp {
 
     /// 处理从 Finder 拖入的文件或目录：SSH 窗格自动上传到远端，本地窗格直接粘贴转义路径。
     pub(super) fn handle_dropped_file(&mut self, path: &Path) {
-        if self.settings.open || self.confirm.is_some() {
+        if self.settings.open || self.window_host.confirm.is_some() {
             return;
         }
         let Some((pane_id, ended)) = self.tabs.get(self.active).map(|t| (t.id, t.ended.is_some())) else {
             return;
         };
-        if self.crashed || ended {
+        if self.flags.crashed || ended {
             return;
         }
         if self.resolve_pane_ssh(pane_id).is_some() {
             // `winit` 会对一次多文件拖放连续派发多个 `DroppedFile` 事件，短窗口聚合避免后者取消前者。
             let deadline = Instant::now() + Duration::from_millis(50);
-            if let Some((cur_pane, files, due)) = &mut self.pending_ssh_drops {
+            if let Some((cur_pane, files, due)) = &mut self.runtime_caches.pending_ssh_drops {
                 if *cur_pane == pane_id {
                     files.push(path.to_path_buf());
                     *due = deadline;
@@ -1254,7 +1194,7 @@ impl TincApp {
                 }
                 self.flush_pending_ssh_drops();
             }
-            self.pending_ssh_drops = Some((pane_id, vec![path.to_path_buf()], deadline));
+            self.runtime_caches.pending_ssh_drops = Some((pane_id, vec![path.to_path_buf()], deadline));
             return;
         }
         let quoted = format!("{} ", crate::paths::shell_quote_path(path));
@@ -1263,7 +1203,7 @@ impl TincApp {
 
     /// 排空已到期的多文件 SSH 拖放批次并合并为单次远端上传。
     pub(super) fn flush_pending_ssh_drops(&mut self) {
-        let Some((pane_id, files, _)) = self.pending_ssh_drops.take() else {
+        let Some((pane_id, files, _)) = self.runtime_caches.pending_ssh_drops.take() else {
             return;
         };
         if files.is_empty() {
@@ -1315,15 +1255,15 @@ impl TincApp {
         };
 
         // 若已有前一次上传仍在进行，先置取消标志再由新上传接管进度条。
-        if let Some(prev) = self.upload_progress.take() {
+        if let Some(prev) = self.paste_state.upload_progress.take() {
             prev.cancel.store(true, Ordering::Relaxed);
         }
 
-        self.upload_seq = self.upload_seq.wrapping_add(1);
-        let id = self.upload_seq;
+        self.paste_state.upload_seq = self.paste_state.upload_seq.wrapping_add(1);
+        let id = self.paste_state.upload_seq;
         let cancel = Arc::new(AtomicBool::new(false));
         let initial_host = target.initial_host();
-        self.upload_progress = Some(Box::new(UploadProgress {
+        self.paste_state.upload_progress = Some(Box::new(UploadProgress {
             id,
             host: initial_host,
             file_name: first_name,
@@ -1337,8 +1277,8 @@ impl TincApp {
         }));
         self.request_redraw();
 
-        let tx = self.paste_tx.clone();
-        let wake = Arc::clone(&self.wake);
+        let tx = self.paste_state.paste_tx.clone();
+        let wake = Arc::clone(&self.window_host.wake);
         let local_png_dir = crate::paths::paste_cache_dir();
         let _ = std::thread::Builder::new()
             .name(format!("tinc-ssh-upload-{pane_id}"))
@@ -1365,7 +1305,7 @@ impl TincApp {
     /// 消费后台粘贴/上传线程回传的事件，更新进度、完成路径粘贴或展示状态提示。
     pub(super) fn poll_paste_events(&mut self) -> bool {
         let mut changed = false;
-        while let Ok(ev) = self.paste_rx.try_recv() {
+        while let Ok(ev) = self.paste_state.paste_rx.try_recv() {
             changed = true;
             match ev {
                 PasteEvent::LocalImageSaved {
@@ -1374,9 +1314,9 @@ impl TincApp {
                     result,
                 } => {
                     if let Some(id) = upload_id
-                        && self.upload_progress.as_ref().is_some_and(|u| u.id == id)
+                        && self.paste_state.upload_progress.as_ref().is_some_and(|u| u.id == id)
                     {
-                        self.upload_progress = None;
+                        self.paste_state.upload_progress = None;
                     }
                     match result {
                         Ok(path) => {
@@ -1411,7 +1351,7 @@ impl TincApp {
                     file_index,
                     file_count,
                 } => {
-                    if let Some(up) = self.upload_progress.as_mut()
+                    if let Some(up) = self.paste_state.upload_progress.as_mut()
                         && up.id == id
                     {
                         up.host = host;
@@ -1429,8 +1369,8 @@ impl TincApp {
                     host,
                     outcome,
                 } => {
-                    if self.upload_progress.as_ref().is_some_and(|u| u.id == id) {
-                        self.upload_progress = None;
+                    if self.paste_state.upload_progress.as_ref().is_some_and(|u| u.id == id) {
+                        self.paste_state.upload_progress = None;
                     }
                     match outcome {
                         UploadOutcome::Done(paths) => {
@@ -1486,60 +1426,5 @@ impl TincApp {
 
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn safe_name_replaces_shell_special_chars() {
-        assert_eq!(
-            safe_name("Screenshot 2026-12-11 at 10.png"),
-            "Screenshot_2026-12-11_at_10.png"
-        );
-        assert_eq!(safe_name("a'b\"c$(d).txt"), "a_b_c__d_.txt");
-        assert_eq!(safe_name("截图 1.png"), "截图_1.png");
-    }
-
-    #[test]
-    fn parse_ssh_command_preserves_connection_flags() {
-        let s = parse_ssh_command_args(
-            "ssh -p 2222 -i ~/.ssh/id_ed25519 -J bastion dev@prod.example.com tmux attach",
-        )
-        .expect("should parse ssh command");
-        assert_eq!(s.display_host, "prod.example.com");
-        assert_eq!(
-            s.ssh_args,
-            vec![
-                "-p",
-                "2222",
-                "-i",
-                "~/.ssh/id_ed25519",
-                "-J",
-                "bastion",
-                "--",
-                "dev@prod.example.com"
-            ]
-        );
-    }
-
-    #[test]
-    fn parse_ssh_command_extracts_control_path() {
-        let s = parse_ssh_command_args("ssh -S /tmp/my.sock -4 mybox").unwrap();
-        assert_eq!(s.display_host, "mybox");
-        assert_eq!(s.control_path.as_deref(), Some("/tmp/my.sock"));
-        assert_eq!(s.ssh_args, vec!["-4", "--", "mybox"]);
-    }
-
-    #[test]
-    fn ssh_session_for_target_parses_port() {
-        let s = ssh_session_for_target("ubuntu@10.0.0.5:2200", None);
-        assert_eq!(s.display_host, "10.0.0.5");
-        assert_eq!(s.ssh_args, vec!["-p", "2200", "--", "ubuntu@10.0.0.5"]);
-    }
-
-    #[test]
-    fn shell_quote_path_escapes_spaces_and_single_quotes() {
-        assert_eq!(crate::paths::shell_quote_path(Path::new("/tmp/a_b-1.txt")), "/tmp/a_b-1.txt");
-        assert_eq!(crate::paths::shell_quote_path(Path::new("/tmp/my file's.txt")), "'/tmp/my file'\\''s.txt'");
-    }
-}
-
+#[path = "paste_tests.rs"]
+mod tests;

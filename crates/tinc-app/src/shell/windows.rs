@@ -223,12 +223,12 @@ impl TincShell {
         if let Some(agents) = &self.installed_agents {
             app.adopt_installed_agents(agents.clone());
         } else if self.agents_probing {
-            app.agents_probe_started_at = Some(std::time::Instant::now());
+            app.probes.agents_probe_started_at = Some(std::time::Instant::now());
         }
         if self.hc_probed && crate::app::ssh_config::is_ssh_hosts_cached() {
-            app.connect_probed = true;
+            app.probes.connect_probed = true;
         }
-        app.shells_probed = self.shells.is_some();
+        app.probes.shells_probed = self.shells.is_some();
         (key, app)
     }
 
@@ -255,7 +255,7 @@ impl TincShell {
             })
         };
         app.attach_window(window, background);
-        if !quick && !app.is_settings_window {
+        if !quick && !app.flags.is_settings_window {
             let mode = if app.has_any_transport() {
                 "first_window_shown (prewarm=attached)"
             } else {
@@ -300,7 +300,7 @@ impl TincShell {
         };
         let (width, height, position, maximized) = place_window(frame, event_loop);
         let (key, mut app) = self.create_app(font_system, restored, false);
-        app.is_quick_terminal = quick;
+        app.flags.is_quick_terminal = quick;
         if !quick && std::mem::take(&mut self.show_welcome_help) {
             app.set_welcome_help_replay(crate::cli::welcome_help_replay());
         }
@@ -347,7 +347,7 @@ impl TincShell {
             && let Some(slot) = self
                 .windows
                 .iter_mut()
-                .find(|s| s.key == key && !s.app.should_close)
+                .find(|s| s.key == key && !s.app.flags.should_close)
         {
             slot.app.open_settings_page(page);
             self.raise_window(key);
@@ -415,14 +415,14 @@ impl TincShell {
     pub(super) fn toggle_quick_terminal(&mut self, event_loop: &ActiveEventLoop) {
         if let Some(qkey) = self.quick_key
             && let Some(slot) = self.slot(qkey)
-            && let Some(window) = &slot.app.window
+            && let Some(window) = &slot.app.window_host.window
             && crate::macos::is_window_visible_and_active(window)
         {
             let other_visible = self.windows.iter().any(|s| {
                 s.key != qkey
-                    && !s.app.should_close
+                    && !s.app.flags.should_close
                     && s.app
-                        .window
+                        .window_host.window
                         .as_ref()
                         .is_some_and(|w| crate::macos::is_window_visible(w))
             });
@@ -445,14 +445,14 @@ impl TincShell {
             return;
         }
         let qkey = match self.quick_key {
-            Some(k) if self.slot(k).is_some_and(|s| !s.app.should_close) => k,
+            Some(k) if self.slot(k).is_some_and(|s| !s.app.flags.should_close) => k,
             _ => match self.spawn_window_inner(event_loop, true, None, false) {
                 Some(k) => k,
                 None => return,
             },
         };
         if let Some(slot) = self.slot(qkey)
-            && let Some(window) = &slot.app.window
+            && let Some(window) = &slot.app.window_host.window
         {
             crate::macos::show_quick_window(
                 window,
@@ -470,13 +470,13 @@ impl TincShell {
             && let Some(pos) = self
                 .windows
                 .iter()
-                .position(|s| s.key == key && !s.app.should_close)
+                .position(|s| s.key == key && !s.app.flags.should_close)
         {
             return Some(&mut self.windows[pos].app);
         }
         self.windows
             .iter_mut()
-            .find(|s| !s.app.should_close)
+            .find(|s| !s.app.flags.should_close)
             .map(|s| &mut s.app)
     }
 
@@ -486,7 +486,7 @@ impl TincShell {
             && let Some(pos) = self.windows.iter().position(|s| {
                 s.key == key
                     && s.is_open_terminal()
-                    && (!s.app.is_quick_terminal || Self::is_slot_visible(s))
+                    && (!s.app.flags.is_quick_terminal || Self::is_slot_visible(s))
             })
         {
             return Some(pos);
@@ -529,7 +529,7 @@ impl TincShell {
         #[cfg(target_os = "macos")]
         {
             slot.app
-                .window
+                .window_host.window
                 .as_deref()
                 .is_some_and(crate::macos::is_window_visible)
         }
@@ -541,39 +541,39 @@ impl TincShell {
     }
 
     pub(super) fn drop_closed(&mut self, event_loop: &ActiveEventLoop) {
-        let any_closing = self.windows.iter().any(|slot| slot.app.should_close);
+        let any_closing = self.windows.iter().any(|slot| slot.app.flags.should_close);
         if !any_closing {
             return;
         }
         for slot in &mut self.windows {
-            if slot.app.should_close && Some(slot.key) == self.settings_key {
+            if slot.app.flags.should_close && Some(slot.key) == self.settings_key {
                 self.settings_key = None;
             }
         }
         // 最后一个普通终端窗口关闭时，连带关闭独立设置窗口和已隐藏的下拉终端并退出应用。
         if self.windows.iter().all(|slot| {
-            slot.app.should_close
-                || slot.app.is_settings_window
-                || (slot.app.is_quick_terminal && !Self::is_slot_visible(slot))
+            slot.app.flags.should_close
+                || slot.app.flags.is_settings_window
+                || (slot.app.flags.is_quick_terminal && !Self::is_slot_visible(slot))
         }) {
             for slot in &mut self.windows {
-                if (slot.app.is_settings_window || slot.app.is_quick_terminal)
-                    && !slot.app.should_close
+                if (slot.app.flags.is_settings_window || slot.app.flags.is_quick_terminal)
+                    && !slot.app.flags.should_close
                 {
-                    slot.app.should_close = true;
+                    slot.app.flags.should_close = true;
                 }
             }
             self.settings_key = None;
             self.quick_key = None;
         }
-        let all_closing = self.windows.iter().all(|slot| slot.app.should_close);
+        let all_closing = self.windows.iter().all(|slot| slot.app.flags.should_close);
         if all_closing {
             // 即将退出整个应用：直接走统一退出收尾，避免随后 `exiting()` 重复保存与清理。
             self.prepare_app_exit();
         } else {
             let has_open_normal = self.windows.iter().any(WindowSlot::is_open_normal);
             for slot in &mut self.windows {
-                if slot.app.should_close {
+                if slot.app.flags.should_close {
                     slot.app
                         .await_pending_daemon_sessions(std::time::Duration::from_millis(250));
                     slot.app.flush_pending_config_saves();
@@ -589,18 +589,18 @@ impl TincShell {
             };
             self.persist_windows_state(mode);
             for slot in &mut self.windows {
-                if slot.app.should_close {
-                    let force_kill = !slot.app.is_quick_terminal && has_open_normal;
+                if slot.app.flags.should_close {
+                    let force_kill = !slot.app.flags.is_quick_terminal && has_open_normal;
                     slot.app.cleanup_daemon_sessions_on_close(force_kill);
                 }
             }
         }
         for slot in &mut self.windows {
-            if slot.app.should_close {
+            if slot.app.flags.should_close {
                 // 先释放挂载在 NSView 上的渲染器，再隐藏窗口，避免析构顺序倒置与
                 // `windowShouldClose:` 栈帧内直接释放 NSWindow 触发 NSThemeFrame 崩溃。
-                slot.app.renderer = None;
-                if let Some(window) = &slot.app.window {
+                slot.app.window_host.renderer = None;
+                if let Some(window) = &slot.app.window_host.window {
                     window.set_visible(false);
                 }
             }
@@ -641,13 +641,13 @@ impl TincShell {
             .collect();
         for slot in &mut self.windows {
             if slot.is_open_normal() {
-                slot.app.other_windows = summaries
+                slot.app.runtime_caches.other_windows = summaries
                     .iter()
                     .filter(|(k, _)| *k != slot.key)
                     .cloned()
                     .collect();
             } else {
-                slot.app.other_windows.clear();
+                slot.app.runtime_caches.other_windows.clear();
             }
         }
     }
@@ -710,7 +710,7 @@ impl TincShell {
     pub(super) fn raise_window(&mut self, key: u32) {
         self.focused_key = Some(key);
         if let Some(slot) = self.slot(key)
-            && let Some(window) = &slot.app.window
+            && let Some(window) = &slot.app.window_host.window
         {
             window.set_minimized(false);
             window.focus_window();
@@ -725,7 +725,7 @@ impl TincShell {
         }
         let mut best: Option<(u8, usize)> = None;
         for (idx, slot) in self.windows.iter().enumerate() {
-            if slot.app.is_settings_window {
+            if slot.app.flags.is_settings_window {
                 continue;
             }
             if let Some(prio) = slot.app.top_attention_priority()

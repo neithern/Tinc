@@ -1,0 +1,608 @@
+//! `app/inline_agent.rs` 内联测试模块，按模块治理要求独立成文件。
+
+use super::*;
+
+#[test]
+fn should_trigger_guard_rejects_alt_screen_active_agent_and_non_empty_line() {
+    // 全部条件满足：允许触发
+    assert!(should_trigger_inline_agent(
+        true,
+        false,
+        Focus::Terminal,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+        true,
+        false
+    ));
+    // 禁用快捷指令总开关
+    assert!(!should_trigger_inline_agent(
+        false,
+        false,
+        Focus::Terminal,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+        true,
+        false
+    ));
+    // 已绑定自定义快捷键时，行首 `?` 自动失效
+    assert!(!should_trigger_inline_agent(
+        true,
+        true,
+        Focus::Terminal,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+        true,
+        false
+    ));
+    // 焦点不在终端
+    assert!(!should_trigger_inline_agent(
+        true,
+        false,
+        Focus::Find,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+        true,
+        false
+    ));
+    // 替代屏幕（vim / less / htop / TUI）禁止触发
+    assert!(!should_trigger_inline_agent(
+        true,
+        false,
+        Focus::Terminal,
+        false,
+        false,
+        true,
+        true,
+        false,
+        false,
+        true,
+        false
+    ));
+    // 前台命令正在运行（如 python3 REPL / cat）禁止触发
+    assert!(!should_trigger_inline_agent(
+        true,
+        false,
+        Focus::Terminal,
+        false,
+        false,
+        true,
+        false,
+        true,
+        false,
+        true,
+        false
+    ));
+    // 活跃 Agent 窗格（如 Claude Code）禁止劫持内置 `!`
+    assert!(!should_trigger_inline_agent(
+        true,
+        false,
+        Focus::Terminal,
+        false,
+        false,
+        true,
+        false,
+        false,
+        true,
+        true,
+        false
+    ));
+    // 非空命令行中间禁止误触发
+    assert!(!should_trigger_inline_agent(
+        true,
+        false,
+        Focus::Terminal,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+        false,
+        false
+    ));
+    // Shell Vi 模式刚按过 Esc（抑制态）禁止单字符 `?` 触发，透传给 Shell 执行 `Esc -> ?` 反向搜索
+    assert!(!should_trigger_inline_agent(
+        true,
+        false,
+        Focus::Terminal,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+        true,
+        true
+    ));
+}
+
+#[test]
+fn vi_esc_suppression_state_machine_handles_esc_reset_and_alt_screen() {
+    use winit::keyboard::{Key, NamedKey};
+    let mut state = InlineAgentState::default();
+    let pane_id = 7u16;
+
+    // 1. 替代屏幕下按 Esc 绝不置位抑制态
+    let esc_action =
+        classify_vi_esc_key(&Key::Named(NamedKey::Escape), None, false, false, false, false);
+    assert_eq!(esc_action, ViEscAction::Suppress);
+    state.apply_vi_esc_action(pane_id, true, esc_action);
+    assert!(!state.is_vi_esc_suppressed(pane_id));
+
+    // 2. 普通终端下按裸 Esc 置位，屏蔽 `?` 触发
+    state.apply_vi_esc_action(pane_id, false, esc_action);
+    assert!(state.is_vi_esc_suppressed(pane_id));
+    assert!(!should_trigger_inline_agent(
+        true,
+        false,
+        Focus::Terminal,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+        true,
+        state.is_vi_esc_suppressed(pane_id),
+    ));
+
+    // 3. 在 Vi Normal 下按 `?` 或 `j`/`k` 保持抑制态不误清
+    let q_action = classify_vi_esc_key(
+        &Key::Character("?".into()),
+        Some('/'),
+        false,
+        false,
+        false,
+        true,
+    );
+    assert_eq!(q_action, ViEscAction::Keep);
+    state.apply_vi_esc_action(pane_id, false, q_action);
+    assert!(state.is_vi_esc_suppressed(pane_id));
+
+    // 4. 按 `i` / `a` / `Enter` / `Ctrl+C` / `Ctrl+D` / `Ctrl+U` 均正确复位并恢复 `?`
+    for (key, base, ctrl, shift) in [
+        (Key::Character("i".into()), Some('i'), false, false),
+        (Key::Character("a".into()), Some('a'), false, false),
+        (Key::Character("I".into()), Some('i'), false, true),
+        (Key::Named(NamedKey::Enter), None, false, false),
+        (Key::Character("c".into()), Some('c'), true, false),
+        (Key::Character("d".into()), Some('d'), true, false),
+        (Key::Character("u".into()), Some('u'), true, false),
+    ] {
+        state.mark_vi_esc(pane_id);
+        let act = classify_vi_esc_key(&key, base, ctrl, false, false, shift);
+        assert_eq!(act, ViEscAction::Clear);
+        state.apply_vi_esc_action(pane_id, false, act);
+        assert!(!state.is_vi_esc_suppressed(pane_id));
+        assert!(should_trigger_inline_agent(
+            true,
+            false,
+            Focus::Terminal,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+            true,
+            state.is_vi_esc_suppressed(pane_id),
+        ));
+    }
+
+    // 5. Ctrl+Shift+C 不应误判为裸 Ctrl+C 复位
+    assert_eq!(
+        classify_vi_esc_key(
+            &Key::Character("C".into()),
+            Some('c'),
+            true,
+            false,
+            false,
+            true
+        ),
+        ViEscAction::Keep
+    );
+
+    // 6. IME 单字符提交安全复位（`i`/`a`/`o`/`s`/`c` 及大写），多字符或不相关字符不误清
+    assert!(is_vi_insert_trigger_text("i"));
+    assert!(is_vi_insert_trigger_text("A"));
+    assert!(!is_vi_insert_trigger_text("?"));
+    assert!(!is_vi_insert_trigger_text("in"));
+}
+
+#[test]
+fn shortcut_open_guard_respects_master_switch_and_bypasses_empty_prompt_and_vi_esc() {
+    // 总开关开启时，即使不在空行或处于 vi_esc 抑制态，自定义快捷键仍可唤起
+    assert!(should_open_inline_agent_via_shortcut(
+        true,
+        Focus::Terminal,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false
+    ));
+    // 总开关关闭时，自定义快捷键同步停用
+    assert!(!should_open_inline_agent_via_shortcut(
+        false,
+        Focus::Terminal,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false
+    ));
+    // 替代屏幕、前台命令运行中、活跃 Agent 窗格、设置页/确认弹窗打开时仍禁止唤起
+    assert!(!should_open_inline_agent_via_shortcut(
+        true,
+        Focus::Terminal,
+        false,
+        false,
+        true,
+        true,
+        false,
+        false
+    ));
+    assert!(!should_open_inline_agent_via_shortcut(
+        true,
+        Focus::Terminal,
+        false,
+        false,
+        true,
+        false,
+        true,
+        false
+    ));
+    assert!(!should_open_inline_agent_via_shortcut(
+        true,
+        Focus::Terminal,
+        false,
+        false,
+        true,
+        false,
+        false,
+        true
+    ));
+    assert!(!should_open_inline_agent_via_shortcut(
+        true,
+        Focus::Terminal,
+        true,
+        false,
+        true,
+        false,
+        false,
+        false
+    ));
+    assert!(!should_open_inline_agent_via_shortcut(
+        true,
+        Focus::Find,
+        false,
+        false,
+        true,
+        false,
+        false,
+        false
+    ));
+}
+
+#[test]
+fn empty_prompt_line_detects_prompts_and_rejects_mid_command_bang() {
+    assert!(is_empty_prompt_line("", 0, false));
+    assert!(is_empty_prompt_line("user@mac ~/Tinc % ", 18, true));
+    // `Line::trimmed()` 裁掉行尾空格后 `cursor_col > before_cols` 仍应识别为空提示符
+    assert!(is_empty_prompt_line("user@mac ~/Tinc %", 18, false));
+    assert!(is_empty_prompt_line("$", 2, false));
+    assert!(is_empty_prompt_line("~/Tinc ❯ ", 9, false));
+    // 带右侧 RPROMPT（如时间/Git 分支）时，光标与右侧提示符间隔 ≥2 空格仍应识别为空提示符
+    assert!(is_empty_prompt_line(
+        "nanling ~/Projects/git/Tinc ❯                    17:59:35",
+        30,
+        true
+    ));
+    assert!(is_empty_prompt_line("$ ", 2, false));
+    assert!(is_empty_prompt_line("PS C:\\Users\\dev> ", 17, false));
+
+    // 普通命令中间绝不误触发
+    assert!(!is_empty_prompt_line("user@mac ~/Tinc % echo foo", 26, true));
+    assert!(!is_empty_prompt_line("user@mac ~/Tinc % git commit -m ", 32, true));
+    // 重定向 `echo > ` 不应被误判为提示符
+    assert!(!is_empty_prompt_line("user@mac ~/Tinc % echo > ", 25, false));
+    // `echo $` 末尾无空格不应被误判为提示符
+    assert!(!is_empty_prompt_line("user@mac ~/Tinc % echo $", 24, false));
+    // 光标退回提示符后但右侧已有命令文本，不触发
+    assert!(!is_empty_prompt_line("user@mac ~/Tinc % ls -la", 18, true));
+}
+
+#[test]
+fn trigger_text_and_double_question_escape_match_only_question_marks() {
+    assert!(is_inline_agent_trigger_text("?"));
+    assert!(is_inline_agent_trigger_text("？"));
+    // 未按 Shift 的 `/` 与旧触发符 `!` 绝不触发
+    assert!(!is_inline_agent_trigger_text("/"));
+    assert!(!is_inline_agent_trigger_text("!"));
+    assert!(!is_inline_agent_trigger_text("！"));
+
+    assert!(should_escape_with_question(true, true, "?"));
+    assert!(should_escape_with_question(true, true, "？"));
+    assert!(!should_escape_with_question(true, true, "/"));
+    assert!(!should_escape_with_question(true, true, "!"));
+    assert!(!should_escape_with_question(false, true, "?"));
+    assert!(!should_escape_with_question(true, false, "?"));
+    assert!(!should_escape_with_question(true, true, "a"));
+}
+
+#[test]
+fn next_installed_agent_cycles_and_wraps_around() {
+    let mask = AgentKind::Claude.bit() | AgentKind::Codex.bit() | AgentKind::GrokBuild.bit();
+    assert_eq!(next_installed_agent(0, None), None);
+    assert_eq!(next_installed_agent(mask, None), Some(AgentKind::Claude));
+    assert_eq!(
+        next_installed_agent(mask, Some(AgentKind::Claude)),
+        Some(AgentKind::Codex)
+    );
+    assert_eq!(
+        next_installed_agent(mask, Some(AgentKind::Codex)),
+        Some(AgentKind::GrokBuild)
+    );
+    assert_eq!(
+        next_installed_agent(mask, Some(AgentKind::GrokBuild)),
+        Some(AgentKind::Claude)
+    );
+}
+
+#[test]
+fn resolve_initial_target_agent_falls_back_when_preferred_missing() {
+    let mask = AgentKind::Codex.bit() | AgentKind::Agy.bit();
+    assert_eq!(
+        resolve_initial_target_agent(Some(AgentKind::Agy), mask),
+        Some(AgentKind::Agy)
+    );
+    assert_eq!(
+        resolve_initial_target_agent(Some(AgentKind::Claude), mask),
+        Some(AgentKind::Codex)
+    );
+    assert_eq!(resolve_initial_target_agent(None, mask), Some(AgentKind::Codex));
+    assert_eq!(resolve_initial_target_agent(Some(AgentKind::Claude), 0), None);
+}
+
+#[test]
+fn resolve_remote_target_agent_honors_preferred_even_when_local_differs() {
+    let local_only_claude = AgentKind::Claude.bit();
+    // 远端窗格优先尊重用户配置的默认 Agent，不受本机安装集合限制
+    assert_eq!(
+        resolve_remote_target_agent(Some(AgentKind::Codex), local_only_claude),
+        AgentKind::Codex
+    );
+    // 未指定默认 Agent 时回退到本机首个已安装，再兜底 Claude
+    assert_eq!(
+        resolve_remote_target_agent(None, AgentKind::OpenCode.bit()),
+        AgentKind::OpenCode
+    );
+    assert_eq!(resolve_remote_target_agent(None, 0), AgentKind::Claude);
+    // 仅本机可用的 DshTty 在远端窗格自动映射为标准 Dsh，且不包含在远端循环掩码中
+    assert_eq!(
+        resolve_remote_target_agent(Some(AgentKind::DshTty), AgentKind::DshTty.bit()),
+        AgentKind::Dsh
+    );
+    assert_eq!(
+        resolve_remote_target_agent(None, AgentKind::DshTty.bit()),
+        AgentKind::Claude
+    );
+    assert_eq!(REMOTE_AGENTS_MASK & AgentKind::DshTty.bit(), 0);
+    // 远端 Tab 循环使用全量标准 CLI Agent 掩码
+    assert_eq!(
+        next_installed_agent(REMOTE_AGENTS_MASK, Some(AgentKind::Claude)),
+        Some(AgentKind::Codex)
+    );
+}
+
+#[test]
+fn wrap_inline_md_render_pipes_local_agents_and_skips_remote_acp_tty_and_json() {
+    let exe = std::path::Path::new("/Applications/Tinc.app/Contents/MacOS/acp-tty");
+    let (local, piped) = wrap_inline_md_render("claude -p 'hi'", false, false, "", Some(exe));
+    assert!(piped);
+    assert_eq!(
+        local,
+        "claude -p 'hi' | /Applications/Tinc.app/Contents/MacOS/acp-tty md-render"
+    );
+
+    let (remote_off, piped) =
+        wrap_inline_md_render("claude -p 'hi'", true, false, "", Some(exe));
+    assert!(!piped);
+    assert_eq!(remote_off, "claude -p 'hi'");
+
+    let (remote_on, piped) =
+        wrap_inline_md_render("claude -p 'hi'", true, true, "", Some(exe));
+    assert!(piped);
+    assert_eq!(
+        remote_on,
+        "printf '\\033]7502;md=start\\007'; claude -p 'hi'; printf '\\033]7502;md=end\\007'"
+    );
+    assert_eq!(tinc_pty::md_filter::START_MARKER, b"\x1b]7502;md=start\x07");
+    assert_eq!(tinc_pty::md_filter::END_MARKER, b"\x1b]7502;md=end\x07");
+
+    let (dsh, piped) = wrap_inline_md_render(
+        "/Applications/Tinc.app/Contents/MacOS/acp-tty --agent dsh --once --quiet -- 'hi'",
+        false,
+        false,
+        "",
+        Some(exe),
+    );
+    assert!(!piped);
+    assert!(!dsh.contains("md-render"));
+
+    let (quoted_dsh, piped) = wrap_inline_md_render(
+        "'/Users/My User/Tinc.app/Contents/MacOS/acp-tty' --agent dsh --once --quiet -- 'hi'",
+        false,
+        false,
+        "",
+        Some(exe),
+    );
+    assert!(!piped);
+    assert!(!quoted_dsh.contains("md-render"));
+
+    let (json_out, piped) = wrap_inline_md_render(
+        "claude --output-format json -p 'hi'",
+        false,
+        true,
+        "--output-format json",
+        Some(exe),
+    );
+    assert!(!piped);
+    assert!(!json_out.contains("md-render"));
+}
+
+#[test]
+fn push_inline_agent_history_dedups_and_caps_at_20() {
+    let mut hist = Vec::new();
+    for i in 0..25 {
+        push_inline_agent_history(&mut hist, &format!("cmd-{i}"));
+    }
+    assert_eq!(hist.len(), INLINE_AGENT_HISTORY_LIMIT);
+    assert_eq!(hist.first().map(String::as_str), Some("cmd-5"));
+    assert_eq!(hist.last().map(String::as_str), Some("cmd-24"));
+
+    // 重复条目去重并移至最新
+    push_inline_agent_history(&mut hist, "cmd-10");
+    assert_eq!(hist.len(), INLINE_AGENT_HISTORY_LIMIT);
+    assert_eq!(hist.last().map(String::as_str), Some("cmd-10"));
+}
+
+#[test]
+fn pane_session_continue_tracks_agent_and_cwd() {
+    let mut state = InlineAgentState::default();
+    assert!(!state.can_continue_pane(1, AgentKind::Claude, b"/tmp/a"));
+
+    state.record_pane_session(1, AgentKind::Claude, b"/tmp/a".to_vec());
+    assert!(state.can_continue_pane(1, AgentKind::Claude, b"/tmp/a"));
+    // 切换目录、Agent 或窗格后不续接
+    assert!(!state.can_continue_pane(1, AgentKind::Claude, b"/tmp/b"));
+    assert!(!state.can_continue_pane(1, AgentKind::Codex, b"/tmp/a"));
+    assert!(!state.can_continue_pane(2, AgentKind::Claude, b"/tmp/a"));
+
+    // 不支持无交互续接的 Agent 即使记录也不返回可续接
+    state.record_pane_session(1, AgentKind::Crush, b"/tmp/a".to_vec());
+    assert!(!state.can_continue_pane(1, AgentKind::Crush, b"/tmp/a"));
+
+    // 清除窗格后失效
+    state.record_pane_session(1, AgentKind::Codex, b"/tmp/b".to_vec());
+    assert!(state.can_continue_pane(1, AgentKind::Codex, b"/tmp/b"));
+    state.clear_pane_session(1);
+    assert!(!state.can_continue_pane(1, AgentKind::Codex, b"/tmp/b"));
+}
+
+#[test]
+fn pane_agent_remembered_per_pane_and_cleared_on_close() {
+    let mut state = InlineAgentState::default();
+    assert_eq!(state.pane_agent(1), None);
+    state.record_pane_agent(1, AgentKind::OpenCode);
+    state.record_pane_agent(2, AgentKind::Dsh);
+    assert_eq!(state.pane_agent(1), Some(AgentKind::OpenCode));
+    assert_eq!(state.pane_agent(2), Some(AgentKind::Dsh));
+
+    // 同一窗格切换后覆盖为最新选择
+    state.record_pane_agent(1, AgentKind::GrokBuild);
+    assert_eq!(state.pane_agent(1), Some(AgentKind::GrokBuild));
+    assert_eq!(state.pane_agent(2), Some(AgentKind::Dsh));
+
+    // 关闭窗格后仅清除对应窗格记录
+    state.clear_pane_agent(1);
+    assert_eq!(state.pane_agent(1), None);
+    assert_eq!(state.pane_agent(2), Some(AgentKind::Dsh));
+}
+
+#[test]
+fn sync_continue_state_preserves_manual_choice_and_clears_when_unavailable() {
+    let mut prompt = InlineAgentPrompt {
+        pane_id: 1,
+        field: TextField::default(),
+        target_agent: Some(AgentKind::Claude),
+        attach_error_ctx: false,
+        continue_available: true,
+        continue_session: false,
+        is_remote: false,
+    };
+    // 手动从 ✨ 切换到 🔗 后，在持续可用时同步不应覆盖用户的选择
+    prompt.continue_session = true;
+    prompt.sync_continue_state(true, false);
+    assert!(prompt.continue_available);
+    assert!(prompt.continue_session);
+
+    // 不可用（例如 extra_args 出现冲突参数）时双清
+    prompt.sync_continue_state(false, false);
+    assert!(!prompt.continue_available);
+    assert!(!prompt.continue_session);
+
+    // 重新变为可用时采用 default_on
+    prompt.sync_continue_state(true, true);
+    assert!(prompt.continue_available);
+    assert!(prompt.continue_session);
+}
+
+#[test]
+fn format_failed_command_context_truncates_long_output_and_strips_controls() {
+    let mut lines = Vec::new();
+    for i in 0..30 {
+        lines.push(format!("line-{i:02}: {}", "x".repeat(90)));
+    }
+    lines.push("fatal:\x07 error\r\x1b[31m boom".to_owned());
+    let ctx = format_failed_command_context("cargo\x07 test\r", 101, &lines);
+    assert!(ctx.contains("Previous command failed (exit code 101):"));
+    assert!(ctx.contains("$ cargo test"));
+    assert!(ctx.contains("Output (tail, truncated):"));
+    assert!(ctx.contains("fatal: error[31m boom"));
+    // 控制字符已被清除
+    assert!(!ctx.contains('\x07'));
+    assert!(!ctx.contains('\r'));
+    // 截断后总长度受控在 ~1.5 KiB 附近
+    assert!(ctx.len() <= FAILED_CTX_MAX_BYTES + 160);
+}
+
+#[test]
+fn compose_inline_prompt_attaches_context_only_when_present() {
+    assert_eq!(
+        compose_inline_prompt("  explain this\r\x07 ", None),
+        "explain this"
+    );
+    let with_ctx = compose_inline_prompt(
+        "fix it",
+        Some("Previous command failed (exit code 1):\n$ make"),
+    );
+    assert!(with_ctx.starts_with("Previous command failed (exit code 1):"));
+    assert!(with_ctx.ends_with("\n\nUser request:\nfix it"));
+    // Tab 应被替换为空格，防止触发交互式 Shell 补全
+    assert_eq!(compose_inline_prompt("a\tb", None), "a b");
+}
+
+#[test]
+fn encode_inline_submit_bytes_protects_multiline_commands() {
+    assert_eq!(
+        encode_inline_submit_bytes("claude -p 'hi'", true),
+        b"claude -p 'hi'\r"
+    );
+    assert_eq!(
+        encode_inline_submit_bytes("claude -p 'a\nb'", true),
+        b"\x1b[200~claude -p 'a\nb'\x1b[201~\r"
+    );
+    assert_eq!(
+        encode_inline_submit_bytes("claude -p 'a\nb'", false),
+        b"claude -p 'a b'\r"
+    );
+}

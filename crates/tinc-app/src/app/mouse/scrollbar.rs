@@ -5,7 +5,7 @@ use super::*;
 impl TincApp {
     /// 返回当前正在拖动的滚动条目标。
     pub(crate) fn dragged_scrollbar(&self) -> Option<geometry::ScrollbarTarget> {
-        match self.drag {
+        match self.pointer.drag {
             Drag::Scrollbar { target, .. } => Some(target),
             _ => None,
         }
@@ -13,26 +13,26 @@ impl TincApp {
 
     /// 返回指定滚动条当前帧的 `(opacity, heat)`（自动隐藏 + 悬停/拖动平滑加宽与加深）。
     pub(crate) fn scrollbar_look(&self, target: geometry::ScrollbarTarget, scroll: f32) -> (f32, f32) {
-        self.scrollbars
+        self.render_cache.scrollbars
             .look(target, scroll, self.dragged_scrollbar(), self.animations_enabled())
     }
 
     /// 更新当前悬停的滚动条，并在进出热区时启动 150ms 平滑加宽/缩回过渡。
     pub(super) fn update_scrollbar_hover(&mut self, next: Option<geometry::ScrollbarTarget>) -> bool {
-        if self.scrollbars.hovered == next {
+        if self.render_cache.scrollbars.hovered == next {
             return false;
         }
-        let prev = self.scrollbars.hovered;
-        self.scrollbars.hovered = next;
+        let prev = self.render_cache.scrollbars.hovered;
+        self.render_cache.scrollbars.hovered = next;
         let dragged = self.dragged_scrollbar();
         let animations = self.animations_enabled();
         if let Some(old) = prev
             && dragged != Some(old)
         {
-            self.scrollbars.set_hot(old, false, animations);
+            self.render_cache.scrollbars.set_hot(old, false, animations);
         }
         if let Some(new) = next {
-            self.scrollbars.set_hot(new, true, animations);
+            self.render_cache.scrollbars.set_hot(new, true, animations);
         }
         true
     }
@@ -44,17 +44,17 @@ impl TincApp {
         y: f32,
         filter: impl Fn(geometry::ScrollbarTarget) -> bool,
     ) -> bool {
-        let Some(slot) = self.scrollbars.hit_at(x, y, filter) else {
+        let Some(slot) = self.render_cache.scrollbars.hit_at(x, y, filter) else {
             return false;
         };
         let grab = geometry::scrollbar_grab(y, slot.thumb);
         let outside_thumb = y < slot.thumb.y || y > slot.thumb.bottom();
-        self.drag = Drag::Scrollbar {
+        self.pointer.drag = Drag::Scrollbar {
             target: slot.target,
             grab,
         };
         let animations = self.animations_enabled();
-        self.scrollbars.set_hot(slot.target, true, animations);
+        self.render_cache.scrollbars.set_hot(slot.target, true, animations);
         self.update_scrollbar_hover(Some(slot.target));
         if outside_thumb {
             self.drag_scrollbar(slot.target, y, grab);
@@ -66,7 +66,7 @@ impl TincApp {
 
     /// 按当前拖动目标与鼠标纵坐标 `y` 更新对应滚动区域位置（仅在偏移实际变化时触发重绘与历史拉取）。
     pub(super) fn drag_scrollbar(&mut self, target: geometry::ScrollbarTarget, y: f32, grab: f32) {
-        let Some(slot) = self.scrollbars.find(target) else {
+        let Some(slot) = self.render_cache.scrollbars.find(target) else {
             return;
         };
         let frac = geometry::scrollbar_frac_from_y(slot.track, slot.thumb.h, y, grab);
@@ -104,13 +104,13 @@ impl TincApp {
                 self.agent_panel.scroll = next;
                 moved
             }
-            geometry::ScrollbarTarget::Confirm => self.confirm.as_mut().is_some_and(|confirm| {
+            geometry::ScrollbarTarget::Confirm => self.window_host.confirm.as_mut().is_some_and(|confirm| {
                 let next = (frac * confirm.detail_max_scroll).clamp(0.0, confirm.detail_max_scroll);
                 let moved = (next - confirm.detail_scroll).abs() > 0.1;
                 confirm.detail_scroll = next;
                 moved
             }),
-            geometry::ScrollbarTarget::GlobalFind => self.global_find.as_mut().is_some_and(|gf| {
+            geometry::ScrollbarTarget::GlobalFind => self.search_state.global_find.as_mut().is_some_and(|gf| {
                 let next = (frac * slot.max_scroll).round() as usize;
                 let moved = next != gf.scroll;
                 gf.scroll = next;

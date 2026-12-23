@@ -120,19 +120,19 @@ impl TincApp {
     ) {
         self.dismiss_tooltip();
         self.dismiss_popover(false);
-        self.preedit.clear();
-        self.preedit_cursor = None;
+        self.ime.preedit.clear();
+        self.ime.preedit_cursor = None;
         self.ime.field_preedit.clear();
-        if self.ime_allowed != Some(false) {
-            self.ime_allowed = Some(false);
-            if let Some(window) = &self.window {
+        if self.ime.allowed != Some(false) {
+            self.ime.allowed = Some(false);
+            if let Some(window) = &self.window_host.window {
                 window.set_ime_allowed(false);
             }
         }
         let animations = self.animations_enabled();
-        self.scrollbars
+        self.render_cache.scrollbars
             .reset_target(geometry::ScrollbarTarget::Confirm, true, animations);
-        self.confirm = Some(Box::new(ConfirmDialog {
+        self.window_host.confirm = Some(Box::new(ConfirmDialog {
             title,
             detail,
             action_label,
@@ -178,7 +178,7 @@ impl TincApp {
 
     /// 取消并关闭当前确认浮层。
     pub(super) fn dismiss_confirm(&mut self) {
-        if self.confirm.take().is_some() {
+        if self.window_host.confirm.take().is_some() {
             self.update_cursor_icon();
             self.request_redraw();
         }
@@ -186,7 +186,7 @@ impl TincApp {
 
     /// 确认并执行当前确认浮层挂起的动作。
     pub(super) fn accept_confirm(&mut self) {
-        let Some(dialog) = self.confirm.take() else {
+        let Some(dialog) = self.window_host.confirm.take() else {
             return;
         };
         self.update_cursor_icon();
@@ -199,7 +199,7 @@ impl TincApp {
                 }
             }
             ConfirmAction::CloseWindow => {
-                self.should_close = true;
+                self.flags.should_close = true;
             }
             ConfirmAction::Paste { pane, text } => {
                 if self.active_tab_broadcast().is_some() && self.is_pane_in_active_tab(pane) {

@@ -8,12 +8,12 @@ impl TincApp {
     /// 直接复用统一 `PaneAgentSnapshot`，仅展示标签/Agent 名、Hook 摘要、进度百分比、退出/锁定与工作目录，不再拼接状态描述词。
     fn single_pane_tab_tooltip(&self, tab: &TermTab) -> Option<String> {
         let mut parts: Vec<String> = Vec::new();
-        if let Some(tag) = self.pane_tags.get(&tab.id) {
+        if let Some(tag) = self.pane_ui.pane_tags.get(&tab.id) {
             parts.push(format!("#{tag}"));
         }
         let snap = self.pane_agent_snapshot(tab.id);
         let agent_name = snap.and_then(|s| s.agent_name.as_deref());
-        let is_hc_pane = self.hc_panes.contains_key(&tab.id);
+        let is_hc_pane = self.hc_runtime.panes.contains_key(&tab.id);
         let ended_text = tab.ended.and_then(|end| match end {
             TabEnd::Exited(0) => Some(tr("已退出", "Exited").to_owned()),
             TabEnd::Exited(code) => Some(crate::i18n::tr_fmt!(
@@ -57,7 +57,7 @@ impl TincApp {
         {
             parts.push(proc_name.to_owned());
         }
-        if self.locked_panes.contains(&tab.id) {
+        if self.pane_ui.locked_panes.contains(&tab.id) {
             parts.push(tr("已锁定", "Locked").to_owned());
         }
         if !cwd.is_empty() {
@@ -126,7 +126,7 @@ impl TincApp {
             HeaderHit::FindRegex => (tr("使用正则表达式", "Use Regular Expression"), None),
             HeaderHit::DismissError => (tr("关闭提示", "Dismiss"), None),
             HeaderHit::ErrorAction => (
-                match self.error_action.as_ref().map(|a| &a.kind) {
+                match self.toast.action.as_ref().map(|a| &a.kind) {
                     Some(ToastActionKind::ShowUpdateNotes { .. }) => {
                         tr("查看新版本更新内容", "View what's new in this update")
                     }
@@ -247,7 +247,7 @@ impl TincApp {
         let hit = self.hover?;
         if let Some((label, shortcut)) = self.tooltip_spec(hit) {
             let rect = self
-                .header_hits
+                .header_state.header_hits
                 .iter()
                 .find(|(_, h)| *h == hit)
                 .map(|&(rect, _)| rect)?;
@@ -257,9 +257,9 @@ impl TincApp {
             && !self.is_renaming_tab(i)
             && let Some(tab) = self.tabs.get(i)
             && tab.pane_count() == 1
-            && let Some(&rect) = self.tab_rects.get(i)
+            && let Some(&rect) = self.header_state.tab_rects.get(i)
         {
-            let vis = rect.intersect(self.tab_area);
+            let vis = rect.intersect(self.header_state.tab_area);
             if vis.w > 4.0 && vis.h > 4.0 {
                 let backend = self.pane_backend_tooltip_label(tab);
                 return match self.single_pane_tab_tooltip(tab) {
@@ -273,7 +273,7 @@ impl TincApp {
 
     /// 当前工具提示的淡入不透明度（0–1，与 Winc 一致）。
     pub(crate) fn tooltip_opacity(&self) -> f32 {
-        let Some(since) = self.tooltip.since else {
+        let Some(since) = self.hover_state.tooltip.since else {
             return 0.0;
         };
         let elapsed = since.elapsed();
@@ -297,38 +297,38 @@ impl TincApp {
 
     /// 悬停目标变化时统一刷新工具提示状态机（对齐 Winc `set_hover`：旧提示平滑淡出，新目标重新计时）。
     pub(super) fn refresh_tooltip_target(&mut self) {
-        if self.tooltip.shown
-            && let Some((rect, label, shortcut)) = self.tooltip.last.take()
+        if self.hover_state.tooltip.shown
+            && let Some((rect, label, shortcut)) = self.hover_state.tooltip.last.take()
             && self.animations_enabled()
         {
-            self.tooltip.leaving = Some((rect, label, shortcut, Instant::now()));
+            self.hover_state.tooltip.leaving = Some((rect, label, shortcut, Instant::now()));
         }
-        self.tooltip.shown = false;
-        self.tooltip.since = self.active_tooltip().is_some().then(Instant::now);
+        self.hover_state.tooltip.shown = false;
+        self.hover_state.tooltip.since = self.active_tooltip().is_some().then(Instant::now);
     }
 
     pub(in crate::app) fn dismiss_tooltip(&mut self) {
-        self.tooltip.since = None;
-        self.tooltip.shown = false;
-        self.tooltip.last = None;
-        self.tooltip.leaving = None;
+        self.hover_state.tooltip.since = None;
+        self.hover_state.tooltip.shown = false;
+        self.hover_state.tooltip.last = None;
+        self.hover_state.tooltip.leaving = None;
     }
 
     /// 清空主区域（顶栏/窗格/分隔线/色带/吸顶/链接）的所有悬停状态，返回是否有字段被清空。
     pub(in crate::app) fn clear_main_hover(&mut self) -> bool {
         let had = self.hover.is_some()
-            || self.hover_split.is_some()
-            || self.hover_pane.is_some()
-            || self.hover_band.is_some()
-            || self.hover_sticky
-            || self.hover_link.is_some();
+            || self.hover_state.hover_split.is_some()
+            || self.hover_state.hover_pane.is_some()
+            || self.hover_state.hover_band.is_some()
+            || self.hover_state.hover_sticky
+            || self.hover_state.hover_link.is_some();
         if had {
             self.hover = None;
-            self.hover_split = None;
-            self.hover_pane = None;
-            self.hover_band = None;
-            self.hover_sticky = false;
-            self.hover_link = None;
+            self.hover_state.hover_split = None;
+            self.hover_state.hover_pane = None;
+            self.hover_state.hover_band = None;
+            self.hover_state.hover_sticky = false;
+            self.hover_state.hover_link = None;
         }
         had
     }

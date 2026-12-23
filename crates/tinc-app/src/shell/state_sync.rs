@@ -28,14 +28,14 @@ impl TincShell {
         let mut quick = None;
         let mut focused = 0usize;
         for slot in &mut self.windows {
-            if slot.app.is_settings_window {
+            if slot.app.flags.is_settings_window {
                 continue;
             }
             // 仍有其他普通窗口打开时跳过正在关闭的窗口；若全部窗口都在退出，则完整采集它们（含下拉终端）。
-            if has_open_normal && slot.app.should_close {
+            if has_open_normal && slot.app.flags.should_close {
                 continue;
             }
-            if slot.app.is_quick_terminal {
+            if slot.app.flags.is_quick_terminal {
                 if let Some(snapshot) = slot.app.snapshot_window(mode)
                     && !snapshot.tabs.is_empty()
                 {
@@ -89,18 +89,18 @@ impl TincShell {
             source_has_renderer,
         )) = self.slot(from_key).map(|s| {
             let agents = s.app.settings.installed_agents.clone();
-            let sync_agents = s.app.agents_probed
-                && s.app.agents_probe_started_at.is_none()
+            let sync_agents = s.app.probes.agents_probed
+                && s.app.probes.agents_probe_started_at.is_none()
                 && self.installed_agents.as_ref() != Some(&agents);
             (
                 s.app.config.clone(),
                 s.app.prefs.clone(),
-                s.app.hc_config.clone(),
-                s.app.hc_available,
-                s.app.connect_probed || s.app.settings.hc_bin_path.is_some(),
+                s.app.hc_runtime.config.clone(),
+                s.app.hc_runtime.available,
+                s.app.probes.connect_probed || s.app.settings.hc_bin_path.is_some(),
                 agents,
                 sync_agents,
-                s.app.renderer.is_some(),
+                s.app.window_host.renderer.is_some(),
             )
         }) else {
             return;
@@ -135,7 +135,7 @@ impl TincShell {
                     &merged_prefs,
                     &merged_hc,
                     &slot.app.prefs,
-                    &slot.app.hc_config,
+                    &slot.app.hc_runtime.config,
                 )
             {
                 merged_prefs = next_prefs;
@@ -205,8 +205,8 @@ impl TincShell {
         let _ = (hotkey_changed, old_quick_chord, new_quick_chord);
         for slot in &mut self.windows {
             if language_changed
-                && slot.app.is_settings_window
-                && let Some(window) = &slot.app.window
+                && slot.app.flags.is_settings_window
+                && let Some(window) = &slot.app.window_host.window
             {
                 window.set_title(crate::i18n::tr("设置", "Settings"));
             }
@@ -262,8 +262,8 @@ impl TincShell {
 
     pub(super) fn sync_search_history_from(&mut self, from_key: u32) {
         let Some(shared) = self.slot(from_key).map(|s| SharedUiState {
-            search_history: s.app.search_history.clone(),
-            recent_remotes: s.app.recent_remotes.clone(),
+            search_history: s.app.shared_history.search_history.clone(),
+            recent_remotes: s.app.shared_history.recent_remotes.clone(),
         }) else {
             return;
         };
@@ -271,7 +271,7 @@ impl TincShell {
         for slot in &mut self.windows {
             if slot.key != from_key {
                 slot.app.adopt_search_history(shared.search_history.clone());
-                slot.app.recent_remotes = shared.recent_remotes.clone();
+                slot.app.shared_history.recent_remotes = shared.recent_remotes.clone();
             }
         }
         self.save_all_windows();

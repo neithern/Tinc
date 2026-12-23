@@ -13,23 +13,23 @@ pub(super) const MENU_BELOW_OFFSET: f32 = MENU_GAP + MENU_TOP_PADDING;
 impl TincApp {
     /// 执行顶部菜单栏或右键菜单触发的命令。
     pub fn execute_menu_command(&mut self, cmd: MenuCommand) {
-        if self.confirm.is_some() {
+        if self.window_host.confirm.is_some() {
             return;
         }
         match cmd {
             MenuCommand::Settings => {
-                if self.is_settings_window || self.settings.open {
+                if self.flags.is_settings_window || self.settings.open {
                     self.close_settings();
                 } else {
-                    self.shell.open_settings(None);
+                    self.window_host.shell.open_settings(None);
                 }
                 self.request_redraw();
             }
             MenuCommand::Shortcuts => {
-                self.shell.open_settings(Some(settings::Page::Shortcuts));
+                self.window_host.shell.open_settings(Some(settings::Page::Shortcuts));
             }
             MenuCommand::About => {
-                self.shell.open_settings(Some(settings::Page::About));
+                self.window_host.shell.open_settings(Some(settings::Page::About));
             }
             MenuCommand::ReleaseNotes => self.open_release_notes(),
             MenuCommand::OpenGitHub => links::open_url(&update::repo_url()),
@@ -42,7 +42,7 @@ impl TincApp {
                     self.new_tab_with_shell(cwd, Some((choice.program, choice.args)));
                 }
             }
-            MenuCommand::NewWindow => self.shell.open_window(),
+            MenuCommand::NewWindow => self.window_host.shell.open_window(),
             MenuCommand::SplitRight => self.split_active_tab(),
             MenuCommand::SplitDown => self.split_active_tab_down(),
             MenuCommand::ToggleZoomPane => self.toggle_zoom_pane(),
@@ -62,7 +62,7 @@ impl TincApp {
             MenuCommand::ToggleLockPane => self.toggle_lock_active_pane(),
             MenuCommand::SendToAgent => self.send_to_agent_auto(),
             MenuCommand::ClosePane => {
-                if self.is_settings_window {
+                if self.flags.is_settings_window {
                     self.close_settings();
                 } else {
                     self.close_active_pane();
@@ -142,7 +142,7 @@ impl TincApp {
             },
             MenuCommand::SelectAll => match self.focus {
                 Focus::Terminal => {
-                    self.rect_select = None;
+                    self.pointer.rect_select = None;
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.select_all();
                         self.request_redraw();
@@ -157,7 +157,7 @@ impl TincApp {
             },
             MenuCommand::Find => self.open_find(),
             MenuCommand::GlobalFind => {
-                if self.global_find.is_some() {
+                if self.search_state.global_find.is_some() {
                     self.close_global_find();
                 } else {
                     self.open_global_find();
@@ -295,19 +295,19 @@ impl TincApp {
             MenuCommand::NewHcTab => self.new_hc_tab(),
             MenuCommand::AttachHcMenu => self.open_hc_attach_picker(),
             MenuCommand::AttachHcTerminal(i) => {
-                if let Some(item) = self.hc_live_cache.get(i).cloned() {
+                if let Some(item) = self.hc_runtime.live_cache.get(i).cloned() {
                     self.attach_hc_terminal(item.address, item.cwd);
                 }
             }
             MenuCommand::CopyHcAddress(i) => self.copy_tab_hc_address(i),
             MenuCommand::RemoteHcMachinesMenu => self.open_hc_machines_picker(),
             MenuCommand::NewHcTabOnMachine(i) => {
-                if let Some(machine) = self.hc_machines_cache.get(i).cloned() {
+                if let Some(machine) = self.hc_runtime.machines_cache.get(i).cloned() {
                     self.new_hc_tab_on_machine(machine.name);
                 }
             }
             MenuCommand::ConnectSshHost(i) => {
-                if let Some(host) = self.ssh_hosts_cache.get(i).cloned() {
+                if let Some(host) = self.runtime_caches.ssh_hosts_cache.get(i).cloned() {
                     self.connect_ssh_host(host);
                 }
             }
@@ -336,8 +336,8 @@ impl TincApp {
 
     /// 记录最近连接的远程主机名（SSH / Herdr 机器）并跨窗口同步落盘。
     pub(super) fn record_recent_remote(&mut self, host: &str) {
-        if state::remember_recent_in(&mut self.recent_remotes, host, state::MAX_RECENT_REMOTES) {
-            self.shell.notify_shared_state();
+        if state::remember_recent_in(&mut self.shared_history.recent_remotes, host, state::MAX_RECENT_REMOTES) {
+            self.window_host.shell.notify_shared_state();
         }
     }
 
@@ -445,10 +445,10 @@ impl TincApp {
     ) {
         self.dismiss_tooltip();
         self.dismiss_popover(false);
-        if self.dirty {
+        if self.flags.dirty {
             self.redraw();
         }
-        let Some(window) = self.window.clone() else {
+        let Some(window) = self.window_host.window.clone() else {
             return;
         };
         let zoom = self.ui_zoom_factor();
@@ -579,8 +579,8 @@ impl TincApp {
     /// 点击顶栏「新建 Agent 终端」按钮时，复用同款原生 Agent 菜单选择已安装且支持交互式 TUI 的 Agent 并新建终端运行。
     #[cfg(target_os = "macos")]
     pub(super) fn show_new_agent_tab_menu(&mut self, rect: Rect) {
-        if !self.agents_probed {
-            self.pending_new_agent_tab_menu = Some(rect);
+        if !self.probes.agents_probed {
+            self.probes.pending_new_agent_tab_menu = Some(rect);
             self.ensure_installed_agents_probed();
             return;
         }
@@ -596,8 +596,8 @@ impl TincApp {
 
     #[cfg(not(target_os = "macos"))]
     pub(super) fn show_new_agent_tab_menu(&mut self, rect: Rect) {
-        if !self.agents_probed {
-            self.pending_new_agent_tab_menu = Some(rect);
+        if !self.probes.agents_probed {
+            self.probes.pending_new_agent_tab_menu = Some(rect);
             self.ensure_installed_agents_probed();
             return;
         }
@@ -627,13 +627,13 @@ impl TincApp {
         include_empty_placeholder: bool,
     ) -> Vec<crate::menu::PopupEntry> {
         use crate::menu::PopupEntry;
-        self.ssh_hosts_cache = local_ssh_hosts_cached();
-        let mut entries: Vec<PopupEntry> = Vec::with_capacity(self.ssh_hosts_cache.len() + 5);
+        self.runtime_caches.ssh_hosts_cache = local_ssh_hosts_cached();
+        let mut entries: Vec<PopupEntry> = Vec::with_capacity(self.runtime_caches.ssh_hosts_cache.len() + 5);
         Self::append_ordered_entries(
             &mut entries,
-            &mut self.ssh_hosts_cache,
+            &mut self.runtime_caches.ssh_hosts_cache,
             String::as_str,
-            &self.recent_remotes,
+            &self.shared_history.recent_remotes,
             |i, host| PopupEntry::item(host.clone(), MenuCommand::ConnectSshHost(i), true),
         );
         if entries.is_empty() && include_empty_placeholder {
@@ -643,7 +643,7 @@ impl TincApp {
                 false,
             ));
         }
-        if self.hc_available {
+        if self.hc_runtime.available {
             if !entries.is_empty() {
                 entries.push(PopupEntry::Separator);
             }
@@ -668,9 +668,9 @@ impl TincApp {
 
     #[cfg(target_os = "macos")]
     pub(super) fn show_connect_menu(&mut self, rect: Rect) {
-        if !self.connect_probed {
-            self.pending_connect_menu = Some(rect);
-            self.shell.request_connect_probe();
+        if !self.probes.connect_probed {
+            self.probes.pending_connect_menu = Some(rect);
+            self.window_host.shell.request_connect_probe();
             self.request_redraw();
             return;
         }
@@ -685,7 +685,7 @@ impl TincApp {
     pub(super) fn show_search_history_menu(&mut self, rect: Rect) {
         use crate::menu::PopupEntry;
         let mut entries: Vec<PopupEntry> = self
-            .search_history
+            .shared_history.search_history
             .iter()
             .enumerate()
             .map(|(i, entry)| {
@@ -723,16 +723,16 @@ impl TincApp {
     #[cfg(target_os = "macos")]
     fn show_tab_bar_context_menu(&mut self, x: f32, y: f32) {
         use crate::menu::PopupEntry;
-        if !self.shells_probed {
+        if !self.probes.shells_probed {
             self.shells = terminal::detect_local_shells();
-            self.shells_probed = true;
+            self.probes.shells_probed = true;
         }
-        if !self.connect_probed {
+        if !self.probes.connect_probed {
             ssh_config::refresh_ssh_hosts_blocking();
-            self.hc_available = hc::is_available(&self.hc_config);
-            self.connect_probed = true;
+            self.hc_runtime.available = hc::is_available(&self.hc_runtime.config);
+            self.probes.connect_probed = true;
         }
-        let can_reopen = !self.closed_tabs.is_empty();
+        let can_reopen = !self.session_lifecycle.closed_tabs.is_empty();
 
         let mut entries = vec![PopupEntry::item(
             tr("新建标签", "New Tab"),
@@ -774,11 +774,11 @@ impl TincApp {
     #[cfg(target_os = "macos")]
     pub(super) fn show_context_menu(&mut self, x: f32, y: f32) {
         use crate::menu::PopupEntry;
-        if self.global_find.is_some() {
+        if self.search_state.global_find.is_some() {
             return;
         }
         if let Some(&(_, HeaderHit::Tab(i))) =
-            self.header_hits.iter().find(|(r, _)| r.contains(x, y))
+            self.header_state.header_hits.iter().find(|(r, _)| r.contains(x, y))
         {
             self.activate_tab(i);
             let pinned = self.is_tab_pinned(i);
@@ -803,9 +803,9 @@ impl TincApp {
                     true,
                 ),
             ];
-            if !self.other_windows.is_empty() {
+            if !self.runtime_caches.other_windows.is_empty() {
                 let mut move_items: Vec<PopupEntry> = self
-                    .other_windows
+                    .runtime_caches.other_windows
                     .iter()
                     .map(|(key, label)| {
                         PopupEntry::item(label.clone(), MenuCommand::MoveTabToWindow(*key), true)
@@ -877,9 +877,9 @@ impl TincApp {
             return;
         }
         if y < HEADER_HEIGHT {
-            if x >= self.tab_area.x
-                && x < self.tab_area.right()
-                && !self.header_hits.iter().any(|(r, _)| r.contains(x, y))
+            if x >= self.header_state.tab_area.x
+                && x < self.header_state.tab_area.right()
+                && !self.header_state.header_hits.iter().any(|(r, _)| r.contains(x, y))
             {
                 self.finish_rename(true);
                 self.show_tab_bar_context_menu(x, y);

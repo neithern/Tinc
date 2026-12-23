@@ -43,7 +43,7 @@ impl TincApp {
         self.tabs
             .iter()
             .flat_map(|t| t.panes())
-            .find(|p| self.pane_tags.get(&p.id).is_some_and(|t| t == needle))
+            .find(|p| self.pane_ui.pane_tags.get(&p.id).is_some_and(|t| t == needle))
             .map(|p| p.id)
     }
 
@@ -52,9 +52,9 @@ impl TincApp {
         let target_id = self.resolve_target_pane_id(pane)?;
         let cleaned = tag.trim();
         if cleaned.is_empty() {
-            self.pane_tags.remove(&target_id);
+            self.pane_ui.pane_tags.remove(&target_id);
         } else {
-            self.pane_tags.insert(target_id, cleaned.to_owned());
+            self.pane_ui.pane_tags.insert(target_id, cleaned.to_owned());
         }
         self.invalidate_agent_panel_cache();
         self.request_redraw();
@@ -136,8 +136,8 @@ impl TincApp {
                     w.field_display("cols", pane.size.cols);
                     w.field_display("rows", pane.size.rows);
                     w.field_bool("ended", pane.ended.is_some());
-                    w.field_bool("locked", self.locked_panes.contains(&pane.id));
-                    w.field_opt_str("tag", self.pane_tags.get(&pane.id).map(String::as_str));
+                    w.field_bool("locked", self.pane_ui.locked_panes.contains(&pane.id));
+                    w.field_opt_str("tag", self.pane_ui.pane_tags.get(&pane.id).map(String::as_str));
                     w.field_opt_str("agent", pane_agent_name(pane));
                     if let Some((status, inferred)) = effective_status(pane) {
                         w.field_object("status", |w| write_status_json(w, &status, inferred));
@@ -163,7 +163,7 @@ impl TincApp {
         let cleaned_tag = tag.map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
         let id = self.alloc_pane_id();
         self.finish_rename(true);
-        self.pending_spawns.push(PendingSpawn {
+        self.session_lifecycle.pending_spawns.push(PendingSpawn {
             id: Some(id),
             cwd: cwd_bytes,
             split_into: None,
@@ -223,7 +223,7 @@ impl TincApp {
         enter: bool,
     ) -> Result<u16, String> {
         let target_id = self.resolve_target_pane_id(pane)?;
-        if self.locked_panes.contains(&target_id) {
+        if self.pane_ui.locked_panes.contains(&target_id) {
             self.show_notice_level(
                 NoticeLevel::Warning,
                 crate::i18n::tr_fmt!("已拦截外部写入：窗格 {target_id} 已锁定（按 ⇧⌘L 解锁）", "Blocked external write: Pane {target_id} is locked (⇧⌘L to unlock)"),
@@ -266,7 +266,7 @@ impl TincApp {
                     },
                 );
             }
-            self.external_writes.insert(target_id, Instant::now());
+            self.pane_ui.external_writes.insert(target_id, Instant::now());
         }
         self.request_redraw();
         Ok(target_id)
@@ -385,7 +385,7 @@ impl TincApp {
         if let Some(at) = self.tabs[tab_idx].pane_index(pane) {
             self.focus_pane(at);
         }
-        if let Some(window) = &self.window {
+        if let Some(window) = &self.window_host.window {
             window.focus_window();
         }
         self.request_redraw();
@@ -420,7 +420,7 @@ impl TincApp {
         let ms = timeout_ms
             .unwrap_or(crate::ipc::DEFAULT_WAIT_TIMEOUT_MS)
             .clamp(100, crate::ipc::MAX_WAIT_TIMEOUT_MS);
-        self.ipc_waiters.push(IpcWaiter {
+        self.request_state.ipc_waiters.push(IpcWaiter {
             pane: target_id,
             until,
             baseline_block_id,
@@ -449,7 +449,7 @@ impl TincApp {
             }
         };
         self.spawn_deferred_tab_for_pane(target_id);
-        if self.locked_panes.contains(&target_id) {
+        if self.pane_ui.locked_panes.contains(&target_id) {
             self.show_notice_level(
                 NoticeLevel::Warning,
                 crate::i18n::tr_fmt!("已拦截外部写入：窗格 {target_id} 已锁定（按 ⇧⌘L 解锁）", "Blocked external write: Pane {target_id} is locked (⇧⌘L to unlock)"),
@@ -475,7 +475,7 @@ impl TincApp {
         let ms = timeout_ms
             .unwrap_or(crate::ipc::DEFAULT_WAIT_TIMEOUT_MS)
             .clamp(100, crate::ipc::MAX_WAIT_TIMEOUT_MS);
-        self.ipc_waiters.push(IpcWaiter {
+        self.request_state.ipc_waiters.push(IpcWaiter {
             pane: target_id,
             until,
             baseline_block_id,
@@ -486,28 +486,28 @@ impl TincApp {
 
     /// 当指定窗格发生状态、命令块或退出变化时，唤醒所有满足条件的等待者。
     pub(super) fn notify_ipc_waiters(&mut self, pane_id: u16, event: WaitEvent) {
-        if self.ipc_waiters.is_empty() {
+        if self.request_state.ipc_waiters.is_empty() {
             return;
         }
         // 原地就地移除已完成的 waiter，避免每个 PTY Frame 都重建一份 Vec。
         let mut i = 0;
-        while i < self.ipc_waiters.len() {
-            if self.ipc_waiters[i].pane != pane_id {
+        while i < self.request_state.ipc_waiters.len() {
+            if self.request_state.ipc_waiters[i].pane != pane_id {
                 i += 1;
                 continue;
             }
             if matches!(event, WaitEvent::Closed) {
-                let waiter = self.ipc_waiters.swap_remove(i);
+                let waiter = self.request_state.ipc_waiters.swap_remove(i);
                 let _ = waiter.reply.send(crate::ipc::json_error("pane_closed"));
                 continue;
             }
             let Some(target) = self.pane_by_id(pane_id) else {
-                let waiter = self.ipc_waiters.swap_remove(i);
+                let waiter = self.request_state.ipc_waiters.swap_remove(i);
                 let _ = waiter.reply.send(crate::ipc::json_error("pane_closed"));
                 continue;
             };
             let (until, baseline_block_id) = {
-                let waiter = &self.ipc_waiters[i];
+                let waiter = &self.request_state.ipc_waiters[i];
                 (waiter.until, waiter.baseline_block_id)
             };
             let matched = wait_condition_matched_event(
@@ -518,7 +518,7 @@ impl TincApp {
             )
             .map(|reason| wait_response_json(target, reason));
             if let Some(response) = matched {
-                let waiter = self.ipc_waiters.swap_remove(i);
+                let waiter = self.request_state.ipc_waiters.swap_remove(i);
                 let _ = waiter.reply.send(response);
             } else {
                 i += 1;

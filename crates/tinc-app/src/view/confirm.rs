@@ -24,18 +24,18 @@ const DETAIL_LINE: f32 = 19.0;
 const MIN_W: f32 = 340.0;
 const MAX_W: f32 = 500.0;
 
-/// 绘制居中确认浮层，并将按钮命中区域写回 `app.confirm`。
+/// 绘制居中确认浮层，并将按钮命中区域写回 `app.window_host.confirm`。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
-    let Some(confirm) = app.confirm.as_ref() else {
+    let Some(confirm) = app.window_host.confirm.as_ref() else {
         return;
     };
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let full = Rect::new(0.0, 0.0, app.window_size.0, app.window_size.1);
+    let full = Rect::new(0.0, 0.0, app.window_geometry.window_size.0, app.window_geometry.window_size.1);
     frame.rect(full, p.scrim_strong);
 
-    let title_size = app.fonts.ui;
-    let detail_size = app.fonts.ui_small;
+    let title_size = app.theme_state.fonts.ui;
+    let detail_size = app.theme_state.fonts.ui_small;
     let title_text = confirm.title.clone();
     let detail_text = confirm.detail.clone();
     let action_label = confirm.action_label.clone();
@@ -78,7 +78,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let detail_lines: std::sync::Arc<[String]> = if detail_text.is_empty() {
         std::sync::Arc::from([])
     } else if let Some(lines) = app
-        .confirm
+        .window_host.confirm
         .as_ref()
         .and_then(|c| c.cached_detail_lines.as_ref())
         .filter(|(w, sz, _)| *w == wrap_w_bits && *sz == detail_size_bits)
@@ -88,13 +88,13 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     } else {
         let lines: std::sync::Arc<[String]> =
             wrap_lines(frame, detail_size, &detail_text, wrap_w).into();
-        if let Some(c) = app.confirm.as_mut() {
+        if let Some(c) = app.window_host.confirm.as_mut() {
             c.cached_detail_lines = Some((wrap_w_bits, detail_size_bits, std::sync::Arc::clone(&lines)));
         }
         lines
     };
     if cached_max_w.is_none()
-        && let Some(c) = app.confirm.as_mut()
+        && let Some(c) = app.window_host.confirm.as_mut()
     {
         c.cached_detail_max_w = Some((detail_size_bits, detail_max_w));
     }
@@ -239,7 +239,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         );
     });
 
-    if let Some(confirm) = app.confirm.as_mut() {
+    if let Some(confirm) = app.window_host.confirm.as_mut() {
         confirm.confirm_rect = confirm_rect;
         confirm.cancel_rect = cancel_rect;
         confirm.detail_scroll = detail_scroll;

@@ -247,12 +247,12 @@ struct WindowSlot {
 impl WindowSlot {
     /// 是否为尚未关闭的终端窗口（含下拉终端，不含独立设置窗口）。
     fn is_open_terminal(&self) -> bool {
-        !self.app.is_settings_window && !self.app.should_close
+        !self.app.flags.is_settings_window && !self.app.flags.should_close
     }
 
     /// 是否为尚未关闭的普通终端窗口（不含独立设置窗口与下拉终端）。
     fn is_open_normal(&self) -> bool {
-        self.is_open_terminal() && !self.app.is_quick_terminal
+        self.is_open_terminal() && !self.app.flags.is_quick_terminal
     }
 }
 
@@ -554,7 +554,7 @@ impl TincShell {
         let need_hc = !self.hc_probed;
         if !need_ssh && !need_hc {
             for slot in &mut self.windows {
-                if !slot.app.connect_probed || slot.app.pending_connect_menu.is_some() {
+                if !slot.app.probes.connect_probed || slot.app.probes.pending_connect_menu.is_some() {
                     slot.app.adopt_connect_ready(Some(self.hc_available));
                 }
             }
@@ -576,7 +576,7 @@ impl TincShell {
         {
             self.connect_probing = false;
             for slot in &mut self.windows {
-                if slot.app.pending_connect_menu.take().is_some() {
+                if slot.app.probes.pending_connect_menu.take().is_some() {
                     slot.app.request_redraw();
                 }
             }
@@ -593,7 +593,7 @@ impl TincShell {
             && let Some(agents) = self.installed_agents.clone()
         {
             for slot in &mut self.windows {
-                if !slot.app.agents_probed || slot.app.agents_probe_started_at.is_some() {
+                if !slot.app.probes.agents_probed || slot.app.probes.agents_probe_started_at.is_some() {
                     slot.app.adopt_installed_agents(agents.clone());
                 }
             }
@@ -602,10 +602,10 @@ impl TincShell {
         self.agents_probing = true;
         let now = std::time::Instant::now();
         for slot in &mut self.windows {
-            if slot.app.agents_probe_started_at.is_none() {
-                slot.app.agents_probe_started_at = Some(now);
+            if slot.app.probes.agents_probe_started_at.is_none() {
+                slot.app.probes.agents_probe_started_at = Some(now);
             }
-            if slot.app.is_settings_window || slot.app.settings.open {
+            if slot.app.flags.is_settings_window || slot.app.settings.open {
                 slot.app.request_redraw();
             }
         }
@@ -621,7 +621,7 @@ impl TincShell {
         {
             self.agents_probing = false;
             for slot in &mut self.windows {
-                slot.app.agents_probe_started_at = None;
+                slot.app.probes.agents_probe_started_at = None;
             }
         }
     }

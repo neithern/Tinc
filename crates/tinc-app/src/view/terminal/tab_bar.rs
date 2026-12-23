@@ -12,9 +12,9 @@ const TAB_DOT_EXTRA_W: f32 = 10.0;
 /// 顶栏：最左侧固定边栏开关按钮（对齐 Winc）、中间自适应胶囊标签栏（横向滚动、状态点、
 /// 圆底关闭按钮、内联重命名）紧跟「+」新建按钮，右侧依次排列「连接至…」与查找按钮。
 pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let width = app.window_size.0;
+    let width = app.window_geometry.window_size.0;
     let full_header = Rect::new(0.0, 0.0, width, HEADER_HEIGHT);
     let header = app.header_rect();
     let y = ISLAND_MARGIN + (TOP_BAR - TAB_PILL_HEIGHT) / 2.0;
@@ -33,7 +33,7 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let new_agent = Rect::new(connect.x - bar_gap - BUTTON, button_y, BUTTON, BUTTON);
     let broadcast_pill = app.active_tab_broadcast().map(|total| {
         let text = crate::i18n::tr_fmt!("广播 {total}", "Broadcast {total}");
-        let tw = frame.measure(Font::ui(app.fonts.ui_small), &text);
+        let tw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), &text);
         let pw = (tw + 14.0).ceil();
         let rect = Rect::new(new_agent.x - bar_gap - pw, button_y, pw, BUTTON);
         (rect, text)
@@ -41,9 +41,9 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let right_edge = broadcast_pill.as_ref().map_or(new_agent.x, |(r, _)| r.x);
     let room = (right_edge - bar_gap - BUTTON - bar_gap - left).max(0.0);
     let area = Rect::new(left, header.y, room, header.h).intersect(header);
-    app.tab_area = area;
+    app.header_state.tab_area = area;
 
-    let mut hits = std::mem::take(&mut app.header_hits);
+    let mut hits = std::mem::take(&mut app.header_state.header_hits);
     hits.clear();
     let new_x = draw_header_tabs(app, frame, area, y, &mut hits);
 
@@ -73,7 +73,7 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     );
 
     let new_agent_loading =
-        app.pending_new_agent_tab_menu.is_some() && app.agents_probe_started_at.is_some();
+        app.probes.pending_new_agent_tab_menu.is_some() && app.probes.agents_probe_started_at.is_some();
     draw_header_icon_button(
         app,
         frame,
@@ -94,7 +94,7 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
             rect: connect,
             clip: header,
             hit: HeaderHit::ConnectMenu,
-            loading: app.pending_connect_menu.is_some(),
+            loading: app.probes.pending_connect_menu.is_some(),
         },
         &mut hits,
         icons::remote,
@@ -124,7 +124,7 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
         |f, c, col, clip| icons::sidebar(f, c, app.agent_panel.open, col, clip),
     );
 
-    app.header_hits = hits;
+    app.header_state.header_hits = hits;
 }
 
 /// 顶栏图标按钮的布局与状态参数。
@@ -150,7 +150,7 @@ fn draw_header_icon_button(
         hit,
         loading,
     } = btn;
-    let p = &app.palette;
+    let p = &app.theme_state.palette;
     let hovered = app.hover == Some(hit);
     draw_button(frame, p, rect, clip, hovered, false);
     if loading {
@@ -172,21 +172,21 @@ pub(super) fn draw_header_tabs(
     hits: &mut Vec<(Rect, HeaderHit)>,
 ) -> f32 {
     const TRACK_PAD: f32 = 2.0;
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let n = app.tabs.len();
-    app.tab_rects.clear();
+    app.header_state.tab_rects.clear();
     if n == 0 {
-        app.tab_scroll = 0.0;
-        app.tab_max_scroll = 0.0;
+        app.header_state.tab_scroll = 0.0;
+        app.header_state.tab_max_scroll = 0.0;
         return area.x;
     }
 
     app.sync_agent_snapshots();
     let inner_room = (area.w - 2.0 * TRACK_PAD).max(0.0);
-    let ui_size = app.fonts.ui;
+    let ui_size = app.theme_state.fonts.ui;
     // 每个标签按名字宽度 + 左右留白/关闭按钮（46px）算期望宽度；命中 Agent 图标时按并排外圈徽标数预留空间。
-    let mut names = std::mem::take(&mut app.scratch_tab_names);
+    let mut names = std::mem::take(&mut app.render_cache.scratch.tab_names);
     names.clear();
     names.extend(app.tabs.iter().map(|tab| {
         let header_meta = app.tab_header_meta(tab.id);
@@ -200,19 +200,19 @@ pub(super) fn draw_header_tabs(
                 || tab.group_mark().is_some();
             if has_leading_dot { TAB_DOT_EXTRA_W } else { 0.0 }
         };
-        let label = match app.rename.as_deref() {
+        let label = match app.search_state.rename.as_deref() {
             Some((id, field)) if *id == tab.id => field.text(),
             _ => tab_display_heading(app, tab),
         };
         (measure_cached(app, frame, ui_size, label) + 46.0 + icon_extra).ceil()
     }));
     let widths = fit_named_tabs(&names, inner_room);
-    app.scratch_tab_names = names;
+    app.render_cache.scratch.tab_names = names;
     let total: f32 =
         widths.iter().sum::<f32>() + TAB_GAP * n.saturating_sub(1) as f32;
     let max_scroll = (total - inner_room).max(0.0);
-    app.tab_max_scroll = max_scroll;
-    app.tab_scroll = app.tab_scroll.clamp(0.0, max_scroll);
+    app.header_state.tab_max_scroll = max_scroll;
+    app.header_state.tab_scroll = app.header_state.tab_scroll.clamp(0.0, max_scroll);
 
     // 正在看的标签滚入可视范围。
     let mut active_x = 0.0;
@@ -220,10 +220,10 @@ pub(super) fn draw_header_tabs(
         active_x += *w + TAB_GAP;
     }
     let active_w = widths.get(app.active).copied().unwrap_or(0.0);
-    if active_x < app.tab_scroll {
-        app.tab_scroll = active_x;
-    } else if active_x + active_w > app.tab_scroll + inner_room {
-        app.tab_scroll = (active_x + active_w - inner_room).clamp(0.0, max_scroll);
+    if active_x < app.header_state.tab_scroll {
+        app.header_state.tab_scroll = active_x;
+    } else if active_x + active_w > app.header_state.tab_scroll + inner_room {
+        app.header_state.tab_scroll = (active_x + active_w - inner_room).clamp(0.0, max_scroll);
     }
 
     // 紧凑标签轨道：逐像素透明模式下改用半透明轨道，让未激活标签随外框一起透出毛玻璃，仅激活标签保持不透明凸起。
@@ -250,7 +250,7 @@ pub(super) fn draw_header_tabs(
         area.h,
     );
 
-    let dragging = match app.drag {
+    let dragging = match app.pointer.drag {
         crate::app::Drag::Tab {
             index,
             grab_offset,
@@ -260,18 +260,18 @@ pub(super) fn draw_header_tabs(
         _ => None,
     };
 
-    let mut rename = app.rename.take();
-    let mut x = tabs_clip.x - app.tab_scroll;
+    let mut rename = app.search_state.rename.take();
+    let mut x = tabs_clip.x - app.header_state.tab_scroll;
 
     for (i, &w) in widths.iter().enumerate() {
         let rect = Rect::new(x, y, w, TAB_PILL_HEIGHT);
-        app.tab_rects.push(rect);
+        app.header_state.tab_rects.push(rect);
         let is_dragged = dragging.is_some_and(|(idx, _)| idx == i);
 
         if !is_dragged && rect.right() > tabs_clip.x && rect.x < tabs_clip.right() {
             let caret = draw_terminal_tab(app, frame, i, rect, tabs_clip, hits, rename.as_deref_mut());
             if caret.is_some() {
-                app.ime_cursor = caret;
+                app.ime.cursor = caret;
             }
         }
         x += w + TAB_GAP;
@@ -279,9 +279,9 @@ pub(super) fn draw_header_tabs(
 
     // 正在拖动的标签跟随鼠标水平移动，置顶绘制在其他标签之上。
     if let Some((idx, grab_offset)) = dragging
-        && let Some(&orig) = app.tab_rects.get(idx)
+        && let Some(&orig) = app.header_state.tab_rects.get(idx)
     {
-        let drag_x = (app.mouse.0 - grab_offset)
+        let drag_x = (app.input_state.mouse.0 - grab_offset)
             .clamp(tabs_clip.x, (tabs_clip.right() - orig.w).max(tabs_clip.x));
         let drag_rect = Rect::new(drag_x, y, orig.w, TAB_PILL_HEIGHT);
         let covered = frame.covered(drag_rect, TAB_CORNER_RADIUS);
@@ -290,14 +290,14 @@ pub(super) fn draw_header_tabs(
         });
         let _ = draw_terminal_tab(app, frame, idx, drag_rect, tabs_clip, hits, rename.as_deref_mut());
     }
-    app.rename = rename;
+    app.search_state.rename = rename;
 
     // 两侧还有更多标签时画渐隐遮罩（融回胶囊轨道底色）。
-    if app.tab_scroll > 0.5 {
+    if app.header_state.tab_scroll > 0.5 {
         let left_fade = Rect::new(tabs_clip.x, y, TAB_FADE.min(tabs_clip.w / 2.0), TAB_PILL_HEIGHT);
         fade(frame, left_fade, fade_bg, true);
     }
-    if app.tab_scroll < max_scroll - 0.5 {
+    if app.header_state.tab_scroll < max_scroll - 0.5 {
         let fw = TAB_FADE.min(tabs_clip.w / 2.0);
         let right_fade = Rect::new(tabs_clip.right() - fw, y, fw, TAB_PILL_HEIGHT);
         fade(frame, right_fade, fade_bg, false);
@@ -339,7 +339,7 @@ pub(super) fn draw_terminal_tab(
     hits: &mut Vec<(Rect, HeaderHit)>,
     rename: Option<&mut (u16, TextField)>,
 ) -> Option<Rect> {
-    let p = &*app.palette;
+    let p = &*app.theme_state.palette;
     let tab = &app.tabs[i];
     let tint = app.tab_backend_tint(tab);
     if let Some((_, field)) = rename.filter(|(id, _)| *id == tab.id) {
@@ -761,7 +761,7 @@ pub(super) fn draw_tab_label(
         let visible_count = ((usable / TAB_AGENT_STEP).floor() as usize + 1).clamp(1, badges.len());
         let icon_clip = rect.intersect(clip);
         if icon_clip.w > 0.0 && icon_clip.h > 0.0 {
-            let p = &*app.palette;
+            let p = &*app.theme_state.palette;
             let cy = rect.y + TAB_PILL_HEIGHT / 2.0;
             let anim = AgentAnim::from_app(app);
             for (idx, badge) in badges.iter().take(visible_count).enumerate() {
@@ -793,9 +793,9 @@ pub(super) fn draw_tab_label(
         TAB_PILL_HEIGHT,
     );
     let label = if label.contains(['/', '\\']) {
-        ellipsize_cached(app, frame, label, app.fonts.ui, text.w)
+        ellipsize_cached(app, frame, label, app.theme_state.fonts.ui, text.w)
     } else {
-        truncate_end_cached(app, frame, label, app.fonts.ui, text.w)
+        truncate_end_cached(app, frame, label, app.theme_state.fonts.ui, text.w)
     };
     ui_text(frame, app, text.x, text, &label, color, text.intersect(clip));
 }

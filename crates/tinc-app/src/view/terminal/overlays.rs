@@ -69,8 +69,8 @@ pub(super) fn draw_find_marks(
     if find.matches.is_empty() {
         return;
     }
-    let p = &*app.palette;
-    let lh = app.fonts.terminal_line_height;
+    let p = &*app.theme_state.palette;
+    let lh = app.theme_state.fonts.terminal_line_height;
     let layout = FindMarkLayout::of(tab);
     let content = (layout.display_len as f32 * lh).max(view.h).max(1.0);
     let x = card.right() - 2.0 - MARK_SIZE.0;
@@ -91,12 +91,12 @@ pub(super) fn draw_find_marks(
 
 /// 查找条：浮在内容区右上角，与 Winc 查找条完全一致（`Aa`/`ab`/`.*` 开关、计数、真实光标）。
 pub(super) fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let Some(bar) = app.find_bar_rect() else {
         return;
     };
-    let Some(mut find) = app.find.take() else {
+    let Some(mut find) = app.search_state.find.take() else {
         return;
     };
     let focused = app.focused && app.focus == Focus::Find;
@@ -116,7 +116,7 @@ pub(super) fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
     draw_button(frame, p, history, bar, history_hovered, false);
     let history_color = if history_hovered {
         p.text
-    } else if app.search_history.is_empty() {
+    } else if app.shared_history.search_history.is_empty() {
         p.text_dim
     } else {
         p.text_muted
@@ -178,7 +178,7 @@ pub(super) fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
         );
     }
 
-    let mut count_buf = app.scratch_text.borrow_mut();
+    let mut count_buf = app.render_cache.scratch.text.borrow_mut();
     count_buf.clear();
     let count: &str = match (
         find.field.text().is_empty(),
@@ -207,7 +207,7 @@ pub(super) fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
     } else {
         previous.x - 6.0
     };
-    let count_x = right - frame.measure(Font::ui(app.fonts.ui_small), count);
+    let count_x = right - frame.measure(Font::ui(app.theme_state.fonts.ui_small), count);
     ui_text_small(frame, app, count_x, bar, count, count_color, bar);
     let text_right = if count.is_empty() {
         right
@@ -219,9 +219,9 @@ pub(super) fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
     let field_rect = Rect::new(left, bar.y, (text_right - left).max(0.0), bar.h);
     let caret = draw_bar_field(app, frame, field_rect, &mut find.field, tr("查找", "Find"), focused);
     if focused && caret.is_some() {
-        app.ime_cursor = caret;
+        app.ime.cursor = caret;
     }
-    app.find = Some(find);
+    app.search_state.find = Some(find);
 
     // 排在命中列表最前，覆盖下方内容。
     let mut hits: Vec<(Rect, HeaderHit)> = options
@@ -236,21 +236,21 @@ pub(super) fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
         (close, HeaderHit::FindClose),
         (bar, HeaderHit::FindBar),
     ]);
-    app.header_hits.splice(0..0, hits);
+    app.header_state.header_hits.splice(0..0, hits);
 }
 
 /// 跨标签 / 跨窗格全局查找居中浮层卡片（`⇧⌘F`）。
 pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
-    if app.global_find.is_none() {
+    if app.search_state.global_find.is_none() {
         return;
     }
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let full = Rect::new(0.0, 0.0, app.window_size.0, app.window_size.1);
+    let full = Rect::new(0.0, 0.0, app.window_geometry.window_size.0, app.window_geometry.window_size.1);
     frame.rect(full, p.scrim);
 
     let body = app.body_rect();
-    let Some(mut gf) = app.global_find.take() else {
+    let Some(mut gf) = app.search_state.global_find.take() else {
         return;
     };
 
@@ -322,7 +322,7 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
         );
 
     let query_empty = gf.field.text().is_empty();
-    let mut count_buf = app.scratch_text.borrow_mut();
+    let mut count_buf = app.render_cache.scratch.text.borrow_mut();
     count_buf.clear();
     let count: &str = if query_empty {
         ""
@@ -353,7 +353,7 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
     let count_w = if count.is_empty() {
         0.0
     } else {
-        frame.measure(Font::ui(app.fonts.ui_small), count)
+        frame.measure(Font::ui(app.theme_state.fonts.ui_small), count)
     };
     let count_x = count_right - count_w;
     let top_row = Rect::new(card.x, card.y, card.w, top_h);
@@ -383,7 +383,7 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
         focused,
     );
     if focused && caret.is_some() {
-        app.ime_cursor = caret;
+        app.ime.cursor = caret;
     }
 
     if show_rows > 0 {
@@ -400,7 +400,7 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
                 "未在任何标签或窗格中找到匹配",
                 "No matches found across tabs or panes",
             );
-            let shown = truncate_end(frame, msg, app.fonts.ui_small, empty_row.w);
+            let shown = truncate_end(frame, msg, app.theme_state.fonts.ui_small, empty_row.w);
             ui_text_small(
                 frame,
                 app,
@@ -431,15 +431,15 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
                 } else if is_hov {
                     frame.rect_clipped(row, RADIUS_ROW, p.hover, card);
                 }
-                let mut badge = app.scratch_text.borrow_mut();
+                let mut badge = app.render_cache.scratch.text.borrow_mut();
                 badge.clear();
                 {
                     use std::fmt::Write as _;
                     let _ = write!(badge, "[{} · #{}]", hit.tab_label, hit.pane_id);
                 }
                 let max_badge_w = (row.w * 0.36).max(60.0);
-                let badge_shown = truncate_end(frame, &badge, app.fonts.ui_small, max_badge_w);
-                let badge_w = frame.measure(Font::ui(app.fonts.ui_small), &badge_shown);
+                let badge_shown = truncate_end(frame, &badge, app.theme_state.fonts.ui_small, max_badge_w);
+                let badge_w = frame.measure(Font::ui(app.theme_state.fonts.ui_small), &badge_shown);
                 let badge_x = row.x + 8.0;
                 let badge_color = if is_sel { p.accent } else { p.text_muted };
                 ui_text_small(frame, app, badge_x, row, &badge_shown, badge_color, row);
@@ -448,7 +448,7 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
                 let text_x = badge_x + badge_w + 8.0;
                 let text_w = (row.right() - 8.0 - text_x).max(0.0);
                 if text_w > 4.0 {
-                    let preview = truncate_end(frame, &hit.preview, app.fonts.ui_small, text_w);
+                    let preview = truncate_end(frame, &hit.preview, app.theme_state.fonts.ui_small, text_w);
                     ui_text_small(frame, app, text_x, row, &preview, p.text, row);
                 }
                 row_hits.push((row, HeaderHit::GlobalFindRow(idx)));
@@ -475,7 +475,7 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
     }
     });
 
-    app.global_find = Some(gf);
+    app.search_state.global_find = Some(gf);
 
     let mut hits = Vec::with_capacity(7 + row_hits.len());
     hits.push((close, HeaderHit::GlobalFindClose));
@@ -484,7 +484,7 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
     hits.extend(row_hits);
     hits.push((card, HeaderHit::GlobalFindCard));
     hits.push((full, HeaderHit::GlobalFindBackdrop));
-    app.header_hits.splice(0..0, hits);
+    app.header_state.header_hits.splice(0..0, hits);
 }
 
 const NOTICE_MARGIN: f32 = 8.0;
@@ -510,15 +510,15 @@ pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<
     if app.tabs.is_empty() {
         return None;
     }
-    let up = app.upload_progress.clone()?;
+    let up = app.paste_state.upload_progress.clone()?;
     if !up.visible() {
         return None;
     }
 
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let body = app.body_rect();
-    let (size, small) = (app.fonts.ui, app.fonts.ui_small);
+    let (size, small) = (app.theme_state.fonts.ui, app.theme_state.fonts.ui_small);
 
     let raw_title = if up.file_count > 1 {
         crate::i18n::tr_fmt!("正在上传到 {} ({}/{})", "Uploading to {} ({}/{})"; up.host, up.file_index + 1, up.file_count)
@@ -532,7 +532,7 @@ pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<
     };
     let sent_s = crate::app::paste::format_size(up.sent);
     let total_s = crate::app::paste::format_size(up.total);
-    let mut raw_detail = app.scratch_text.borrow_mut();
+    let mut raw_detail = app.render_cache.scratch.text.borrow_mut();
     raw_detail.clear();
     {
         use std::fmt::Write as _;
@@ -604,7 +604,7 @@ pub(super) fn draw_upload_toast(app: &mut App, frame: &mut Frame<'_>) -> Option<
         );
     });
     // 排在命中列表最前，覆盖底层窗格浮动工具栏与终端区域。
-    app.header_hits.splice(
+    app.header_state.header_hits.splice(
         0..0,
         [(close, HeaderHit::CancelUpload), (rect, HeaderHit::Toast)],
     );
@@ -617,14 +617,14 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
     if app.tabs.is_empty() {
         return;
     }
-    let (err, level, action_label, leaving_at) = if let Some(err) = app.error.clone() {
+    let (err, level, action_label, leaving_at) = if let Some(err) = app.toast.error.clone() {
         (
             err,
-            app.error_level,
-            app.error_action.as_ref().map(|a| a.label.clone()),
+            app.toast.level,
+            app.toast.action.as_ref().map(|a| a.label.clone()),
             None,
         )
-    } else if let Some((err, level, action, at)) = app.error_leaving.clone() {
+    } else if let Some((err, level, action, at)) = app.toast.leaving.clone() {
         (err, level, action.map(|a| a.label), Some(at))
     } else {
         return;
@@ -640,10 +640,10 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
         format!("{label}  {hint}")
     });
 
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let body = app.body_rect();
-    let (size, small) = (app.fonts.ui, app.fonts.ui_small);
+    let (size, small) = (app.theme_state.fonts.ui, app.theme_state.fonts.ui_small);
     let (raw_msg, raw_detail) = match err.split_once('：').or_else(|| err.split_once(": ")) {
         Some((head, tail)) if !head.trim().is_empty() && !tail.trim().is_empty() => {
             (head.trim(), Some(tail.trim()))
@@ -680,7 +680,7 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
     let height = NOTICE_H + detail_h;
     let top = above.map_or_else(|| toast_base_top(app, body), |r| r.bottom() + NOTICE_MARGIN);
     let Some((opacity, dy)) = popup_frame_motion(
-        app.error_entered,
+        app.toast.entered,
         leaving_at,
         app.animations_enabled(),
         true,
@@ -692,7 +692,8 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
         .round();
     let rect = Rect::new(x, (top + dy).round(), width, height);
     let (_, scale) = app
-        .error_entered
+        .toast
+        .entered
         .filter(|_| leaving_at.is_none())
         .map_or((1.0, 1.0), |at| {
             popup_enter_scale(at.elapsed(), app.animations_enabled())
@@ -737,7 +738,7 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
             let row = Rect::new(rect.x, message_row.bottom(), rect.w, detail_h);
             ui_text_small(frame, app, text_x, row, detail, p.text_muted, rect);
         }
-        if app.error_tag == crate::app::NoticeTag::UpdateDownload
+        if app.toast.tag == crate::app::NoticeTag::UpdateDownload
             && action_label.is_none()
             && level == crate::app::NoticeLevel::Info
             && let Some(ratio) = app.settings.update_state.download_progress_ratio()
@@ -787,7 +788,7 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
         }
         hits.push((close, HeaderHit::DismissError));
         hits.push((rect, HeaderHit::Toast));
-        app.header_hits.splice(0..0, hits);
+        app.header_state.header_hits.splice(0..0, hits);
     }
 }
 

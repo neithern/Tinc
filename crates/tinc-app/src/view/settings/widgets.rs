@@ -12,9 +12,9 @@ pub(super) fn draw_popup_row(
     hit: Hit,
 ) {
     let RowMeta { row, clip, key, .. } = meta;
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let size = app.fonts.ui;
+    let size = app.theme_state.fonts.ui;
     let arrow_w = 16.0;
     let chrome_w = 10.0 + SETTINGS_GLYPH_PAD + arrow_w;
     let main_w = frame.measure(Font::ui(size), main);
@@ -89,7 +89,7 @@ pub(super) fn draw_theme_section(
     title: &str,
     dark: bool,
 ) -> f32 {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let GroupLayout { x, mut y, w, clip } = layout;
     y = draw_heading(app, frame, x, y, w, title, clip);
@@ -99,8 +99,8 @@ pub(super) fn draw_theme_section(
     } else {
         app.config.light_theme.as_deref()
     };
-    let chosen = app.themes.index(dark, selected_id);
-    let count = app.themes.list(dark).len();
+    let chosen = app.theme_state.themes.index(dark, selected_id);
+    let count = app.theme_state.themes.list(dark).len();
     let rows = count.div_ceil(THEME_COLUMNS).max(1);
 
     let inner_w = (w - THEME_GRID_PAD * 2.0).max(120.0);
@@ -113,7 +113,7 @@ pub(super) fn draw_theme_section(
     let group = Rect::new(x, y, w, group_h);
     frame.rect_clipped(group, RADIUS_CARD, p.group_bg, clip);
 
-    let themes = std::sync::Arc::clone(&app.themes);
+    let themes = std::sync::Arc::clone(&app.theme_state.themes);
     for (i, theme) in themes.list(dark).iter().enumerate() {
         let col = i % THEME_COLUMNS;
         let row = i / THEME_COLUMNS;
@@ -148,8 +148,8 @@ pub(super) fn draw_theme_section(
 
         let name = Rect::new(tile.x, thumb.bottom() + 4.0, tile.w, THEME_NAME_H - 4.0);
         let color = if selected { p.text } else { p.text_muted };
-        let label = truncate_end(frame, theme.name(), app.fonts.ui_small, name.w);
-        let lw = frame.measure(Font::ui(app.fonts.ui_small), &label);
+        let label = truncate_end(frame, theme.name(), app.theme_state.fonts.ui_small, name.w);
+        let lw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), &label);
         let lx = (name.x + (name.w - lw) / 2.0).round();
         ui_text_small(frame, app, lx, name, &label, color, name.intersect(clip));
 
@@ -169,9 +169,9 @@ pub(super) fn draw_segmented_row<T: Copy + PartialEq>(
     make_hit: fn(T) -> Hit,
 ) {
     let RowMeta { row, clip, .. } = meta;
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let font = Font::ui(app.fonts.ui_small);
+    let font = Font::ui(app.theme_state.fonts.ui_small);
     let widths: Vec<f32> = choices
         .iter()
         .map(|(_, text)| (frame.measure(font, text) + 16.0).ceil().max(34.0))
@@ -232,7 +232,7 @@ pub(super) fn draw_search_results(
     w: f32,
     mut y: f32,
 ) -> f32 {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let q = app.settings.search.text().trim().to_lowercase();
     let matches = |key: SettingKey| -> bool {
@@ -303,10 +303,10 @@ pub(super) fn draw_stepper_row(
         dec,
         inc,
     } = spec;
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let val_w = frame
-        .measure(Font::ui(app.fonts.ui), value)
+        .measure(Font::ui(app.theme_state.fonts.ui), value)
         .max(SETTINGS_VALUE_W)
         + 12.0;
     let inc_rect = Rect::new(
@@ -345,9 +345,9 @@ pub(super) fn draw_stepper_row(
         }
     }
 
-    let tw = frame.measure(Font::ui(app.fonts.ui), value);
+    let tw = frame.measure(Font::ui(app.theme_state.fonts.ui), value);
     let tx = (val_rect.x + (val_rect.w - tw) / 2.0).round();
-    caps_label(frame, app, app.fonts.ui, (tx, val_rect), value, p.text, clip);
+    caps_label(frame, app, app.theme_state.fonts.ui, (tx, val_rect), value, p.text, clip);
 }
 
 /// 开关控件行（复用 `controls::switch`）。
@@ -359,7 +359,7 @@ pub(super) fn draw_switch_row(
     hit: Hit,
 ) {
     let RowMeta { row, clip, .. } = meta;
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let track = Rect::new(
         row.right() - SETTINGS_INSET - SETTINGS_SWITCH_W,

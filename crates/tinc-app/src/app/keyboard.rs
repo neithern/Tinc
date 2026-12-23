@@ -6,10 +6,13 @@ use super::shortcuts::{
     apply_shortcut_override, key_base_char, reset_all_shortcuts, validate_binding,
 };
 
+mod encode;
+mod on_key;
+
 impl TincApp {
     /// 处理从 Finder 拖入的文件或目录路径：本地粘贴转义路径，SSH 终端自动上传远端并粘贴远端路径。
     pub fn on_dropped_file(&mut self, path: &Path) {
-        if self.is_settings_window {
+        if self.flags.is_settings_window {
             return;
         }
         self.handle_dropped_file(path);
@@ -17,30 +20,30 @@ impl TincApp {
 
     /// 处理修饰键状态变化：更新 `hover_link` 与 `option_side`；录制快捷键时刷新实时修饰键预览。
     pub fn on_modifiers_changed(&mut self, state: ModifiersState) {
-        self.modifiers = state;
+        self.input_state.modifiers = state;
         if !state.alt_key() {
-            self.option_side = (false, false);
+            self.input_state.option_side = (false, false);
         }
         if self.focus == Focus::ShortcutRecord {
             self.request_redraw();
             return;
         }
         if !self.settings.open
-            && self.confirm.is_none()
-            && matches!(self.drag, Drag::None)
-            && !self.in_agent_sidebar(self.mouse.0, self.mouse.1)
+            && self.window_host.confirm.is_none()
+            && matches!(self.pointer.drag, Drag::None)
+            && !self.in_agent_sidebar(self.input_state.mouse.0, self.input_state.mouse.1)
         {
             let link = if self.hover.is_none()
-                && self.hover_split.is_none()
-                && !self.hover_sticky
-                && self.hover_band.is_none()
+                && self.hover_state.hover_split.is_none()
+                && !self.hover_state.hover_sticky
+                && self.hover_state.hover_band.is_none()
             {
-                self.link_at(self.mouse.0, self.mouse.1)
+                self.link_at(self.input_state.mouse.0, self.input_state.mouse.1)
             } else {
                 None
             };
-            if link != self.hover_link {
-                self.hover_link = link;
+            if link != self.hover_state.hover_link {
+                self.hover_state.hover_link = link;
                 self.update_cursor_icon();
                 self.request_redraw();
             }
@@ -51,8 +54,8 @@ impl TincApp {
     pub fn track_option_side(&mut self, event: &KeyEvent) {
         let pressed = event.state == ElementState::Pressed;
         match event.physical_key {
-            PhysicalKey::Code(KeyCode::AltLeft) => self.option_side.0 = pressed,
-            PhysicalKey::Code(KeyCode::AltRight) => self.option_side.1 = pressed,
+            PhysicalKey::Code(KeyCode::AltLeft) => self.input_state.option_side.0 = pressed,
+            PhysicalKey::Code(KeyCode::AltRight) => self.input_state.option_side.1 = pressed,
             _ => {}
         }
     }
@@ -63,8 +66,8 @@ impl TincApp {
             return true;
         }
         match self.config.option_as_meta.unwrap_or(OptionAsMeta::Left) {
-            OptionAsMeta::Left => self.option_side.0,
-            OptionAsMeta::Right => self.option_side.1,
+            OptionAsMeta::Left => self.input_state.option_side.0,
+            OptionAsMeta::Right => self.input_state.option_side.1,
             OptionAsMeta::Both => true,
             OptionAsMeta::None => false,
         }
@@ -199,9 +202,9 @@ impl TincApp {
             return false;
         };
         let mods = Mods {
-            shift: self.modifiers.shift_key(),
-            alt: self.modifiers.alt_key(),
-            ctrl: self.modifiers.control_key(),
+            shift: self.input_state.modifiers.shift_key(),
+            alt: self.input_state.modifiers.alt_key(),
+            ctrl: self.input_state.modifiers.control_key(),
         };
         let mut bytes = Vec::new();
         if input::mouse(button, action, cell, mods, modes, &mut bytes) {
@@ -350,516 +353,18 @@ impl TincApp {
         true
     }
 
-    /// 处理键盘事件。
-    pub fn on_key(&mut self, event: &KeyEvent) {
-        if event.state != ElementState::Pressed {
-            return;
-        }
-        let m = self.modifiers;
-        let cmd = if cfg!(target_os = "macos") {
-            m.super_key()
-        } else {
-            m.control_key() && m.shift_key()
-        };
-
-        if let Some(confirm) = &mut self.confirm {
-            match event.logical_key {
-                Key::Named(NamedKey::Tab | NamedKey::ArrowLeft | NamedKey::ArrowRight) => {
-                    confirm.focused = match confirm.focused {
-                        ConfirmHit::Confirm => ConfirmHit::Cancel,
-                        ConfirmHit::Cancel => ConfirmHit::Confirm,
-                    };
-                    self.request_redraw();
-                }
-                Key::Named(NamedKey::ArrowUp) => {
-                    if confirm.scroll_detail(-38.0) {
-                        self.request_redraw();
-                    }
-                }
-                Key::Named(NamedKey::ArrowDown) => {
-                    if confirm.scroll_detail(38.0) {
-                        self.request_redraw();
-                    }
-                }
-                Key::Named(NamedKey::PageUp) => {
-                    if confirm.scroll_detail(-190.0) {
-                        self.request_redraw();
-                    }
-                }
-                Key::Named(NamedKey::PageDown) => {
-                    if confirm.scroll_detail(190.0) {
-                        self.request_redraw();
-                    }
-                }
-                Key::Named(NamedKey::Home) => {
-                    let delta = -confirm.detail_max_scroll;
-                    if confirm.scroll_detail(delta) {
-                        self.request_redraw();
-                    }
-                }
-                Key::Named(NamedKey::End) => {
-                    let delta = confirm.detail_max_scroll;
-                    if confirm.scroll_detail(delta) {
-                        self.request_redraw();
-                    }
-                }
-                Key::Named(NamedKey::Enter | NamedKey::Space) => match confirm.focused {
-                    ConfirmHit::Confirm => self.accept_confirm(),
-                    ConfirmHit::Cancel => self.dismiss_confirm(),
-                },
-                Key::Named(NamedKey::Escape) => self.dismiss_confirm(),
-                _ => {}
-            }
-            return;
-        }
-        if self.focus == Focus::ShortcutRecord {
-            self.on_key_shortcut_record(event);
-            return;
-        }
-        let chord = KeyChord::from_winit(event, m);
-        if chord.is_some_and(|c| self.shortcuts.matches(ShortcutAction::OpenSettings, c)) {
-            if self.is_settings_window || self.settings.open {
-                self.close_settings();
-            } else {
-                self.shell.open_settings(None);
-            }
-            self.request_redraw();
-            return;
-        }
-        if self.settings.open {
-            if let Some(c) = chord {
-                if self.is_settings_window
-                    && (self.shortcuts.matches(ShortcutAction::ClosePane, c)
-                        || self.shortcuts.matches(ShortcutAction::CloseWindow, c))
-                {
-                    self.close_settings();
-                    return;
-                }
-                if self.shortcuts.matches(ShortcutAction::Find, c) {
-                    self.commit_active_settings_field();
-                    self.set_focus(Focus::SettingsSearch);
-                    self.request_redraw();
-                    return;
-                }
-                if let Some(action) = self.shortcuts.lookup(c, ShortcutScope::Window)
-                    && matches!(
-                        action,
-                        ShortcutAction::ZoomIn
-                            | ShortcutAction::ZoomOut
-                            | ShortcutAction::ZoomReset
-                    )
-                {
-                    self.execute_shortcut_action(action);
-                    return;
-                }
-            }
-            // 设置页完整键盘导航：Tab/↑↓ 在可见命中项间循环，Enter/Space 复用鼠标激活路径，
-            // PageUp/PageDown 滚动正文；搜索框内 Tab/↓/Enter 可直接进入搜索结果。
-            if self.settings.recorder.is_none() {
-                let is_tab = event.logical_key == Key::Named(NamedKey::Tab) && !cmd;
-                let is_page_down = event.logical_key == Key::Named(NamedKey::PageDown);
-                let is_page_up = event.logical_key == Key::Named(NamedKey::PageUp);
-                let in_settings_field = matches!(
-                    self.focus,
-                    Focus::SettingsSearch | Focus::SettingsHcPath | Focus::SettingsAgentArgs
-                );
-                if is_tab {
-                    let forward = !m.shift_key();
-                    let hint = self.settings_field_focus_hit();
-                    self.commit_active_settings_field();
-                    self.cycle_settings_keyboard_focus(forward, hint);
-                    if self.settings.keyboard_hit.is_some() && in_settings_field {
-                        self.set_focus(Focus::Terminal);
-                    }
-                    self.request_redraw();
-                    return;
-                }
-                if self.settings_keyboard_nav_active() {
-                    match event.logical_key {
-                        Key::Named(NamedKey::ArrowDown) => {
-                            self.cycle_settings_keyboard_focus(true, None);
-                            self.request_redraw();
-                            return;
-                        }
-                        Key::Named(NamedKey::ArrowUp) => {
-                            self.cycle_settings_keyboard_focus(false, None);
-                            self.request_redraw();
-                            return;
-                        }
-                        Key::Named(NamedKey::Enter | NamedKey::Space) => {
-                            if let Some(hit) = self.settings.keyboard_hit {
-                                self.activate_settings_keyboard_focus(hit);
-                            }
-                            self.request_redraw();
-                            return;
-                        }
-                        Key::Named(NamedKey::Escape) => {
-                            self.settings.keyboard_hit = None;
-                            self.request_redraw();
-                            return;
-                        }
-                        _ => {}
-                    }
-                }
-                let search_select = self.focus == Focus::SettingsSearch
-                    && self.settings.searching()
-                    && matches!(
-                        event.logical_key,
-                        Key::Named(NamedKey::ArrowDown | NamedKey::ArrowUp | NamedKey::Enter)
-                    );
-                if search_select {
-                    let forward = event.logical_key != Key::Named(NamedKey::ArrowUp);
-                    self.commit_active_settings_field();
-                    self.cycle_settings_keyboard_focus(forward, Some(settings::Hit::Search));
-                    if self.settings.keyboard_hit.is_some() {
-                        self.set_focus(Focus::Terminal);
-                    }
-                    self.request_redraw();
-                    return;
-                }
-                if (is_page_down || is_page_up) && !in_settings_field {
-                    let step = 240.0;
-                    let delta = if is_page_down { step } else { -step };
-                    self.settings.scroll = (self.settings.scroll + delta)
-                        .clamp(0.0, self.settings.max_scroll);
-                    self.settings.keyboard_hit = None;
-                    self.request_redraw();
-                    return;
-                }
-            }
-            if event.logical_key == Key::Named(NamedKey::Escape) {
-                if matches!(
-                    self.focus,
-                    Focus::SettingsSearch | Focus::SettingsHcPath | Focus::SettingsAgentArgs
-                ) && !self.ime.field_preedit.is_empty()
-                {
-                    return;
-                }
-                if self.focus == Focus::SettingsHcPath {
-                    self.cancel_hc_path_edit();
-                    self.set_focus(Focus::Terminal);
-                    self.request_redraw();
-                    return;
-                }
-                if self.focus == Focus::SettingsAgentArgs {
-                    self.cancel_agent_extra_args_edit();
-                    self.set_focus(Focus::Terminal);
-                    self.request_redraw();
-                    return;
-                }
-                if self.settings.searching() {
-                    self.settings.search.set_text("");
-                    self.settings.scroll = 0.0;
-                } else {
-                    self.close_settings();
-                }
-                self.request_redraw();
-                return;
-            }
-            if self.focus == Focus::SettingsAgentArgs {
-                if !self.ime.field_preedit.is_empty()
-                    && matches!(
-                        event.logical_key,
-                        Key::Named(
-                            NamedKey::Enter | NamedKey::ArrowUp | NamedKey::ArrowDown
-                        )
-                    )
-                {
-                    return;
-                }
-                if event.logical_key == Key::Named(NamedKey::Enter) {
-                    self.commit_agent_extra_args();
-                    self.set_focus(Focus::Terminal);
-                    self.request_redraw();
-                    return;
-                }
-                let before_text = self
-                    .settings
-                    .command_preview_copied
-                    .then(|| self.settings.agent_extra_args.text().to_owned());
-                let _ = self.clipboard_mut();
-                let clip = self.clipboard.as_mut();
-                handle_field_key(
-                    &mut self.settings.agent_extra_args,
-                    event,
-                    self.modifiers,
-                    cmd,
-                    clip,
-                );
-                if let Some(before) = before_text
-                    && self.settings.agent_extra_args.text() != before
-                {
-                    self.settings.command_preview_copied = false;
-                }
-                self.reset_blink();
-                self.request_redraw();
-                return;
-            }
-            if self.focus == Focus::SettingsHcPath {
-                if !self.ime.field_preedit.is_empty()
-                    && matches!(
-                        event.logical_key,
-                        Key::Named(
-                            NamedKey::Enter | NamedKey::ArrowUp | NamedKey::ArrowDown
-                        )
-                    )
-                {
-                    return;
-                }
-                if event.logical_key == Key::Named(NamedKey::Enter) {
-                    self.commit_hc_path();
-                    self.set_focus(Focus::Terminal);
-                    self.request_redraw();
-                    return;
-                }
-                let _ = self.clipboard_mut();
-                let clip = self.clipboard.as_mut();
-                handle_field_key(&mut self.settings.hc_path, event, self.modifiers, cmd, clip);
-                self.reset_blink();
-                self.request_redraw();
-                return;
-            }
-            if self.focus == Focus::SettingsSearch {
-                if !self.ime.field_preedit.is_empty()
-                    && matches!(
-                        event.logical_key,
-                        Key::Named(
-                            NamedKey::Enter | NamedKey::ArrowUp | NamedKey::ArrowDown
-                        )
-                    )
-                {
-                    return;
-                }
-                let _ = self.clipboard_mut();
-                let clip = self.clipboard.as_mut();
-                handle_field_key(&mut self.settings.search, event, self.modifiers, cmd, clip);
-                self.settings.scroll = 0.0;
-                self.reset_blink();
-                self.request_redraw();
-            }
-            return;
-        }
-        if self.focus == Focus::AgentPanel {
-            if chord.is_some_and(|c| self.shortcuts.matches(ShortcutAction::ToggleAgentPanel, c)) {
-                self.toggle_agent_panel();
-                return;
-            }
-            if cmd {
-                if self.agent_panel.pending_payload.is_some() {
-                    self.cancel_agent_pick();
-                } else {
-                    self.set_focus(Focus::Terminal);
-                    self.restore_inline_agent_for_active_pane();
-                }
-            } else {
-                self.on_key_agent_panel(event);
-                return;
-            }
-        }
-        if self.focus == Focus::Rename {
-            self.on_key_rename(event, cmd);
-            return;
-        }
-        if self.focus == Focus::InlineAgent {
-            self.on_key_inline_agent(event, cmd);
-            return;
-        }
-        if self.focus == Focus::Find {
-            self.on_key_find(event, cmd);
-            return;
-        }
-        if self.focus == Focus::GlobalFind {
-            self.on_key_global_find(event, cmd);
-            return;
-        }
-        if self.link_hints.is_some() && self.on_key_link_hints(event, cmd) {
-            return;
-        }
-
-        // Toast 的错误恢复动作可直接 `⌘↩` 执行：复用鼠标点击的同一分发路径，
-        // 同时不覆盖用户已经自定义给该组合键的终端动作。
-        if self.focus == Focus::Terminal
-            && self.error_action.is_some()
-            && cmd
-            && event.logical_key == Key::Named(NamedKey::Enter)
-            && self.preedit.is_empty()
-            && chord.is_none_or(|c| self.shortcuts.lookup(c, ShortcutScope::Terminal).is_none())
-        {
-            self.execute_header_hit(HeaderHit::ErrorAction);
-            return;
-        }
-
-        // 终端已退出或崩溃时，仅无修饰键的 Enter 重新启动（避免 `⇧⌘↩` 放大/还原分屏误重启）。
-        if event.logical_key == Key::Named(NamedKey::Enter)
-            && !cmd
-            && !m.shift_key()
-            && !m.alt_key()
-            && !m.control_key()
-            && (self.crashed
-                || self
-                    .tabs
-                    .get(self.active)
-                    .is_some_and(|t| t.ended.is_some()))
-        {
-            self.restart_active_tab();
-            return;
-        }
-
-        // IME 组字期间仅放行带 `⌘`（非 macOS 带 `Ctrl`）的快捷键，避免吞掉输入法选词或拼写。
-        let allow_shortcut = self.preedit.is_empty()
-            || m.super_key()
-            || (!cfg!(target_os = "macos") && m.control_key());
-        if allow_shortcut {
-            if let Some(c) = chord
-                && let Some(action) = self.shortcuts.lookup(c, ShortcutScope::Terminal)
-                && self.execute_shortcut_action(action)
-            {
-                return;
-            }
-            // macOS 上保留 `Shift+Home/End` 滚回顶部/底部兼容（前提是未被自定义为其他动作且不在替代屏幕）。
-            if !cmd
-                && !m.alt_key()
-                && !m.control_key()
-                && m.shift_key()
-                && matches!(
-                    &event.logical_key,
-                    Key::Named(NamedKey::Home | NamedKey::End)
-                )
-                && let Some(tab) = self.tabs.get_mut(self.active)
-            {
-                let (_, limit) = tab.scroll_position();
-                if limit > 0.0 && !tab.modes.has(Modes::ALT_SCREEN) {
-                    let target = if matches!(&event.logical_key, Key::Named(NamedKey::Home)) {
-                        limit
-                    } else {
-                        0.0
-                    };
-                    tab.set_scroll_position(target);
-                    self.fetch_missing_history();
-                    self.request_redraw();
-                    return;
-                }
-            }
-            // `⌘1..9` 快速切换标签（自定义绑定优先；未命中自定义表时保留原生数字键切标签）。
-            if cmd
-                && !m.alt_key()
-                && let Some(ch @ '1'..='9') = key_base_char(event, m)
-            {
-                let digit = (ch as u8 - b'0') as usize;
-                if !self.tabs.is_empty() {
-                    let idx = if digit == 9 && self.tabs.len() >= 9 {
-                        self.tabs.len() - 1
-                    } else {
-                        digit - 1
-                    };
-                    self.activate_tab(idx);
-                }
-                return;
-            }
-        }
-
-        let Some(tab) = self.tabs.get(self.active) else {
-            return;
-        };
-        // 终端行首 `?` / `？` 触发行内无交互 Agent 快捷指令（不向 PTY 发送 `?`）。
-        if !m.control_key()
-            && !m.alt_key()
-            && !m.super_key()
-            && super::inline_agent::is_question_key_event(event)
-            && self.can_trigger_inline_agent()
-        {
-            self.open_inline_agent();
-            return;
-        }
-        // Shell Vi 模式空提示符 `Esc` 状态分类（仅终端焦点、无弹窗且非 IME 组字态时跟踪，不阻断按键透传 PTY）。
-        let vi_action = if self.focus == Focus::Terminal
-            && !self.settings.open
-            && self.confirm.is_none()
-            && self.preedit.is_empty()
-        {
-            super::inline_agent::classify_vi_esc_key(
-                &event.logical_key,
-                key_base_char(event, m),
-                m.control_key(),
-                m.alt_key(),
-                m.super_key(),
-                m.shift_key(),
-            )
-        } else {
-            super::inline_agent::ViEscAction::Keep
-        };
-        // 拦截 `Ctrl+\`：避免 `hc attach` 将其解释为 detach，改用 `hc keys` 透传给目标终端。
-        if m.control_key()
-            && !m.super_key()
-            && !m.alt_key()
-            && !m.shift_key()
-            && key_base_char(event, m) == Some('\\')
-            && let Some(hp) = self.hc_panes.get(&tab.id)
-            && !hp.addr.is_empty()
-        {
-            hc::spawn_send_ctrl_backslash(self.hc_config.clone(), hp.addr.clone());
-            return;
-        }
-        let option_meta = self.option_is_meta();
-        let shift_enter_newline = self.prefs.shift_enter_newline;
-        if self.active_tab_broadcast().is_some() {
-            // 广播输入：按各目标窗格自身的 modes（DECCKM 等）与 keyboard 协议独立编码按键。
-            let targets: Vec<(u16, Modes, u8)> = tab
-                .split_order()
-                .into_iter()
-                .map(|p| (p.id, p.modes, p.keyboard))
-                .collect();
-            let mut sent = false;
-            for (pane_id, modes, keyboard) in targets {
-                if let Some(bytes) = encode_key(event, m, option_meta, shift_enter_newline, modes, keyboard) {
-                    self.inline_agent.apply_vi_esc_action(
-                        pane_id,
-                        modes.has(Modes::ALT_SCREEN),
-                        vi_action,
-                    );
-                    if !sent {
-                        self.reset_blink();
-                        self.rect_select = None;
-                        if let Some(tab) = self.tabs.get_mut(self.active) {
-                            tab.selection = None;
-                        }
-                        sent = true;
-                    }
-                    self.send_bytes_to_pane(pane_id, bytes);
-                }
-            }
-            if sent {
-                self.request_redraw_with(perf::RedrawCause::Input);
-            }
-        } else {
-            let (pane_id, modes, keyboard) = (tab.id, tab.modes, tab.keyboard);
-            if let Some(bytes) = encode_key(event, m, option_meta, shift_enter_newline, modes, keyboard) {
-                self.inline_agent.apply_vi_esc_action(
-                    pane_id,
-                    modes.has(Modes::ALT_SCREEN),
-                    vi_action,
-                );
-                self.rect_select = None;
-                if let Some(tab) = self.tabs.get_mut(self.active) {
-                    tab.selection = None;
-                }
-                self.send_input(bytes);
-            }
-        }
-    }
-
     /// 执行由 `ShortcutMap` 命中的快捷键动作；返回 `false` 表示当前终端状态不消费该键（透传 PTY）。
     pub(super) fn execute_shortcut_action(&mut self, action: ShortcutAction) -> bool {
         match action {
             ShortcutAction::OpenSettings => {
-                if self.is_settings_window || self.settings.open {
+                if self.flags.is_settings_window || self.settings.open {
                     self.close_settings();
                 } else {
-                    self.shell.open_settings(None);
+                    self.window_host.shell.open_settings(None);
                 }
                 self.request_redraw();
             }
-            ShortcutAction::NewWindow => self.shell.open_window(),
+            ShortcutAction::NewWindow => self.window_host.shell.open_window(),
             ShortcutAction::CloseWindow => self.request_close_window(),
             ShortcutAction::NewTab => self.new_tab(self.active_cwd()),
             ShortcutAction::ReopenClosedTab => self.reopen_closed_tab(),
@@ -920,7 +425,7 @@ impl TincApp {
             ShortcutAction::Copy => self.copy_selection(false),
             ShortcutAction::Paste => self.paste_clipboard(),
             ShortcutAction::SelectAll => {
-                self.rect_select = None;
+                self.pointer.rect_select = None;
                 if let Some(tab) = self.tabs.get_mut(self.active) {
                     tab.select_all();
                     self.request_redraw();
@@ -998,8 +503,8 @@ impl TincApp {
 
     /// 打开设置界面：主窗口委托外壳聚焦单例设置窗口，独立设置窗口则直接激活并按需探测「集成」页。
     pub(super) fn open_settings(&mut self) {
-        if !self.is_settings_window {
-            self.shell.open_settings(None);
+        if !self.flags.is_settings_window {
+            self.window_host.shell.open_settings(None);
             return;
         }
         self.dismiss_tooltip();
@@ -1007,7 +512,7 @@ impl TincApp {
         self.settings.open();
         self.settings
             .hc_path
-            .set_text(self.hc_config.hc_path.as_deref().unwrap_or(""));
+            .set_text(self.hc_runtime.config.hc_path.as_deref().unwrap_or(""));
         self.settings
             .agent_extra_args
             .set_text(&self.prefs.inline_agent_extra_args);
@@ -1040,8 +545,8 @@ impl TincApp {
     /// 在后台线程异步刷新设置「集成」页所需的 `herdr-core`、系统集成与 AI Agent 状态。
     pub(super) fn spawn_settings_probe(&mut self, clear_notices: bool, force: bool) {
         self.settings.spawn_integration_probe(
-            self.hc_config.clone(),
-            Arc::clone(&self.wake),
+            self.hc_runtime.config.clone(),
+            Arc::clone(&self.window_host.wake),
             clear_notices,
             force,
         );
@@ -1058,8 +563,8 @@ impl TincApp {
         });
         self.focus = Focus::ShortcutRecord;
         self.ime.field_preedit.clear();
-        self.ime_allowed = Some(false);
-        if let Some(window) = &self.window {
+        self.ime.allowed = Some(false);
+        if let Some(window) = &self.window_host.window {
             window.set_ime_allowed(false);
         }
         #[cfg(target_os = "macos")]
@@ -1080,7 +585,7 @@ impl TincApp {
         if was_focus {
             self.focus = Focus::Terminal;
         }
-        self.ime_allowed = None;
+        self.ime.allowed = None;
         #[cfg(target_os = "macos")]
         {
             crate::macos::suspend_menu_shortcuts(false);
@@ -1105,7 +610,7 @@ impl TincApp {
             self.cancel_shortcut_recording();
             return;
         };
-        let m = self.modifiers;
+        let m = self.input_state.modifiers;
         let no_mods = !m.control_key() && !m.alt_key() && !m.shift_key() && !m.super_key();
         if no_mods && event.logical_key == Key::Named(NamedKey::Escape) {
             self.cancel_shortcut_recording();
@@ -1201,7 +706,7 @@ impl TincApp {
         }
         self.cancel_shortcut_recording();
         self.schedule_prefs_save();
-        self.shell.notify_config();
+        self.window_host.shell.notify_config();
         self.request_redraw();
     }
 
@@ -1216,7 +721,7 @@ impl TincApp {
         );
         self.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs));
         self.schedule_prefs_save();
-        self.shell.notify_config();
+        self.window_host.shell.notify_config();
         self.request_redraw();
     }
 
@@ -1225,7 +730,7 @@ impl TincApp {
         reset_all_shortcuts(&mut self.prefs);
         self.shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&self.prefs));
         self.schedule_prefs_save();
-        self.shell.notify_config();
+        self.window_host.shell.notify_config();
         self.request_redraw();
     }
 
@@ -1233,8 +738,8 @@ impl TincApp {
         self.commit_active_settings_field();
         self.cancel_shortcut_recording();
         self.flush_pending_config_saves();
-        if self.is_settings_window {
-            self.should_close = true;
+        if self.flags.is_settings_window {
+            self.flags.should_close = true;
             return;
         }
         self.settings.close();
@@ -1263,7 +768,7 @@ impl TincApp {
         if outcome == Outcome::Denied {
             self.settings.shell_command_busy = true;
             self.settings.shell_command_notice = None;
-            let shell = self.shell.clone();
+            let shell = self.window_host.shell.clone();
             let _ = std::thread::Builder::new()
                 .name("tinc-shell-cmd".to_owned())
                 .spawn(move || {
@@ -1329,32 +834,32 @@ impl TincApp {
         }
         self.settings.hc_installing = true;
         self.settings.hc_install_notice = None;
-        hc::spawn_install(self.hc_config.clone(), self.hc_tx.clone(), Arc::clone(&self.wake));
+        hc::spawn_install(self.hc_runtime.config.clone(), self.hc_runtime.tx.clone(), Arc::clone(&self.window_host.wake));
         self.request_redraw();
     }
 
 
     fn on_key_link_hints(&mut self, event: &KeyEvent, cmd: bool) -> bool {
         let Some(active_id) = self.tabs.get(self.active).map(|t| t.id) else {
-            self.link_hints = None;
+            self.hover_state.link_hints = None;
             return false;
         };
         if self
-            .link_hints
+            .hover_state.link_hints
             .as_ref()
             .is_some_and(|s| s.pane_id != active_id)
         {
-            self.link_hints = None;
+            self.hover_state.link_hints = None;
             return false;
         }
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => {
-                self.link_hints = None;
+                self.hover_state.link_hints = None;
                 self.request_redraw();
                 return true;
             }
             Key::Named(NamedKey::Backspace) => {
-                if let Some(state) = &mut self.link_hints {
+                if let Some(state) = &mut self.hover_state.link_hints {
                     state.input.pop();
                     self.request_redraw();
                 }
@@ -1363,9 +868,9 @@ impl TincApp {
             _ => {}
         }
         if !cmd
-            && !self.modifiers.control_key()
-            && !self.modifiers.alt_key()
-            && let Some(ch) = key_base_char(event, self.modifiers)
+            && !self.input_state.modifiers.control_key()
+            && !self.input_state.modifiers.alt_key()
+            && let Some(ch) = key_base_char(event, self.input_state.modifiers)
             && ch.is_ascii_alphabetic()
         {
             let lower = ch.to_ascii_lowercase();
@@ -1374,7 +879,7 @@ impl TincApp {
                 Prefix,
                 Miss,
             }
-            let outcome = if let Some(state) = &mut self.link_hints {
+            let outcome = if let Some(state) = &mut self.hover_state.link_hints {
                 state.input.push(lower);
                 if let Some(hit) = state.hints.iter().find(|h| h.label == state.input) {
                     HintOutcome::Match(hit.target.clone(), hit.raw.clone())
@@ -1388,8 +893,8 @@ impl TincApp {
             };
             match outcome {
                 HintOutcome::Match(target, raw) => {
-                    self.link_hints = None;
-                    if self.modifiers.shift_key() {
+                    self.hover_state.link_hints = None;
+                    if self.input_state.modifiers.shift_key() {
                         if let Some(cb) = self.clipboard_mut() {
                             let _ = cb.set_text(raw);
                         }
@@ -1407,13 +912,13 @@ impl TincApp {
                     self.request_redraw();
                 }
                 HintOutcome::Miss => {
-                    self.link_hints = None;
+                    self.hover_state.link_hints = None;
                     self.request_redraw();
                 }
             }
             return true;
         }
-        self.link_hints = None;
+        self.hover_state.link_hints = None;
         self.request_redraw();
         true
     }
@@ -1432,9 +937,9 @@ impl TincApp {
             Key::Named(NamedKey::Escape) => self.finish_rename(false),
             _ => {
                 let _ = self.clipboard_mut();
-                if let Some((_, field)) = self.rename.as_deref_mut() {
-                    let clip = self.clipboard.as_mut();
-                    handle_field_key(field, event, self.modifiers, cmd, clip);
+                if let Some((_, field)) = self.search_state.rename.as_deref_mut() {
+                    let clip = self.window_host.clipboard.as_mut();
+                    handle_field_key(field, event, self.input_state.modifiers, cmd, clip);
                     self.reset_blink();
                     self.request_redraw();
                 }
@@ -1459,12 +964,12 @@ impl TincApp {
         match &event.logical_key {
             Key::Named(NamedKey::Escape) => self.close_find(),
             Key::Named(NamedKey::Enter) => {
-                self.step_find(!self.modifiers.shift_key());
+                self.step_find(!self.input_state.modifiers.shift_key());
             }
             Key::Named(NamedKey::ArrowUp) | Key::Named(NamedKey::ArrowDown) => {
                 let back = event.logical_key == Key::Named(NamedKey::ArrowUp);
                 let changed = self
-                    .find
+                    .search_state.find
                     .as_mut()
                     .is_some_and(|find| find.field.recall(back));
                 if changed {
@@ -1476,10 +981,10 @@ impl TincApp {
             _ => {
                 let mut changed = false;
                 let _ = self.clipboard_mut();
-                if let Some(find) = &mut self.find {
+                if let Some(find) = &mut self.search_state.find {
                     let before = find.field.text().to_owned();
-                    let clip = self.clipboard.as_mut();
-                    handle_field_key(&mut find.field, event, self.modifiers, cmd, clip);
+                    let clip = self.window_host.clipboard.as_mut();
+                    handle_field_key(&mut find.field, event, self.input_state.modifiers, cmd, clip);
                     changed = find.field.text() != before;
                 }
                 if changed {
@@ -1505,7 +1010,7 @@ impl TincApp {
         {
             return;
         }
-        if KeyChord::from_winit(event, self.modifiers)
+        if KeyChord::from_winit(event, self.input_state.modifiers)
             .is_some_and(|c| self.shortcuts.matches(ShortcutAction::GlobalFind, c))
         {
             self.close_global_find();
@@ -1515,7 +1020,7 @@ impl TincApp {
             Key::Named(NamedKey::Escape) => self.close_global_find(),
             Key::Named(NamedKey::Enter) => {
                 if let Some(idx) = self
-                    .global_find
+                    .search_state.global_find
                     .as_ref()
                     .filter(|g| !g.hits.is_empty())
                     .map(|g| g.selected.min(g.hits.len() - 1))
@@ -1524,7 +1029,7 @@ impl TincApp {
                 }
             }
             Key::Named(NamedKey::ArrowUp) | Key::Named(NamedKey::ArrowDown) => {
-                if let Some(gf) = &mut self.global_find
+                if let Some(gf) = &mut self.search_state.global_find
                     && !gf.hits.is_empty()
                 {
                     let n = gf.hits.len();
@@ -1545,10 +1050,10 @@ impl TincApp {
             _ => {
                 let mut changed = false;
                 let _ = self.clipboard_mut();
-                if let Some(gf) = &mut self.global_find {
+                if let Some(gf) = &mut self.search_state.global_find {
                     let before = gf.field.text().to_owned();
-                    let clip = self.clipboard.as_mut();
-                    handle_field_key(&mut gf.field, event, self.modifiers, cmd, clip);
+                    let clip = self.window_host.clipboard.as_mut();
+                    handle_field_key(&mut gf.field, event, self.input_state.modifiers, cmd, clip);
                     changed = gf.field.text() != before;
                 }
                 if changed {
@@ -1568,7 +1073,7 @@ impl TincApp {
         else {
             return;
         };
-        if self.crashed || ended {
+        if self.flags.crashed || ended {
             return;
         }
         let Some(cb) = self.clipboard_mut() else {
@@ -1609,12 +1114,12 @@ impl TincApp {
         let tab_id = tab.id;
         match self.selected_text_for(tab, false) {
             Ok(Some(text)) => {
-                if let Some(cb) = &mut self.clipboard {
+                if let Some(cb) = &mut self.window_host.clipboard {
                     let _ = cb.set_text(text);
                 }
                 if clear {
-                    if self.rect_select == Some(tab_id) {
-                        self.rect_select = None;
+                    if self.pointer.rect_select == Some(tab_id) {
+                        self.pointer.rect_select = None;
                     }
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.selection = None;
@@ -1635,14 +1140,14 @@ impl TincApp {
 
     /// 处理输入法组字更新（`Ime::Preedit`）。
     pub fn on_ime_preedit(&mut self, text: &str, cursor: Option<(usize, usize)>) {
-        if self.confirm.is_some() {
+        if self.window_host.confirm.is_some() {
             return;
         }
-        self.preedit_cursor = cursor;
+        self.ime.preedit_cursor = cursor;
         match self.focus {
             Focus::Terminal => {
-                self.preedit.clear();
-                self.preedit.push_str(text);
+                self.ime.preedit.clear();
+                self.ime.preedit.push_str(text);
             }
             Focus::Find
             | Focus::GlobalFind
@@ -1662,12 +1167,12 @@ impl TincApp {
 
     /// 处理输入法提交的文字（`Ime::Commit`）。
     pub fn on_ime_commit(&mut self, text: &str) {
-        if self.confirm.is_some() {
+        if self.window_host.confirm.is_some() {
             return;
         }
-        self.preedit.clear();
+        self.ime.preedit.clear();
         self.ime.field_preedit.clear();
-        self.preedit_cursor = None;
+        self.ime.preedit_cursor = None;
         match self.focus {
             Focus::SettingsSearch => {
                 self.settings.search.insert(text);
@@ -1689,14 +1194,14 @@ impl TincApp {
                 self.request_redraw();
             }
             Focus::Rename => {
-                if let Some((_, field)) = self.rename.as_deref_mut() {
+                if let Some((_, field)) = self.search_state.rename.as_deref_mut() {
                     field.insert(text);
                     self.reset_blink();
                     self.request_redraw();
                 }
             }
             Focus::Find => {
-                if let Some(find) = &mut self.find {
+                if let Some(find) = &mut self.search_state.find {
                     find.field.insert(text);
                     self.recompute_find();
                     self.reset_blink();
@@ -1704,7 +1209,7 @@ impl TincApp {
                 }
             }
             Focus::GlobalFind => {
-                if let Some(gf) = &mut self.global_find {
+                if let Some(gf) = &mut self.search_state.global_find {
                     gf.field.insert(text);
                     self.recompute_global_find();
                     self.reset_blink();
@@ -1736,14 +1241,14 @@ impl TincApp {
                         self.open_inline_agent();
                         return;
                     }
-                    if self.confirm.is_none()
+                    if self.window_host.confirm.is_none()
                         && super::inline_agent::is_vi_insert_trigger_text(text)
                         && let Some(tab) = self.tabs.get(self.active)
                         && !tab.modes.has(Modes::ALT_SCREEN)
                     {
                         self.inline_agent.clear_vi_esc(tab.id);
                     }
-                    self.rect_select = None;
+                    self.pointer.rect_select = None;
                     if let Some(tab) = self.tabs.get_mut(self.active) {
                         tab.selection = None;
                     }
@@ -1755,7 +1260,7 @@ impl TincApp {
 
     /// 处理终端行内 `?` / `？` Agent 快捷指令输入框的键盘输入。
     fn on_key_inline_agent(&mut self, event: &KeyEvent, cmd: bool) {
-        let m = self.modifiers;
+        let m = self.input_state.modifiers;
         if !self.ime.field_preedit.is_empty()
             && matches!(
                 event.logical_key,
@@ -1862,9 +1367,9 @@ impl TincApp {
             return;
         }
         let _ = self.clipboard_mut();
-        let clip = self.clipboard.as_mut();
+        let clip = self.window_host.clipboard.as_mut();
         if let Some(prompt) = self.inline_agent.active.as_mut() {
-            handle_field_key(&mut prompt.field, event, self.modifiers, cmd, clip);
+            handle_field_key(&mut prompt.field, event, self.input_state.modifiers, cmd, clip);
             self.reset_blink();
             self.request_redraw();
         }
@@ -1954,138 +1459,5 @@ fn handle_field_key(
                 field.insert(text);
             }
         }
-    }
-}
-
-fn encode_key(
-    event: &KeyEvent,
-    m: ModifiersState,
-    option_meta: bool,
-    shift_enter_newline: bool,
-    modes: Modes,
-    keyboard: u8,
-) -> Option<Vec<u8>> {
-    let alt_meta = m.alt_key() && option_meta;
-    let mods = Mods {
-        shift: m.shift_key(),
-        alt: alt_meta,
-        ctrl: m.control_key(),
-    };
-    if shift_enter_newline
-        && keyboard == 0
-        && mods.shift
-        && !mods.ctrl
-        && !alt_meta
-        && !m.super_key()
-        && matches!(&event.logical_key, Key::Named(NamedKey::Enter))
-    {
-        return Some(b"\x1b[13;2u".to_vec());
-    }
-    let editing = !modes.has(Modes::ALT_SCREEN) && keyboard == 0;
-    if cfg!(target_os = "macos") && m.super_key() {
-        return match &event.logical_key {
-            Key::Named(NamedKey::ArrowLeft) if editing => Some(vec![0x01]),
-            Key::Named(NamedKey::ArrowRight) if editing => Some(vec![0x05]),
-            Key::Named(NamedKey::Backspace) if editing => Some(vec![0x15]),
-            _ => None,
-        };
-    }
-    if alt_meta && !mods.ctrl && editing {
-        match &event.logical_key {
-            Key::Named(NamedKey::ArrowLeft) => return Some(b"\x1bb".to_vec()),
-            Key::Named(NamedKey::ArrowRight) => return Some(b"\x1bf".to_vec()),
-            Key::Named(NamedKey::Backspace) => return Some(b"\x1b\x7f".to_vec()),
-            _ => {}
-        }
-    }
-    let key = match &event.logical_key {
-        Key::Named(NamedKey::Process) if mods.ctrl || mods.alt => {
-            let c = key_base_char(event, m)?;
-            let c = if mods.shift && keyboard == 0 {
-                shifted(c)
-            } else {
-                c
-            };
-            TermKey::Char(c)
-        }
-        Key::Named(named) => match named {
-            NamedKey::Enter => TermKey::Enter,
-            NamedKey::Tab => TermKey::Tab,
-            NamedKey::Backspace => TermKey::Backspace,
-            NamedKey::Escape => TermKey::Escape,
-            NamedKey::ArrowUp => TermKey::Up,
-            NamedKey::ArrowDown => TermKey::Down,
-            NamedKey::ArrowLeft => TermKey::Left,
-            NamedKey::ArrowRight => TermKey::Right,
-            NamedKey::Home => TermKey::Home,
-            NamedKey::End => TermKey::End,
-            NamedKey::PageUp => TermKey::PageUp,
-            NamedKey::PageDown => TermKey::PageDown,
-            NamedKey::Insert => TermKey::Insert,
-            NamedKey::Delete => TermKey::Delete,
-            NamedKey::Space if mods.ctrl || mods.alt => TermKey::Char(' '),
-            NamedKey::Space => TermKey::Text(" "),
-            NamedKey::F1 => TermKey::F(1),
-            NamedKey::F2 => TermKey::F(2),
-            NamedKey::F3 => TermKey::F(3),
-            NamedKey::F4 => TermKey::F(4),
-            NamedKey::F5 => TermKey::F(5),
-            NamedKey::F6 => TermKey::F(6),
-            NamedKey::F7 => TermKey::F(7),
-            NamedKey::F8 => TermKey::F(8),
-            NamedKey::F9 => TermKey::F(9),
-            NamedKey::F10 => TermKey::F(10),
-            NamedKey::F11 => TermKey::F(11),
-            NamedKey::F12 => TermKey::F(12),
-            _ => return None,
-        },
-        _ if mods.ctrl || mods.alt => {
-            let c = key_base_char(event, m)?;
-            let c = if mods.shift && keyboard == 0 {
-                shifted(c)
-            } else {
-                c
-            };
-            TermKey::Char(c)
-        }
-        _ => {
-            let text = event.text.as_deref()?;
-            if text.chars().any(char::is_control) {
-                return None;
-            }
-            let mut bytes = Vec::new();
-            input::encode(TermKey::Text(text), mods, modes, keyboard, &mut bytes);
-            return Some(bytes);
-        }
-    };
-    let mut bytes = Vec::new();
-    input::encode(key, mods, modes, keyboard, &mut bytes).then_some(bytes)
-}
-
-fn shifted(c: char) -> char {
-    match c {
-        'a'..='z' => c.to_ascii_uppercase(),
-        '1' => '!',
-        '2' => '@',
-        '3' => '#',
-        '4' => '$',
-        '5' => '%',
-        '6' => '^',
-        '7' => '&',
-        '8' => '*',
-        '9' => '(',
-        '0' => ')',
-        '-' => '_',
-        '=' => '+',
-        '[' => '{',
-        ']' => '}',
-        '\\' => '|',
-        ';' => ':',
-        '\'' => '"',
-        ',' => '<',
-        '.' => '>',
-        '/' => '?',
-        '`' => '~',
-        _ => c,
     }
 }

@@ -320,7 +320,7 @@ pub(crate) fn scrollbar_frac_from_y(track: Rect, thumb_h: f32, y: f32, grab: f32
 impl TincApp {
     /// 若指定窗格当前处于矩形（列）选择状态，返回 `(起始行, 结束行, 起始列, 结束列)`。
     pub(crate) fn rect_selection_bounds(&self, tab: &TermTab) -> Option<(u64, u64, usize, usize)> {
-        if self.rect_select != Some(tab.id) {
+        if self.pointer.rect_select != Some(tab.id) {
             return None;
         }
         let sel = tab.selection?;
@@ -382,12 +382,12 @@ impl TincApp {
     /// 窗口模式下 macOS 红绿灯右沿（全屏或非 macOS 为 `0.0`）。
     pub(crate) fn traffic_lights_right(&self) -> f32 {
         let fullscreen = self
-            .window
+            .window_host.window
             .as_ref()
             .is_some_and(|w| w.fullscreen().is_some());
         #[cfg(target_os = "macos")]
         if !fullscreen {
-            match &self.traffic_lights {
+            match &self.platform_state.traffic_lights {
                 Some(lights) if lights.windowed() => lights.end(),
                 Some(_) => 0.0,
                 None => crate::theme::TRAFFIC_LIGHTS_END,
@@ -407,7 +407,7 @@ impl TincApp {
     pub(crate) fn island_corners(&self, card: Rect) -> [f32; 4] {
         const MIN_CONCENTRIC: f32 = 0.5;
         let zoom = self.ui_zoom_factor();
-        let (w, h) = self.window_size;
+        let (w, h) = self.window_geometry.window_size;
         let left = card.x;
         let top = card.y;
         let right = w - card.right();
@@ -421,7 +421,7 @@ impl TincApp {
                 crate::theme::RADIUS_ISLAND
             }
         };
-        let [tl, tr, br, bl] = self.corner_radii;
+        let [tl, tr, br, bl] = self.window_geometry.corner_radii;
         [
             corner(tl, left, top),
             corner(tr, right, top),
@@ -435,7 +435,7 @@ impl TincApp {
         let m = ISLAND_MARGIN;
         let visible_w = self.agent_sidebar_visible_w();
         let main_x = (visible_w + crate::theme::ISLAND_GAP / 2.0).max(m);
-        let main_w = (self.window_size.0 - m - main_x).max(0.0);
+        let main_w = (self.window_geometry.window_size.0 - m - main_x).max(0.0);
         (main_x, main_w)
     }
 
@@ -455,7 +455,7 @@ impl TincApp {
         let full_w = self.agent_sidebar_full_w();
         let side_x = visible_w - full_w;
         let w = (full_w - m - crate::theme::ISLAND_GAP / 2.0).max(0.0);
-        let h = (self.window_size.1 - 2.0 * m).max(0.0);
+        let h = (self.window_geometry.window_size.1 - 2.0 * m).max(0.0);
         Some(Rect::new(side_x + m, m, w, h))
     }
 
@@ -509,7 +509,7 @@ impl TincApp {
     /// 左侧 Agent 总览边栏展开时的目标宽度（受窗口最小终端宽度约束）。
     pub(crate) fn agent_sidebar_full_w(&self) -> f32 {
         let min_w = self.agent_sidebar_min_w();
-        let max_w = (self.window_size.0 - 320.0).max(min_w);
+        let max_w = (self.window_geometry.window_size.0 - 320.0).max(min_w);
         self.agent_panel.width.clamp(min_w, max_w).round()
     }
 
@@ -528,7 +528,7 @@ impl TincApp {
         if visible_w <= 0.0 {
             return None;
         }
-        Some(Rect::new(0.0, 0.0, visible_w, self.window_size.1.max(0.0)))
+        Some(Rect::new(0.0, 0.0, visible_w, self.window_geometry.window_size.1.max(0.0)))
     }
 
     /// 左侧 Agent 总览边栏右边缘分隔线拖拽热区（6px 宽，位于侧栏卡片与主区域卡片之间的 `ISLAND_GAP` 中）。
@@ -541,7 +541,7 @@ impl TincApp {
             (visible_w - 3.0).max(0.0),
             ISLAND_MARGIN,
             6.0,
-            (self.window_size.1 - 2.0 * ISLAND_MARGIN).max(0.0),
+            (self.window_geometry.window_size.1 - 2.0 * ISLAND_MARGIN).max(0.0),
         ))
     }
 
@@ -568,9 +568,9 @@ impl TincApp {
 
     /// 当前悬停或拖动中的拆分分隔线序号。
     pub(crate) fn active_split(&self) -> Option<usize> {
-        match self.drag {
+        match self.pointer.drag {
             Drag::Split(i) => Some(i),
-            _ => self.hover_split,
+            _ => self.hover_state.hover_split,
         }
     }
 
@@ -581,7 +581,7 @@ impl TincApp {
             main_x,
             top,
             main_w,
-            (self.window_size.1 - ISLAND_MARGIN - top).max(0.0),
+            (self.window_geometry.window_size.1 - ISLAND_MARGIN - top).max(0.0),
         )
     }
 
@@ -612,7 +612,7 @@ impl TincApp {
 
     /// 吸顶命令行条的位置（紧贴窗格顶部，与 Winc `terminal_sticky_band` 一致）。
     pub(crate) fn sticky_band_for(&self, card: Rect) -> Rect {
-        let lh = self.fonts.terminal_line_height;
+        let lh = self.theme_state.fonts.terminal_line_height;
         Rect::new(card.x, card.y, card.w, f32::from(self.prefs.terminal_padding) + lh)
     }
 
@@ -625,7 +625,7 @@ impl TincApp {
 
     /// 目标窗格右上角查找条位置。
     pub(crate) fn find_bar_rect(&self) -> Option<Rect> {
-        let find = self.find.as_ref()?;
+        let find = self.search_state.find.as_ref()?;
         let card = self.pane_rect_by_id(find.tab)?;
         let w = FIND_W.min((card.w - 24.0).max(0.0));
         if w < 140.0 {
@@ -748,14 +748,14 @@ impl TincApp {
     }
 
     pub(super) fn grid_size_for(&self, rect: Rect) -> Size {
-        let scale = self.renderer.as_ref().map_or(1.0, |r| r.scale());
+        let scale = self.window_host.renderer.as_ref().map_or(1.0, |r| r.scale());
         let grid = self.grid_rect_for(rect);
-        let cols = (grid.w / self.metrics.terminal_cell).floor().max(2.0);
-        let rows = (grid.h / self.fonts.terminal_line_height).floor().max(1.0);
-        let width = (cols * self.metrics.terminal_cell * scale)
+        let cols = (grid.w / self.theme_state.metrics.terminal_cell).floor().max(2.0);
+        let rows = (grid.h / self.theme_state.fonts.terminal_line_height).floor().max(1.0);
+        let width = (cols * self.theme_state.metrics.terminal_cell * scale)
             .round()
             .clamp(0.0, f32::from(u16::MAX)) as u16;
-        let height = (rows * self.fonts.terminal_line_height * scale)
+        let height = (rows * self.theme_state.fonts.terminal_line_height * scale)
             .round()
             .clamp(0.0, f32::from(u16::MAX)) as u16;
         Size {
@@ -784,7 +784,7 @@ impl TincApp {
     }
 
     pub(super) fn sync_terminal_sizes(&mut self) {
-        if !self.ready && !self.has_any_transport() {
+        if !self.flags.ready && !self.has_any_transport() {
             return;
         }
         let Some(tab) = self.tabs.get(self.active) else {
@@ -820,7 +820,7 @@ impl TincApp {
     pub(super) fn point_at(&self, x: f32, y: f32) -> Option<Point> {
         let tab = self.tabs.get(self.active)?;
         let grid = self.grid_rect_for(self.active_pane_rect());
-        let lh = self.fonts.terminal_line_height;
+        let lh = self.theme_state.fonts.terminal_line_height;
         let (first, cut) = tab.viewport();
         let origin = grid.y - cut * lh;
         let row_offset = ((y - origin) / lh).floor().max(0.0) as u64;
@@ -829,7 +829,7 @@ impl TincApp {
             Some(view_row) => view_row.line(tab),
             None => tab.history.1 + tab.rows.len().saturating_sub(1) as u64,
         };
-        let at = ((x - grid.x) / self.metrics.terminal_cell).max(0.0);
+        let at = ((x - grid.x) / self.theme_state.metrics.terminal_cell).max(0.0);
         let col = terminal::char_boundary(tab, line, at);
         Some(Point { line, col })
     }
@@ -841,10 +841,10 @@ impl TincApp {
         if !grid.contains(x, y) {
             return None;
         }
-        let col = ((x - grid.x) / self.metrics.terminal_cell)
+        let col = ((x - grid.x) / self.theme_state.metrics.terminal_cell)
             .floor()
             .clamp(0.0, f32::from(tab.size.cols.saturating_sub(1))) as u16;
-        let row = ((y - grid.y) / self.fonts.terminal_line_height)
+        let row = ((y - grid.y) / self.theme_state.fonts.terminal_line_height)
             .floor()
             .clamp(0.0, f32::from(tab.size.rows.saturating_sub(1))) as u16;
         Some((col, row))
@@ -858,7 +858,7 @@ impl TincApp {
             return None;
         }
         let grid = self.grid_rect_for(pane_rect);
-        let lh = self.fonts.terminal_line_height;
+        let lh = self.theme_state.fonts.terminal_line_height;
         let (first, cut) = tab.viewport();
         let origin = grid.y - cut * lh;
         if y < grid.y || y >= grid.bottom() {

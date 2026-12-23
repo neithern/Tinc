@@ -96,60 +96,60 @@ impl TincApp {
     /// 当鼠标在同一终端格内移动且修饰键未变时直接复用上次 `hover_link`，避免重复扫描。
     pub(super) fn link_at_cached(&mut self, x: f32, y: f32) -> Option<HoveredLink> {
         let link_mod = if cfg!(target_os = "macos") {
-            self.modifiers.super_key()
+            self.input_state.modifiers.super_key()
         } else {
-            self.modifiers.control_key()
+            self.input_state.modifiers.control_key()
         };
         if !link_mod
             || self.settings.open
-            || self.confirm.is_some()
+            || self.window_host.confirm.is_some()
             || self.in_agent_sidebar(x, y)
         {
-            self.hover_link_key = None;
+            self.hover_state.hover_link_key = None;
             return None;
         }
         let (tab, pane_rect) = self.pane_and_rect_at(x, y)?;
         let grid = self.grid_rect_for(pane_rect);
         if !grid.contains(x, y) {
-            self.hover_link_key = None;
+            self.hover_state.hover_link_key = None;
             return None;
         }
-        let lh = self.fonts.terminal_line_height;
+        let lh = self.theme_state.fonts.terminal_line_height;
         let (first, cut) = tab.viewport();
         let origin = grid.y - cut * lh;
         let row_offset = ((y - origin) / lh).floor().max(0.0) as u64;
         let Some(ViewRow::Line(line_no)) = tab.row_at(first + row_offset) else {
-            self.hover_link_key = None;
+            self.hover_state.hover_link_key = None;
             return None;
         };
-        let col = ((x - grid.x) / self.metrics.terminal_cell).floor().max(0.0) as usize;
+        let col = ((x - grid.x) / self.theme_state.metrics.terminal_cell).floor().max(0.0) as usize;
         let key = (tab.id, line_no, col, link_mod);
-        if self.hover_link_key == Some(key) {
-            return self.hover_link.clone();
+        if self.hover_state.hover_link_key == Some(key) {
+            return self.hover_state.hover_link.clone();
         }
         let link = self.link_at_cell(tab, line_no, col);
-        self.hover_link_key = Some(key);
+        self.hover_state.hover_link_key = Some(key);
         link
     }
 
     /// 后台本地路径探测完成后刷新当前光标位置的悬停链接。
     pub(super) fn refresh_hover_link(&mut self) -> bool {
         if self.settings.open
-            || self.confirm.is_some()
-            || !matches!(self.drag, Drag::None)
+            || self.window_host.confirm.is_some()
+            || !matches!(self.pointer.drag, Drag::None)
             || self.hover.is_some()
-            || self.hover_split.is_some()
-            || self.hover_sticky
-            || self.hover_band.is_some()
-            || self.in_agent_sidebar(self.mouse.0, self.mouse.1)
+            || self.hover_state.hover_split.is_some()
+            || self.hover_state.hover_sticky
+            || self.hover_state.hover_band.is_some()
+            || self.in_agent_sidebar(self.input_state.mouse.0, self.input_state.mouse.1)
         {
             return false;
         }
-        self.hover_link_key = None;
-        let (x, y) = self.mouse;
+        self.hover_state.hover_link_key = None;
+        let (x, y) = self.input_state.mouse;
         let link = self.link_at_cached(x, y);
-        if link != self.hover_link {
-            self.hover_link = link;
+        if link != self.hover_state.hover_link {
+            self.hover_state.hover_link = link;
             self.update_cursor_icon();
             return true;
         }
@@ -159,13 +159,13 @@ impl TincApp {
     /// 检测按住 `⌘` 时鼠标位置是否命中 OSC 8 超链接或纯文本网址（支持折行多段与非活动分屏）。
     pub(super) fn link_at(&self, x: f32, y: f32) -> Option<HoveredLink> {
         let link_mod = if cfg!(target_os = "macos") {
-            self.modifiers.super_key()
+            self.input_state.modifiers.super_key()
         } else {
-            self.modifiers.control_key()
+            self.input_state.modifiers.control_key()
         };
         if !link_mod
             || self.settings.open
-            || self.confirm.is_some()
+            || self.window_host.confirm.is_some()
             || self.in_agent_sidebar(x, y)
         {
             return None;
@@ -175,14 +175,14 @@ impl TincApp {
         if !grid.contains(x, y) {
             return None;
         }
-        let lh = self.fonts.terminal_line_height;
+        let lh = self.theme_state.fonts.terminal_line_height;
         let (first, cut) = tab.viewport();
         let origin = grid.y - cut * lh;
         let row_offset = ((y - origin) / lh).floor().max(0.0) as u64;
         let ViewRow::Line(line_no) = tab.row_at(first + row_offset)? else {
             return None;
         };
-        let col = ((x - grid.x) / self.metrics.terminal_cell).floor().max(0.0) as usize;
+        let col = ((x - grid.x) / self.theme_state.metrics.terminal_cell).floor().max(0.0) as usize;
         self.link_at_cell(tab, line_no, col)
     }
 
@@ -292,7 +292,7 @@ impl TincApp {
         // 3. 复用共享 `terminal::locate::locations` 识别本地文件/目录路径
         // （仅查本地短 TTL 缓存，未命中时派发后台线程探测，避免主线程同步 `stat`/`canonicalize`）。
         if let Some((s, e, path, target_line, target_col)) =
-            local_path_at_col_cached(line, col, &tab.cwd, Arc::clone(&self.wake))
+            local_path_at_col_cached(line, col, &tab.cwd, Arc::clone(&self.window_host.wake))
         {
             let label = format_local_label(&path, target_line, target_col);
             return Some(HoveredLink {
@@ -501,7 +501,7 @@ impl TincApp {
         let pane_id = tab.id;
         let hints = self.collect_visible_link_hints(tab);
         if hints.is_empty() {
-            self.link_hints = None;
+            self.hover_state.link_hints = None;
             self.show_notice_level(
                 NoticeLevel::Info,
                 crate::i18n::tr(
@@ -512,7 +512,7 @@ impl TincApp {
             );
             return;
         }
-        self.link_hints = Some(LinkHintState {
+        self.hover_state.link_hints = Some(LinkHintState {
             pane_id,
             hints,
             input: String::new(),

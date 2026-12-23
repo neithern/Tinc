@@ -46,10 +46,10 @@ const SETTINGS_ROW_TALL: f32 = 54.0;
 /// 绘制设置界面（支持独立全窗口模式与弹窗卡片模式）并更新命中列表与最大滚动量。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     app.settings.hits.clear();
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let standalone = app.is_settings_window;
-    let full = Rect::new(0.0, 0.0, app.window_size.0, app.window_size.1);
+    let standalone = app.flags.is_settings_window;
+    let full = Rect::new(0.0, 0.0, app.window_geometry.window_size.0, app.window_geometry.window_size.1);
     if !standalone && draw_scrim {
         frame.rect(full, p.scrim_strong);
     }
@@ -57,11 +57,11 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     let card = if standalone {
         full
     } else {
-        let card_w = SETTINGS_W.min((app.window_size.0 - SETTINGS_MARGIN * 2.0).max(500.0));
-        let card_h = SETTINGS_H.min((app.window_size.1 - SETTINGS_MARGIN * 2.0).max(360.0));
+        let card_w = SETTINGS_W.min((app.window_geometry.window_size.0 - SETTINGS_MARGIN * 2.0).max(500.0));
+        let card_h = SETTINGS_H.min((app.window_geometry.window_size.1 - SETTINGS_MARGIN * 2.0).max(360.0));
         Rect::new(
-            ((app.window_size.0 - card_w) / 2.0).round(),
-            ((app.window_size.1 - card_h) / 2.0).round(),
+            ((app.window_geometry.window_size.0 - card_w) / 2.0).round(),
+            ((app.window_geometry.window_size.1 - card_h) / 2.0).round(),
             card_w,
             card_h,
         )
@@ -96,7 +96,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
 
     // 左侧顶部搜索框（独立窗口在 macOS 非全屏时下移至红绿灯下方，对齐 Winc `46fedcf85`）。
     let is_fullscreen = app
-        .window
+        .window_host.window
         .as_ref()
         .is_some_and(|w| w.fullscreen().is_some());
     let (search_inset, search_top) = if standalone {
@@ -117,7 +117,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     );
     let search_caret = draw_search(app, frame, search);
     if search_caret.is_some() {
-        app.ime_cursor = search_caret;
+        app.ime.cursor = search_caret;
     }
     app.settings.hits.push((search, Hit::Search));
 
@@ -186,7 +186,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
 
     // 右上角「打开设置文件…」按钮：直接打开 config.json。
     let open_label = tr("打开设置文件…", "Open Settings File…");
-    let open_tw = frame.measure(Font::ui(app.fonts.ui_small), open_label);
+    let open_tw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), open_label);
     let open_w = (open_tw + 16.0).ceil();
     let open_x = (open_right - open_w).round();
     if open_x > page_title_end + 12.0 {
@@ -308,7 +308,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
 
 /// 左侧搜索框（对齐 Winc `46fedcf85` `draw_search_box`，复用 `field_box`）。
 fn draw_search(app: &mut App, frame: &mut Frame<'_>, search: Rect) -> Option<Rect> {
-    let p = &*app.palette;
+    let p = &*app.theme_state.palette;
     let focused = app.focused && app.focus == Focus::SettingsSearch;
     field_box(app, frame, search, p.group_bg, focused, false);
     let cy = search.y + search.h / 2.0;
@@ -324,7 +324,7 @@ fn draw_search(app: &mut App, frame: &mut Frame<'_>, search: Rect) -> Option<Rec
 /// 绘制分组小标题。
 fn draw_heading(app: &App, frame: &mut Frame<'_>, x: f32, y: f32, w: f32, title: &str, clip: Rect) -> f32 {
     let rect = Rect::new(x + SETTINGS_INSET, y, w - SETTINGS_INSET, SETTINGS_TITLE);
-    ui_text_small(frame, app, rect.x, rect, title, app.palette.text_dim, clip);
+    ui_text_small(frame, app, rect.x, rect, title, app.theme_state.palette.text_dim, clip);
     rect.bottom()
 }
 
@@ -367,7 +367,7 @@ fn setting_desc_for(app: &App, key: SettingKey) -> Option<std::borrow::Cow<'stat
                 setting_desc(key).map(Cow::Borrowed)
             }
         }
-        SettingKey::LocalKeepAlive => match app.hc_config.local_keep_alive {
+        SettingKey::LocalKeepAlive => match app.hc_runtime.config.local_keep_alive {
             LocalKeepAlive::Off => Some(Cow::Borrowed(tr(
                 "终端随窗口或应用退出",
                 "Terminals exit with the window",
@@ -459,7 +459,7 @@ fn draw_row_label(
     control_x: f32,
     label: RowLabel<'_>,
 ) {
-    let p = &*app.palette;
+    let p = &*app.theme_state.palette;
     let (title_rect, desc_rect) = if label.desc.is_some() {
         let (top, bottom) = two_lines(row);
         (top, Some(bottom))
@@ -469,12 +469,12 @@ fn draw_row_label(
     let x = row.x + SETTINGS_INSET;
     let reset_label = tr("恢复默认", "Reset");
     let reset_reserve = if label.reset_hit.is_some() {
-        frame.measure(Font::ui(app.fonts.ui), reset_label) + 18.0
+        frame.measure(Font::ui(app.theme_state.fonts.ui), reset_label) + 18.0
     } else {
         8.0
     };
     let label_max_w = (control_x - reset_reserve - x).max(24.0);
-    let shown_label = truncate_end(frame, label.title, app.fonts.ui, label_max_w);
+    let shown_label = truncate_end(frame, label.title, app.theme_state.fonts.ui, label_max_w);
     let title_color = if label.enabled { p.text } else { p.text_dim };
     let end = ui_text(frame, app, x, title_rect, &shown_label, title_color, clip);
     if let Some(hit_kind) = label.reset_hit {
@@ -494,7 +494,7 @@ fn draw_row_label(
     if let (Some(desc), Some(bottom)) = (label.desc, desc_rect) {
         let room = (control_x - 12.0 - x).max(0.0);
         if room > 8.0 {
-            let shown = truncate_end(frame, desc, app.fonts.ui_small, room);
+            let shown = truncate_end(frame, desc, app.theme_state.fonts.ui_small, room);
             ui_text_small(frame, app, x, bottom, &shown, p.text_muted, clip);
         }
     }
@@ -511,7 +511,7 @@ fn draw_label_with_reset(
     let enabled = meta.key.is_none_or(|k| crate::app::settings::is_setting_enabled(k, &app.prefs));
     let reset_hit = meta
         .key
-        .filter(|&k| enabled && is_changed(&app.config, &app.hc_config, &app.prefs, k))
+        .filter(|&k| enabled && is_changed(&app.config, &app.hc_runtime.config, &app.prefs, k))
         .map(Hit::Reset);
     draw_row_label(
         app,
@@ -536,7 +536,7 @@ fn draw_setting_group(
     title: &str,
     keys: &[SettingKey],
 ) -> f32 {
-    let palette = std::sync::Arc::clone(&app.palette);
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let GroupLayout { x, mut y, w, clip } = layout;
     y = draw_heading(app, frame, x, y, w, title, clip);
@@ -987,7 +987,7 @@ fn draw_setting_row(
             app,
             frame,
             meta,
-            app.hc_config.backend == TerminalBackend::HerdrCore,
+            app.hc_runtime.config.backend == TerminalBackend::HerdrCore,
             Hit::TerminalBackend,
         ),
         SettingKey::HcPath => draw_hc_path_row(app, frame, row, clip),

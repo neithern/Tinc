@@ -1,0 +1,272 @@
+//! 崩溃历史请求与 PTY 尾部辅助；从 `helper.rs` 拆出以保持单文件精简。
+
+use super::*;
+
+pub(crate) fn pty_msg_meta(msg: &FromHelper) -> Option<(u16, bool)> {
+    match msg {
+        FromHelper::Frame { tab, .. } => Some((*tab, true)),
+        FromHelper::History { tab, .. }
+        | FromHelper::Event { tab, .. }
+        | FromHelper::Blocks { tab, .. }
+        | FromHelper::Process { tab, .. }
+        | FromHelper::Exited { tab, .. }
+        | FromHelper::Disconnected { tab, .. }
+        | FromHelper::Failed { tab, .. } => Some((*tab, false)),
+        FromHelper::Hello { .. } => None,
+    }
+}
+
+pub(crate) fn helper_path() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("TINC_PTY") {
+        return Some(path.into());
+    }
+    let exe = std::env::current_exe().ok()?;
+    let real = std::fs::canonicalize(&exe).unwrap_or(exe);
+    let path = real
+        .parent()?
+        .join(format!("tinc-pty{}", std::env::consts::EXE_SUFFIX));
+    path.exists().then_some(path)
+}
+
+pub(crate) fn integration_dir(config: &Config) -> Option<Vec<u8>> {
+    if config.terminal_shell_integration == Some(false) {
+        return None;
+    }
+    let path = crate::paths::shell_dir()?;
+    Some(os_bytes(path.as_os_str()))
+}
+
+pub(crate) fn local_env(config: &Config, window_key: u32, pane_id: u16) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut env: Vec<(Vec<u8>, Vec<u8>)> = std::env::vars_os()
+        .filter(|(k, _)| {
+            !matches!(
+                k.to_str(),
+                Some("TERM_PROGRAM" | "TINC_WINDOW" | "TINC_PANE" | "TINC_SOCKET")
+            )
+        })
+        .map(|(k, v)| (os_bytes(&k), os_bytes(&v)))
+        .collect();
+    if config.terminal_prompt == Some(false) {
+        env.push((b"WINC_PROMPT".to_vec(), b"0".to_vec()));
+    }
+    env.push((b"TERM_PROGRAM".to_vec(), b"tinc".to_vec()));
+    env.push((b"TINC_WINDOW".to_vec(), window_key.to_string().into_bytes()));
+    env.push((b"TINC_PANE".to_vec(), pane_id.to_string().into_bytes()));
+    if let Some(sock) = crate::ipc::current_socket_path() {
+        env.push((b"TINC_SOCKET".to_vec(), os_bytes(sock.as_os_str())));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // 剔除 macOS 独有的 `LC_CTYPE=UTF-8`（以及空的区域变量）：macOS `ssh` 默认
+        // `SendEnv LANG LC_*` 会将其透传至远端 Linux，导致远端 `setlocale` 失败并退回
+        // `C` locale，引起 SSH 终端输入 CJK 后光标移动/退格错位。
+        env.retain(|(k, v)| {
+            !(k.as_slice() == b"LC_CTYPE" && v.as_slice() == b"UTF-8")
+                && !(matches!(k.as_slice(), b"LANG" | b"LC_ALL" | b"LC_CTYPE") && v.is_empty())
+        });
+        // 从图形界面启动（或清除 `LC_CTYPE=UTF-8`）后若无有效区域设置，补跨平台通用的
+        // UTF-8 `LANG`，防止子 Shell 兜底回退 macOS 专用的 `LC_CTYPE=UTF-8`。
+        if !env
+            .iter()
+            .any(|(k, _)| matches!(k.as_slice(), b"LANG" | b"LC_ALL" | b"LC_CTYPE"))
+        {
+            let locale: &[u8] = if std::path::Path::new("/usr/share/locale/C.UTF-8").is_dir() {
+                b"C.UTF-8"
+            } else {
+                b"en_US.UTF-8"
+            };
+            env.push((b"LANG".to_vec(), locale.to_vec()));
+        }
+    }
+    env
+}
+
+#[cfg(unix)]
+pub(crate) fn os_bytes(s: &std::ffi::OsStr) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    s.as_bytes().to_vec()
+}
+
+#[cfg(not(unix))]
+pub(crate) fn os_bytes(s: &std::ffi::OsStr) -> Vec<u8> {
+    s.to_string_lossy().into_owned().into_bytes()
+}
+
+pub(crate) fn rgb_bytes(c: Color) -> [u8; 3] {
+    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    [b(c.r), b(c.g), b(c.b)]
+}
+
+pub(crate) fn pty_theme(p: &Palette) -> PtyTheme {
+    let mut palette = [[0; 3]; 16];
+    for (slot, &color) in palette.iter_mut().zip(&p.ansi) {
+        *slot = rgb_bytes(color);
+    }
+    PtyTheme {
+        fg: rgb_bytes(p.syntax_text),
+        bg: rgb_bytes(p.editor_bg),
+        cursor: rgb_bytes(p.caret),
+        palette,
+    }
+}
+
+impl TincApp {
+    pub(in crate::app) fn request_history(&mut self, tab_id: u16, (mut from, end): (u64, u64), kind: ReqKind) {
+        if !self.has_any_transport() {
+            return;
+        }
+        while from < end {
+            let to = end.min(from + REQUEST_LINES);
+            self.request_state.next_request = self.request_state.next_request.wrapping_add(1);
+            let req_id = self.request_state.next_request;
+            self.request_state.requests.insert(req_id, (tab_id, kind));
+            self.send_to_pane_transport(
+                tab_id,
+                &ToHelper::History {
+                    tab: tab_id,
+                    id: req_id,
+                    start: from,
+                    end: to,
+                },
+            );
+            from = to;
+        }
+    }
+
+    pub(in crate::app) fn fetch_missing_history(&mut self) {
+        if let Some(id) = self.tabs.get(self.active).map(|t| t.id) {
+            self.fetch_missing_history_for(id);
+        }
+    }
+
+    pub(in crate::app) fn fetch_missing_history_for(&mut self, tab_id: u16) {
+        let Some(range) = self.pane_by_id_mut(tab_id).and_then(|tab| {
+            let range = tab.missing()?;
+            if tab.requested == Some(range) {
+                return None;
+            }
+            tab.requested = Some(range);
+            Some(range)
+        }) else {
+            return;
+        };
+        self.request_history(tab_id, range, ReqKind::View);
+    }
+
+    pub(in crate::app) fn send_visible_credits(&mut self) {
+        let mut due_ids = Vec::new();
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            if std::mem::take(&mut tab.credit_due) {
+                due_ids.push(tab.id);
+            }
+            if let Some(split) = &mut tab.split {
+                for other in &mut split.others {
+                    if std::mem::take(&mut other.credit_due) {
+                        due_ids.push(other.id);
+                    }
+                }
+            }
+        }
+        for id in due_ids {
+            self.send_to_pane_transport(id, &ToHelper::Credit { tab: id });
+        }
+    }
+
+    pub(in crate::app) fn send_bytes_to_pane(&mut self, pane_id: u16, bytes: Vec<u8>) {
+        if bytes.is_empty() {
+            return;
+        }
+        if let Some(hp) = self.hc_runtime.panes.get_mut(&pane_id)
+            && hp.starting
+        {
+            hp.buffer_input(&bytes);
+            return;
+        }
+        if !self.has_any_transport() {
+            return;
+        }
+        let submitted = bytes.contains(&b'\r') || bytes.contains(&b'\n');
+        let credit_due = {
+            let Some(pane) = self.pane_by_id_mut(pane_id) else {
+                return;
+            };
+            if pane.ended.is_some() {
+                return;
+            }
+            pane.typed = true;
+            pane.scroll = 0;
+            pane.scroll_frac = 0.0;
+            pane.jump = None;
+            std::mem::take(&mut pane.credit_due)
+        };
+        self.note_manual_pane_input(pane_id, submitted);
+        let mut rest = bytes.len() as u64;
+        for chunk in bytes.chunks(INPUT_CHUNK) {
+            rest -= chunk.len() as u64;
+            self.send_to_pane_transport(
+                pane_id,
+                &ToHelper::Input {
+                    tab: pane_id,
+                    bytes: chunk.to_vec(),
+                    rest,
+                },
+            );
+        }
+        if credit_due {
+            self.send_to_pane_transport(pane_id, &ToHelper::Credit { tab: pane_id });
+        }
+    }
+
+    pub(in crate::app) fn send_input(&mut self, bytes: Vec<u8>) {
+        self.reset_blink();
+        if bytes.is_empty() {
+            return;
+        }
+        if self.active_tab_broadcast().is_some() {
+            let pane_ids: Vec<u16> = self
+                .tabs
+                .get(self.active)
+                .map(|t| t.split_order().into_iter().map(|p| p.id).collect())
+                .unwrap_or_default();
+            for id in pane_ids {
+                self.send_bytes_to_pane(id, bytes.clone());
+            }
+        } else if let Some(active_id) = self.tabs.get(self.active).map(|t| t.id) {
+            self.send_bytes_to_pane(active_id, bytes);
+        } else {
+            return;
+        }
+        self.request_redraw_with(perf::RedrawCause::Input);
+    }
+
+    /// 按各目标窗格各自的括号粘贴模式编码并发送粘贴文本（开启广播输入时同步发送到本标签所有窗格）。
+    pub(in crate::app) fn paste_text_to_active(&mut self, text: &str) {
+        self.reset_blink();
+        let targets: Vec<(u16, Modes)> = if self.active_tab_broadcast().is_some() {
+            self.tabs
+                .get(self.active)
+                .map(|t| t.split_order().into_iter().map(|p| (p.id, p.modes)).collect())
+                .unwrap_or_default()
+        } else {
+            self.tabs
+                .get(self.active)
+                .map(|t| vec![(t.id, t.modes)])
+                .unwrap_or_default()
+        };
+        if targets.is_empty() {
+            return;
+        }
+        let mut sent = false;
+        for (pane_id, modes) in targets {
+            let mut bytes = Vec::new();
+            input::paste(text, modes, &mut bytes);
+            if !bytes.is_empty() {
+                self.send_bytes_to_pane(pane_id, bytes);
+                sent = true;
+            }
+        }
+        if sent {
+            self.request_redraw_with(perf::RedrawCause::Input);
+        }
+    }
+}
