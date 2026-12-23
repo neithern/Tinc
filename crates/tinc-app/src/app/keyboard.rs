@@ -1273,7 +1273,7 @@ impl TincApp {
         let tab_id = tab.id;
         match self.selected_text_for(tab, false) {
             Ok(Some(text)) => {
-                if let Some(cb) = &mut self.window_host.clipboard {
+                if let Some(cb) = self.clipboard_mut() {
                     let _ = cb.set_text(text);
                 }
                 if clear {
