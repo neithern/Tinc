@@ -1024,6 +1024,40 @@ fn parse_sha256_entry(sums_text: &str, filename: &str) -> Option<String> {
     None
 }
 
+/// 更新包 SHA256 校验失败的原因；任何错误结果都终止安装。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpdateChecksumError {
+    /// 下载或读取 `SHA256SUMS` 失败。
+    Unavailable,
+    /// 清单里没有当前架构的 DMG 条目。
+    MissingEntry,
+    /// 摘要不匹配。
+    Mismatch,
+}
+
+/// `SHA256SUMS` 必须存在、包含当前包条目且摘要匹配，否则 fail-closed。
+fn validate_update_checksum(
+    fetched: bool,
+    sums_text: Option<&str>,
+    filename: &str,
+    digest_matches: impl FnOnce(&str) -> bool,
+) -> Result<(), UpdateChecksumError> {
+    if !fetched {
+        return Err(UpdateChecksumError::Unavailable);
+    }
+    let Some(text) = sums_text else {
+        return Err(UpdateChecksumError::Unavailable);
+    };
+    let Some(expected) = parse_sha256_entry(text, filename) else {
+        return Err(UpdateChecksumError::MissingEntry);
+    };
+    if digest_matches(&expected) {
+        Ok(())
+    } else {
+        Err(UpdateChecksumError::Mismatch)
+    }
+}
+
 /// 预探测待下载文件的 `Content-Length`（跟随重定向后取最后一段响应头）。
 fn fetch_content_length(url: &str) -> Option<u64> {
     let output = Command::new(http_client_bin())
@@ -1192,17 +1226,34 @@ fn download_and_install_update(
         .arg(&sums_url)
         .output()
         .is_ok_and(|out| out.status.success());
-    if sums_fetched
-        && let Ok(sums_text) = std::fs::read_to_string(&sums_path)
-        && let Some(expected) = parse_sha256_entry(&sums_text, &dmg_name)
-        && !verify_sha256(&dmg_path, &expected)
-    {
+    let sums_text = if sums_fetched {
+        std::fs::read_to_string(&sums_path).ok()
+    } else {
+        None
+    };
+    if let Err(reason) = validate_update_checksum(
+        sums_fetched,
+        sums_text.as_deref(),
+        &dmg_name,
+        |expected| verify_sha256(&dmg_path, expected),
+    ) {
         let _ = std::fs::remove_file(&dmg_path);
         let _ = std::fs::remove_file(&sums_path);
-        return fail(
-            tr("更新包 SHA256 校验失败，已终止安装", "Update package SHA256 verification failed")
-                .to_owned(),
-        );
+        let message = match reason {
+            UpdateChecksumError::Unavailable => tr(
+                "无法获取更新包的 SHA256SUMS，已终止安装",
+                "Could not fetch the update SHA256SUMS; installation aborted",
+            ),
+            UpdateChecksumError::MissingEntry => tr(
+                "更新包 SHA256SUMS 缺少对应条目，已终止安装",
+                "The update SHA256SUMS has no entry for this package; installation aborted",
+            ),
+            UpdateChecksumError::Mismatch => tr(
+                "更新包 SHA256 校验失败，已终止安装",
+                "Update package SHA256 verification failed",
+            ),
+        };
+        return fail(message.to_owned());
     }
     let _ = std::fs::remove_file(&sums_path);
 
@@ -1386,9 +1437,9 @@ pub(crate) fn is_newer(remote: &str, local: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::{
-        AUTO_UPDATE_INTERVAL_SECS, dmg_asset_name, is_newer, normalized_version,
-        parse_github_release_json, parse_release_tag_from_url, parse_semver, parse_sha256_entry,
-        should_auto_check_now,
+        AUTO_UPDATE_INTERVAL_SECS, UpdateChecksumError, dmg_asset_name, is_newer,
+        normalized_version, parse_github_release_json, parse_release_tag_from_url, parse_semver,
+        parse_sha256_entry, should_auto_check_now, validate_update_checksum,
     };
 
     #[test]
@@ -1489,6 +1540,32 @@ mod tests {
             Some("fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210".to_owned())
         );
         assert_eq!(parse_sha256_entry(sums, "missing.dmg"), None);
+    }
+
+    #[test]
+    fn update_checksum_is_fail_closed_for_unavailable_missing_and_mismatch() {
+        let name = "Tinc-0.3.86-macos-arm64.dmg";
+        let good = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  Tinc-0.3.86-macos-arm64.dmg\n";
+        assert_eq!(
+            validate_update_checksum(false, Some(good), name, |_| true),
+            Err(UpdateChecksumError::Unavailable)
+        );
+        assert_eq!(
+            validate_update_checksum(true, None, name, |_| true),
+            Err(UpdateChecksumError::Unavailable)
+        );
+        assert_eq!(
+            validate_update_checksum(true, Some(good), "other.dmg", |_| true),
+            Err(UpdateChecksumError::MissingEntry)
+        );
+        assert_eq!(
+            validate_update_checksum(true, Some(good), name, |_| false),
+            Err(UpdateChecksumError::Mismatch)
+        );
+        assert_eq!(
+            validate_update_checksum(true, Some(good), name, |expected| expected == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"),
+            Ok(())
+        );
     }
 
     #[test]

@@ -282,6 +282,23 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
         },
     );
 
+    // 设置页键盘焦点的可见指示环；焦点位于文本输入框时由输入框自身描边承担。
+    let keyboard_focus_active = app.settings.keyboard_hit.is_some()
+        && !matches!(
+            app.focus,
+            Focus::SettingsSearch
+                | Focus::SettingsHcPath
+                | Focus::SettingsAgentArgs
+                | Focus::ShortcutRecord
+        );
+    if keyboard_focus_active
+        && let Some(focused) = app.settings.keyboard_hit
+        && let Some(&(rect, _)) = app.settings.hits.iter().find(|(_, hit)| *hit == focused)
+    {
+        let ring = Stroke::rounded_rect(rect.inset(-1.5, -1.5), RADIUS_ROW + 1.5);
+        frame.stroke(&ring, 2.0, p.accent, card);
+    }
+
     // 卡片本体与（浮层模式下的）遮罩兜底命中。
     app.settings.hits.push((card, Hit::Card));
     if !standalone {
@@ -312,7 +329,7 @@ fn draw_heading(app: &App, frame: &mut Frame<'_>, x: f32, y: f32, w: f32, title:
 }
 
 /// 返回设置项名称下方的说明文字（来自 `SettingKey::spec()`），无说明时返回 `None`。
-fn setting_desc(key: SettingKey) -> Option<&'static str> {
+pub(crate) fn setting_desc(key: SettingKey) -> Option<&'static str> {
     key.spec().desc
 }
 

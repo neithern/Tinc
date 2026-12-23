@@ -437,16 +437,18 @@ impl TincApp {
         let mut redraw = false;
 
         if !self.ipc_waiters.is_empty() {
-            let mut remaining = Vec::with_capacity(self.ipc_waiters.len());
-            for waiter in std::mem::take(&mut self.ipc_waiters) {
-                if now >= waiter.deadline {
+            // 原地移除超时项；没有超时时不分配也不重排整个队列。
+            let mut i = 0;
+            while i < self.ipc_waiters.len() {
+                let deadline = self.ipc_waiters[i].deadline;
+                if now >= deadline {
+                    let waiter = self.ipc_waiters.swap_remove(i);
                     let _ = waiter.reply.send(crate::ipc::json_error("wait_timeout"));
                 } else {
-                    due = Some(due.map_or(waiter.deadline, |d| d.min(waiter.deadline)));
-                    remaining.push(waiter);
+                    due = Some(due.map_or(deadline, |d| d.min(deadline)));
+                    i += 1;
                 }
             }
-            self.ipc_waiters = remaining;
         }
 
         if let Some((_, _, at)) = self.pending_ssh_drops {
@@ -500,26 +502,31 @@ impl TincApp {
         }
 
         if self.error.is_some() && !self.tabs.is_empty() {
-            let hovered_toast = matches!(
-                self.hover,
-                Some(HeaderHit::Toast | HeaderHit::DismissError | HeaderHit::ErrorAction)
-            );
-            let until = self
-                .error_until
-                .get_or_insert_with(|| now + Duration::from_secs(6));
-            if hovered_toast {
-                let min_until = now + Duration::from_secs(2);
-                if *until < min_until {
-                    *until = min_until;
+            // 带恢复动作的 Toast 不自动消失（包括 OSC 52 写入许可这类 Info 级提示），
+            // 避免 6–20 秒后唯一入口丢失；用户执行动作、点关闭或后续提示替换时再清除。
+            let persistent_action = self.error_action.is_some();
+            if !persistent_action {
+                let hovered_toast = matches!(
+                    self.hover,
+                    Some(HeaderHit::Toast | HeaderHit::DismissError | HeaderHit::ErrorAction)
+                );
+                let until = self
+                    .error_until
+                    .get_or_insert_with(|| now + Duration::from_secs(6));
+                if hovered_toast {
+                    let min_until = now + Duration::from_secs(2);
+                    if *until < min_until {
+                        *until = min_until;
+                    }
+                    let next = *until;
+                    due = Some(due.map_or(next, |d| d.min(next)));
+                } else if now >= *until {
+                    self.dismiss_notice();
+                    redraw = true;
+                } else {
+                    let next = *until;
+                    due = Some(due.map_or(next, |d| d.min(next)));
                 }
-                let next = *until;
-                due = Some(due.map_or(next, |d| d.min(next)));
-            } else if now >= *until {
-                self.dismiss_notice();
-                redraw = true;
-            } else {
-                let next = *until;
-                due = Some(due.map_or(next, |d| d.min(next)));
             }
         } else if self.error.is_none() {
             self.error_until = None;
@@ -696,7 +703,7 @@ impl TincApp {
             animations,
             self.is_minimized(),
             self.cached_occluded,
-            self.has_animated_agent_status(),
+            self.has_visible_animated_agent_status(),
         ) {
             let delay = agent_panel::agent_status_anim_interval(self.focused);
             let next = self.last_draw.map_or(now, |last| last + delay);

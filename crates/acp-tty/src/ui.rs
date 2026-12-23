@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use winc_config::Json;
+use winc_json::Json;
 
 use super::acp::AcpBridge;
 use super::format::{format_tool_input_block, summarize_tool_input_plain};
@@ -140,6 +140,8 @@ pub(super) struct TerminalUI {
     pub(super) had_error: AtomicBool,
     pub(super) queue: PromptQueue,
     perm: Mutex<Option<PermPending>>,
+    /// 串行化并发权限请求：同一时刻只展示并占用一个 `perm` 槽，后续请求排队等前一个结束。
+    perm_gate: Mutex<()>,
     session_id: Mutex<String>,
     status_model: Mutex<String>,
     status_usage: Mutex<Option<String>>,
@@ -312,6 +314,7 @@ impl TerminalUI {
             had_error: AtomicBool::new(false),
             queue: PromptQueue::new(),
             perm: Mutex::new(None),
+            perm_gate: Mutex::new(()),
             session_id: Mutex::new(String::new()),
             status_model: Mutex::new("default".to_owned()),
             status_usage: Mutex::new(None),
@@ -800,6 +803,24 @@ impl TerminalUI {
         }
         if !self.is_tty || !self.interactive {
             return Some(pick_permission_option(params, PermissionDecision::Reject));
+        }
+        // ACP 服务端可以并发发起多个 `session/request_permission`；串行展示并依次占用
+        // `perm` 槽，避免后到的请求覆盖前一个线程的等待槽使其永久悬挂。
+        let _permission_gate = match self.perm_gate.lock() {
+            Ok(gate) => gate,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if self.stop.load(Ordering::SeqCst)
+            || !self.is_tty
+            || !self.interactive
+        {
+            return Some(pick_permission_option(params, PermissionDecision::Reject));
+        }
+        if self.skip_permissions() {
+            return Some(pick_permission_option(
+                params,
+                PermissionDecision::AllowAlways,
+            ));
         }
         let tc = params.get("toolCall");
         let summary = tc

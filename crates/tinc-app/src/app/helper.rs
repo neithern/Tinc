@@ -415,6 +415,25 @@ impl TincApp {
         )
     }
 
+    /// 退出收尾前为刚发出的 `Spawn` 留出短暂窗口：排空迟到的 `SessionCreated`，
+    /// 避免快照漏掉新保活窗格、清理阶段又因映射缺失而留下孤儿会话。
+    pub(crate) fn await_pending_daemon_sessions(&mut self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.drain_daemon_ctrl_events();
+            let pending = self.tabs.iter().flat_map(|tab| tab.panes()).any(|pane| {
+                pane.ended.is_none()
+                    && !self.daemon_pool.pane_sessions.contains_key(&pane.id)
+                    && matches!(self.daemon_pool.pane_routes.get(&pane.id), Some(Some(_)))
+            });
+            if !pending || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.drain_daemon_ctrl_events();
+    }
+
     /// 优雅关窗或 `⌘Q` 退出时（在 `save_state()` 之后调用）：按 `LocalKeepAlive` 策略清理无需保留的空闲/已退出 daemon 会话。
     ///
     /// 逐条确认 `Kill` 后直接释放空闲连接；`tinc-pty --daemon` 在无存活会话且无活跃客户端时会自动立即退出。
@@ -453,6 +472,10 @@ impl TincApp {
 
     /// 释放已不再持有任何保活会话或待创建路由的空闲 daemon 连接；连接断开后无会话的 `tinc-pty --daemon` 将自动退出。
     pub(crate) fn release_idle_daemon_transports(&mut self) {
+        // 仍有窗格的崩溃回放在后台等待发送 Spawn 时，保留路由和守护进程连接。
+        if !self.pending_replays.is_empty() {
+            return;
+        }
         self.drain_daemon_ctrl_events();
         let active_sockets: HashSet<&str> = self
             .daemon_pool
@@ -550,7 +573,10 @@ impl TincApp {
                 if last_on_socket {
                     let _ = dc.kill(&session_id, Duration::from_millis(200));
                 } else {
-                    let _ = dc.send_ctrl(&CtrlRequest::Kill { session_id });
+                    let _ = dc.send_ctrl(&CtrlRequest::Kill {
+                        session_id,
+                        request_id: tinc_pty::client::next_ctrl_request_id(),
+                    });
                 }
             }
         } else {
@@ -599,7 +625,10 @@ impl TincApp {
                         // 窗格在 `SessionCreated` 到达前已关闭：补发 `Kill` 避免孤儿会话残留。
                         let sock_path = PathBuf::from(&sock);
                         if let Some(dc) = self.daemon_client_for_socket(&sock_path) {
-                            let _ = dc.send_ctrl(&CtrlRequest::Kill { session_id });
+                            let _ = dc.send_ctrl(&CtrlRequest::Kill {
+                        session_id,
+                        request_id: tinc_pty::client::next_ctrl_request_id(),
+                    });
                         }
                     }
                     Some(pane) if pane.ended.is_none() && !self.hc_panes.contains_key(&tab) => {
@@ -1386,8 +1415,8 @@ impl TincApp {
             if !is_agent {
                 return None;
             }
-            let live: Vec<u32> = if self.dsh_seen_tool_blocks.is_empty() {
-                Vec::new()
+            let live: HashSet<u32> = if self.dsh_seen_tool_blocks.is_empty() {
+                HashSet::new()
             } else {
                 tab.blocks.iter().map(|b| b.id).collect()
             };

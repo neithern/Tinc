@@ -215,13 +215,14 @@ fn draw_entry_row(
                 | AgentPanelHit::LockPane(id)
         ) if id == entry.pane_id
     );
-    let bg = if picking_target && selected {
+    let keyboard_focus = !picking_target && app.focus == Focus::AgentPanel;
+    let bg = if selected && (picking_target || keyboard_focus) {
         if app.focused && app.focus == Focus::AgentPanel {
             Some(p.selected)
         } else {
             Some(p.selected_unfocused)
         }
-    } else if entry.is_active && !picking_target {
+    } else if entry.is_active && !picking_target && !keyboard_focus {
         // 普通导航态与设置页左侧栏一致使用中性灰底色；因为侧栏铺在 `frame_bg` 上，
         // 使用半透明 `p.current_file`（7%/8% 墨色）在浅/深主题下都能稳定形成与设置页相同的灰阶对比。
         Some(p.current_file)

@@ -9,7 +9,7 @@ use winc_pty::Terminal;
 use winc_pty::client::Poll;
 use winc_pty::protocol::{FromHelper, Size, ToHelper};
 
-use super::session::{MAX_RECORD_BYTES, Session};
+use super::session::{MAX_RECORD_BYTES, Session, admit};
 use super::spawn::resolve_spawn_cwd;
 use super::{DaemonServer, ServerConfig, run_server};
 use crate::client::DaemonClient;
@@ -31,6 +31,7 @@ fn make_test_session(
         credit: true,
         eof: exited_code.is_some(),
         input: VecDeque::new(),
+        pasting: None,
         title: String::new(),
         cwd: String::new(),
         last_status: None,
@@ -497,6 +498,7 @@ fn batch_kill_four_sessions_and_immediate_drop_leaves_zero_orphans() {
         client
             .send_ctrl(&crate::protocol::CtrlRequest::Kill {
                 session_id: sid.clone(),
+                request_id: crate::client::next_ctrl_request_id(),
             })
             .expect("send non-blocking kill");
     }
@@ -519,4 +521,24 @@ fn batch_kill_four_sessions_and_immediate_drop_leaves_zero_orphans() {
     drop(probe);
     let _ = srv_handle.join();
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn input_admission_accepts_or_rejects_whole_batch() {
+    let max = super::MAX_PENDING_INPUT as u64;
+    let mut pasting = None;
+    // 本批总共放不下：整批拒绝，中间分块不会漏进来。
+    assert!(!admit(&mut pasting, (max - 1) as usize, 2, 1));
+    assert_eq!(pasting, Some(false));
+    assert!(!admit(&mut pasting, 0, 2, 0));
+    assert_eq!(pasting, None, "rest=0 closes the batch");
+
+    // 新的一批超出上限：拒绝；恰好放下：接受。
+    assert!(!admit(&mut pasting, 0, 0, max + 1));
+    assert_eq!(pasting, Some(false));
+    assert!(!admit(&mut pasting, 0, 0, 0));
+    assert!(admit(&mut pasting, 10, 10, max - 20));
+    assert_eq!(pasting, Some(true));
+    assert!(admit(&mut pasting, 0, max as usize, 0), "already-admitted batch keeps all chunks");
+    assert_eq!(pasting, None);
 }

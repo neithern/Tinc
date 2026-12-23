@@ -596,3 +596,41 @@ fn from_config_json_str_with_hc_parses_both_sections_in_single_pass() {
     assert_eq!(empty_prefs, TincPrefs::default());
     assert_eq!(empty_hc, crate::app::hc::HcConfig::default());
 }
+
+#[test]
+fn keyboard_navigation_skips_modal_chrome_and_cycles_both_ways() {
+    assert!(!super::is_keyboard_navigable(super::Hit::Backdrop));
+    assert!(!super::is_keyboard_navigable(super::Hit::Card));
+    assert!(!super::is_keyboard_navigable(super::Hit::Close));
+    assert!(super::is_keyboard_navigable(super::Hit::Search));
+    assert!(super::is_keyboard_navigable(super::Hit::Page(Page::Agent)));
+    // 搜索态跳过左侧导航/搜索框，直接进入正文结果控件。
+    assert!(!super::is_keyboard_result_hit(super::Hit::Search));
+    assert!(!super::is_keyboard_result_hit(super::Hit::Page(Page::Agent)));
+    assert!(!super::is_keyboard_result_hit(super::Hit::OpenConfig));
+    assert!(super::is_keyboard_result_hit(super::Hit::InlineAgentEnabled));
+
+    assert_eq!(super::step_keyboard_index(None, 0, true), None);
+    assert_eq!(super::step_keyboard_index(None, 3, true), Some(0));
+    assert_eq!(super::step_keyboard_index(None, 3, false), Some(2));
+    assert_eq!(super::step_keyboard_index(Some(2), 3, true), Some(0));
+    assert_eq!(super::step_keyboard_index(Some(0), 3, false), Some(2));
+    assert_eq!(super::step_keyboard_index(Some(1), 3, true), Some(2));
+}
+
+#[test]
+fn hovered_setting_controls_map_to_their_setting_keys() {
+    assert_eq!(
+        super::setting_key_for_hit(super::Hit::CursorBlinking),
+        Some(SettingKey::CursorBlinking)
+    );
+    assert_eq!(
+        super::setting_key_for_hit(super::Hit::ThemeMode(crate::app::settings::ThemeChoice::Auto)),
+        Some(SettingKey::ThemeMode)
+    );
+    assert_eq!(
+        super::setting_key_for_hit(super::Hit::Reset(SettingKey::Scrollback)),
+        Some(SettingKey::Scrollback)
+    );
+    assert_eq!(super::setting_key_for_hit(super::Hit::RefreshAgents), None);
+}

@@ -247,13 +247,8 @@ pub fn ssh_control_dir_path() -> PathBuf {
 /// 返回 OpenSSH `ControlPath` 复用套接字目录（放在 `/tmp` 下以保证路径远小于 macOS 104 字节上限）。
 #[cfg(unix)]
 pub fn ssh_control_dir() -> Option<PathBuf> {
-    let dir = ssh_control_dir_path();
-    if std::fs::create_dir_all(&dir).is_err() {
-        return None;
-    }
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
-    Some(dir)
+    // 保留 /tmp 短路径以避开 macOS 104 字节 Unix socket 上限，但复用带属主/符号链接/权限校验的创建逻辑。
+    tinc_pty::secure_private_dir(&ssh_control_dir_path())
 }
 
 /// 将路径中的 `$HOME` 前缀缩短为 `~`，便于在标签、列表和设置项中紧凑展示。

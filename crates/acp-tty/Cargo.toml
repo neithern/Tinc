@@ -14,10 +14,10 @@ path = "src/main.rs"
 [dependencies]
 memchr.workspace = true
 pulldown-cmark.workspace = true
-winc-core.workspace = true
+winc-core = { package = "tinc-winc-core-min", path = "../../shims/winc-core-min" }
 winc-pty.workspace = true
 winc-version.workspace = true
-winc-config = { package = "tinc-winc-config", path = "../../shims/winc-config" }
+winc-json = { package = "tinc-winc-json", path = "../../shims/winc-json" }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

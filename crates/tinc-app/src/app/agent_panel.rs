@@ -49,6 +49,11 @@ pub(crate) enum AgentVisualState {
 }
 
 impl AgentVisualState {
+    /// 是否驱动小图标动画（仅 `Working` 与 `Blocked`）。
+    pub(crate) const fn is_animated(self) -> bool {
+        matches!(self, Self::Working | Self::Blocked)
+    }
+
     /// 聚合优先级：`Blocked > Error > Working > DoneUnread > Idle/Ended`。
     pub(crate) const fn priority(self) -> u8 {
         match self {
@@ -436,6 +441,28 @@ impl TincApp {
     /// 是否存在需要驱动小图标动画的 Agent 状态（仅 `Working` 与 `Blocked` 动效，其余零空转）。
     pub(crate) fn has_animated_agent_status(&self) -> bool {
         has_animated_snapshot(self.agent_panel.cached_snapshots.values())
+    }
+
+    /// 当前帧里是否真的能看到带动画的 Agent 图标；不可见的后台标签不驱动整窗重绘。
+    pub(crate) fn has_visible_animated_agent_status(&self) -> bool {
+        if self.is_settings_window || self.settings.open {
+            return false;
+        }
+        if self.agent_panel.open
+            || self.agent_panel.popover_anchor.is_some()
+            || self.agent_panel.popover_leaving.is_some()
+        {
+            return self.has_animated_agent_status();
+        }
+        self.header_hits.iter().any(|(_, hit)| {
+            let HeaderHit::Tab(i) = hit else {
+                return false;
+            };
+            self.tabs
+                .get(*i)
+                .and_then(|tab| self.tab_header_meta(tab.id))
+                .is_some_and(header_meta_has_animated_badge)
+        })
     }
 
     /// 返回当前 Agent 状态图标动画的连续相位（秒）。
@@ -1361,12 +1388,14 @@ pub(crate) fn aggregate_attention_level<'a>(
 pub(crate) fn has_animated_snapshot<'a>(
     snapshots: impl IntoIterator<Item = &'a PaneAgentSnapshot>,
 ) -> bool {
-    snapshots.into_iter().any(|s| {
-        matches!(
-            s.visual_state,
-            AgentVisualState::Working | AgentVisualState::Blocked
-        )
-    })
+    snapshots.into_iter().any(|s| s.visual_state.is_animated())
+}
+
+/// 只有实际绘制的徽标/领先状态点决定该可见标签是否需要动画帧。
+fn header_meta_has_animated_badge(meta: &TabHeaderMeta) -> bool {
+    meta.agent_badges.iter().any(|badge| badge.visual_state.is_animated())
+        || (meta.agent_badges.is_empty()
+            && meta.visual_state.is_some_and(AgentVisualState::is_animated))
 }
 
 /// 从单个标签下各窗格的统一快照聚合 `TabHeaderMeta`（代表图标、视觉状态与进度条）。
@@ -1974,6 +2003,26 @@ mod tests {
         assert_eq!(cache.len(), 1);
         assert!(cache.contains_key(&1));
         assert!(!super::retain_live_snapshots(&mut cache, &[1]));
+    }
+
+    #[test]
+    fn header_animation_gate_uses_only_visible_badges() {
+        let mut meta = TabHeaderMeta::default();
+        assert!(!super::header_meta_has_animated_badge(&meta));
+
+        // 无 Agent 徽标时，标签左侧的领先状态点由 aggregate visual_state 决定。
+        meta.visual_state = Some(AgentVisualState::Working);
+        assert!(super::header_meta_has_animated_badge(&meta));
+
+        // 有徽标时只认真正绘制的前三个徽标，不看聚合的静态最高优先级。
+        meta.agent_badges.push(TabAgentBadge {
+            kind: AgentKind::Claude,
+            visual_state: AgentVisualState::Error,
+            progress: None,
+        });
+        assert!(!super::header_meta_has_animated_badge(&meta));
+        meta.agent_badges[0].visual_state = AgentVisualState::Blocked;
+        assert!(super::header_meta_has_animated_badge(&meta));
     }
 }
 

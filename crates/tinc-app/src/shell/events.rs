@@ -166,6 +166,18 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     });
                 }
             }
+            TincEvent::ReplayReady {
+                window_key,
+                pane_id,
+                bytes,
+            } => {
+                if let Some(slot) = self.slot_mut(window_key)
+                    && !slot.app.should_close
+                {
+                    slot.app.complete_deferred_replay(pane_id, bytes);
+                }
+            }
+
             TincEvent::NewWindow => self.spawn_and_raise_window(event_loop),
             TincEvent::OpenSettings(page) => {
                 self.open_settings_window(event_loop, page);

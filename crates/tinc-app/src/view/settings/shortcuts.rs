@@ -286,6 +286,22 @@ fn draw_shortcut_pill(
         return pill.x;
     }
 
+    // 「行内 Agent 快捷指令」的默认触发键是空提示符下的 `?`，并非未设置；
+    // 绑定自定义组合键时 `?` 才让位，恢复到 None 时仍显式展示这个内建默认入口。
+    if action == ShortcutAction::OpenInlineAgent && app.shortcuts.chord(action).is_none() {
+        let caps = ["?"];
+        let caps_w = measure_keycaps(frame, font, &caps);
+        let pill_w = (caps_w + 12.0).ceil().max(40.0);
+        let pill = Rect::new(row.right() - SETTINGS_INSET - pill_w, pill_y, pill_w, pill_h);
+        if hovered {
+            frame.rect_clipped(pill, RADIUS_ROW, p.hover, clip);
+            outline(frame, p.popup_border, pill, RADIUS_ROW, clip);
+        }
+        draw_keycaps_in_rect(app, frame, pill, &caps, clip);
+        push_clipped_hit(&mut app.settings.hits, pill, clip, hit);
+        return pill.x;
+    }
+
     if let Some(chord) = app.shortcuts.chord(action) {
         let (caps, len) = chord.keycaps(is_macos);
         let caps_w = measure_keycaps(frame, font, &caps[..len]);

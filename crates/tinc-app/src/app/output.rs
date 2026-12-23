@@ -37,6 +37,62 @@ impl TincApp {
         Some(start_output(&dir, saved))
     }
 
+    /// 规划恢复窗格的输出文件；若存在崩溃回放文件，返回待后台读取的路径。
+    pub(super) fn start_pane_output_deferred(
+        &self,
+        saved: Option<&str>,
+    ) -> Option<(OutputStart, Option<PathBuf>)> {
+        let dir = self.terminal_outputs_dir()?;
+        Some(start_output_deferred(&dir, saved))
+    }
+
+    /// 将读取崩溃回放的磁盘 I/O 移到后台线程；读完后经 `TincEvent::ReplayReady` 再发 Spawn。
+    pub(super) fn defer_replay_spawn(
+        &mut self,
+        pane_id: u16,
+        spawn: ToHelper,
+        welcome: Vec<u8>,
+        replay_path: PathBuf,
+    ) {
+        let shell = self.shell.clone();
+        let wake = Arc::clone(&self.wake);
+        let loaded = std::thread::Builder::new()
+            .name(format!("tinc-replay-{pane_id}"))
+            .spawn(move || {
+                let bytes = load_replay_bytes(&replay_path);
+                shell.notify_replay_ready(pane_id, bytes);
+                wake();
+            });
+        if loaded.is_ok() {
+            self.pending_replays
+                .insert(pane_id, PendingReplaySpawn { spawn, welcome });
+        } else {
+            // 线程创建失败：退回无回放启动，至少不丢失 Spawn。
+            let mut spawn = spawn;
+            if let ToHelper::Spawn { replay, .. } = &mut spawn {
+                replay.extend_from_slice(&welcome);
+            }
+            self.spawn_local_on_routed_transport(pane_id, &spawn);
+        }
+    }
+
+    /// 后台回放就绪：补上回放与欢迎输出后发出延迟的 Spawn。
+    pub(crate) fn complete_deferred_replay(&mut self, pane_id: u16, mut bytes: Vec<u8>) {
+        let Some(mut pending) = self.pending_replays.remove(&pane_id) else {
+            return;
+        };
+        if self.pane_by_id(pane_id).is_none() {
+            return;
+        }
+        bytes.extend_from_slice(&pending.welcome);
+        if let ToHelper::Spawn { replay, .. } = &mut pending.spawn {
+            *replay = bytes;
+        }
+        self.spawn_local_on_routed_transport(pane_id, &pending.spawn);
+        self.release_idle_daemon_transports();
+        self.request_redraw();
+    }
+
     /// 清除所有窗格的输出记录标记，并通知 `tinc-pty` 取消保存且删掉旧文件，
     /// 避免正常关窗或退出时多余落盘（仅异常崩溃退出时由 `tinc-pty` 自动落盘恢复）。
     pub(crate) fn discard_terminal_outputs(&mut self) {
@@ -119,31 +175,44 @@ fn is_safe_output_name(name: &str) -> bool {
 /// 恢复会话时沿用上次的文件名 `saved`，读出其中最多 1 MiB 的输出并在末尾附加一行淡色说明；
 /// 新建窗格或无旧文件名时生成新的唯一文件名。
 pub(super) fn start_output(dir: &Path, saved: Option<&str>) -> OutputStart {
+    let (mut start, replay_path) = start_output_deferred(dir, saved);
+    if let Some(path) = replay_path {
+        start.replay = load_replay_bytes(&path);
+    }
+    start
+}
+
+/// 只规划输出文件名/录制路径；回放文件存在时把读取留给后台线程。
+pub(super) fn start_output_deferred(dir: &Path, saved: Option<&str>) -> (OutputStart, Option<PathBuf>) {
     let valid_saved = saved.filter(|s| is_safe_output_name(s));
     let name = valid_saved.map_or_else(new_name, str::to_owned);
     let path = dir.join(&name);
+    let has_replay = valid_saved.is_some()
+        && std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
+    (
+        OutputStart {
+            name,
+            replay: Vec::new(),
+            record: os_bytes(path.as_os_str()),
+        },
+        has_replay.then_some(path),
+    )
+}
+
+/// 读取最多 1 MiB 的崩溃回放，并附加恢复提示；可在后台线程调用。
+pub(super) fn load_replay_bytes(path: &Path) -> Vec<u8> {
     let mut bytes = Vec::new();
-    if valid_saved.is_some()
-        && std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file())
-    {
-        let read = std::fs::File::open(&path)
-            .and_then(|file| file.take(REPLAY_BYTES).read_to_end(&mut bytes));
-        if read.is_ok_and(|n| n > 0) {
-            let note = winc_i18n::t!("terminal-output-restored");
-            // 崩溃前可能处于备用屏幕或隐藏光标状态，先复位常见终端模式再打印提示。
-            bytes.extend_from_slice(
-                format!("\r\n\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[0m\x1b[0;2m{note}\x1b[0m\r\n")
-                    .as_bytes(),
-            );
-        } else {
-            bytes.clear();
-        }
+    let read = std::fs::File::open(path).and_then(|file| file.take(REPLAY_BYTES).read_to_end(&mut bytes));
+    if read.is_ok_and(|n| n > 0) {
+        let note = winc_i18n::t!("terminal-output-restored");
+        // 崩溃前可能处于备用屏幕或隐藏光标状态，先复位常见终端模式再打印提示。
+        bytes.extend_from_slice(
+            format!("\r\n\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[0m\x1b[0;2m{note}\x1b[0m\r\n").as_bytes(),
+        );
+    } else {
+        bytes.clear();
     }
-    OutputStart {
-        name,
-        replay: bytes,
-        record: os_bytes(path.as_os_str()),
-    }
+    bytes
 }
 
 /// 清理 `dir` 中不在 `keep` 里的孤立输出文件以及未写完的临时文件。
@@ -261,6 +330,23 @@ mod tests {
         assert_ne!(started.name, "../secret.txt");
         assert!(started.replay.is_empty());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deferred_start_does_not_read_replay_until_loader_runs() {
+        let dir = std::env::temp_dir().join(format!("tinc-output-deferred-{}", new_name()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let saved_name = "pane-deferred-1";
+        std::fs::write(dir.join(saved_name), b"deferred replay\r\n").unwrap();
+
+        let (start, path) = start_output_deferred(&dir, Some(saved_name));
+        assert_eq!(start.name, saved_name);
+        assert!(start.replay.is_empty());
+        let path = path.expect("existing replay path");
+        let loaded = load_replay_bytes(&path);
+        assert!(String::from_utf8_lossy(&loaded).starts_with("deferred replay\r\n"));
+        assert_eq!(loaded, start_output(&dir, Some(saved_name)).replay);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

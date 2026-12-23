@@ -228,9 +228,16 @@ impl TincApp {
     ) -> Option<(Rect, Cow<'static, str>, Option<Cow<'static, str>>)> {
         if self.settings.open {
             let hit = self.settings.hover?;
-            let (label, shortcut) = Self::settings_tooltip_spec(hit)?;
             let rect = self.settings.rect_of(hit)?;
-            return Some((rect, Cow::Borrowed(label), shortcut));
+            if let Some((label, shortcut)) = Self::settings_tooltip_spec(hit) {
+                return Some((rect, Cow::Borrowed(label), shortcut));
+            }
+            if let Some(desc) = settings::setting_key_for_hit(hit)
+                .and_then(crate::view::setting_description)
+            {
+                return Some((rect, Cow::Borrowed(desc), None));
+            }
+            return None;
         }
         if let Some(hit) = self.agent_panel.hover {
             let (label, shortcut) = self.agent_panel_tooltip_spec(hit)?;

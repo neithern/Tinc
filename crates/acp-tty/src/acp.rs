@@ -8,7 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use winc_config::Json;
+use winc_json::Json;
 
 use crate::json_writer::JsonWriter;
 use crate::registry::AcpServerSpec;

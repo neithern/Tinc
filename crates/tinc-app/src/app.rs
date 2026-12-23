@@ -653,6 +653,12 @@ pub(crate) struct ToastAction {
 
 type LeavingToast = (String, NoticeLevel, Option<ToastAction>, Instant);
 
+/// 待后台读取的崩溃回放：读完再发 Spawn，避免首帧前在主线程阻塞磁盘读。
+pub(crate) struct PendingReplaySpawn {
+    pub(crate) spawn: ToHelper,
+    pub(crate) welcome: Vec<u8>,
+}
+
 /// Tinc 单窗口状态：只保留终端主窗口必需字段。
 pub struct TincApp {
     /// 窗口编号（由外壳分配，用于 `TINC_WINDOW` 环境变量与 IPC 标识）。
@@ -823,6 +829,9 @@ pub struct TincApp {
     restore_state: Option<Box<state::SavedWindow>>,
     /// 新版本首次启动时待写入首个活动终端窗格的 `--help` 欢迎字节流（可选绑定目标窗格 ID）。
     welcome_replay: Option<(Option<u16>, Vec<u8>)>,
+    /// 已建好 Spawn 但尚在后台读取崩溃回放的窗格（等 `ReplayReady` 后发出）。
+    #[allow(clippy::box_collection)] // 用 8 字节字段保住 `TincApp` 的 4096 B inline 体积预算。
+    pending_replays: Box<std::collections::HashMap<u16, PendingReplaySpawn>>,
     /// 正在重命名的标签 `(tab_id, field)`。
     pub(crate) rename: Option<Box<(u16, TextField)>>,
     /// 查找条状态。
@@ -1156,6 +1165,7 @@ impl TincApp {
             pinch_acc: 0.0,
             client: prewarmed_client,
             daemon_pool: Box::default(),
+            pending_replays: Box::default(),
             ready: false,
             crashed: false,
             tabs: Vec::new(),

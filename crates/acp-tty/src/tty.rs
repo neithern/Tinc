@@ -2,7 +2,9 @@
 
 #![allow(unsafe_code)]
 
-use std::io::{self, BufRead};
+use std::io;
+#[cfg(not(unix))]
+use std::io::BufRead;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 #[cfg(unix)]
@@ -11,7 +13,7 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicI32};
 
 #[cfg(unix)]
-use winc_config::Json;
+use winc_json::Json;
 
 #[cfg(unix)]
 use super::acp::AcpBridge;
@@ -1294,18 +1296,99 @@ pub(super) fn run_tty_loop(
 }
 
 pub(super) fn run_pipe_loop(ui: &Arc<TerminalUI>) {
-    let stdin = io::stdin();
-    for line in stdin.lock().lines() {
-        if ui.stop.load(Ordering::SeqCst) {
-            break;
+    // 非交互 stdio 流模式同样需要响应 SIGTERM/SIGHUP：旧实现阻塞在 stdin.lines()，
+    // 信号处理只置位标志、主循环却读不到下一行，导致进程和 ACP 子进程长期悬挂。
+    #[cfg(unix)]
+    {
+
+        let mut buffer = Vec::new();
+        loop {
+            let mut fds = [
+                libc::pollfd {
+                    fd: libc::STDIN_FILENO,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: ui.wake_r,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            // SAFETY: `fds` 为有效连续 pollfd 栈数组，长度与 nfds 一致。
+            let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            if ready < 0 {
+                if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                break;
+            }
+            if fds[1].revents != 0 {
+                ui.drain_wake();
+                if signal_stop_requested() {
+                    ui.stop.store(true, Ordering::SeqCst);
+                }
+                if ui.stop.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+            if fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) == 0 {
+                continue;
+            }
+            let mut chunk = [0u8; 4096];
+            // SAFETY: `chunk` 为有效可写栈缓冲区，长度与 read 的长度参数一致。
+            let n = unsafe { libc::read(libc::STDIN_FILENO, chunk.as_mut_ptr().cast(), chunk.len()) };
+            if n <= 0 {
+                break;
+            }
+            buffer.extend_from_slice(&chunk[..n as usize]);
+            while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
+                let end = if pos > 0 && buffer[pos - 1] == b'\r' { pos - 1 } else { pos };
+                let line = &buffer[..end];
+                if let Ok(text) = std::str::from_utf8(line)
+                    && !text.trim().is_empty()
+                {
+                    ui.submit(text);
+                }
+                buffer.drain(..=pos);
+                if ui.stop.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+            if ui.stop.load(Ordering::SeqCst) {
+                break;
+            }
         }
-        if let Ok(text) = line
-            && !text.trim().is_empty()
-        {
-            ui.submit(&text);
+        // EOF 时最后一行可能没有换行；与 `BufRead::lines()` 保持一致。
+        if !ui.stop.load(Ordering::SeqCst) {
+            let end = buffer
+                .iter()
+                .rposition(|&b| b != b'\r' && b != b'\n')
+                .map_or(0, |i| i + 1);
+            let last = &buffer[..end];
+            if let Ok(text) = std::str::from_utf8(last)
+                && !text.trim().is_empty()
+            {
+                ui.submit(text);
+            }
         }
+        ui.queue.push(None);
     }
-    ui.queue.push(None);
+    #[cfg(not(unix))]
+    {
+        let stdin = io::stdin();
+        for line in stdin.lock().lines() {
+            if ui.stop.load(Ordering::SeqCst) {
+                break;
+            }
+            if let Ok(text) = line
+                && !text.trim().is_empty()
+            {
+                ui.submit(&text);
+            }
+        }
+        ui.queue.push(None);
+    }
 }
 
 #[cfg(test)]

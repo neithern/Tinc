@@ -69,6 +69,8 @@ const READ_BUDGET: usize = 1 << 20;
 const BACKGROUND_BUDGET: usize = 8 << 10;
 #[cfg(unix)]
 const MAX_PENDING_INPUT: usize = 16 << 20;
+/// 单次 `read_client` 最多处理的入站字节数；聊天型客户端分多轮消费，避免饿死其他会话。
+const CLIENT_READ_BUDGET: usize = 256 << 10;
 #[cfg(unix)]
 const HISTORY_CHUNK: usize = 8 << 20;
 #[cfg(unix)]
@@ -89,7 +91,7 @@ extern "C" fn on_signal(_sig: libc::c_int) {
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
-    /// 可选自定义 socket 路径（指定时跳过写入全局 `active-v1.path`，用于测试隔离）。
+    /// 可选自定义 socket 路径（指定时跳过写入全局 `active-v<version>.path`，用于测试隔离）。
     pub socket_path: Option<PathBuf>,
     /// 是否保持前台运行（不调用 `setsid`、不重定向 stdio）。
     pub foreground: bool,
@@ -241,10 +243,11 @@ impl DaemonServer {
         }
     }
 
-    fn queue_session_ack(&mut self, client_id: u64, found: bool) {
+    fn queue_session_ack(&mut self, client_id: u64, found: bool, request_id: u32) {
         self.queue_client_ctrl(
             client_id,
             &CtrlResponse::Ack {
+                request_id,
                 ok: found,
                 reason: (!found).then(|| "session not found".to_owned()),
             },
@@ -290,6 +293,7 @@ impl DaemonServer {
         let mut frames = Vec::new();
         let mut raw_pty_msgs = Vec::new();
         if let Some(client) = self.clients.get_mut(&client_id) {
+            let mut read_bytes = 0usize;
             loop {
                 match client.read_into(&mut self.buf) {
                     Ok(0) => {
@@ -297,6 +301,7 @@ impl DaemonServer {
                         break;
                     }
                     Ok(n) => {
+                        read_bytes += n;
                         if client.is_stdio() {
                             client.pty_decoder.push(&self.buf[..n]);
                             loop {
@@ -322,7 +327,7 @@ impl DaemonServer {
                                 }
                             }
                         }
-                        if client.closed {
+                        if client.closed || read_bytes >= CLIENT_READ_BUDGET {
                             break;
                         }
                     }
@@ -369,6 +374,7 @@ impl DaemonServer {
                     self.queue_client_ctrl(
                         client_id,
                         &CtrlResponse::Ack {
+                            request_id: 0,
                             ok: false,
                             reason: Some(format!(
                                 "protocol mismatch: expected {PROTOCOL_VERSION}, got {protocol_ver}"
@@ -510,31 +516,31 @@ impl DaemonServer {
                     }
                 }
             }
-            CtrlRequest::Detach { session_id } => {
+            CtrlRequest::Detach { session_id, request_id } => {
                 let found = if let Some(sess) = self.sessions.get_mut(&session_id) {
                     sess.attached = None;
                     true
                 } else {
                     false
                 };
-                self.queue_session_ack(client_id, found);
+                self.queue_session_ack(client_id, found, request_id);
             }
-            CtrlRequest::Kill { session_id } => {
+            CtrlRequest::Kill { session_id, request_id } => {
                 let found = if let Some(sess) = self.sessions.get_mut(&session_id) {
                     sess.initiate_kill();
                     true
                 } else {
                     false
                 };
-                self.queue_session_ack(client_id, found);
+                self.queue_session_ack(client_id, found, request_id);
             }
-            CtrlRequest::PruneDetached => {
+            CtrlRequest::PruneDetached { request_id } => {
                 for sess in self.sessions.values_mut() {
                     if sess.attached.is_none() && sess.closing.is_none() {
                         sess.initiate_kill();
                     }
                 }
-                self.queue_session_ack(client_id, true);
+                self.queue_session_ack(client_id, true, request_id);
             }
         }
     }
@@ -633,6 +639,7 @@ impl DaemonServer {
                                 credit: true,
                                 eof: false,
                                 input: VecDeque::new(),
+                                pasting: None,
                                 title: String::new(),
                                 cwd: effective_cwd,
                                 last_status: None,
@@ -671,11 +678,11 @@ impl DaemonServer {
                     }
                 }
             }
-            ToHelper::Input { tab, bytes, .. } => {
+            ToHelper::Input { tab, bytes, rest } => {
                 if let Some(sess) = self.session_for_tab_mut(client_id, tab)
                     && sess.master.is_some()
                     && !sess.eof
-                    && sess.input.len() + bytes.len() <= MAX_PENDING_INPUT
+                    && sess.admit_input(bytes.len(), rest)
                 {
                     sess.input.extend(bytes);
                     sess.write_input_nonblocking();
@@ -846,14 +853,17 @@ impl DaemonServer {
         let mut to_remove = Vec::new();
         for (sid, sess) in &mut self.sessions {
             if let Some(deadline) = sess.closing {
-                if sess.child_pid.is_none() {
+                if sess.child_pid.is_none() && !sess.md_filter.is_active() {
                     to_remove.push(sid.clone());
                 } else if now >= deadline {
                     sess.force_kill();
                     // 再给一个宽限轮次让 waitpid 回收，避免僵尸进程。
                     sess.closing = Some(now + Duration::from_millis(200));
                 }
-            } else if sess.exited_code.is_some() && sess.attached.is_none() {
+            } else if sess.exited_code.is_some()
+                && sess.attached.is_none()
+                && !sess.md_filter.is_active()
+            {
                 // 已退出且无人附加的空壳会话直接回收，避免阻止守护进程 60s 空闲自退。
                 to_remove.push(sid.clone());
             }
@@ -1002,11 +1012,23 @@ impl DaemonServer {
     }
 
     fn poll_timeout_ms(&self) -> libc::c_int {
+        // 只要有 md filter 在收发，就维持 16ms 节奏以便及时排水。
         if self.sessions.values().any(|s| s.md_filter.is_active()) {
-            16
-        } else {
-            50
+            return 16;
         }
+        // 否则按下一个真实期限睡眠：进程名轮询（200ms）或最近一个会话关闭期限。
+        let now = Instant::now();
+        let mut wait = PROCESS_POLL_INTERVAL;
+        if let Some(at) = self.last_process_poll {
+            wait = wait.min((at + PROCESS_POLL_INTERVAL).saturating_duration_since(now));
+        }
+        for sess in self.sessions.values() {
+            if let Some(deadline) = sess.closing {
+                wait = wait.min(deadline.saturating_duration_since(now));
+            }
+        }
+        let ms = wait.as_millis().min(PROCESS_POLL_INTERVAL.as_millis()) as i64;
+        ms.clamp(1, libc::c_int::MAX as i64) as libc::c_int
     }
 
     fn tick_after_poll(&mut self) {
@@ -1053,6 +1075,9 @@ impl DaemonServer {
         loop {
             self.reap_children();
             self.settle_closing();
+            for sess in self.sessions.values_mut() {
+                sess.drain_md_filter();
+            }
             if self.sessions.is_empty() || Instant::now() >= deadline {
                 break;
             }

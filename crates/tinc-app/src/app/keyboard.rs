@@ -286,6 +286,70 @@ impl TincApp {
         true
     }
 
+    /// 当前设置页键盘导航是否生效（文本输入框仍由字段处理，不抢方向键/Enter）。
+    fn settings_keyboard_nav_active(&self) -> bool {
+        self.settings.open
+            && self.settings.keyboard_hit.is_some()
+            && !matches!(
+                self.focus,
+                Focus::SettingsSearch
+                    | Focus::SettingsHcPath
+                    | Focus::SettingsAgentArgs
+                    | Focus::ShortcutRecord
+            )
+    }
+
+    /// 将文本字段焦点映射为对应的设置命中项，供 Tab 从输入框无缝进入键盘导航。
+    fn settings_field_focus_hit(&self) -> Option<settings::Hit> {
+        match self.focus {
+            Focus::SettingsSearch => Some(settings::Hit::Search),
+            Focus::SettingsHcPath => Some(settings::Hit::HcPathInput),
+            Focus::SettingsAgentArgs => Some(settings::Hit::AgentExtraArgsInput),
+            _ => None,
+        }
+    }
+
+    /// 在可见且可操作的命中项之间循环键盘焦点。
+    fn cycle_settings_keyboard_focus(&mut self, forward: bool, hint: Option<settings::Hit>) {
+        let search_results_only = self.settings.searching();
+        let choices: Vec<settings::Hit> = self
+            .settings
+            .hits
+            .iter()
+            .filter_map(|(_, hit)| {
+                (settings::is_keyboard_navigable(*hit)
+                    && (!search_results_only || settings::is_keyboard_result_hit(*hit)))
+                    .then_some(*hit)
+            })
+            .collect();
+        if choices.is_empty() {
+            self.settings.keyboard_hit = None;
+            return;
+        }
+        // 文本输入框仍是当前焦点时以其对应的命中项为准，忽略之前可能残留的键盘焦点。
+        let current = hint
+            .or(self.settings.keyboard_hit)
+            .and_then(|hit| choices.iter().position(|choice| *choice == hit));
+        if let Some(next) = settings::step_keyboard_index(current, choices.len(), forward) {
+            self.settings.keyboard_hit = Some(choices[next]);
+        }
+    }
+
+    /// 用当前命中项的矩形中心复用鼠标点击管线，确保键盘与鼠标走同一套设置操作。
+    fn activate_settings_keyboard_focus(&mut self, hit: settings::Hit) -> bool {
+        let Some(&(rect, _)) = self
+            .settings
+            .hits
+            .iter()
+            .find(|(_, candidate)| *candidate == hit)
+        else {
+            return false;
+        };
+        let (x, y) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+        self.on_mouse_settings(ElementState::Pressed, MouseButton::Left, x, y);
+        true
+    }
+
     /// 处理键盘事件。
     pub fn on_key(&mut self, event: &KeyEvent) {
         if event.state != ElementState::Pressed {
@@ -386,6 +450,80 @@ impl TincApp {
                     )
                 {
                     self.execute_shortcut_action(action);
+                    return;
+                }
+            }
+            // 设置页完整键盘导航：Tab/↑↓ 在可见命中项间循环，Enter/Space 复用鼠标激活路径，
+            // PageUp/PageDown 滚动正文；搜索框内 Tab/↓/Enter 可直接进入搜索结果。
+            if self.settings.recorder.is_none() {
+                let is_tab = event.logical_key == Key::Named(NamedKey::Tab) && !cmd;
+                let is_page_down = event.logical_key == Key::Named(NamedKey::PageDown);
+                let is_page_up = event.logical_key == Key::Named(NamedKey::PageUp);
+                let in_settings_field = matches!(
+                    self.focus,
+                    Focus::SettingsSearch | Focus::SettingsHcPath | Focus::SettingsAgentArgs
+                );
+                if is_tab {
+                    let forward = !m.shift_key();
+                    let hint = self.settings_field_focus_hit();
+                    self.commit_active_settings_field();
+                    self.cycle_settings_keyboard_focus(forward, hint);
+                    if self.settings.keyboard_hit.is_some() && in_settings_field {
+                        self.set_focus(Focus::Terminal);
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                if self.settings_keyboard_nav_active() {
+                    match event.logical_key {
+                        Key::Named(NamedKey::ArrowDown) => {
+                            self.cycle_settings_keyboard_focus(true, None);
+                            self.request_redraw();
+                            return;
+                        }
+                        Key::Named(NamedKey::ArrowUp) => {
+                            self.cycle_settings_keyboard_focus(false, None);
+                            self.request_redraw();
+                            return;
+                        }
+                        Key::Named(NamedKey::Enter | NamedKey::Space) => {
+                            if let Some(hit) = self.settings.keyboard_hit {
+                                self.activate_settings_keyboard_focus(hit);
+                            }
+                            self.request_redraw();
+                            return;
+                        }
+                        Key::Named(NamedKey::Escape) => {
+                            self.settings.keyboard_hit = None;
+                            self.request_redraw();
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+                let search_select = self.focus == Focus::SettingsSearch
+                    && self.settings.searching()
+                    && matches!(
+                        event.logical_key,
+                        Key::Named(NamedKey::ArrowDown | NamedKey::ArrowUp | NamedKey::Enter)
+                    );
+                if search_select {
+                    let forward = event.logical_key != Key::Named(NamedKey::ArrowUp);
+                    self.commit_active_settings_field();
+                    self.cycle_settings_keyboard_focus(forward, Some(settings::Hit::Search));
+                    if self.settings.keyboard_hit.is_some() {
+                        self.set_focus(Focus::Terminal);
+                    }
+                    self.request_redraw();
+                    return;
+                }
+                if (is_page_down || is_page_up) && !in_settings_field {
+                    let step = 240.0;
+                    let delta = if is_page_down { step } else { -step };
+                    self.settings.scroll = (self.settings.scroll + delta)
+                        .clamp(0.0, self.settings.max_scroll);
+                    self.settings.keyboard_hit = None;
+                    self.request_redraw();
                     return;
                 }
             }
@@ -535,6 +673,19 @@ impl TincApp {
             return;
         }
         if self.link_hints.is_some() && self.on_key_link_hints(event, cmd) {
+            return;
+        }
+
+        // Toast 的错误恢复动作可直接 `⌘↩` 执行：复用鼠标点击的同一分发路径，
+        // 同时不覆盖用户已经自定义给该组合键的终端动作。
+        if self.focus == Focus::Terminal
+            && self.error_action.is_some()
+            && cmd
+            && event.logical_key == Key::Named(NamedKey::Enter)
+            && self.preedit.is_empty()
+            && chord.is_none_or(|c| self.shortcuts.lookup(c, ShortcutScope::Terminal).is_none())
+        {
+            self.execute_header_hit(HeaderHit::ErrorAction);
             return;
         }
 
@@ -746,7 +897,15 @@ impl TincApp {
             }
             ShortcutAction::ToggleBroadcastInput => self.toggle_broadcast_input(),
             ShortcutAction::ToggleLockPane => self.toggle_lock_active_pane(),
-            ShortcutAction::ToggleAgentPanel => self.toggle_agent_panel(),
+            ShortcutAction::ToggleAgentPanel => {
+                self.toggle_agent_panel();
+                // 快捷键展开时交给边栏键盘焦点（↑↓/Enter 直接可用），鼠标点开则不抢终端输入焦点。
+                if self.agent_panel.open && self.agent_panel.pending_payload.is_none() {
+                    self.set_focus(Focus::AgentPanel);
+                    self.reset_blink();
+                    self.request_redraw();
+                }
+            }
             ShortcutAction::SendToAgent => self.send_to_agent_auto(),
             ShortcutAction::NextAttention => {
                 let _ = self.jump_next_attention();

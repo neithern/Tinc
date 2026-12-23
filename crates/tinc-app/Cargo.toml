@@ -24,7 +24,6 @@ winc-config = { package = "tinc-winc-config", path = "../../shims/winc-config" }
 winc-i18n = { package = "tinc-stub-i18n", path = "../../shims/winc-i18n" }
 winc-editor = { package = "tinc-stub-editor", path = "../../shims/winc-editor" }
 winc-backend = { package = "tinc-stub-backend", path = "../../shims/winc-backend" }
-winc-syntax = { package = "tinc-stub-syntax", path = "../../shims/winc-syntax" }
 winc-preview = { package = "tinc-stub-preview", path = "../../shims/winc-preview" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -34,8 +33,6 @@ block2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "objc2"] }
 ropey = "1"
 
-[build-dependencies]
-resvg.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

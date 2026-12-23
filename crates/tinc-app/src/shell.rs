@@ -119,6 +119,15 @@ impl ShellBridge {
             .send_event(TincEvent::SearchHistoryChanged(self.window_key));
     }
 
+    /// 后台读完崩溃回放后通知对应窗口发出延迟的 Spawn。
+    pub(crate) fn notify_replay_ready(&self, pane_id: u16, bytes: Vec<u8>) {
+        let _ = self.proxy.send_event(TincEvent::ReplayReady {
+            window_key: self.window_key,
+            pane_id,
+            bytes,
+        });
+    }
+
     pub(crate) fn save_state(&self) {
         let _ = self.proxy.send_event(TincEvent::SaveState);
     }
@@ -219,6 +228,12 @@ pub(crate) enum TincEvent {
     PrewarmReady(u32),
     /// 错峰恢复下一个尚未创建的后台会话窗口（每次 1 个，避免阻塞首窗绘制与抢占焦点）。
     RestoreNextWindow,
+    /// 后台崩溃回放读取完成，可发出之前延迟的 Spawn。
+    ReplayReady {
+        window_key: u32,
+        pane_id: u16,
+        bytes: Vec<u8>,
+    },
 }
 
 struct WindowSlot {

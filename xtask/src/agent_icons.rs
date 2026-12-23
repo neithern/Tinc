@@ -1,11 +1,10 @@
-//! 构建期离线光栅化 19 个 Agent SVG 图标，运行时零 `resvg` 依赖。
+//! 生成 Tinc 的 19 套 Agent SVG 图标光栅化数据（`DshTty` 复用 `Dsh` 图标），供显式 `cargo xtask agent-icons` 使用。
 //!
 //! 每个图标按 64×64（满足 1x/2x/3x Retina 清晰缩放）预光栅化并无损压缩：
 //! - 纯 `currentColor` 单色图标 → 单通道 RLE Alpha 掩码；
 //! - 官方多色/渐变/滤镜图标 → 无头 QOI 压缩直通 RGBA；
 //! - 混合图标（如 Kimi：`currentColor` 主体 + 固定蓝色圆点）→ 单色掩码 + 固定彩色层。
 
-use std::env;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::Path;
@@ -34,16 +33,13 @@ const AGENTS: &[(&str, &str)] = &[
     ("Pig", "pig"),
 ];
 
-fn main() {
-    let manifest_dir = env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR not set");
-    let out_dir = env::var("OUT_DIR").expect("OUT_DIR not set");
-    let assets_dir = Path::new(&manifest_dir).join("assets/agents");
-    println!("cargo:rerun-if-changed={}", assets_dir.display());
+pub(crate) fn generate(root: &Path) -> Result<(), String> {
+    let assets_dir = root.join("crates/tinc-app/assets/agents");
 
     let mut code = String::with_capacity(64 * 1024);
     let _ = writeln!(
         code,
-        "// 自动生成文件，请勿手动编辑（由 crates/tinc-app/build.rs 生成）。\n\
+        "// 自动生成文件，请勿手动编辑（由 `cargo xtask agent-icons` 生成）。\n\
          const ICON_RASTER_SIZE: u32 = {RASTER_SIZE};\n\n\
          enum IconAsset {{\n\
              Mono(&'static [u8]),\n\
@@ -55,7 +51,6 @@ fn main() {
     let mut match_arms = String::new();
     for &(variant, stem) in AGENTS {
         let svg_path = assets_dir.join(format!("{stem}.svg"));
-        println!("cargo:rerun-if-changed={}", svg_path.display());
         let svg = fs::read_to_string(&svg_path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", svg_path.display()));
 
@@ -114,9 +109,11 @@ fn main() {
         "fn icon_asset(kind: AgentKind) -> IconAsset {{\n    match kind {{\n{match_arms}    }}\n}}"
     );
 
-    let out_path = Path::new(&out_dir).join("agent_icons_data.rs");
+    let out_path = root.join("crates/tinc-app/src/view/agent_icons_data.rs");
     fs::write(&out_path, code)
         .unwrap_or_else(|e| panic!("failed to write {}: {e}", out_path.display()));
+    println!("已生成 {}", out_path.display());
+    Ok(())
 }
 
 fn write_byte_const(out: &mut String, name: &str, bytes: &[u8]) {

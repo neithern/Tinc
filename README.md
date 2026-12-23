@@ -11,8 +11,8 @@ Tinc 基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 的终端与渲染
 ## 核心特性
 
 ### 1. AI Agent 协作闭环
-- **行内 Agent 快捷指令**：空提示符输入 `?` 原位呼出输入条（支持连按 `??` 透传、Vi 模式 `Esc → ?` 自动避让，也可在快捷键设置中自定义呼出键如 `⌘/`），向 19 种已安装 Agent 发送单次指令；支持 `Tab` 切换目标 Agent、`↑`/`↓` 历史翻阅、同窗格自动续接对话（`↩ / +` 一键切换）以及自动附带上一条失败命令块上下文。
-- **Agent 状态边栏（`⇧⌘A`）**：可停靠、可缩放的左侧边栏，实时识别 19 种 CLI Agent（Codex、Antigravity、DeepSeek、OpenCode、Grok Build、Pi、Pig 等）的运行、等待审批与完成状态，支持一键批准；对 SSH / 容器 / `herdr-core` 远程窗格同时提供标题与屏幕特征兜底识别。
+- **行内 Agent 快捷指令**：空提示符输入 `?` 原位呼出输入条（支持连按 `??` 透传、Vi 模式 `Esc → ?` 自动避让，也可在快捷键设置中自定义呼出键如 `⌘/`），向 20 种已安装 Agent 发送单次指令；支持 `Tab` 切换目标 Agent、`↑`/`↓` 历史翻阅、同窗格自动续接对话（`↩ / +` 一键切换）以及自动附带上一条失败命令块上下文。
+- **Agent 状态边栏（`⇧⌘A`）**：可停靠、可缩放的左侧边栏，实时识别 20 种 CLI Agent（Codex、Antigravity、DeepSeek、OpenCode、Grok Build、Pi、Pig 等）的运行、等待审批与完成状态，支持一键批准；对 SSH / 容器 / `herdr-core` 远程窗格同时提供标题与屏幕特征兜底识别。
 - **窗格写入保护与联动**：支持 **写入锁定（`⇧⌘L`）**（拦截外部脚本/Agent 写入，保留人工输入）与 **一键发送给 Agent（`⇧⌘E`）**（发送选区或命令块并高亮外部写入）。
 - **独立 Agent 设置页**：集中配置总开关、默认 Agent、窗格续接、权限模式（默认安全 / 允许修改工作区 / 全部允许）、附加 CLI 参数与实时命令预览。
 
@@ -23,7 +23,7 @@ GUI 启动时自动创建仅当前用户可读写的本地 Unix Domain Socket，
   - **三层 ACP 发现与探活**：内置常见本地 ACP 预设（`dsh`、`opencode`、`goose`、`kiro`、`kimi`、`qwen`、`gemini`、`copilot`、`codex-acp`），支持 `~/.config/acp-tty/servers.json` 自定义服务与 `--cmd` 直连，通过标准 ACP `initialize` 并行握手探活。
   - **极简 TUI 与 Tinc 联动**：内置 `/model`、`/thinking`、`/clear`、`/help`、`/quit` 斜杠命令与内联选择器，原生输出状态/审批与可折叠工具块，并在 ACP `session/new` 自动注入 `tinc mcp`（`--no-tinc-mcp` 可关闭）。
   - **本地与远程流式 Markdown 渲染**：`acp-tty md-render` 零拷贝复用上游 `winc-preview::markdown`，自动识别 Markdown 并流式输出对齐框线表格、任务清单、GFM 提示块、CJK 强调与可点击链接；本地行内 `?` 与远程 SSH 行内 `?`（开启「设置 → 集成 → 远程 Markdown 渲染」）均通过本地 `acp-tty` 渲染，`tinc-app` 主程序零 Markdown 解析依赖。
-- **多 Agent Hooks & Skill 安装**：内置 `tinc hooks`（一键配置本地通知桥接，支持 `tmux` 透传与 `tinc hooks --print-remote | ssh <host> sh` 远端零依赖部署）与 `tinc skill`（覆盖 19 种常见 Agent）。
+- **多 Agent Hooks & Skill 安装**：内置 `tinc hooks`（一键配置本地通知桥接，支持 `tmux` 透传与 `tinc hooks --print-remote | ssh <host> sh` 远端零依赖部署）与 `tinc skill`（覆盖 20 种常见 Agent）。
 
 ### 3. 现代终端体验与会话保活
 - **命令块交互**：支持长输出 **命令吸顶（Sticky Header）**、单条命令输出 **折叠/展开与一键复制**、左侧状态色带与退出码/耗时标注。
@@ -95,7 +95,9 @@ Tinc/
 │   ├── winc-version/           # 读取根目录 VERSION
 │   ├── winc-backend/           # 纯本地路径桩
 │   ├── winc-editor/            # 轻量查找/行列解析桩
-│   └── winc-syntax/            # 主题标记占位桩
+│   ├── winc-syntax/            # 主题标记占位桩
+│   ├── winc-json/              # acp-tty 用 winc-config Json 零拷贝最小封装
+│   └── winc-core-min/          # acp-tty 用 winc-core fence 零拷贝最小封装
 ├── xtask/                      # macOS 应用包与 DMG 打包工具
 └── vendor/
     └── winc/                   # Git Submodule -> DEEIX-AI/Winc (dev)
@@ -126,6 +128,9 @@ cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty
 
 # 校验上游子仓挂载路径
 cargo xtask check-links
+
+# 修改 `crates/tinc-app/assets/agents/*.svg` 后更新已入库的图标光栅化数据
+cargo xtask agent-icons
 ```
 
 ### 打包 macOS 应用与 DMG

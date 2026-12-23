@@ -9,6 +9,7 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,27 @@ pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+static NEXT_CTRL_REQUEST_ID: AtomicU32 = AtomicU32::new(1);
+
+/// 生成下一个 ACK 请求关联 ID；跨连接唯一，避免超时后的旧 ACK 被下一次同形等待误消费。
+pub fn next_ctrl_request_id() -> u32 {
+    let id = NEXT_CTRL_REQUEST_ID.fetch_add(1, Ordering::Relaxed);
+    if id == 0 {
+        NEXT_CTRL_REQUEST_ID.fetch_add(1, Ordering::Relaxed)
+    } else {
+        id
+    }
+}
+
+fn ack_request_id(req: &CtrlRequest) -> Option<u32> {
+    match req {
+        CtrlRequest::Detach { request_id, .. }
+        | CtrlRequest::Kill { request_id, .. }
+        | CtrlRequest::PruneDetached { request_id } => Some(*request_id),
+        _ => None,
+    }
 }
 
 /// 读取当前活跃 `tinc pty-daemon` 指针文件并返回非空 socket 路径。
@@ -70,6 +92,9 @@ struct DaemonInbox {
     ctrl_inbox: VecDeque<CtrlResponse>,
     closed: bool,
 }
+
+/// 单客户端收件箱的消息条数上限：app 长期不消费时主动关闭连接，避免无界内存增长。
+const MAX_CLIENT_INBOX_MESSAGES: usize = 16 * 1024;
 
 struct DaemonWriter {
     #[cfg(unix)]
@@ -176,6 +201,11 @@ fn reader_loop(
                                     Ok(msg) => {
                                         inbox.pty_inbox.push_back(msg);
                                         got_any = true;
+                                        if inbox.pty_inbox.len() + inbox.ctrl_inbox.len()
+                                            > MAX_CLIENT_INBOX_MESSAGES
+                                        {
+                                            eof_or_err = true;
+                                        }
                                     }
                                     Err(_) => {
                                         eof_or_err = true;
@@ -188,6 +218,11 @@ fn reader_loop(
                                     Ok(resp) => {
                                         inbox.ctrl_inbox.push_back(resp);
                                         got_any = true;
+                                        if inbox.pty_inbox.len() + inbox.ctrl_inbox.len()
+                                            > MAX_CLIENT_INBOX_MESSAGES
+                                        {
+                                            eof_or_err = true;
+                                        }
                                     }
                                     Err(_) => {
                                         eof_or_err = true;
@@ -429,9 +464,18 @@ impl DaemonClient {
     ) -> Result<CtrlResponse, String> {
         self.send_ctrl(req)?;
         let deadline = Instant::now() + timeout;
+        let ack_id = ack_request_id(req);
         let mut inbox = lock(&self.shared.0);
         loop {
-            if let Some(idx) = inbox.ctrl_inbox.iter().position(&matches)
+            if let Some(idx) = inbox.ctrl_inbox.iter().position(|resp| {
+                matches(resp)
+                    && match (ack_id, resp) {
+                        (Some(expected), CtrlResponse::Ack { request_id, .. }) => {
+                            *request_id == expected
+                        }
+                        _ => true,
+                    }
+            })
                 && let Some(resp) = inbox.ctrl_inbox.remove(idx)
             {
                 return Ok(resp);
@@ -464,7 +508,7 @@ impl DaemonClient {
             timeout,
         )? {
             CtrlResponse::HelloAck { pid, session_count } => Ok((pid, session_count)),
-            CtrlResponse::Ack { ok: false, reason } => {
+            CtrlResponse::Ack { ok: false, reason, .. } => {
                 Err(reason.unwrap_or_else(|| "pty-daemon handshake rejected".to_owned()))
             }
             other => Err(format!("unexpected hello response: {other:?}")),
@@ -516,15 +560,17 @@ impl DaemonClient {
     /// 分离指定会话（保留后台终端进程存活）。
     #[allow(dead_code)]
     pub fn detach(&self, session_id: &str, timeout: Duration) -> Result<(), String> {
+        let request_id = next_ctrl_request_id();
         match self.send_ctrl_and_wait_matching(
             &CtrlRequest::Detach {
                 session_id: session_id.to_owned(),
+                request_id,
             },
-            |r| matches!(r, CtrlResponse::Ack { .. }),
+            |r| matches!(r, CtrlResponse::Ack { request_id: rid, .. } if *rid == request_id),
             timeout,
         )? {
             CtrlResponse::Ack { ok: true, .. } => Ok(()),
-            CtrlResponse::Ack { ok: false, reason } => {
+            CtrlResponse::Ack { ok: false, reason, .. } => {
                 Err(reason.unwrap_or_else(|| "detach failed".to_owned()))
             }
             other => Err(format!("unexpected detach response: {other:?}")),
@@ -534,15 +580,17 @@ impl DaemonClient {
     /// 彻底终止指定会话及其终端进程。
     #[allow(dead_code)]
     pub fn kill(&self, session_id: &str, timeout: Duration) -> Result<(), String> {
+        let request_id = next_ctrl_request_id();
         match self.send_ctrl_and_wait_matching(
             &CtrlRequest::Kill {
                 session_id: session_id.to_owned(),
+                request_id,
             },
-            |r| matches!(r, CtrlResponse::Ack { .. }),
+            |r| matches!(r, CtrlResponse::Ack { request_id: rid, .. } if *rid == request_id),
             timeout,
         )? {
             CtrlResponse::Ack { ok: true, .. } => Ok(()),
-            CtrlResponse::Ack { ok: false, reason } => {
+            CtrlResponse::Ack { ok: false, reason, .. } => {
                 Err(reason.unwrap_or_else(|| "kill failed".to_owned()))
             }
             other => Err(format!("unexpected kill response: {other:?}")),
@@ -552,13 +600,14 @@ impl DaemonClient {
     /// 清理所有未附加的后台会话。
     #[allow(dead_code)]
     pub fn prune_detached(&self, timeout: Duration) -> Result<(), String> {
+        let request_id = next_ctrl_request_id();
         match self.send_ctrl_and_wait_matching(
-            &CtrlRequest::PruneDetached,
-            |r| matches!(r, CtrlResponse::Ack { .. }),
+            &CtrlRequest::PruneDetached { request_id },
+            |r| matches!(r, CtrlResponse::Ack { request_id: rid, .. } if *rid == request_id),
             timeout,
         )? {
             CtrlResponse::Ack { ok: true, .. } => Ok(()),
-            CtrlResponse::Ack { ok: false, reason } => {
+            CtrlResponse::Ack { ok: false, reason, .. } => {
                 Err(reason.unwrap_or_else(|| "prune_detached failed".to_owned()))
             }
             other => Err(format!("unexpected prune_detached response: {other:?}")),
@@ -587,7 +636,7 @@ pub fn prune_active_detached() -> Result<Option<DaemonProbeInfo>, String> {
     Ok(DaemonClient::probe_active_info())
 }
 
-/// 扫描 `$TMPDIR/tinc-pty-<uid>/daemon-v1-*.sock` 并安全清理已失效的 stale socket
+/// 扫描 `$TMPDIR/tinc-pty-<uid>/daemon-v<version>-*.sock` 并安全清理已失效的 stale socket
 /// （仅在连接返回 `ConnectionRefused`/`NotFound` 时删除，绝不误删存活中的旧版本 daemon）。
 pub fn cleanup_stale_sockets() {
     #[cfg(unix)]
@@ -809,6 +858,48 @@ mod tests {
             })
         );
 
+        server_thread.join().expect("server");
+        let _ = std::fs::remove_file(&sock);
+    }
+
+    #[test]
+    fn detach_ignores_stale_ack_with_wrong_request_id() {
+        let sock = std::env::temp_dir().join(format!(
+            "tinc-pty-client-ack-id-{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).expect("bind test socket");
+        let server_thread = std::thread::spawn(move || {
+            let (mut peer, _) = listener.accept().expect("accept");
+            let mut dec = FrameDecoder::default();
+            let mut buf = [0u8; 4096];
+            loop {
+                let n = peer.read(&mut buf).expect("read");
+                assert!(n > 0);
+                dec.push(&buf[..n]);
+                if let Ok(Some(RawFrame::Ctrl(payload))) = dec.next_frame()
+                    && let Ok(CtrlRequest::Detach { request_id, .. }) = decode_ctrl_request(&payload)
+                {
+                    let wrong_id = request_id.wrapping_add(1);
+                    let mut reply = Vec::new();
+                    encode_ctrl_response(
+                        &CtrlResponse::Ack { request_id: wrong_id, ok: true, reason: None },
+                        &mut reply,
+                    ).unwrap();
+                    encode_ctrl_response(
+                        &CtrlResponse::Ack { request_id, ok: false, reason: Some("correct request id".to_owned()) },
+                        &mut reply,
+                    ).unwrap();
+                    peer.write_all(&reply).expect("write corrupted then correct ack");
+                    break;
+                }
+            }
+        });
+        let client = DaemonClient::connect_socket(&sock).expect("connect");
+        // 先到的 Ack 携带旧/错误 request_id：即使 ok=true 也不能被本次 detach 接受。
+        let err = client.detach("s-target-1", Duration::from_secs(2)).unwrap_err();
+        assert!(err.contains("correct request id"), "unexpected error: {err}");
         server_thread.join().expect("server");
         let _ = std::fs::remove_file(&sock);
     }

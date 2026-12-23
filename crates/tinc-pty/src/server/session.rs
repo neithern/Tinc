@@ -25,6 +25,8 @@ pub(super) struct Session {
     pub(super) credit: bool,
     pub(super) eof: bool,
     pub(super) input: VecDeque<u8>,
+    /// 同一批输入是否已被整批接纳；发送端用 `rest` 表示本批还有多少字节未到。
+    pub(super) pasting: Option<bool>,
     pub(super) title: String,
     pub(super) cwd: String,
     pub(super) last_status: Option<ProgramStatus>,
@@ -58,7 +60,23 @@ fn append_record_buf(record_buf: &mut VecDeque<u8>, bytes: &[u8]) {
     record_buf.extend(bytes);
 }
 
+/// 整批输入一起收下或一起拒绝；`rest` 是同一批后面还剩的字节数。
+///
+/// 只丢弃中间几段会让粘贴出现缺口，缺少结尾的 bracketed-paste 也没有办法收尾。
+pub(super) fn admit(pasting: &mut Option<bool>, pending: usize, len: usize, rest: u64) -> bool {
+    let keep = pasting.unwrap_or_else(|| {
+        pending as u64 + len as u64 + rest <= super::MAX_PENDING_INPUT as u64
+    });
+    *pasting = (rest > 0).then_some(keep);
+    keep
+}
+
 impl Session {
+    /// 使用当前队列长度调用 [`admit`] 的便捷入口。
+    pub(super) fn admit_input(&mut self, len: usize, rest: u64) -> bool {
+        admit(&mut self.pasting, self.input.len(), len, rest)
+    }
+
     pub(super) fn write_input_nonblocking(&mut self) {
         let Some(master) = &self.master else {
             self.input.clear();
@@ -180,6 +198,11 @@ impl Session {
     pub(super) fn drain_md_filter(&mut self) {
         if self.md_filter.is_active() {
             self.with_md_filter(|filter, sink| filter.drain_output(sink));
+            // 会话已 EOF 时，排队在 closing 之后的新一段没有后续字节来触发收尾；
+            // 逐帧补一次 finish，把可能重新生成的 active filter 转入非阻塞 closing。
+            if self.eof && self.md_filter.is_active() {
+                self.with_md_filter(|filter, sink| filter.finish(sink));
+            }
         }
     }
 

@@ -462,7 +462,7 @@ impl TincApp {
     }
 
     /// 执行顶栏/浮层一次性动作按钮。
-    fn execute_header_hit(&mut self, hit: HeaderHit) {
+    pub(super) fn execute_header_hit(&mut self, hit: HeaderHit) {
         match hit {
             HeaderHit::Close(i) => self.close_tab(i),
             HeaderHit::Unpin(i) => self.toggle_pin_tab(i),
@@ -691,7 +691,13 @@ impl TincApp {
         }
     }
 
-    fn on_mouse_settings(&mut self, state: ElementState, button: MouseButton, x: f32, y: f32) {
+    pub(super) fn on_mouse_settings(
+        &mut self,
+        state: ElementState,
+        button: MouseButton,
+        x: f32,
+        y: f32,
+    ) {
         if state == ElementState::Released && self.drag == Drag::Field {
             self.drag = Drag::None;
             self.update_cursor_icon();
@@ -705,6 +711,10 @@ impl TincApp {
             return;
         }
         let hit = self.settings.hit_at(x, y);
+        // 鼠标点选也更新键盘导航焦点；点遮罩/卡片/关闭按钮时退出导航。
+        if !hit.is_some_and(settings::is_keyboard_navigable) {
+            self.settings.keyboard_hit = None;
+        }
         let header_h = crate::theme::SETTINGS_HEADER;
         if self.is_settings_window
             && matches!(hit, None | Some(settings::Hit::Card))
@@ -740,6 +750,9 @@ impl TincApp {
             self.cancel_shortcut_recording();
             return;
         };
+        if settings::is_keyboard_navigable(hit) {
+            self.settings.keyboard_hit = Some(hit);
+        }
         if self.settings.recorder.is_some()
             && !matches!(
                 hit,

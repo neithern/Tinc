@@ -1,0 +1,15 @@
+[package]
+name = "tinc-winc-core-min"
+description = "acp-tty 用的 winc-core 最小 Markdown 围栏切词子集：只零拷贝上游 fence 模块，避免带入完整核心依赖。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "winc_core"
+path = "src/lib.rs"
+
+[lints]
+workspace = true

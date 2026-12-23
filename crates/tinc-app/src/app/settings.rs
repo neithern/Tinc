@@ -1092,6 +1092,90 @@ pub(crate) enum Hit {
     Card,
 }
 
+/// 是否适合成为设置页键盘导航的焦点项（遮罩/卡片/关闭按钮走 Escape/直接关闭路径）。
+pub(crate) const fn is_keyboard_navigable(hit: Hit) -> bool {
+    !matches!(hit, Hit::Backdrop | Hit::Card | Hit::Close)
+}
+
+/// 搜索态下只在这些正文控件间循环，保证 Tab/↑↓ 直接进入搜索结果而不是先经过导航栏。
+pub(crate) const fn is_keyboard_result_hit(hit: Hit) -> bool {
+    !matches!(
+        hit,
+        Hit::Backdrop | Hit::Card | Hit::Close | Hit::Search | Hit::Page(_) | Hit::OpenConfig
+    )
+}
+
+/// 在固定长度的焦点环里前进一步/后退一步；`None` 表示尚未聚焦任何项。
+pub(crate) fn step_keyboard_index(
+    current: Option<usize>,
+    len: usize,
+    forward: bool,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    Some(match (current, forward) {
+        (Some(i), true) => (i + 1) % len,
+        (Some(i), false) => (i + len - 1) % len,
+        (None, true) => 0,
+        (None, false) => len - 1,
+    })
+}
+
+/// 把设置页可悬停控件映射到其行所属的设置项；用于补齐被单行截断的完整说明 Tooltip。
+pub(crate) fn setting_key_for_hit(hit: Hit) -> Option<SettingKey> {
+    Some(match hit {
+        Hit::SettingMenu(key) | Hit::Reset(key) => key,
+        Hit::NamedTheme(..) | Hit::ThemeMode(_) => SettingKey::ThemeMode,
+        Hit::Zoom(_) => SettingKey::Zoom,
+        Hit::UiFontMenu => SettingKey::UiFont,
+        Hit::UiSize(_) => SettingKey::UiSize,
+        Hit::UiFontWeight(_) => SettingKey::UiFontWeight,
+        Hit::TermFontMenu => SettingKey::TermFont,
+        Hit::TermSize(_) => SettingKey::TermSize,
+        Hit::TermFontWeight(_) => SettingKey::TermFontWeight,
+        Hit::CursorBlinking => SettingKey::CursorBlinking,
+        Hit::TermLineHeight(_) => SettingKey::TermLineHeight,
+        Hit::TermPadding(_) => SettingKey::TermPadding,
+        Hit::Scrollback(_) => SettingKey::Scrollback,
+        Hit::Contrast(_) => SettingKey::Contrast,
+        Hit::DefaultShellMenu => SettingKey::DefaultShell,
+        Hit::StartFolderMenu => SettingKey::StartFolder,
+        Hit::HcPathInput => SettingKey::HcPath,
+        Hit::RightClick(_) => SettingKey::RightClick,
+        Hit::CopyOnSelect => SettingKey::CopyOnSelect,
+        Hit::ClickToMoveCursor => SettingKey::ClickToMoveCursor,
+        Hit::WheelZoom => SettingKey::WheelZoom,
+        Hit::BoldBright => SettingKey::BoldBright,
+        Hit::ShellIntegration => SettingKey::ShellIntegration,
+        Hit::Prompt => SettingKey::Prompt,
+        Hit::RestoreSession => SettingKey::RestoreSession,
+        Hit::RestoreOutput => SettingKey::RestoreOutput,
+        Hit::ConfirmClose => SettingKey::ConfirmClose,
+        Hit::CloseOnCleanExit => SettingKey::CloseOnCleanExit,
+        Hit::LocalKeepAlive(_) => SettingKey::LocalKeepAlive,
+        Hit::TerminalBackend => SettingKey::TerminalBackend,
+        Hit::WindowOpacity(_) => SettingKey::WindowOpacity,
+        Hit::WindowVibrancy(_) => SettingKey::WindowVibrancy,
+        Hit::CursorStyle(_) => SettingKey::CursorStyle,
+        Hit::Osc52Write(_) => SettingKey::Osc52Write,
+        Hit::InlineAgentPermissionMode(_) => SettingKey::InlineAgentPermissionMode,
+        Hit::AgentNotify(_) => SettingKey::AgentNotify,
+        Hit::QuickTerminalWidth(_) => SettingKey::QuickTerminalWidth,
+        Hit::QuickTerminalHeight(_) => SettingKey::QuickTerminalHeight,
+        Hit::QuickTerminalAnimate => SettingKey::QuickTerminalAnimate,
+        Hit::QuickTerminalHideOnBlur => SettingKey::QuickTerminalHideOnBlur,
+        Hit::InlineAgentEnabled => SettingKey::InlineAgentEnabled,
+        Hit::RemoteMdRender => SettingKey::RemoteMdRender,
+        Hit::DefaultAgentMenu => SettingKey::DefaultAgent,
+        Hit::AgentExtraArgsInput => SettingKey::InlineAgentExtraArgs,
+        Hit::InlineAgentContinue => SettingKey::InlineAgentContinue,
+        Hit::InlineAgentAttachErrorContext => SettingKey::InlineAgentAttachErrorContext,
+        Hit::ShiftEnterNewline => SettingKey::ShiftEnterNewline,
+        _ => return None,
+    })
+}
+
 /// 设置浮层点击结果。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HitEffect {
@@ -1234,6 +1318,8 @@ pub(crate) struct SettingsUi {
     pub max_scroll: f32,
     /// 鼠标悬停的部件。
     pub hover: Option<Hit>,
+    /// 键盘导航当前聚焦的命中目标（用于 Tab/方向键 + Enter 操作设置页）。
+    pub keyboard_hit: Option<Hit>,
     /// 本帧命中列表（由前到后匹配）。
     pub hits: Vec<(Rect, Hit)>,
     /// 「关于」页图标逐层出现动画的起始时刻。
@@ -1311,6 +1397,7 @@ impl Default for SettingsUi {
             scroll: 0.0,
             max_scroll: 0.0,
             hover: None,
+            keyboard_hit: None,
             hits: Vec::new(),
             about_logo_at: None,
             backdrop: None,
@@ -1390,6 +1477,7 @@ impl SettingsUi {
         self.open = true;
         self.scroll = 0.0;
         self.hover = None;
+        self.keyboard_hit = None;
         self.mcp_copied = false;
         self.remote_hooks_copied = false;
         self.command_preview_copied = false;
@@ -1632,6 +1720,7 @@ impl SettingsUi {
     pub(crate) fn close(&mut self) {
         self.open = false;
         self.hover = None;
+        self.keyboard_hit = None;
         self.hits.clear();
         self.search.set_text("");
         self.about_logo_at = None;

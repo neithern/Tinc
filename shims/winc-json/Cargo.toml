@@ -1,0 +1,18 @@
+[package]
+name = "tinc-winc-json"
+description = "acp-tty 用的 winc-config Json 轻量封装：零拷贝该模块但不带入完整配置/主题依赖链。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "winc_json"
+path = "src/lib.rs"
+
+[dependencies]
+winc-i18n = { package = "tinc-stub-i18n", path = "../winc-i18n" }
+
+[lints]
+workspace = true

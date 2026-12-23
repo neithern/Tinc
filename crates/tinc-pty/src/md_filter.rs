@@ -30,6 +30,9 @@ struct ActiveFilter {
     rx: Receiver<Vec<u8>>,
     reader: Option<JoinHandle<()>>,
     last_was_cr: bool,
+    finish_at: Option<Instant>,
+    reader_closed: bool,
+    kill_sent: bool,
 }
 
 impl ActiveFilter {
@@ -64,6 +67,9 @@ impl ActiveFilter {
             rx,
             reader: Some(reader),
             last_was_cr: false,
+            finish_at: None,
+            reader_closed: false,
+            kill_sent: false,
         })
     }
 
@@ -83,8 +89,15 @@ impl ActiveFilter {
     }
 
     fn drain(&mut self, sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
-        while let Ok(chunk) = self.rx.try_recv() {
-            emit_crlf(&chunk, &mut self.last_was_cr, sink);
+        loop {
+            match self.rx.try_recv() {
+                Ok(chunk) => emit_crlf(&chunk, &mut self.last_was_cr, sink),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.reader_closed = true;
+                    break;
+                }
+            }
         }
     }
 
@@ -95,24 +108,41 @@ impl ActiveFilter {
         }
     }
 
-    fn finish(mut self, sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
+    /// 开始非阻塞收尾：关闭 stdin 并记录 deadline，后续由 `poll_finish` 推进。
+    fn begin_finish(&mut self) {
         self.stdin = None;
-        let deadline = Instant::now() + Duration::from_millis(600);
-        loop {
-            match self.rx.recv_timeout(Duration::from_millis(20)) {
-                Ok(chunk) => emit_crlf(&chunk, &mut self.last_was_cr, sink),
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if Instant::now() >= deadline {
-                        break;
-                    }
-                }
+        if self.finish_at.is_none() {
+            self.finish_at = Some(Instant::now() + Duration::from_millis(600));
+        }
+    }
+
+    /// 推进一帧非阻塞收尾；返回 true 表示子进程已回收、reader 已结束，可从队列移除。
+    fn poll_finish(&mut self, sink: &mut (impl FnMut(&[u8]) + ?Sized)) -> bool {
+        self.drain(sink);
+        if self.reader_closed
+            && let Some(reader) = self.reader.take()
+        {
+            let _ = reader.join();
+        }
+        if matches!(self.child.try_wait(), Ok(Some(_))) && self.reader_closed {
+            return true;
+        }
+        if let Some(deadline) = self.finish_at
+            && Instant::now() >= deadline
+        {
+            if !self.kill_sent {
+                let _ = self.child.kill();
+                self.kill_sent = true;
+                // 已发 SIGKILL；下一帧再 try_wait 回收，不在 poll 线程里等待。
+                self.finish_at = Some(Instant::now() + Duration::from_millis(600));
+            } else {
+                // SIGKILL 后仍被孙进程占住 stdout：放弃等待 reader，避免永久占用 poll 线程。
+                let _ = self.child.wait();
+                self.reader.take();
+                return true;
             }
         }
-        self.kill_if_running();
-        if let Some(h) = self.reader.take() {
-            let _ = h.join();
-        }
+        false
     }
 }
 
@@ -238,13 +268,14 @@ fn trailing_marker_prefix_len(buf: &[u8], markers: &[&[u8]]) -> usize {
 pub struct MdFilter {
     active: Option<ActiveFilter>,
     pending: Vec<u8>,
+    closing: Vec<ActiveFilter>,
 }
 
 impl MdFilter {
     /// 当前是否正处于远端 Markdown 过滤态。
     #[inline]
     pub fn is_active(&self) -> bool {
-        self.active.is_some()
+        self.active.is_some() || !self.closing.is_empty()
     }
 
     /// 非阻塞回收 `acp-tty md-render` 已产出的渲染字节并喂给 `sink`。
@@ -252,31 +283,52 @@ impl MdFilter {
         if let Some(active) = self.active.as_mut() {
             active.drain(sink);
         }
+        let mut i = 0;
+        while i < self.closing.len() {
+            if self.closing[i].poll_finish(sink) {
+                self.closing.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        if self.closing.is_empty() && self.active.is_none() && !self.pending.is_empty() {
+            let deferred = std::mem::take(&mut self.pending);
+            self.feed(&deferred, sink);
+        }
     }
 
     /// 向当前活跃子进程写入收尾片段并结束过滤态；若子进程管道已断则回退原样透传 `before`。
     fn finish_active_with(&mut self, before: &[u8], sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
         if let Some(mut active) = self.active.take() {
             let ok = active.write_raw(before);
-            active.finish(sink);
+            active.begin_finish();
+            self.closing.push(active);
             if !ok && !before.is_empty() {
                 sink(before);
             }
         }
     }
 
-    /// 会话退出时刷完未输出缓冲并回收子进程。
+    /// 会话退出时刷完未输出缓冲并开始非阻塞收尾（由 `drain_output` 逐帧推进）。
     pub fn finish(&mut self, sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
-        let tail = std::mem::take(&mut self.pending);
         if self.active.is_some() {
+            let tail = std::mem::take(&mut self.pending);
             self.finish_active_with(&tail, sink);
-        } else if !tail.is_empty() {
-            sink(&tail);
+        } else if self.closing.is_empty() {
+            let tail = std::mem::take(&mut self.pending);
+            if !tail.is_empty() {
+                sink(&tail);
+            }
         }
     }
 
     /// 处理一段来自 PTY 的原始输出字节。
     pub fn feed(&mut self, bytes: &[u8], sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
+        // 上一段 filter 仍在收尾：先排队，等它结束后按原顺序继续解释。
+        if !self.closing.is_empty() {
+            self.pending.extend_from_slice(bytes);
+            return;
+        }
         // 零开销快路径：空闲且无 ESC 时直接透传。
         if self.active.is_none() && self.pending.is_empty() && !bytes.contains(&0x1b) {
             sink(bytes);
@@ -295,6 +347,10 @@ impl MdFilter {
         let mut pos = 0usize;
         while pos < work.len() {
             let rest = &work[pos..];
+            if !self.closing.is_empty() {
+                self.pending.extend_from_slice(rest);
+                break;
+            }
             if let Some(active) = self.active.as_mut() {
                 active.drain(sink);
                 let end_pos = find_subslice(rest, END_MARKER);
@@ -316,10 +372,8 @@ impl MdFilter {
                 {
                     self.finish_active_with(&rest[..cp], sink);
                     if restart {
-                        pos += cp + START_MARKER.len();
-                        if let Some(child) = ActiveFilter::spawn() {
-                            self.active = Some(child);
-                        }
+                        // 留出 START_MARKER 在 closing 结束后重新解析。
+                        pos += cp;
                     } else {
                         pos += cp + END_MARKER.len();
                     }
@@ -342,8 +396,9 @@ impl MdFilter {
                     if flush_len > 0 {
                         let chunk = &rest[..flush_len];
                         if !active.write_raw(chunk) {
-                            if let Some(a) = self.active.take() {
-                                a.finish(sink);
+                            if let Some(mut a) = self.active.take() {
+                                a.begin_finish();
+                                self.closing.push(a);
                             }
                             sink(chunk);
                         } else {
@@ -424,5 +479,71 @@ mod tests {
         filter.feed(b"00;title\x07!", &mut |b| out.extend_from_slice(b));
         filter.finish(&mut |b| out.extend_from_slice(b));
         assert_eq!(out, b"\x1b[32mok\x1b[0m\ntail\x1b]7500;title\x07!");
+    }
+
+    #[test]
+    fn finish_is_nonblocking_and_closing_filter_is_polled_later() {
+        use std::io::Read as _;
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exec sleep 30"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let reader = thread::spawn(move || {
+            let mut buf = [0u8; 256];
+            loop {
+                match stdout.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        let mut filter = MdFilter {
+            active: Some(ActiveFilter {
+                child,
+                stdin: Some(stdin),
+                rx,
+                reader: Some(reader),
+                last_was_cr: false,
+                finish_at: None,
+                reader_closed: false,
+                kill_sent: false,
+            }),
+            pending: Vec::new(),
+            closing: Vec::new(),
+        };
+
+        let started = Instant::now();
+        let mut out = Vec::new();
+        filter.finish(&mut |bytes| out.extend_from_slice(bytes));
+        assert!(started.elapsed() < Duration::from_millis(100));
+        assert!(filter.is_active(), "closing child still needs ticks");
+
+        // 收尾期间的新输出必须先排队；若直接透传会在旧 filter 的收尾输出之前到达。
+        filter.feed(b"after\n", &mut |bytes| out.extend_from_slice(bytes));
+        assert!(out.is_empty(), "closing filter must drain before deferred output");
+
+        // 立即到期：后续由 drain_output 逐帧推进 kill/reap，不能放在 finish 里等待。
+        for active in &mut filter.closing {
+            active.finish_at = Some(Instant::now());
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while filter.is_active() && Instant::now() < deadline {
+            filter.drain_output(&mut |bytes| out.extend_from_slice(bytes));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!filter.is_active(), "closing filter should be reaped within ticks");
+        assert_eq!(out, b"after\n");
     }
 }

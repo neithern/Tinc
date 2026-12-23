@@ -340,31 +340,59 @@ impl TincApp {
         self.agents_probed = true;
         self.installed_agents_mask = crate::agent::installed_agents_mask(&agents);
         self.settings.installed_agents = agents;
-        if let Some((pane_id, target)) = self.inline_agent.active.as_ref().and_then(|prompt| {
-            prompt.target_agent.is_none().then(|| {
-                let preferred = self
-                    .inline_agent
-                    .pane_agent(prompt.pane_id)
-                    .or(self.prefs.default_agent);
-                let resolved = inline_agent::resolve_initial_target_agent(
+        // 探测完成后，活动草稿和切换标签时暂存的草稿都可能从“无目标”变为有目标。
+        // 用同一次快照解析并更新两者，避免 stashed 在恢复时还停在旧空态。
+        let mut resolved: Vec<(u16, crate::agent::AgentKind, bool, bool)> = Vec::new();
+        for prompt in self
+            .inline_agent
+            .active
+            .iter()
+            .chain(self.inline_agent.stashed.iter())
+        {
+            if prompt.target_agent.is_some() {
+                continue;
+            }
+            let preferred = self
+                .inline_agent
+                .pane_agent(prompt.pane_id)
+                .or(self.prefs.default_agent);
+            let target = if prompt.is_remote {
+                Some(inline_agent::resolve_remote_target_agent(
                     preferred,
                     self.installed_agents_mask,
-                );
-                (prompt.pane_id, resolved)
-            })
-        }) && target.is_some()
-        {
+                ))
+            } else {
+                inline_agent::resolve_initial_target_agent(preferred, self.installed_agents_mask)
+            };
+            let Some(target) = target else { continue };
             let cwd = self
-                .pane_by_id(pane_id)
+                .pane_by_id(prompt.pane_id)
                 .map(|t| t.cwd.clone())
                 .unwrap_or_default();
-            let avail = self.can_toggle_continue(target);
-            let default_on = self.default_continue_session(pane_id, target, &cwd);
-            if let Some(prompt) = self.inline_agent.active.as_mut() {
-                prompt.target_agent = target;
+            let avail = self.can_toggle_continue(Some(target));
+            let default_on = self.default_continue_session(prompt.pane_id, Some(target), &cwd);
+            resolved.push((prompt.pane_id, target, avail, default_on));
+        }
+        let mut target_changed = false;
+        for (pane_id, target, avail, default_on) in resolved {
+            let prompt = if let Some(active) = self.inline_agent.active.as_mut()
+                && active.pane_id == pane_id
+            {
+                Some(active)
+            } else {
+                self.inline_agent
+                    .stashed
+                    .iter_mut()
+                    .find(|prompt| prompt.pane_id == pane_id)
+            };
+            if let Some(prompt) = prompt {
+                prompt.target_agent = Some(target);
                 prompt.continue_available = avail;
                 prompt.continue_session = default_on;
+                target_changed = true;
             }
+        }
+        if target_changed {
             self.request_redraw();
         }
         if let Some(saved_rect) = self.pending_new_agent_tab_menu.take()

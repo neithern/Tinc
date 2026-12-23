@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::{AgentKind, resolve_agent_binary};
+use super::{AgentKind, resolve_agent_binary_path};
 
 /// 行内无交互 Agent 执行权限模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -158,7 +158,9 @@ fn resolve_local_command_bin(kind: AgentKind) -> String {
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_else(|| kind.default_binary_name().to_owned())
     } else {
-        resolve_agent_binary(kind).unwrap_or_else(|| kind.default_binary_name().to_owned())
+        resolve_agent_binary_path(kind)
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|| kind.default_binary_name().to_owned())
     }
 }
 
@@ -195,7 +197,7 @@ fn append_extra_args(cmd: &mut String, extra_args: &str) {
     }
 }
 
-/// 严格对齐 19 种 Agent 的官方无交互 CLI 参数约定，并统一将 `<prompt>`（含其前置选项）
+/// 严格对齐 20 种 Agent 的官方无交互 CLI 参数约定，并统一将 `<prompt>`（含其前置选项）
 /// 置于命令最末尾，避免部分 CLI 解析器在遇到位置参数后吞掉或拒绝后续权限参数与 `extra_args`：
 /// - `prompt` 始终经 [`crate::paths::shell_quote_single`] 安全单引号转义；
 /// - `bin` 经 [`crate::paths::shell_quote_path`] 安全处理；
@@ -342,7 +344,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn build_headless_command_covers_all_19_agents_safe_and_write_modes() {
+    fn build_headless_command_covers_all_20_agents_safe_and_write_modes() {
         let cases: &[(AgentKind, &str, &str)] = &[
             (
                 AgentKind::Claude,

@@ -476,6 +476,9 @@ pub(crate) fn search_path_dirs(home: Option<&Path>) -> Vec<PathBuf> {
     push_unique(PathBuf::from("/usr/local/bin"));
     if let Some(home) = home {
         push_unique(home.join(".local").join("bin"));
+        // 这两个安装器只把目录写进交互式 `.zshrc`，GUI 进程的 PATH 不含它们。
+        push_unique(home.join(".gemini").join("bin"));
+        push_unique(home.join(".grok").join("bin"));
         push_unique(home.join(".npm-global").join("bin"));
         push_unique(home.join(".volta").join("bin"));
         push_unique(home.join(".bun").join("bin"));
@@ -537,17 +540,21 @@ pub fn is_agent_installed(kind: AgentKind) -> bool {
     is_agent_installed_in(kind, &dirs)
 }
 
-/// 按候选顺序在指定目录列表中查找指定 Agent 真实存在的可执行文件名。
-pub(crate) fn resolve_agent_binary_in_dirs(kind: AgentKind, dirs: &[PathBuf]) -> Option<String> {
-    find_agent_binary_in_dirs(kind, dirs).map(|(bin, _)| bin.to_owned())
+/// 在给定目录列表中解析指定 Agent 的完整可执行路径。
+pub(crate) fn resolve_agent_binary_path_in_dirs(
+    kind: AgentKind,
+    dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    find_agent_binary_in_dirs(kind, dirs).map(|(_, path)| path)
 }
 
-/// 优先按顺序在 `$PATH` 与常见安装目录查找指定 Agent 真实存在的可执行文件名
-/// （如 `agy` 优先于 `gemini`、`grok` 优先于 `cursor-agent`）；未命中时返回 `None`。
-pub fn resolve_agent_binary(kind: AgentKind) -> Option<String> {
+/// 按 `$PATH` 与常见安装目录解析指定 Agent 的完整可执行路径；未命中时返回 `None`。
+///
+/// headless 命令与 TUI 启动都用完整路径，避免“检测命中兜底目录，却依赖交互式 shell PATH 才能执行”的不一致。
+pub(crate) fn resolve_agent_binary_path(kind: AgentKind) -> Option<PathBuf> {
     let home = home_dir().ok();
     let dirs = search_path_dirs(home.as_deref());
-    resolve_agent_binary_in_dirs(kind, &dirs)
+    resolve_agent_binary_path_in_dirs(kind, &dirs)
 }
 
 /// 将已安装 Agent 列表编码为紧凑位掩码。
@@ -563,6 +570,15 @@ pub(crate) fn first_agent_in_mask(mask: u32) -> Option<AgentKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // 既有测试按可执行文件名断言；生产路径解析已改为完整路径。
+    fn resolve_agent_binary_in_dirs(kind: AgentKind, dirs: &[PathBuf]) -> Option<String> {
+        resolve_agent_binary_path_in_dirs(kind, dirs).and_then(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .map(str::to_owned)
+        })
+    }
 
     #[test]
     fn agent_specs_index_matches_all_variants() {
@@ -646,6 +662,31 @@ mod tests {
         assert_eq!(
             resolve_agent_binary_in_dirs(AgentKind::Pi, std::slice::from_ref(&dir)),
             Some("pi".to_owned())
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_path_dirs_includes_shell_rc_only_agent_installs() {
+        let home = Path::new("/tmp/tinc-review-home");
+        let dirs = search_path_dirs(Some(home));
+        assert!(dirs.contains(&home.join(".gemini").join("bin")));
+        assert!(dirs.contains(&home.join(".grok").join("bin")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_agent_binary_path_in_dirs_returns_full_executable_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("tinc-agent-full-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agy");
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            resolve_agent_binary_path_in_dirs(AgentKind::Agy, std::slice::from_ref(&dir)),
+            Some(path)
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

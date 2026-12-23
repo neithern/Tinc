@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use winc_config::Json;
+use winc_json::Json;
 
 /// 可启动的本地 stdio ACP 服务规格。
 #[derive(Debug, Clone, PartialEq, Eq)]

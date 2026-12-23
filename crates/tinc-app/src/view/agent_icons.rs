@@ -1,7 +1,8 @@
-//! 19 种 AI Agent 的官方彩色/多色图标解码、高质量降采样与缓存绘制。
+//! 19 套 AI Agent 的官方彩色/多色图标解码、高质量降采样与缓存绘制（`DshTty` 复用 `Dsh` 图标）。
 //!
-//! 图标在构建期（`build.rs`）以 64×64 预光栅化并无损压缩（纯单色图标用 RLE Alpha 掩码，
-//! 官方彩色/渐变/滤镜图标用无头 QOI），运行时零 `resvg` / 矢量引擎依赖。
+//! 图标数据由 `cargo xtask agent-icons` 显式以 64×64 预光栅化并无损压缩后入库
+//! （纯单色图标用 RLE Alpha 掩码，官方彩色/渐变/滤镜图标用无头 QOI），
+//! 普通构建与运行时零 `resvg` / 矢量引擎依赖。
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -10,7 +11,7 @@ use cpui_render::{Color, Frame, Rect};
 
 use crate::agent::AgentKind;
 
-include!(concat!(env!("OUT_DIR"), "/agent_icons_data.rs"));
+include!("agent_icons_data.rs");
 
 /// 解码缩放后 RGBA 图标缓存容量上限（防止主题/DPI 频繁切换导致内存无限增长）。
 const RGBA_CACHE_CAP: usize = 256;

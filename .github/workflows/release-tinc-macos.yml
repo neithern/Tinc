@@ -59,7 +59,10 @@ jobs:
                   tag_version = ref_name[len("tinc-v"):]
                   if not re.fullmatch(semver, tag_version):
                       raise SystemExit(f"Invalid Tinc release tag: {ref_name!r}")
-                  version = tag_version
+                  if tag_version != version:
+                      raise SystemExit(
+                          f"Release tag {ref_name!r} does not match VERSION {version!r}"
+                      )
                   tag = ref_name
               elif re.fullmatch(core, version) and ref_name == f"v{version}":
                   tag = ref_name
@@ -74,22 +77,66 @@ jobs:
           PY
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-  build:
-    name: Package Tinc macOS (arm64 + x86_64)
+  verify:
+    name: Run required checks
     needs: version
-    environment: AppStore Connect
     runs-on: ${{ inputs.runner || 'macos-26' }}
-    timeout-minutes: 60
-    env:
-      CARGO_INCREMENTAL: 0
-      MACOSX_DEPLOYMENT_TARGET: '11.0'
-      VERSION: ${{ needs.version.outputs.version }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.version.outputs.commit }}
           submodules: recursive
           persist-credentials: false
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.rustup/toolchains
+            target
+          key: verify-${{ inputs.runner || 'macos-26' }}-${{ hashFiles('Cargo.lock', '.github/workflows/release-tinc-macos.yml') }}
+          restore-keys: |
+            verify-${{ inputs.runner || 'macos-26' }}-
+      - name: Build, lint, and test
+        run: |
+          set -euo pipefail
+          cargo --version
+          cargo build --locked -p tinc-pty -p tinc -p acp-tty
+          cargo clippy --locked -p tinc-pty -p tinc-app -p acp-tty -p xtask -- -D warnings
+          cargo test --locked -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty
+          cargo xtask check-links
+
+  build:
+    name: Package Tinc macOS (arm64 + x86_64)
+    needs: [version, verify]
+    environment: AppStore Connect
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: 0
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+      VERSION: ${{ needs.version.outputs.version }}
+      # 固定到具体日期的 nightly，避免 `-Z build-std` 随滚动 nightly 漂移。
+      NIGHTLY_TOOLCHAIN: nightly-2026-12-22
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.rustup/toolchains
+            target
+          key: release-${{ inputs.runner || 'macos-26' }}-${{ hashFiles('Cargo.lock', '.github/workflows/release-tinc-macos.yml') }}
+          restore-keys: |
+            release-${{ inputs.runner || 'macos-26' }}-
       - name: Import signing certificate and notarization key
         env:
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
@@ -129,11 +176,11 @@ jobs:
         run: |
           set -euo pipefail
           rustup show active-toolchain
-          rustup toolchain install nightly --profile minimal \
+          rustup toolchain install "$NIGHTLY_TOOLCHAIN" --profile minimal \
             --component rust-src \
             --target aarch64-apple-darwin \
             --target x86_64-apple-darwin
-          rustup run nightly rustc --version
+          rustup run "$NIGHTLY_TOOLCHAIN" rustc --version
       - name: Run packaging unit tests
         run: |
           set -euo pipefail
@@ -152,7 +199,7 @@ jobs:
             dmg="target/dist/Tinc-$VERSION-macos-$arch.dmg"
 
             RUSTFLAGS="-Z location-detail=none -C force-unwind-tables=no -Z unstable-options -C panic=immediate-abort" \
-              cargo +nightly build --release --locked \
+              cargo "+$NIGHTLY_TOOLCHAIN" build --release --locked \
                 -p tinc -p tinc-pty -p acp-tty \
                 --target "$target" \
                 -Z build-std=std,panic_abort

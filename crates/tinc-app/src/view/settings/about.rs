@@ -126,12 +126,12 @@ pub(super) fn draw_about_page(
         .chord(crate::app::shortcuts::ShortcutAction::OpenInlineAgent)
     {
         let key_str = chord.format_display(cfg!(target_os = "macos"));
-        let suffix = tr(" 呼出终端快捷指令（支持 19 种 Agent）", " for Inline Commands (19 Agents)");
+        let suffix = tr(" 呼出终端快捷指令（支持 20 种 Agent）", " for Inline Commands (20 Agents)");
         std::borrow::Cow::Owned(format!("{}{key_str}{suffix}", tr("按 ", "Press ")))
     } else {
         std::borrow::Cow::Borrowed(tr(
-            "空行输入问号呼出终端快捷指令（支持 19 种 Agent）",
-            "Type ? on empty prompt for Inline Commands (19 Agents)",
+            "空行输入问号呼出终端快捷指令（支持 20 种 Agent）",
+            "Type ? on empty prompt for Inline Commands (20 Agents)",
         ))
     };
     let ai_rows: [(&str, &str); 10] = [
@@ -140,7 +140,7 @@ pub(super) fn draw_about_page(
         (tr("一键发给 Agent", "Send to Agent"), tr("快捷键或右键发送选区或失败命令块", "Shortcut or right-click to send selection or block")),
         (tr("窗格锁定", "Pane Lock"), tr("阻止外部写入，边框角标高亮", "Blocks external writes with border highlight")),
         (tr("状态与通知", "Status & Alerts"), tr("任务状态条、通知与快速跳转", "Task status bar, alerts & quick jump")),
-        (tr("多 Agent 集成", "Multi-Agent Setup"), tr("19 种 Agent Skill、本地与远程 Hooks", "19 Agent Skills; local & remote Hooks")),
+        (tr("多 Agent 集成", "Multi-Agent Setup"), tr("20 种 Agent Skill、本地与远程 Hooks", "20 Agent Skills; local & remote Hooks")),
         (
             tr("MCP 与 ACP", "MCP & ACP"),
             tr(

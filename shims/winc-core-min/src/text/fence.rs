@@ -1,0 +1,1 @@
+../../../../vendor/winc/crates/winc-core/src/text/fence.rs

@@ -1,47 +1,11 @@
-//! Tinc 独立仓开发与打包自动化（`cargo run -p xtask -- tinc-app | tinc-dmg | check-links`）。
+//! Tinc 独立仓开发与打包自动化（`cargo run -p xtask -- tinc-app | tinc-dmg | agent-icons | check-links`）。
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-#[allow(dead_code, unused_imports)]
 mod dmg;
 mod tinc_dmg;
-
-#[allow(dead_code)]
-mod sparkle {
-    use std::path::Path;
-
-    pub(crate) struct UpdateConfig;
-
-    impl UpdateConfig {
-        pub(crate) fn load() -> Self {
-            Self
-        }
-
-        pub(crate) fn enabled(&self) -> bool {
-            false
-        }
-
-        pub(crate) fn plist_entries(&self, _arch: &str) -> String {
-            String::new()
-        }
-    }
-
-    pub(crate) fn embed(_contents: &Path) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-#[allow(dead_code)]
-mod server {
-    use std::path::PathBuf;
-
-    pub(crate) const PROGRAMS: &[(&str, &str)] = &[];
-
-    pub(crate) fn dir() -> PathBuf {
-        PathBuf::new()
-    }
-}
+mod agent_icons;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -53,8 +17,9 @@ fn main() -> ExitCode {
             }),
         Some("tinc-dmg") => dmg_options(&args[1..])
             .and_then(|(app, output)| tinc_dmg::dmg(app, output)),
+        Some("agent-icons") => agent_icons::generate(&root()),
         Some("check-links") => check_links(),
-        _ => Err("用法: cargo run -p xtask -- <tinc-app [--target <triple>] [--no-build] | tinc-dmg [--app <Tinc.app>] [--output <path>] | check-links>".into()),
+        _ => Err("用法: cargo run -p xtask -- <tinc-app [--target <triple>] [--no-build] | tinc-dmg [--app <Tinc.app>] [--output <path>] | agent-icons | check-links>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -120,12 +85,6 @@ pub(crate) fn root() -> PathBuf {
         .to_path_buf()
 }
 
-/// 占位函数（供零拷贝挂载的 `dmg.rs` 编译通过，Tinc 打包仅调用 `build_tinc_release`）。
-#[allow(dead_code)]
-pub(crate) fn build_release(_targets: &[&str]) -> Result<(), String> {
-    Err("Tinc 独立仓仅支持 build_tinc_release".into())
-}
-
 /// 构建 release 版的独立终端主程序 `tinc`、零 GUI 辅助进程 `tinc-pty` 与通用 ACP 终端桥接器 `acp-tty`。
 pub(crate) fn build_tinc_release(targets: &[&str]) -> Result<(), String> {
     let status = Command::new(env!("CARGO"))
@@ -149,7 +108,10 @@ pub(crate) fn run(cmd: &mut Command) -> Result<(), String> {
     Ok(())
 }
 
-/// 校验 `crates/tinc-app` 下指向 `vendor/winc` 的符号链接是否有效。
+/// 校验 Tinc 自有源码与 shim 下指向 `vendor/winc` 的全部符号链接是否有效。
+///
+/// 仅检查 `vendor/winc` 目录存在会漏掉上游删除目录后遗留的悬空链接；这里递归遍历每一个链接。
+/// 覆盖 `crates/tinc-app/src` 与新增的 `shims/winc-json`、`shims/winc-core-min`。
 fn check_links() -> Result<(), String> {
     let winc = root().join("vendor/winc/crates/winc-app/src");
     if !winc.is_dir() {
@@ -158,6 +120,42 @@ fn check_links() -> Result<(), String> {
             winc.display()
         ));
     }
-    println!("vendor/winc 子仓校验通过：{}", winc.display());
+    // 扫描所有 Tinc 自有的符号链接目录：主应用源码 + 两个用于依赖收口的 shim。
+    let mut dirs = vec![
+        root().join("crates/tinc-app/src"),
+        root().join("shims"),
+        root().join("xtask/src"),
+    ];
+    let mut checked = 0usize;
+    let mut dangling = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        let entries = std::fs::read_dir(&dir)
+            .map_err(|e| format!("读取 {} 失败：{e}", dir.display()))?;
+        for entry in entries {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if meta.file_type().is_symlink() {
+                checked += 1;
+                if std::fs::metadata(&path).is_err() {
+                    dangling.push(path);
+                }
+            } else if meta.is_dir() {
+                dirs.push(path);
+            }
+        }
+    }
+    if !dangling.is_empty() {
+        dangling.sort();
+        let mut msg = format!("发现 {} 个悬空符号链接：", dangling.len());
+        for path in dangling {
+            let rel = path.strip_prefix(root()).unwrap_or(&path);
+            msg.push_str(&format!("\n  {}", rel.display()));
+        }
+        return Err(msg);
+    }
+    println!(
+        "vendor/winc 子仓校验通过：{}（检查 {checked} 个符号链接）",
+        winc.display()
+    );
     Ok(())
 }

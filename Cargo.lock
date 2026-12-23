@@ -26,8 +26,8 @@ dependencies = [
  "memchr",
  "pulldown-cmark",
  "tinc-version",
- "tinc-winc-config",
- "winc-core",
+ "tinc-winc-core-min",
+ "tinc-winc-json",
  "winc-pty",
 ]
 
@@ -2031,7 +2031,6 @@ dependencies = [
  "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
- "resvg",
  "ropey",
  "tempfile",
  "tinc-pty",
@@ -2039,7 +2038,6 @@ dependencies = [
  "tinc-stub-editor",
  "tinc-stub-i18n",
  "tinc-stub-preview",
- "tinc-stub-syntax",
  "tinc-version",
  "tinc-winc-config",
  "tinc-winc-theme",
@@ -2102,6 +2100,17 @@ dependencies = [
  "tinc-stub-i18n",
  "tinc-stub-syntax",
  "winc-backend",
+]
+
+[[package]]
+name = "tinc-winc-core-min"
+version = "0.0.0"
+
+[[package]]
+name = "tinc-winc-json"
+version = "0.0.0"
+dependencies = [
+ "tinc-stub-i18n",
 ]
 
 [[package]]
@@ -2971,6 +2980,7 @@ name = "xtask"
 version = "0.0.0"
 dependencies = [
  "png",
+ "resvg",
  "tinc-version",
  "winc-preview",
 ]

@@ -1,0 +1,1 @@
+../../../vendor/winc/crates/winc-config/src/json.rs

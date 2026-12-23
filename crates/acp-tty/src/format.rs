@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use winc_config::Json;
+use winc_json::Json;
 
 use super::osc::preview_text;
 

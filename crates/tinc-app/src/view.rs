@@ -191,6 +191,11 @@ pub(in crate::view) mod editor {
     }
 }
 
+/// 给工具提示层查询设置项的完整静态说明（由 `view::settings` 统一维护）。
+pub(crate) fn setting_description(key: crate::app::settings::SettingKey) -> Option<&'static str> {
+    settings::setting_desc(key)
+}
+
 /// 绘制一帧 Tinc 窗口：独立设置窗口只绘制设置界面；主窗口绘制左侧 Agent 边栏、顶栏标签、终端窗格、查找条及统一悬停工具提示。
 pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let full = Rect::new(0.0, 0.0, app.window_size.0, app.window_size.1);

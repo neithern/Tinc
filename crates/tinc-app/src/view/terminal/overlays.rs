@@ -630,6 +630,16 @@ pub(super) fn draw_error_toast(app: &mut App, frame: &mut Frame<'_>, above: Opti
         return;
     };
 
+    // 可执行动作显式带上键位提示，键盘可用性不再靠发现式探索。
+    let action_label = action_label.map(|label| {
+        let hint = if cfg!(target_os = "macos") {
+            "⌘↩"
+        } else {
+            "⌃⇧↩"
+        };
+        format!("{label}  {hint}")
+    });
+
     let palette = std::sync::Arc::clone(&app.palette);
     let p = &*palette;
     let body = app.body_rect();

@@ -489,30 +489,41 @@ impl TincApp {
         if self.ipc_waiters.is_empty() {
             return;
         }
-        let mut remaining = Vec::with_capacity(self.ipc_waiters.len());
-        let waiters = std::mem::take(&mut self.ipc_waiters);
-        for waiter in waiters {
-            if waiter.pane != pane_id {
-                remaining.push(waiter);
+        // 原地就地移除已完成的 waiter，避免每个 PTY Frame 都重建一份 Vec。
+        let mut i = 0;
+        while i < self.ipc_waiters.len() {
+            if self.ipc_waiters[i].pane != pane_id {
+                i += 1;
                 continue;
             }
             if matches!(event, WaitEvent::Closed) {
+                let waiter = self.ipc_waiters.swap_remove(i);
                 let _ = waiter.reply.send(crate::ipc::json_error("pane_closed"));
                 continue;
             }
             let Some(target) = self.pane_by_id(pane_id) else {
+                let waiter = self.ipc_waiters.swap_remove(i);
                 let _ = waiter.reply.send(crate::ipc::json_error("pane_closed"));
                 continue;
             };
-            if let Some(reason) =
-                wait_condition_matched_event(target, waiter.until, waiter.baseline_block_id, event)
-            {
-                let _ = waiter.reply.send(wait_response_json(target, reason));
+            let (until, baseline_block_id) = {
+                let waiter = &self.ipc_waiters[i];
+                (waiter.until, waiter.baseline_block_id)
+            };
+            let matched = wait_condition_matched_event(
+                target,
+                until,
+                baseline_block_id,
+                event,
+            )
+            .map(|reason| wait_response_json(target, reason));
+            if let Some(response) = matched {
+                let waiter = self.ipc_waiters.swap_remove(i);
+                let _ = waiter.reply.send(response);
             } else {
-                remaining.push(waiter);
+                i += 1;
             }
         }
-        self.ipc_waiters = remaining;
     }
 }
 

@@ -7,7 +7,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use winc_config::Json;
+use winc_json::Json;
 
 use super::acp::{
     AcpBridge, PickerOption, create_session, format_model_label, list_effort_picker_options,

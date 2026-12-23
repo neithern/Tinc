@@ -1,6 +1,12 @@
 //! 跨窗口状态持久化与配置/快捷键/搜索历史同步。
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
+
+use winc_config::{Config, Json};
+
+use crate::app::hc::HcConfig;
+use crate::app::settings::TincPrefs;
 
 #[cfg(target_os = "macos")]
 use super::TincEvent;
@@ -74,7 +80,7 @@ impl TincShell {
     pub(super) fn sync_config_from(&mut self, from_key: u32) {
         let Some((
             config,
-            mut prefs,
+            prefs,
             hc_config,
             from_hc_available,
             from_hc_probed,
@@ -102,6 +108,43 @@ impl TincShell {
         if sync_agents {
             self.installed_agents = Some(from_agents.clone());
         }
+        // 以当前外壳快照为基线做字段级合并：其他窗口在源事件到达前改过的不同字段不能被
+        // 源窗口的整对象配置覆盖。冲突字段保留当前（通常是刚发来配置的源窗口）的值。
+        let baseline_config = self.config.clone();
+        let source_config = (*config).clone();
+        let mut merged_config = source_config.clone();
+        for slot in &self.windows {
+            if slot.key != from_key
+                && let Some(merged) =
+                    merge_config(&baseline_config, &merged_config, slot.app.config.as_ref())
+            {
+                merged_config = merged;
+            }
+        }
+        let config_widened = merged_config != source_config;
+        // 偏好与 hc 配置同样按字段合并，避免两个窗口分别修改快捷键/下拉终端等参数时互相覆盖。
+        let baseline_prefs = self.prefs.clone();
+        let baseline_hc = self.hc_config.clone();
+        let mut merged_prefs = prefs.clone();
+        let mut merged_hc = hc_config.clone();
+        for slot in &self.windows {
+            if slot.key != from_key
+                && let Some((next_prefs, next_hc)) = merge_prefs_and_hc(
+                    &baseline_prefs,
+                    &baseline_hc,
+                    &merged_prefs,
+                    &merged_hc,
+                    &slot.app.prefs,
+                    &slot.app.hc_config,
+                )
+            {
+                merged_prefs = next_prefs;
+                merged_hc = next_hc;
+            }
+        }
+        let prefs_widened = merged_prefs != prefs || merged_hc != hc_config;
+        let mut prefs = merged_prefs;
+        let hc_config = merged_hc;
         let merged_check_secs = self
             .prefs
             .last_update_check_secs
@@ -113,8 +156,8 @@ impl TincShell {
             .shortcuts
             .chord(crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal);
         let auto_update_enabled_now = !self.prefs.auto_check_updates && prefs.auto_check_updates;
-        let language_changed = self.config.language != config.language;
-        self.config = (*config).clone();
+        let language_changed = self.config.language != merged_config.language;
+        self.config = merged_config.clone();
         self.prefs = prefs.clone();
         if shortcuts_changed {
             self.shortcuts = Arc::new(crate::app::shortcuts::ShortcutMap::from_prefs(&self.prefs));
@@ -136,11 +179,11 @@ impl TincShell {
             self.auto_update_not_before = std::time::Instant::now();
         }
         if language_changed {
-            crate::i18n::apply_choice(config.language.as_ref());
+            crate::i18n::apply_choice(merged_config.language.as_ref());
             #[cfg(target_os = "macos")]
             {
                 crate::macos::sync_apple_languages(
-                    config
+                    merged_config
                         .language
                         .as_ref()
                         .unwrap_or(&winc_i18n::LocaleChoice::Auto),
@@ -168,15 +211,26 @@ impl TincShell {
                 window.set_title(crate::i18n::tr("设置", "Settings"));
             }
             if slot.key != from_key {
-                slot.app
-                    .adopt_synced_config((*config).clone(), source_has_renderer);
+                slot.app.adopt_synced_config(
+                    merged_config.clone(),
+                    source_has_renderer && !config_widened,
+                );
                 slot.app.adopt_prefs(prefs.clone());
                 slot.app.adopt_hc_config(hc_config.clone(), hc_avail_sync);
                 if sync_agents {
                     slot.app.adopt_installed_agents(from_agents.clone());
                 }
-            } else if slot.app.prefs.last_update_check_secs < merged_check_secs {
-                slot.app.prefs.last_update_check_secs = merged_check_secs;
+            } else {
+                if config_widened {
+                    slot.app.adopt_synced_config(merged_config.clone(), false);
+                }
+                if prefs_widened {
+                    slot.app.adopt_prefs(prefs.clone());
+                    slot.app.adopt_hc_config(hc_config.clone(), hc_avail_sync);
+                }
+                if slot.app.prefs.last_update_check_secs < merged_check_secs {
+                    slot.app.prefs.last_update_check_secs = merged_check_secs;
+                }
             }
             if shortcuts_changed {
                 slot.app.adopt_shortcuts(Arc::clone(&self.shortcuts));
@@ -224,6 +278,80 @@ impl TincShell {
     }
 }
 
+/// 把 `target` 相对 `base` 的改动合并进 `current`：只有 target 改了而 current 没改的字段才接受 target；
+/// 同一字段双方都改时保留 current（通常是刚发来配置的源窗口），对象逐层合并以保留同节里的不同子项。
+fn merge_config(base: &Config, current: &Config, target: &Config) -> Option<Config> {
+    if target == base || current == target {
+        return Some(current.clone());
+    }
+    let (Json::Object(base_json), Json::Object(current_json), Json::Object(target_json)) =
+        (Json::parse(&base.to_json())?, Json::parse(&current.to_json())?, Json::parse(&target.to_json())?)
+    else {
+        return Some(current.clone());
+    };
+    let merged = merge_json_value(
+        Some(&Json::Object(base_json)),
+        Some(&Json::Object(current_json)),
+        Some(&Json::Object(target_json)),
+    )?;
+    let (config, problems) = Config::parse(&merged.compact());
+    problems.is_empty().then_some(config)
+}
+
+/// 以 `base` 为基线，把 source `current` 与目标 `target` 的偏好/hc 改动按字段合并；用于同一 `tinc` 节。
+fn merge_prefs_and_hc(
+    base: &TincPrefs,
+    base_hc: &HcConfig,
+    current: &TincPrefs,
+    current_hc: &HcConfig,
+    target: &TincPrefs,
+    target_hc: &HcConfig,
+) -> Option<(TincPrefs, HcConfig)> {
+    let base_json = Json::parse(&base.to_json_string_with_hc(base_hc))?;
+    let current_json = Json::parse(&current.to_json_string_with_hc(current_hc))?;
+    let target_json = Json::parse(&target.to_json_string_with_hc(target_hc))?;
+    let merged = merge_json_value(Some(&base_json), Some(&current_json), Some(&target_json))?;
+    let text = format!("{{\"tinc\":{}}}", merged.compact());
+    Some(TincPrefs::from_config_json_str_with_hc(&text))
+}
+
+fn merge_json_value(base: Option<&Json>, current: Option<&Json>, target: Option<&Json>) -> Option<Json> {
+    if current == target {
+        return current.cloned();
+    }
+    if current == base {
+        return target.cloned();
+    }
+    if target == base {
+        return current.cloned();
+    }
+    match (current, target) {
+        (Some(Json::Object(current_obj)), Some(Json::Object(target_obj))) => {
+            let base_obj = match base {
+                Some(Json::Object(map)) => Some(map),
+                _ => None,
+            };
+            let keys: BTreeSet<&String> = current_obj
+                .keys()
+                .chain(target_obj.keys())
+                .chain(base_obj.into_iter().flat_map(|map| map.keys()))
+                .collect();
+            let mut merged = std::collections::BTreeMap::new();
+            for key in keys {
+                if let Some(value) = merge_json_value(
+                    base_obj.and_then(|map| map.get(key)),
+                    current_obj.get(key),
+                    target_obj.get(key),
+                ) {
+                    merged.insert(key.clone(), value);
+                }
+            }
+            Some(Json::Object(merged))
+        }
+        _ => current.cloned(),
+    }
+}
+
 /// 汇总待落盘的 `TincState`；当普通窗口列表为空且存在下拉终端快照时，保留已有磁盘状态中的
 /// `windows` 与 `focused`，仅更新 `quick_terminal` 与 `shared_state`，避免清空普通窗口快照。
 pub(super) fn build_state_for_save(
@@ -253,4 +381,72 @@ pub(super) fn build_state_for_save(
         recent_remotes: shared_state.recent_remotes,
         quick_terminal: quick,
     })
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    #[test]
+    fn merge_keeps_disjoint_nested_fields_from_source_and_target() {
+        let base = Config::default();
+        let mut source = base.clone();
+        source.terminal_font = Some("Menlo".to_owned());
+        let mut target = base.clone();
+        target.terminal_restore_output = Some(false);
+        let merged = merge_config(&base, &source, &target).expect("valid merged config");
+        assert_eq!(merged.terminal_font.as_deref(), Some("Menlo"));
+        assert_eq!(merged.terminal_restore_output, Some(false));
+    }
+
+    #[test]
+    fn merge_prefers_source_on_same_field_conflict() {
+        let base = Config::default();
+        let mut source = base.clone();
+        source.terminal_font = Some("Menlo".to_owned());
+        let mut target = base.clone();
+        target.terminal_font = Some("Monaco".to_owned());
+        let merged = merge_config(&base, &source, &target).expect("valid merged config");
+        assert_eq!(merged.terminal_font.as_deref(), Some("Menlo"));
+    }
+
+    #[test]
+    fn merge_keeps_disjoint_pref_fields_from_source_and_target() {
+        let base = TincPrefs::default();
+        let base_hc = HcConfig::default();
+        let mut source = base.clone();
+        source.window_opacity = 90;
+        let mut target = base.clone();
+        target.quick_terminal_width = 80;
+        let (merged, _hc) = merge_prefs_and_hc(
+            &base, &base_hc, &source, &base_hc, &target, &base_hc,
+        )
+        .expect("valid merged prefs");
+        assert_eq!(merged.window_opacity, 90);
+        assert_eq!(merged.quick_terminal_width, 80);
+    }
+
+    #[test]
+    fn merge_prefers_source_pref_on_same_field_conflict() {
+        let base = TincPrefs::default();
+        let base_hc = HcConfig::default();
+        let mut source = base.clone();
+        source.window_opacity = 90;
+        let mut target = base.clone();
+        target.window_opacity = 60;
+        let (merged, _hc) = merge_prefs_and_hc(
+            &base, &base_hc, &source, &base_hc, &target, &base_hc,
+        )
+        .expect("valid merged prefs");
+        assert_eq!(merged.window_opacity, 90);
+    }
+
+    #[test]
+    fn merge_accepts_target_only_changes_when_source_is_unchanged() {
+        let base = Config::default();
+        let mut target = base.clone();
+        target.terminal_font = Some("Monaco".to_owned());
+        let merged = merge_config(&base, &base, &target).expect("valid merged config");
+        assert_eq!(merged.terminal_font.as_deref(), Some("Monaco"));
+    }
 }

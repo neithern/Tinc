@@ -417,7 +417,6 @@ fn write_services_menu(resources: &Path) -> Result<(), String> {
     for (language, title) in [
         ("en", SERVICE_TITLE),
         ("zh-Hans", "在 Tinc 中打开"),
-        ("zh-Hant", "在 Tinc 中開啟"),
     ] {
         let dir = resources.join(format!("{language}.lproj"));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}：{e}", dir.display()))?;
@@ -527,7 +526,6 @@ fn info_plist(version: &str) -> String {
 	<array>
 		<string>en</string>
 		<string>zh-Hans</string>
-		<string>zh-Hant</string>
 	</array>
 	<key>CFBundleAllowMixedLocalizations</key>
 	<false/>
@@ -648,10 +646,11 @@ mod tests {
         );
         assert!(
             plist.contains(
-                "<key>CFBundleLocalizations</key>\n\t<array>\n\t\t<string>en</string>\n\t\t<string>zh-Hans</string>\n\t\t<string>zh-Hant</string>\n\t</array>"
+                "<key>CFBundleLocalizations</key>\n\t<array>\n\t\t<string>en</string>\n\t\t<string>zh-Hans</string>\n\t</array>"
             ),
             "{plist}"
         );
+        assert!(!plist.contains("zh-Hant"), "{plist}");
         assert!(
             plist.contains("<key>CFBundleAllowMixedLocalizations</key>\n\t<false/>"),
             "{plist}"
@@ -670,7 +669,10 @@ mod tests {
         };
         assert_eq!(read("en"), "\"Open in Tinc\" = \"Open in Tinc\";\n");
         assert_eq!(read("zh-Hans"), "\"Open in Tinc\" = \"在 Tinc 中打开\";\n");
-        assert_eq!(read("zh-Hant"), "\"Open in Tinc\" = \"在 Tinc 中開啟\";\n");
+        assert!(
+            !dir.join("zh-Hant.lproj").exists(),
+            "traditional Chinese resources were removed from the bundle"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

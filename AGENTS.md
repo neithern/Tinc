@@ -9,7 +9,7 @@
 **Tinc** 是基于 `DEEIX-AI/Winc` 终端与渲染底座构建的 **macOS 优先、轻量、Agent-First 独立终端应用**，剥离编辑器、LSP、Markdown 解析、Git 与插件等重型模块，聚焦多终端协作与 AI Coding Agent 工作流：
 
 - **AI Agent 协作**：
-  - 终端行内快捷指令（空提示符 `?` 呼出，支持 19 种 Agent、窗格续接对话、Vi 模式 `Esc → ?` 避让、自定义快捷键、失败 OSC 133 上下文拼装与独立 `Page::Agent` 设置页）。
+  - 终端行内快捷指令（空提示符 `?` 呼出，支持 20 种 Agent、窗格续接对话、Vi 模式 `Esc → ?` 避让、自定义快捷键、失败 OSC 133 上下文拼装与独立 `Page::Agent` 设置页）。
   - 左侧可停靠/缩放 Agent 状态边栏（`⇧⌘A`，支持一键批准、写入锁定 `⇧⌘L`、发送选区/命令块 `⇧⌘E` 与远程 SSH/容器/Herdr 兜底识别）。
   - 内置零依赖 stdio MCP Server（`tinc mcp`，9 个带 `readOnlyHint`/`destructiveHint` 注解的工具）与本地 Unix Socket IPC/CLI（`$TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE`、`TERM_PROGRAM=tinc`）。
   - 语义协议：OSC 133（命令块/折叠/耗时）、OSC 7501（状态/进度/通知）、OSC 7502（远程行内 Agent 流式 Markdown 边界）、OSC 1337 / Kitty（内联图片）。
@@ -43,8 +43,9 @@
 - **轻量封装与桩依赖（`shims/winc-*`）**：
   - 零拷贝封装：`shims/winc-config`、`shims/winc-theme` 直接指向 `vendor/winc/crates/winc-{config,theme}/src/lib.rs`，但链接 Tinc 精简桩依赖，截断编辑器/LSP/Markdown/Fluent 等重型依赖。
   - 轻量替代与桩：`shims/winc-i18n`（静态二分词条表）、`shims/winc-preview`（macOS ImageIO 图片解码/缩放）、`shims/winc-version`（读取根目录 `VERSION`）、`shims/winc-{backend,editor,syntax}`。
+  - 独立 `acp-tty` 的依赖收口：`shims/winc-json` 与 `shims/winc-core-min` 用符号链接零拷贝只挂载 `winc-config::Json` 与 `winc-core::text::fence`，避免带入完整配置/终端核心依赖链。
 - **源码级零拷贝挂载**：
-  - **符号链接**（保留原目录 `tests.rs` 子模块解析）：`src/field`、`src/icons`、`src/macos/{accessibility,display_link,pasteboard,text_input}`、`src/app/terminal/{locate,tab}.rs` 等。
+  - **符号链接**（保留原目录 `tests.rs` 子模块解析）：`src/field`、`src/icons`、`src/macos/{accessibility,text_input}`、`src/app/terminal/{locate,tab}.rs` 等；`src/macos/{display_link,pasteboard,text_input}.rs` 为文件级链接。
   - **`#[path]` 挂载**：`src/macos.rs` 挂载上游 `macos/{files,window,tests}.rs`；`src/view.rs` 挂载上游 `view/{shaped,controls,fields}.rs` 与终端渲染核心（`grid.rs`、`powerline.rs`、`cursor.rs`、`images.rs`）；`crates/acp-tty` 零拷贝挂载上游 `winc-preview::markdown`。
   - **最小适配层**：`crates/tinc-app/src/lib.rs` 提供 `winc::WindowProxy` 与 `pub(crate) use winc_theme as theme;`。
 

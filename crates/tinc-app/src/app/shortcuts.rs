@@ -1479,7 +1479,10 @@ impl ShortcutMap {
         Self::build(by_action, is_macos)
     }
 
-    fn build(by_action: [Option<KeyChord>; ShortcutAction::COUNT], is_macos: bool) -> Self {
+    fn build(
+        mut by_action: [Option<KeyChord>; ShortcutAction::COUNT],
+        is_macos: bool,
+    ) -> Self {
         let mut by_chord = Vec::with_capacity(ShortcutAction::COUNT);
         for action in ShortcutAction::ALL {
             if action.scope() == ShortcutScope::Global {
@@ -1490,6 +1493,19 @@ impl ShortcutMap {
             }
         }
         by_chord.sort_unstable();
+        // 手改 config 可能出现同一组合键绑定到多个动作：按动作枚举顺序保留第一项，
+        // 其余置空，避免 `lookup` 静默按枚举顺序命中、设置页却同时显示两个绑定。
+        let mut deduped = Vec::with_capacity(by_chord.len());
+        let mut previous: Option<KeyChord> = None;
+        for (chord, action) in by_chord {
+            if previous == Some(chord) {
+                by_action[action.index()] = None;
+            } else {
+                previous = Some(chord);
+                deduped.push((chord, action));
+            }
+        }
+        let by_chord = deduped;
 
         let labels_vec: Vec<String> = ShortcutAction::ALL
             .into_iter()
@@ -2230,5 +2246,25 @@ mod tests {
         assert!(prefs.shortcuts.is_empty());
         assert_eq!(prefs.quick_terminal_hotkey, QuickTerminalHotkey::platform_default());
         assert!(!ShortcutMap::from_prefs_for(&prefs, true).has_any_override(true));
+    }
+
+    #[test]
+    fn duplicate_custom_shortcuts_disable_later_bindings_deterministically() {
+        let mut prefs = TincPrefs::default();
+        let shared = "Opt+Cmd+K";
+        prefs
+            .shortcuts
+            .insert(ShortcutAction::NewWindow.id().to_owned(), shared.to_owned());
+        prefs
+            .shortcuts
+            .insert(ShortcutAction::NewTab.id().to_owned(), shared.to_owned());
+
+        let map = ShortcutMap::from_prefs_for(&prefs, true);
+        let chord = KeyChord::parse(shared).unwrap();
+        // 按动作枚举顺序保留 NewWindow，禁用后接入的同键 NewTab，避免静默歧义。
+        assert_eq!(map.chord(ShortcutAction::NewWindow), Some(chord));
+        assert_eq!(map.chord(ShortcutAction::NewTab), None);
+        assert!(map.label(ShortcutAction::NewTab).is_empty());
+        assert_eq!(map.lookup(chord, ShortcutScope::Terminal), Some(ShortcutAction::NewWindow));
     }
 }

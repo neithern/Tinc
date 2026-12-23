@@ -17,6 +17,13 @@ enum ClientStream {
     Stdio,
 }
 
+/// 单个客户端待发送队列的字节上限；慢读客户端触发后断开，保护整个 daemon 不被 OOM 连带。
+const MAX_CLIENT_OUTBOX_BYTES: usize = 64 << 20;
+
+fn outbox_exceeds_limit(pending: usize) -> bool {
+    pending > MAX_CLIENT_OUTBOX_BYTES
+}
+
 pub(super) struct ClientConn {
     stream: ClientStream,
     pub(super) decoder: FrameDecoder,
@@ -78,6 +85,14 @@ impl ClientConn {
         }
     }
 
+    fn enforce_outbox_limit(&mut self) {
+        if outbox_exceeds_limit(self.outbox.len().saturating_sub(self.out_offset)) {
+            self.closed = true;
+            self.outbox.clear();
+            self.out_offset = 0;
+        }
+    }
+
     pub(super) fn queue_pty(&mut self, msg: &FromHelper) {
         if self.closed {
             return;
@@ -87,6 +102,7 @@ impl ClientConn {
         } else {
             let _ = encode_pty_message(msg, &mut self.outbox);
         }
+        self.enforce_outbox_limit();
     }
 
     pub(super) fn queue_ctrl(&mut self, resp: &CtrlResponse) {
@@ -94,6 +110,7 @@ impl ClientConn {
             return;
         }
         let _ = encode_ctrl_response(resp, &mut self.outbox);
+        self.enforce_outbox_limit();
     }
 
     pub(super) fn flush_writes(&mut self) {
@@ -137,5 +154,17 @@ impl ClientConn {
             self.outbox.drain(..self.out_offset);
             self.out_offset = 0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outbox_limit_gate_rejects_only_beyond_capacity() {
+        assert!(!outbox_exceeds_limit(0));
+        assert!(!outbox_exceeds_limit(MAX_CLIENT_OUTBOX_BYTES));
+        assert!(outbox_exceeds_limit(MAX_CLIENT_OUTBOX_BYTES + 1));
     }
 }

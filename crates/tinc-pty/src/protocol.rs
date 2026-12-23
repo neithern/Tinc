@@ -13,7 +13,10 @@ use std::path::PathBuf;
 use winc_pty::protocol::{IDLE_BUFFER, Message};
 
 /// 外层守护进程协议版本。
-pub const PROTOCOL_VERSION: u32 = 1;
+///
+/// v2：`Detach` / `Kill` / `PruneDetached` 请求携带 `request_id`，`Ack` 原样回显，
+/// 防止超时后迟到的旧 Ack 被下一次等待误消费。
+pub const PROTOCOL_VERSION: u32 = 2;
 /// 帧类型：透传 `winc_pty::protocol` 消息（`ToHelper` / `FromHelper`）。
 pub const FRAME_PTY: u8 = 0x01;
 /// 帧类型：Tinc 会话管理控制帧（`CtrlRequest` / `CtrlResponse`）。
@@ -74,11 +77,11 @@ pub enum CtrlRequest {
         pixel_h: u16,
     },
     /// 仅断开当前窗口对指定会话的附加，保留后台终端进程存活。
-    Detach { session_id: String },
+    Detach { session_id: String, request_id: u32 },
     /// 彻底终止指定会话及其终端进程。
-    Kill { session_id: String },
+    Kill { session_id: String, request_id: u32 },
     /// 清理所有已退出且未附加的孤儿会话。
-    PruneDetached,
+    PruneDetached { request_id: u32 },
 }
 
 /// 单个受管终端会话摘要。
@@ -108,8 +111,8 @@ pub enum CtrlResponse {
         ok: bool,
         reason: Option<String>,
     },
-    /// 通用确认响应。
-    Ack { ok: bool, reason: Option<String> },
+    /// 通用确认响应；`request_id` 回显请求 ID，防止超时后的旧 Ack 被下一次等待误消费。
+    Ack { request_id: u32, ok: bool, reason: Option<String> },
     /// 新会话创建通知（返回 `tab -> session_id` 映射供客户端持久化）。
     SessionCreated { tab: u16, session_id: String },
 }
@@ -139,13 +142,13 @@ pub fn daemon_runtime_dir() -> PathBuf {
     std::env::temp_dir().join(format!("tinc-pty-{uid}"))
 }
 
-/// 返回指定 PID 守护进程监听的 Unix Domain Socket 路径：`daemon-v1-<pid>.sock`。
+/// 返回指定 PID 守护进程监听的 Unix Domain Socket 路径：`daemon-v<version>-<pid>.sock`。
 #[allow(dead_code)]
 pub fn daemon_socket_path(pid: u32) -> PathBuf {
     daemon_runtime_dir().join(format!("daemon-v{PROTOCOL_VERSION}-{pid}.sock"))
 }
 
-/// 返回当前活跃守护进程指针文件路径：`active-v1.path`。
+/// 返回当前活跃守护进程指针文件路径：`active-v<version>.path`。
 #[allow(dead_code)]
 pub fn active_pointer_path() -> PathBuf {
     daemon_runtime_dir().join(format!("active-v{PROTOCOL_VERSION}.path"))
@@ -377,16 +380,19 @@ pub fn encode_ctrl_request(
             put_u16(&mut payload, *pixel_w);
             put_u16(&mut payload, *pixel_h);
         }
-        CtrlRequest::Detach { session_id } => {
+        CtrlRequest::Detach { session_id, request_id } => {
             payload.push(req_tag::DETACH);
             put_str(&mut payload, session_id)?;
+            put_u32(&mut payload, *request_id);
         }
-        CtrlRequest::Kill { session_id } => {
+        CtrlRequest::Kill { session_id, request_id } => {
             payload.push(req_tag::KILL);
             put_str(&mut payload, session_id)?;
+            put_u32(&mut payload, *request_id);
         }
-        CtrlRequest::PruneDetached => {
+        CtrlRequest::PruneDetached { request_id } => {
             payload.push(req_tag::PRUNE_DETACHED);
+            put_u32(&mut payload, *request_id);
         }
     }
     encode_frame(FRAME_CTRL, &payload, out)
@@ -411,11 +417,15 @@ pub fn decode_ctrl_request(payload: &[u8]) -> Result<CtrlRequest, ProtocolError>
         },
         req_tag::DETACH => CtrlRequest::Detach {
             session_id: r.string()?,
+            request_id: r.u32()?,
         },
         req_tag::KILL => CtrlRequest::Kill {
             session_id: r.string()?,
+            request_id: r.u32()?,
         },
-        req_tag::PRUNE_DETACHED => CtrlRequest::PruneDetached,
+        req_tag::PRUNE_DETACHED => CtrlRequest::PruneDetached {
+            request_id: r.u32()?,
+        },
         _ => return Err(ProtocolError("unknown control request tag")),
     };
     r.finish()?;
@@ -462,8 +472,9 @@ pub fn encode_ctrl_response(
             payload.push(u8::from(*ok));
             put_opt_str(&mut payload, reason.as_deref())?;
         }
-        CtrlResponse::Ack { ok, reason } => {
+        CtrlResponse::Ack { request_id, ok, reason } => {
             payload.push(resp_tag::ACK);
+            put_u32(&mut payload, *request_id);
             payload.push(u8::from(*ok));
             put_opt_str(&mut payload, reason.as_deref())?;
         }
@@ -509,6 +520,7 @@ pub fn decode_ctrl_response(payload: &[u8]) -> Result<CtrlResponse, ProtocolErro
             reason: r.opt_string()?,
         },
         resp_tag::ACK => CtrlResponse::Ack {
+            request_id: r.u32()?,
             ok: r.bool()?,
             reason: r.opt_string()?,
         },
@@ -577,11 +589,13 @@ mod tests {
             },
             CtrlRequest::Detach {
                 session_id: "sess-01".to_owned(),
+                request_id: 41,
             },
             CtrlRequest::Kill {
                 session_id: "sess-02".to_owned(),
+                request_id: 42,
             },
-            CtrlRequest::PruneDetached,
+            CtrlRequest::PruneDetached { request_id: 43 },
         ];
         for req in &requests {
             let mut wire = Vec::new();
@@ -630,10 +644,12 @@ mod tests {
                 reason: None,
             },
             CtrlResponse::Ack {
+                request_id: 44,
                 ok: true,
                 reason: None,
             },
             CtrlResponse::Ack {
+                request_id: 45,
                 ok: false,
                 reason: Some("permission denied".to_owned()),
             },
@@ -661,6 +677,7 @@ mod tests {
         encode_pty_message(&ToHelper::Clear { tab: 9 }, &mut wire).unwrap();
         encode_ctrl_response(
             &CtrlResponse::Ack {
+                request_id: 46,
                 ok: true,
                 reason: None,
             },
@@ -717,7 +734,7 @@ mod tests {
     #[test]
     fn socket_paths_include_protocol_version_and_pid() {
         let sock = daemon_socket_path(12345);
-        assert!(sock.ends_with("daemon-v1-12345.sock"));
-        assert!(active_pointer_path().ends_with("active-v1.path"));
+        assert!(sock.ends_with(&format!("daemon-v{PROTOCOL_VERSION}-12345.sock")));
+        assert!(active_pointer_path().ends_with(&format!("active-v{PROTOCOL_VERSION}.path")));
     }
 }

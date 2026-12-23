@@ -574,6 +574,8 @@ impl TincShell {
             let has_open_normal = self.windows.iter().any(WindowSlot::is_open_normal);
             for slot in &mut self.windows {
                 if slot.app.should_close {
+                    slot.app
+                        .await_pending_daemon_sessions(std::time::Duration::from_millis(250));
                     slot.app.flush_pending_config_saves();
                     slot.app.discard_terminal_outputs();
                 }
@@ -749,6 +751,10 @@ impl TincShell {
         for slot in &mut self.windows {
             slot.app.flush_pending_config_saves();
             slot.app.discard_terminal_outputs();
+        }
+        for slot in &mut self.windows {
+            slot.app
+                .await_pending_daemon_sessions(std::time::Duration::from_millis(250));
         }
         self.persist_windows_state(crate::app::tabs::SnapshotMode::Closing);
         for slot in &mut self.windows {

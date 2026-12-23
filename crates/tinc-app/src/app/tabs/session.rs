@@ -437,7 +437,10 @@ impl TincApp {
             {
                 let sock = PathBuf::from(&sock_str);
                 if let Some(dc) = self.daemon_client_for_socket(&sock) {
-                    let _ = dc.send_ctrl(&tinc_pty::protocol::CtrlRequest::Detach { session_id });
+                    let _ = dc.send_ctrl(&tinc_pty::protocol::CtrlRequest::Detach {
+                        session_id,
+                        request_id: tinc_pty::client::next_ctrl_request_id(),
+                    });
                 }
                 true
             } else {
@@ -536,16 +539,17 @@ impl TincApp {
         if attached_daemon {
             return None;
         }
-        let output = self.start_pane_output(output_saved);
-        let (output_name, mut replay, record) = match output {
-            Some(out) => (Some(out.name), out.replay, Some(out.record)),
-            None => (None, Vec::new(), None),
+        let (output_name, replay_path, record) = match self.start_pane_output_deferred(output_saved) {
+            Some((out, path)) => (Some(out.name), path, Some(out.record)),
+            None => (None, None, None),
         };
-        if is_active_pane {
-            replay.extend_from_slice(&self.take_welcome_replay_for(pane_id));
-        }
+        let welcome = if is_active_pane {
+            self.take_welcome_replay_for(pane_id)
+        } else {
+            Vec::new()
+        };
         let env = local_env(&self.config, self.window_key, pane_id);
-        let spawn_msg = ToHelper::Spawn {
+        let mut spawn_msg = ToHelper::Spawn {
             tab: pane_id,
             program,
             args,
@@ -556,9 +560,17 @@ impl TincApp {
             size,
             integration,
             banner: Vec::new(),
-            replay,
+            replay: Vec::new(),
             record,
         };
+        if let Some(path) = replay_path {
+            // 有崩溃回放：先规划好 Spawn，后台读完再经 ReplayReady 发出，避免首帧前阻塞主线程读盘。
+            self.defer_replay_spawn(pane_id, spawn_msg, welcome, path);
+            return output_name;
+        }
+        if let ToHelper::Spawn { replay, .. } = &mut spawn_msg {
+            replay.extend_from_slice(&welcome);
+        }
         self.spawn_local_on_routed_transport(pane_id, &spawn_msg);
         output_name
     }

@@ -828,6 +828,9 @@ fn draw_pane(
         Some(Rect::new(left, y, (right - left).max(at.w), lh))
     } else if cursor.visible && tab.settle.is_none() {
         draw_cursor(app, frame, &colors, tab, at, focused, view);
+        if focused && !app.settings.open && tab.ended.is_none() {
+            app.note_blink_rect(at);
+        }
         Some(at)
     } else {
         None

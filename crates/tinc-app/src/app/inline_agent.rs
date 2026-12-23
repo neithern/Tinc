@@ -781,7 +781,7 @@ impl TincApp {
         if !is_remote {
             self.ensure_installed_agents_probed();
         }
-        let prompt = if let Some(mut active) = self
+        let mut prompt = if let Some(mut active) = self
             .inline_agent
             .active
             .take()
@@ -831,6 +831,23 @@ impl TincApp {
                 is_remote,
             }
         };
+        // 若草稿是在探测完成前打开/暂存的，恢复时用最新已安装位掩码补解析目标，
+        // 避免把“探测中”误当成“没有安装任何 Agent”。
+        if prompt.target_agent.is_none() {
+            let preferred = self
+                .inline_agent
+                .pane_agent(pane_id)
+                .or(self.prefs.default_agent);
+            let mask = self.effective_installed_agents_mask();
+            prompt.target_agent = if is_remote {
+                Some(resolve_remote_target_agent(preferred, mask))
+            } else {
+                resolve_initial_target_agent(preferred, mask)
+            };
+            let avail = self.can_toggle_continue(prompt.target_agent);
+            let default_on = self.default_continue_session(pane_id, prompt.target_agent, &cwd);
+            prompt.sync_continue_state(avail, default_on);
+        }
         self.inline_agent.clear_vi_esc(pane_id);
         self.inline_agent.active = Some(prompt);
         self.focus_inline_agent();
@@ -1093,11 +1110,24 @@ impl TincApp {
         let attach_error_ctx = prompt.attach_error_ctx;
         let continue_session = prompt.continue_session;
         let is_remote = prompt.is_remote;
-        let Some(kind) = target else {
-            if !is_remote && !self.agents_probed {
-                self.ensure_installed_agents_probed();
-                return;
+        if target.is_none() && !is_remote && !self.agents_probed {
+            self.ensure_installed_agents_probed();
+            return;
+        }
+        // 提交时用最新安装位掩码兜底，覆盖“目标为空、但探测结果已经在本帧写入”的窗口。
+        let kind = target.or_else(|| {
+            let preferred = self
+                .inline_agent
+                .pane_agent(pane_id)
+                .or(self.prefs.default_agent);
+            let mask = self.effective_installed_agents_mask();
+            if is_remote {
+                Some(resolve_remote_target_agent(preferred, mask))
+            } else {
+                resolve_initial_target_agent(preferred, mask)
             }
+        });
+        let Some(kind) = kind else {
             self.cancel_inline_agent();
             self.notify_no_installed_agent();
             return;
