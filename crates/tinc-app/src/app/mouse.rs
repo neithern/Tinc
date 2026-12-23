@@ -7,6 +7,21 @@ mod mouse_settings;
 mod scrollbar;
 mod tooltip;
 
+/// 根据设置页当前悬停命中项选择鼠标指针（只读行/卡片/遮罩保持默认箭头，文本输入框显示工字光标）。
+pub(super) fn settings_cursor_icon(hover: Option<settings::Hit>) -> CursorIcon {
+    match hover {
+        Some(
+            settings::Hit::Search
+            | settings::Hit::HcPathInput
+            | settings::Hit::AgentExtraArgsInput,
+        ) => CursorIcon::Text,
+        Some(settings::Hit::Card | settings::Hit::Backdrop | settings::Hit::Row(_)) | None => {
+            CursorIcon::Default
+        }
+        Some(_) => CursorIcon::Pointer,
+    }
+}
+
 /// 触控板按住主修饰键调整字号时，每调整一档所需的滚动距离（逻辑像素，对齐 Winc）。
 const ZOOM_WHEEL_PIXELS: f32 = 48.0;
 
@@ -44,11 +59,7 @@ impl TincApp {
                 CursorIcon::Default
             }
         } else if self.settings.open {
-            match self.settings.hover {
-                Some(settings::Hit::Search | settings::Hit::HcPathInput) => CursorIcon::Text,
-                Some(settings::Hit::Card | settings::Hit::Backdrop) | None => CursorIcon::Default,
-                Some(_) => CursorIcon::Pointer,
-            }
+            settings_cursor_icon(self.settings.hover)
         } else if matches!(self.pointer.drag, Drag::AgentSidebar { .. }) {
             CursorIcon::ColResize
         } else if matches!(self.pointer.drag, Drag::Tab { active: true, .. }) {

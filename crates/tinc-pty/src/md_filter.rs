@@ -432,6 +432,8 @@ pub struct MdFilter {
     closing: Vec<ActiveFilter>,
     /// 后台启动 md-render 的中间态（构造子进程期间继续有界缓存后续输入）。
     starting: Option<StartingFilter>,
+    /// 上游 PTY 已调用 `finish()`（到达 EOF）：待 `starting`/`closing` 落定后必须继续闭合 stdin 并回收子进程，避免永久挂起。
+    eof_reached: bool,
     #[cfg(test)]
     test_spawn: Option<TestSpawn>,
 }
@@ -459,9 +461,16 @@ impl MdFilter {
                 i += 1;
             }
         }
-        if self.closing.is_empty() && self.active.is_none() && !self.pending.is_empty() {
+        if self.starting.is_none()
+            && self.closing.is_empty()
+            && self.active.is_none()
+            && !self.pending.is_empty()
+        {
             let deferred = std::mem::take(&mut self.pending);
             self.feed(&deferred, sink);
+            if self.eof_reached {
+                self.finish(sink);
+            }
         }
     }
 
@@ -529,6 +538,9 @@ impl MdFilter {
                 }
             }
         }
+        if self.eof_reached {
+            self.finish(sink);
+        }
     }
 
     /// 收尾排队超限时的有序兜底：先排出各 filter 已产出的渲染结果与未送出的原始字节，
@@ -583,7 +595,8 @@ impl MdFilter {
 
     /// 会话退出时刷完未输出缓冲并开始非阻塞收尾（由 `drain_output` 逐帧推进）。
     pub fn finish(&mut self, sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
-        // 后台启动尚未落定：继续等待 helper 完成或超时，由 drain_output 接管/降级，不丢已缓存内容。
+        self.eof_reached = true;
+        // 后台启动尚未落定：记录 `eof_reached`，待 helper 完成或超时由 `poll_starting` 接管后立即收尾。
         if self.starting.is_some() {
             return;
         }
@@ -877,6 +890,7 @@ mod tests {
             pending: Vec::new(),
             closing: Vec::new(),
             starting: None,
+            eof_reached: false,
             test_spawn: None,
         };
 
@@ -953,6 +967,7 @@ mod tests {
             pending: Vec::new(),
             closing: Vec::new(),
             starting: None,
+            eof_reached: false,
             test_spawn: None,
         };
 
@@ -1042,6 +1057,7 @@ mod tests {
                 kill_sent: false,
             }],
             starting: None,
+            eof_reached: false,
             test_spawn: None,
         };
 
@@ -1165,5 +1181,32 @@ mod tests {
         assert_eq!(out.len(), cap + 1);
         assert!(out[..cap].iter().all(|&b| b == b'a'));
         assert_eq!(out[cap], b'b');
+    }
+
+    #[test]
+    fn finish_during_async_start_closes_late_filter_and_exits_cleanly() {
+        let (mut filter, tx) = test_spawner();
+        let mut out = Vec::new();
+        let mut first = START_MARKER.to_vec();
+        first.extend_from_slice(b"short-lived output");
+        filter.feed(&first, &mut |bytes| out.extend_from_slice(bytes));
+        assert!(filter.starting.is_some());
+
+        // 子进程尚未就绪时 PTY 先退出（无 END_MARKER）：finish 必须记录 EOF 并在接管后立即关闭 stdin。
+        filter.finish(&mut |bytes| out.extend_from_slice(bytes));
+        assert!(filter.is_active());
+
+        tx.send(Some(spawn_cat_filter()))
+            .expect("deliver late md-render filter");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while filter.is_active() && Instant::now() < deadline {
+            filter.drain_output(&mut |bytes| out.extend_from_slice(bytes));
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !filter.is_active(),
+            "late filter must close stdin and exit after prior finish()"
+        );
+        assert_eq!(out, b"short-lived output");
     }
 }

@@ -598,6 +598,37 @@ fn from_config_json_str_with_hc_parses_both_sections_in_single_pass() {
 }
 
 #[test]
+fn settings_cursor_icon_keeps_default_on_row_and_text_on_inputs() {
+    use crate::app::mouse::settings_cursor_icon;
+    use winit::window::CursorIcon;
+
+    assert_eq!(
+        settings_cursor_icon(Some(super::Hit::Row(SettingKey::BellMode))),
+        CursorIcon::Default
+    );
+    assert_eq!(
+        settings_cursor_icon(Some(super::Hit::Card)),
+        CursorIcon::Default
+    );
+    assert_eq!(
+        settings_cursor_icon(Some(super::Hit::Search)),
+        CursorIcon::Text
+    );
+    assert_eq!(
+        settings_cursor_icon(Some(super::Hit::HcPathInput)),
+        CursorIcon::Text
+    );
+    assert_eq!(
+        settings_cursor_icon(Some(super::Hit::AgentExtraArgsInput)),
+        CursorIcon::Text
+    );
+    assert_eq!(
+        settings_cursor_icon(Some(super::Hit::Close)),
+        CursorIcon::Pointer
+    );
+}
+
+#[test]
 fn keyboard_navigation_skips_modal_chrome_and_cycles_both_ways() {
     assert!(!super::is_keyboard_navigable(super::Hit::Backdrop));
     assert!(!super::is_keyboard_navigable(super::Hit::Card));
