@@ -5,7 +5,19 @@
 use std::path::Path;
 
 pub(super) fn sanitize_title(text: &str) -> String {
-    text.chars().filter(|&ch| ch >= ' ' && ch != '\x7f').collect()
+    sanitize_inline(text)
+}
+
+/// 清除任意终端控制字符（C0/C1/DEL），用于单行展示文本。
+pub(super) fn sanitize_inline(text: &str) -> String {
+    text.chars().filter(|&ch| !ch.is_control()).collect()
+}
+
+/// 清除不可信多行文本中的终端控制字符，仅保留换行与制表符，防止注入 ANSI/OSC 序列。
+pub(super) fn sanitize_multiline(text: &str) -> String {
+    text.chars()
+        .filter(|&ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+        .collect()
 }
 
 pub(super) fn base64_encode(input: &[u8]) -> String {
@@ -143,7 +155,13 @@ pub(super) fn truncate_display_width(text: &str, max_cols: usize) -> String {
 }
 
 pub(super) fn preview_text(text: &str, limit: usize) -> String {
-    let flat: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let flat: String = text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .collect();
     if flat.chars().count() <= limit {
         return flat;
     }
@@ -160,7 +178,18 @@ mod tests {
     #[test]
     fn sanitize_title_and_preview_text_strip_controls_and_truncate() {
         assert_eq!(sanitize_title("dsh\x07 (Tinc)\x7f\n"), "dsh (Tinc)");
+        assert_eq!(
+            sanitize_title("dsh\x1b]0;evil\x07\u{009b}2J\u{009d}"),
+            "dsh]0;evil2J"
+        );
+        assert_eq!(sanitize_inline("a\x1b[31mb\u{009b}c"), "a[31mbc");
+        assert_eq!(
+            sanitize_multiline("a\x1b[31mb\nc\td\u{009b}e\r\x07"),
+            "a[31mb\nc\tde"
+        );
         assert_eq!(preview_text("  hello\n\tworld  ", 20), "hello world");
+        let preview = preview_text("hi\x1b]0;evil\x07 there", 80);
+        assert!(!preview.chars().any(char::is_control));
         assert_eq!(preview_text("abcdefghij", 7), "abcd...");
     }
 

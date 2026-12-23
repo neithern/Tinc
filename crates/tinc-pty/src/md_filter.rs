@@ -7,7 +7,9 @@
 //! - 写回 `winc_pty::Terminal` 前将裸 `\n` 规范化为 `\r\n`，保证表格与行首对齐第 0 列。
 
 use std::borrow::Cow;
-use std::io::{Read, Write};
+use std::collections::VecDeque;
+use std::io::{self, Read, Write};
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -23,10 +25,27 @@ const ALT_SCREEN_ENTER: &[u8] = b"\x1b[?1049h";
 /// 远端 Shell 返回提示符或结束命令块（安全兜底：若 `Ctrl-C` 中断导致 `md=end` 未执行，自动退出过滤态）。
 const OSC133_PROMPT: &[u8] = b"\x1b]133;A";
 const OSC133_DONE: &[u8] = b"\x1b]133;D";
+/// 单个过滤子进程待写入 stdin 的字节上限；超过后不再阻塞等待，转为按序原样补发。
+const MAX_FILTER_PENDING_INPUT: usize = 4 << 20;
+
+/// 将过滤子进程 stdin 写端设为非阻塞，避免慢/挂起的 `md-render` 阻塞整个 daemon poll 线程。
+#[allow(unsafe_code)]
+fn set_stdin_nonblocking(stdin: &ChildStdin) -> bool {
+    let fd = stdin.as_raw_fd();
+    // SAFETY: `fd` 为有效打开的管道写端；`F_GETFL`/`F_SETFL` 只读改文件状态标志。
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == 0
+    }
+}
 
 struct ActiveFilter {
     child: Child,
     stdin: Option<ChildStdin>,
+    /// 尚未写入子进程 stdin 的过滤输入（非阻塞写到 `WouldBlock` 时留在队列中等待后续 tick）。
+    pending_input: VecDeque<u8>,
+    /// stdin 最终不可用/积压超限而未能送出的原始字节；待子进程输出排空后按原顺序原样补发。
+    fallback: Vec<u8>,
     rx: Receiver<Vec<u8>>,
     reader: Option<JoinHandle<()>>,
     last_was_cr: bool,
@@ -45,7 +64,16 @@ impl ActiveFilter {
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        let stdin = child.stdin.take()?;
+        let Some(stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        };
+        if !set_stdin_nonblocking(&stdin) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
         let mut stdout = child.stdout.take()?;
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         let reader = thread::spawn(move || {
@@ -64,6 +92,8 @@ impl ActiveFilter {
         Some(Self {
             child,
             stdin: Some(stdin),
+            pending_input: VecDeque::new(),
+            fallback: Vec::new(),
             rx,
             reader: Some(reader),
             last_was_cr: false,
@@ -73,22 +103,78 @@ impl ActiveFilter {
         })
     }
 
+    /// 把过滤输入排入非阻塞待写队列；永远不阻塞等待子进程消费。
+    ///
+    /// 返回 `false` 表示 stdin 已不可用或积压超限：未送出的旧字节与本次字节会按顺序移入
+    /// `fallback`，调用方应开始收尾，待子进程输出排空后再原样补发，避免输出乱序或丢失。
     fn write_raw(&mut self, bytes: &[u8]) -> bool {
         if bytes.is_empty() {
             return true;
         }
-        let Some(stdin) = self.stdin.as_mut() else {
-            return false;
-        };
-        if stdin.write_all(bytes).is_err() {
+        if self.stdin.is_none() || self.pending_input.len() + bytes.len() > MAX_FILTER_PENDING_INPUT
+        {
+            let queued: Vec<u8> = self.pending_input.drain(..).collect();
+            self.fallback.extend_from_slice(&queued);
+            self.fallback.extend_from_slice(bytes);
             self.stdin = None;
             return false;
         }
-        let _ = stdin.flush();
-        true
+        self.pending_input.extend(bytes.iter().copied());
+        self.flush_input()
     }
 
-    fn drain(&mut self, sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
+    /// 非阻塞地把 `pending_input` 尽量写入子进程 stdin；遇 `WouldBlock` 留待后续 tick。
+    /// 写入最终失败时把未写出的字节转入 `fallback` 并返回 false。
+    fn flush_input(&mut self) -> bool {
+        if self.pending_input.is_empty() {
+            return self.stdin.is_some();
+        }
+        let Some(mut stdin) = self.stdin.take() else {
+            let remaining: Vec<u8> = self.pending_input.drain(..).collect();
+            self.fallback.extend_from_slice(&remaining);
+            return false;
+        };
+        let mut failed = false;
+        while !self.pending_input.is_empty() {
+            let (front, _) = self.pending_input.as_slices();
+            if front.is_empty() {
+                break;
+            }
+            match stdin.write(front) {
+                Ok(0) => {
+                    failed = true;
+                    break;
+                }
+                Ok(n) => {
+                    self.pending_input.drain(..n);
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            }
+        }
+        if failed {
+            let remaining: Vec<u8> = self.pending_input.drain(..).collect();
+            self.fallback.extend_from_slice(&remaining);
+            false
+        } else {
+            self.stdin = Some(stdin);
+            true
+        }
+    }
+
+    fn emit_fallback(&mut self, sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
+        if !self.fallback.is_empty() {
+            let fallback = std::mem::take(&mut self.fallback);
+            sink(&fallback);
+        }
+    }
+
+    /// 排空渲染输出并推进非阻塞 stdin 写入；返回 false 表示 stdin 已不可用，应转入 closing。
+    fn drain(&mut self, sink: &mut (impl FnMut(&[u8]) + ?Sized)) -> bool {
         loop {
             match self.rx.try_recv() {
                 Ok(chunk) => emit_crlf(&chunk, &mut self.last_was_cr, sink),
@@ -99,6 +185,7 @@ impl ActiveFilter {
                 }
             }
         }
+        self.flush_input()
     }
 
     fn kill_if_running(&mut self) {
@@ -110,27 +197,39 @@ impl ActiveFilter {
 
     /// 开始非阻塞收尾：关闭 stdin 并记录 deadline，后续由 `poll_finish` 推进。
     fn begin_finish(&mut self) {
-        self.stdin = None;
         if self.finish_at.is_none() {
             self.finish_at = Some(Instant::now() + Duration::from_millis(600));
+            // 仍有排队未写出的过滤输入时先保留 stdin，后续 tick 继续非阻塞回写，写完再 FIN。
+            if self.pending_input.is_empty() {
+                self.stdin = None;
+            }
         }
     }
 
     /// 推进一帧非阻塞收尾；返回 true 表示子进程已回收、reader 已结束，可从队列移除。
     fn poll_finish(&mut self, sink: &mut (impl FnMut(&[u8]) + ?Sized)) -> bool {
         self.drain(sink);
+        if self.finish_at.is_some() && self.pending_input.is_empty() && self.stdin.is_some() {
+            // 收尾输入已全部交给子进程，发送 FIN 让 md-render flush 尾部输出。
+            self.stdin = None;
+        }
         if self.reader_closed
             && let Some(reader) = self.reader.take()
         {
             let _ = reader.join();
         }
         if matches!(self.child.try_wait(), Ok(Some(_))) && self.reader_closed {
+            self.emit_fallback(sink);
             return true;
         }
         if let Some(deadline) = self.finish_at
             && Instant::now() >= deadline
         {
             if !self.kill_sent {
+                // 超时仍未送出的过滤输入按序转入 fallback；子进程/reader 收尾后再补发。
+                let remaining: Vec<u8> = self.pending_input.drain(..).collect();
+                self.fallback.extend_from_slice(&remaining);
+                self.stdin = None;
                 let _ = self.child.kill();
                 self.kill_sent = true;
                 // 已发 SIGKILL；下一帧再 try_wait 回收，不在 poll 线程里等待。
@@ -139,6 +238,7 @@ impl ActiveFilter {
                 // SIGKILL 后仍被孙进程占住 stdout：放弃等待 reader，避免永久占用 poll 线程。
                 let _ = self.child.wait();
                 self.reader.take();
+                self.emit_fallback(sink);
                 return true;
             }
         }
@@ -218,7 +318,10 @@ pub fn resolve_acp_tty_binary() -> Option<PathBuf> {
             return Some(cand);
         }
     }
-    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from) {
+    if let Some(home) = std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+    {
         for rel in [".local/bin", ".cargo/bin"] {
             let cand = home.join(rel).join("acp-tty");
             if is_executable_file(&cand) {
@@ -280,8 +383,10 @@ impl MdFilter {
 
     /// 非阻塞回收 `acp-tty md-render` 已产出的渲染字节并喂给 `sink`。
     pub fn drain_output(&mut self, sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
-        if let Some(active) = self.active.as_mut() {
-            active.drain(sink);
+        let active_alive = self.active.as_mut().is_none_or(|active| active.drain(sink));
+        if !active_alive && let Some(mut active) = self.active.take() {
+            active.begin_finish();
+            self.closing.push(active);
         }
         let mut i = 0;
         while i < self.closing.len() {
@@ -297,15 +402,12 @@ impl MdFilter {
         }
     }
 
-    /// 向当前活跃子进程写入收尾片段并结束过滤态；若子进程管道已断则回退原样透传 `before`。
-    fn finish_active_with(&mut self, before: &[u8], sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
+    /// 向当前活跃子进程排入收尾片段并结束过滤态；写不进去的字节由 `fallback` 在输出排空后原样补发。
+    fn finish_active_with(&mut self, before: &[u8]) {
         if let Some(mut active) = self.active.take() {
-            let ok = active.write_raw(before);
+            active.write_raw(before);
             active.begin_finish();
             self.closing.push(active);
-            if !ok && !before.is_empty() {
-                sink(before);
-            }
         }
     }
 
@@ -313,7 +415,7 @@ impl MdFilter {
     pub fn finish(&mut self, sink: &mut (impl FnMut(&[u8]) + ?Sized)) {
         if self.active.is_some() {
             let tail = std::mem::take(&mut self.pending);
-            self.finish_active_with(&tail, sink);
+            self.finish_active_with(&tail);
         } else if self.closing.is_empty() {
             let tail = std::mem::take(&mut self.pending);
             if !tail.is_empty() {
@@ -351,8 +453,17 @@ impl MdFilter {
                 self.pending.extend_from_slice(rest);
                 break;
             }
+            let active_alive = self.active.as_mut().is_none_or(|active| active.drain(sink));
+            if !active_alive {
+                if let Some(mut active) = self.active.take() {
+                    active.begin_finish();
+                    self.closing.push(active);
+                }
+                // 本次尚未解释的字节留给 closing 结束后的 `pending` 顺序处理。
+                self.pending.extend_from_slice(rest);
+                break;
+            }
             if let Some(active) = self.active.as_mut() {
-                active.drain(sink);
                 let end_pos = find_subslice(rest, END_MARKER);
                 let start_pos = find_subslice(rest, START_MARKER);
                 let bail_pos = [ALT_SCREEN_ENTER, OSC133_PROMPT, OSC133_DONE]
@@ -370,7 +481,7 @@ impl MdFilter {
                 if let Some((cp, restart)) = earliest_consume
                     && bail_pos.is_none_or(|bp| cp <= bp)
                 {
-                    self.finish_active_with(&rest[..cp], sink);
+                    self.finish_active_with(&rest[..cp]);
                     if restart {
                         // 留出 START_MARKER 在 closing 结束后重新解析。
                         pos += cp;
@@ -379,7 +490,7 @@ impl MdFilter {
                     }
                 } else if let Some(bp) = bail_pos {
                     // 远端切入替代屏幕或返回 Shell 提示符：立即结束过滤态并原样透传后续序列。
-                    self.finish_active_with(&rest[..bp], sink);
+                    self.finish_active_with(&rest[..bp]);
                     pos += bp;
                 } else {
                     let keep = trailing_marker_prefix_len(
@@ -395,14 +506,10 @@ impl MdFilter {
                     let flush_len = rest.len() - keep;
                     if flush_len > 0 {
                         let chunk = &rest[..flush_len];
-                        if !active.write_raw(chunk) {
-                            if let Some(mut a) = self.active.take() {
-                                a.begin_finish();
-                                self.closing.push(a);
-                            }
-                            sink(chunk);
-                        } else {
-                            active.drain(sink);
+                        let filter_ok = active.write_raw(chunk) && active.drain(sink);
+                        if !filter_ok && let Some(mut a) = self.active.take() {
+                            a.begin_finish();
+                            self.closing.push(a);
                         }
                     }
                     if keep > 0 {
@@ -441,7 +548,9 @@ mod tests {
     fn emit_crlf_normalizes_bare_lf_without_doubling_existing_crlf() {
         let mut out = Vec::new();
         let mut last_cr = false;
-        emit_crlf(b"a\nb\r\nc\r", &mut last_cr, &mut |b| out.extend_from_slice(b));
+        emit_crlf(b"a\nb\r\nc\r", &mut last_cr, &mut |b| {
+            out.extend_from_slice(b)
+        });
         emit_crlf(b"\nd\n", &mut last_cr, &mut |b| out.extend_from_slice(b));
         assert_eq!(out, b"a\r\nb\r\nc\r\nd\r\n");
     }
@@ -469,8 +578,14 @@ mod tests {
     #[test]
     fn find_subslice_and_idle_ansi_passthrough_preserve_bytes() {
         assert_eq!(find_subslice(b"\x1b[31merr\x1b[0m", START_MARKER), None);
-        assert_eq!(find_subslice(b"ab\x1b]7502;md=start\x07cd", START_MARKER), Some(2));
-        assert_eq!(find_subslice(b"\x1b\x1b]7502;md=start\x07", START_MARKER), Some(1));
+        assert_eq!(
+            find_subslice(b"ab\x1b]7502;md=start\x07cd", START_MARKER),
+            Some(2)
+        );
+        assert_eq!(
+            find_subslice(b"\x1b\x1b]7502;md=start\x07", START_MARKER),
+            Some(1)
+        );
 
         let mut filter = MdFilter::default();
         let mut out = Vec::new();
@@ -494,6 +609,7 @@ mod tests {
             .spawn()
             .unwrap();
         let stdin = child.stdin.take().unwrap();
+        assert!(set_stdin_nonblocking(&stdin));
         let mut stdout = child.stdout.take().unwrap();
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         let reader = thread::spawn(move || {
@@ -513,6 +629,8 @@ mod tests {
             active: Some(ActiveFilter {
                 child,
                 stdin: Some(stdin),
+                pending_input: VecDeque::new(),
+                fallback: Vec::new(),
                 rx,
                 reader: Some(reader),
                 last_was_cr: false,
@@ -532,7 +650,10 @@ mod tests {
 
         // 收尾期间的新输出必须先排队；若直接透传会在旧 filter 的收尾输出之前到达。
         filter.feed(b"after\n", &mut |bytes| out.extend_from_slice(bytes));
-        assert!(out.is_empty(), "closing filter must drain before deferred output");
+        assert!(
+            out.is_empty(),
+            "closing filter must drain before deferred output"
+        );
 
         // 立即到期：后续由 drain_output 逐帧推进 kill/reap，不能放在 finish 里等待。
         for active in &mut filter.closing {
@@ -543,7 +664,97 @@ mod tests {
             filter.drain_output(&mut |bytes| out.extend_from_slice(bytes));
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(!filter.is_active(), "closing filter should be reaped within ticks");
+        assert!(
+            !filter.is_active(),
+            "closing filter should be reaped within ticks"
+        );
         assert_eq!(out, b"after\n");
+    }
+
+    #[test]
+    fn stalled_filter_stdin_never_blocks_and_falls_back_in_order() {
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exec sleep 30"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        assert!(set_stdin_nonblocking(&stdin));
+        let mut stdout = child.stdout.take().unwrap();
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let reader = thread::spawn(move || {
+            let mut buf = [0u8; 256];
+            loop {
+                match stdout.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        let mut filter = MdFilter {
+            active: Some(ActiveFilter {
+                child,
+                stdin: Some(stdin),
+                pending_input: VecDeque::new(),
+                fallback: Vec::new(),
+                rx,
+                reader: Some(reader),
+                last_was_cr: false,
+                finish_at: None,
+                reader_closed: false,
+                kill_sent: false,
+            }),
+            pending: Vec::new(),
+            closing: Vec::new(),
+        };
+
+        // 子进程完全不读 stdin：连续喂入超过管道缓冲与排队上限的字节也必须立即返回。
+        let chunk = vec![b'x'; 1 << 20];
+        let mut out = Vec::new();
+        let started = Instant::now();
+        for _ in 0..5 {
+            filter.feed(&chunk, &mut |bytes| out.extend_from_slice(bytes));
+        }
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "nonblocking feed must not wait for stalled md-render child"
+        );
+        assert!(
+            out.is_empty(),
+            "failed filter bytes must wait for child output to drain"
+        );
+        assert!(
+            filter.is_active(),
+            "overflowed filter must enter nonblocking closing"
+        );
+        let fallback_len = filter.closing[0].fallback.len();
+        assert!(
+            fallback_len > 0,
+            "unsent input must be retained for ordered raw fallback"
+        );
+
+        // 立即到期，验证超时 kill/reap 后 fallback 原样补发且只补发一次。
+        for active in &mut filter.closing {
+            active.finish_at = Some(Instant::now());
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while filter.is_active() && Instant::now() < deadline {
+            filter.drain_output(&mut |bytes| out.extend_from_slice(bytes));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !filter.is_active(),
+            "stalled closing filter should be killed and reaped"
+        );
+        assert_eq!(out.len(), fallback_len);
+        assert!(out.iter().all(|&b| b == b'x'));
     }
 }

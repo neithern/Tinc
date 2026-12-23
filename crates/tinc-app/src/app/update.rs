@@ -1258,14 +1258,22 @@ fn download_and_install_update(
     let _ = std::fs::remove_file(&sums_path);
 
     #[cfg(target_os = "macos")]
-    if let Some(app_path) = running_writable_app_bundle()
-        && install_app_from_dmg(&dmg_path, &app_path, &dir).is_ok()
-    {
-        let _ = std::fs::remove_file(&dmg_path);
-        return UpdateDownloadResult::InstalledAndReady {
-            version: clean_ver,
-            app_path,
-        };
+    if let Some(app_path) = running_writable_app_bundle() {
+        match install_app_from_dmg(&dmg_path, &app_path, &dir) {
+            Ok(()) => {
+                let _ = std::fs::remove_file(&dmg_path);
+                return UpdateDownloadResult::InstalledAndReady {
+                    version: clean_ver,
+                    app_path,
+                };
+            }
+            Err(UpdateInstallError::Trust(reason)) => {
+                // 身份/签名/公证校验失败时 fail-closed，不把被拒绝的 DMG 交给 `open`。
+                let _ = std::fs::remove_file(&dmg_path);
+                return fail(reason);
+            }
+            Err(UpdateInstallError::Filesystem) => {}
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -1292,6 +1300,269 @@ fn verify_sha256(path: &Path, expected_hex: &str) -> bool {
     let text = String::from_utf8_lossy(&out.stdout);
     let actual = text.split_whitespace().next().unwrap_or("");
     actual.eq_ignore_ascii_case(expected_hex)
+}
+
+#[cfg(target_os = "macos")]
+const TINC_BUNDLE_IDENTIFIER: &str = "com.deeix.tinc";
+
+/// 从 `codesign -d --verbose=4` 输出解析出的签名身份信息。
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct CodeSignIdentity {
+    identifier: Option<String>,
+    team_identifier: Option<String>,
+    authorities: Vec<String>,
+    adhoc: bool,
+}
+
+#[cfg(target_os = "macos")]
+impl CodeSignIdentity {
+    fn has_developer_id_authority(&self) -> bool {
+        self.authorities
+            .iter()
+            .any(|authority| authority.starts_with("Developer ID Application:"))
+    }
+
+    fn has_apple_signature_authority(&self) -> bool {
+        self.authorities.iter().any(|authority| {
+            authority.starts_with("Developer ID Application:")
+                || authority.starts_with("Apple Development:")
+        })
+    }
+}
+
+/// 解析 `codesign -d --verbose=4` 的身份输出（字段按行出现，忽略其它行）。
+#[cfg(target_os = "macos")]
+fn parse_codesign_identity(output: &str) -> CodeSignIdentity {
+    let mut identity = CodeSignIdentity::default();
+    for raw in output.lines() {
+        let line = raw.trim_end_matches('\r').trim();
+        if let Some(value) = line.strip_prefix("Identifier=") {
+            let value = value.trim();
+            if identity.identifier.is_none() && !value.is_empty() {
+                identity.identifier = Some(value.to_owned());
+            }
+        } else if let Some(value) = line.strip_prefix("TeamIdentifier=") {
+            let value = value.trim();
+            if identity.team_identifier.is_none()
+                && !value.is_empty()
+                && !value.eq_ignore_ascii_case("not set")
+            {
+                identity.team_identifier = Some(value.to_owned());
+            }
+        } else if let Some(value) = line.strip_prefix("Authority=") {
+            let value = value.trim();
+            if !value.is_empty() {
+                identity.authorities.push(value.to_owned());
+            }
+        } else if line
+            .strip_prefix("Signature=")
+            .is_some_and(|value| value.trim() == "adhoc")
+            || (line.starts_with("CodeDirectory ")
+                && line.to_ascii_lowercase().contains("adhoc"))
+        {
+            identity.adhoc = true;
+        }
+    }
+    identity
+}
+
+#[cfg(target_os = "macos")]
+fn valid_team_identifier(team_identifier: &str) -> bool {
+    !team_identifier.is_empty()
+        && team_identifier.len() <= 64
+        && team_identifier.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+/// 由当前正在运行的应用签名确定更新应信任的 TeamIdentifier；ad-hoc、缺 Team、
+/// 非 `com.deeix.tinc` 标识或非 Apple 开发者签名一律拒绝。
+#[cfg(target_os = "macos")]
+fn expected_team_identifier(identity: &CodeSignIdentity) -> Result<String, String> {
+    if identity.adhoc {
+        return Err(crate::i18n::tr(
+            "当前运行的 Tinc 使用临时签名（ad-hoc），无法建立更新信任锚，已取消自动安装",
+            "The running Tinc is ad-hoc signed; cannot establish an update trust anchor",
+        )
+        .to_owned());
+    }
+    if identity.identifier.as_deref() != Some(TINC_BUNDLE_IDENTIFIER) {
+        return Err(crate::i18n::tr_fmt!(
+            "当前运行的 Tinc 签名标识不是 {}，无法建立更新信任锚",
+            "The running Tinc is not signed with identifier {}; cannot establish an update trust anchor";
+            TINC_BUNDLE_IDENTIFIER
+        ));
+    }
+    let Some(team) = identity
+        .team_identifier
+        .as_deref()
+        .filter(|team| valid_team_identifier(team))
+    else {
+        return Err(crate::i18n::tr(
+            "当前运行的 Tinc 缺少有效的签名 TeamIdentifier，无法建立更新信任锚",
+            "The running Tinc has no valid signing TeamIdentifier; cannot establish an update trust anchor",
+        )
+        .to_owned());
+    };
+    if !identity.has_apple_signature_authority() {
+        return Err(crate::i18n::tr(
+            "当前运行的 Tinc 不是由 Apple 开发者证书签名，无法建立更新信任锚",
+            "The running Tinc is not signed by an Apple developer certificate; cannot establish an update trust anchor",
+        )
+        .to_owned());
+    }
+    Ok(team.to_owned())
+}
+
+/// 构造绑定 `com.deeix.tinc` 与签名 `TeamIdentifier` 的 codesign 验证要求。
+#[cfg(target_os = "macos")]
+fn codesign_requirement(team_identifier: &str) -> Option<String> {
+    if !valid_team_identifier(team_identifier) {
+        return None;
+    }
+    Some(format!(
+        "anchor apple generic and identifier \"{TINC_BUNDLE_IDENTIFIER}\" and certificate leaf[subject.OU] = \"{team_identifier}\""
+    ))
+}
+
+/// 校验下载包的身份信息：必须非 ad-hoc、标识为 `com.deeix.tinc`、Team 与当前运行应用一致，
+/// 且由 Developer ID Application 证书签名。
+#[cfg(target_os = "macos")]
+fn verify_downloaded_app_identity(
+    identity: &CodeSignIdentity,
+    expected_team: &str,
+) -> Result<(), String> {
+    if !valid_team_identifier(expected_team) {
+        return Err(crate::i18n::tr(
+            "无效的期望 TeamIdentifier，无法校验更新包",
+            "Invalid expected TeamIdentifier; cannot verify update package",
+        )
+        .to_owned());
+    }
+    if identity.adhoc {
+        return Err(crate::i18n::tr(
+            "更新包为临时签名（ad-hoc），已拒绝安装",
+            "Update package is ad-hoc signed; installation rejected",
+        )
+        .to_owned());
+    }
+    if identity.identifier.as_deref() != Some(TINC_BUNDLE_IDENTIFIER) {
+        return Err(crate::i18n::tr_fmt!(
+            "更新包签名标识不匹配：期望 {}，实际 {}",
+            "Update package identifier mismatch: expected {}, got {}";
+            TINC_BUNDLE_IDENTIFIER,
+            identity.identifier.as_deref().unwrap_or("<missing>")
+        ));
+    }
+    if identity.team_identifier.as_deref() != Some(expected_team) {
+        return Err(crate::i18n::tr_fmt!(
+            "更新包 TeamIdentifier 不匹配：期望 {}，实际 {}",
+            "Update package TeamIdentifier mismatch: expected {}, got {}";
+            expected_team,
+            identity.team_identifier.as_deref().unwrap_or("<missing>")
+        ));
+    }
+    if !identity.has_developer_id_authority() {
+        return Err(crate::i18n::tr(
+            "更新包不是 Developer ID Application 签名，已拒绝安装",
+            "Update package is not signed with a Developer ID Application certificate; installation rejected",
+        )
+        .to_owned());
+    }
+    Ok(())
+}
+
+/// 读取应用包/可执行文件的 codesign 身份信息；codesign 不可用或失败时返回错误（调用方 fail-closed）。
+#[cfg(target_os = "macos")]
+fn read_codesign_identity(app: &Path) -> Result<CodeSignIdentity, String> {
+    let output = Command::new("/usr/bin/codesign")
+        .args(["-d", "--verbose=4"])
+        .arg(app)
+        .output()
+        .map_err(|e| {
+            crate::i18n::tr_fmt!(
+                "无法运行 codesign 读取签名身份：{e}",
+                "Failed to run codesign to read signing identity: {e}"
+            )
+        })?;
+    let mut combined = String::from_utf8_lossy(&output.stderr).into_owned();
+    combined.push_str(&String::from_utf8_lossy(&output.stdout));
+    if !output.status.success() {
+        return Err(crate::i18n::tr_fmt!(
+            "无法读取 {} 的签名身份（codesign 退出状态 {}）：{}",
+            "Failed to read signing identity of {} (codesign exited with {}): {}";
+            app.display(),
+            output.status,
+            combined.trim()
+        ));
+    }
+    Ok(parse_codesign_identity(&combined))
+}
+
+/// 用 codesign 验证更新包满足固定标识 + 团队要求，并复核 Developer ID 身份。
+#[cfg(target_os = "macos")]
+fn verify_downloaded_app_with_codesign(app: &Path, expected_team: &str) -> Result<(), String> {
+    let requirement = codesign_requirement(expected_team).ok_or_else(|| {
+        crate::i18n::tr(
+            "无效的期望 TeamIdentifier，无法构造签名验证要求",
+            "Invalid expected TeamIdentifier; cannot build signature requirement",
+        )
+        .to_owned()
+    })?;
+    let output = Command::new("/usr/bin/codesign")
+        .args(["--verify", "--deep", "--strict"])
+        .arg(format!("-R={requirement}"))
+        .arg(app)
+        .output()
+        .map_err(|e| {
+            crate::i18n::tr_fmt!(
+                "无法运行 codesign 校验更新包签名：{e}",
+                "Failed to run codesign to verify update signature: {e}"
+            )
+        })?;
+    let mut combined = String::from_utf8_lossy(&output.stderr).into_owned();
+    combined.push_str(&String::from_utf8_lossy(&output.stdout));
+    if !output.status.success() {
+        return Err(crate::i18n::tr_fmt!(
+            "更新包签名校验失败：{}",
+            "Update package failed code signature verification: {}";
+            combined.trim()
+        ));
+    }
+    let identity = read_codesign_identity(app)?;
+    verify_downloaded_app_identity(&identity, expected_team)
+}
+
+/// 使用 Gatekeeper（`spctl`）验证更新 DMG 已由 Developer ID 签名且通过 Apple 公证。
+/// `spctl` 不可用或评估被拒时返回错误（调用方 fail-closed）。
+#[cfg(target_os = "macos")]
+fn verify_dmg_notarization(dmg_path: &Path) -> Result<(), String> {
+    let output = Command::new("/usr/sbin/spctl")
+        .args([
+            "-a",
+            "-vv",
+            "-t",
+            "open",
+            "--context",
+            "context:primary-signature",
+        ])
+        .arg(dmg_path)
+        .output()
+        .map_err(|e| {
+            crate::i18n::tr_fmt!(
+                "无法运行 spctl 校验更新包公证状态：{e}",
+                "Failed to run spctl to validate update notarization: {e}"
+            )
+        })?;
+    if !output.status.success() {
+        let mut combined = String::from_utf8_lossy(&output.stderr).into_owned();
+        combined.push_str(&String::from_utf8_lossy(&output.stdout));
+        return Err(crate::i18n::tr_fmt!(
+            "更新包未通过 Gatekeeper 公证校验：{}",
+            "Update package failed Gatekeeper notarization assessment: {}";
+            combined.trim()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -1336,10 +1607,31 @@ impl Drop for MountGuard {
 }
 
 #[cfg(target_os = "macos")]
-fn install_app_from_dmg(dmg_path: &Path, app_path: &Path, work_dir: &Path) -> Result<(), ()> {
+enum UpdateInstallError {
+    /// 身份/签名/公证校验失败：fail-closed，不再回退到打开 DMG。
+    Trust(String),
+    /// 挂载、复制或替换失败：保留回退到打开 DMG 的既有行为。
+    Filesystem,
+}
+
+#[cfg(target_os = "macos")]
+fn install_app_from_dmg(
+    dmg_path: &Path,
+    app_path: &Path,
+    work_dir: &Path,
+) -> Result<(), UpdateInstallError> {
+    // 信任锚：以当前运行应用的签名 TeamIdentifier 为准，缺失/ad-hoc 时 fail-closed。
+    let running_identity =
+        read_codesign_identity(app_path).map_err(UpdateInstallError::Trust)?;
+    let expected_team =
+        expected_team_identifier(&running_identity).map_err(UpdateInstallError::Trust)?;
+
+    // 更新镜像必须已由 Developer ID 签名并通过 Apple 公证（与发布 workflow 的 spctl 门禁一致）。
+    verify_dmg_notarization(dmg_path).map_err(UpdateInstallError::Trust)?;
+
     let mount_dir = work_dir.join(format!("mount-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&mount_dir);
-    std::fs::create_dir_all(&mount_dir).map_err(|_| ())?;
+    std::fs::create_dir_all(&mount_dir).map_err(|_| UpdateInstallError::Filesystem)?;
 
     let attach_ok = Command::new("/usr/bin/hdiutil")
         .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
@@ -1349,24 +1641,18 @@ fn install_app_from_dmg(dmg_path: &Path, app_path: &Path, work_dir: &Path) -> Re
         .is_ok_and(|o| o.status.success());
     if !attach_ok {
         let _ = std::fs::remove_dir(&mount_dir);
-        return Err(());
+        return Err(UpdateInstallError::Filesystem);
     }
     let _guard = MountGuard(mount_dir.clone());
 
     let src_app = mount_dir.join("Tinc.app");
     if !src_app.is_dir() {
-        return Err(());
+        return Err(UpdateInstallError::Filesystem);
     }
-    let verified = Command::new("/usr/bin/codesign")
-        .args(["--verify", "--deep", "--strict"])
-        .arg(&src_app)
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !verified {
-        return Err(());
-    }
+    verify_downloaded_app_with_codesign(&src_app, &expected_team)
+        .map_err(UpdateInstallError::Trust)?;
 
-    let parent = app_path.parent().ok_or(())?;
+    let parent = app_path.parent().ok_or(UpdateInstallError::Filesystem)?;
     let pid = std::process::id();
     let staged = parent.join(format!(".Tinc.app.new.{pid}"));
     let backup = parent.join(format!(".Tinc.app.old.{pid}"));
@@ -1380,17 +1666,17 @@ fn install_app_from_dmg(dmg_path: &Path, app_path: &Path, work_dir: &Path) -> Re
         .is_ok_and(|o| o.status.success());
     if !copied || !staged.is_dir() {
         let _ = std::fs::remove_dir_all(&staged);
-        return Err(());
+        return Err(UpdateInstallError::Filesystem);
     }
 
     if std::fs::rename(app_path, &backup).is_err() {
         let _ = std::fs::remove_dir_all(&staged);
-        return Err(());
+        return Err(UpdateInstallError::Filesystem);
     }
     if std::fs::rename(&staged, app_path).is_err() {
         let _ = std::fs::rename(&backup, app_path);
         let _ = std::fs::remove_dir_all(&staged);
-        return Err(());
+        return Err(UpdateInstallError::Filesystem);
     }
     let _ = std::fs::remove_dir_all(&backup);
     Ok(())

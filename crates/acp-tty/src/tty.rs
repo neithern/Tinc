@@ -500,12 +500,10 @@ impl TtyEditor {
         match b {
             b'y' | b'Y' => {
                 self.clear_line_state();
-                ui.write_stdout("\x1b[32m✓ allowed\x1b[0m\n");
                 ui.resolve_permission_input("y");
             }
             b'a' | b'A' => {
                 self.clear_line_state();
-                ui.write_stdout("\x1b[36m✓ always allowed\x1b[0m\n");
                 ui.resolve_permission_input("a");
             }
             b'n' | b'N' | 0x0D | 0x0A => {
@@ -513,7 +511,6 @@ impl TtyEditor {
                     self.raw_buf.drain(..1);
                 }
                 self.clear_line_state();
-                ui.write_stdout("\x1b[31m✗ rejected\x1b[0m\n");
                 ui.resolve_permission_input("n");
             }
             0x03 => {
@@ -839,7 +836,6 @@ impl TtyEditor {
                                 self.cancel_picker(ui);
                             } else if ui.has_pending_permission() {
                                 self.clear_line_state();
-                                ui.write_stdout("\x1b[31m✗ rejected\x1b[0m\n");
                                 ui.resolve_permission_input("n");
                             } else if !ui.busy.load(Ordering::SeqCst)
                                 && !self.active_slash_matches(ui).is_empty()

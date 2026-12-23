@@ -13,7 +13,7 @@ use super::acp::{
     AcpBridge, PickerOption, create_session, format_model_label, list_effort_picker_options,
     list_model_picker_options, resolve_effort_value, resolve_model_value, set_acp_config_option,
 };
-use super::osc::{terminal_cols, truncate_display_width};
+use super::osc::{sanitize_inline, terminal_cols, truncate_display_width};
 use super::ui::{RemoteSlashCommand, TerminalUI};
 
 /// 交互式会话上下文（供 `/new` 重建会话、`/skills` 扫描与 `!cmd` 本地命令共用）。
@@ -252,6 +252,7 @@ impl ActivePicker {
             } else {
                 format!("{}{cur_badge}  {}", opt.label, opt.detail)
             };
+            let full_text = sanitize_inline(&full_text);
             let fitted = truncate_display_width(&full_text, row_budget.saturating_sub(4));
             if idx == self.selected {
                 let _ = write!(out, "\n  \x1b[1;36m▸ {fitted}\x1b[0m");
@@ -303,7 +304,7 @@ impl ActivePicker {
                     if chosen.is_current {
                         ui.print_line(&format!(
                             "\x1b[2m{kind_label} 保持为 {}\x1b[0m",
-                            chosen.label
+                            sanitize_inline(&chosen.label)
                         ));
                     } else {
                         apply_acp_config_option(
@@ -470,10 +471,10 @@ fn apply_acp_config_option(
         Ok(()) => {
             let model_label = format_model_label(config_opts);
             ui.set_status_model(&model_label);
-            let shown = display_override.unwrap_or(&model_label);
+            let shown = sanitize_inline(display_override.unwrap_or(&model_label));
             ui.print_line(&format!("\x1b[32m✓ {kind_label} → {shown}\x1b[0m"));
         }
-        Err(err) => ui.print_line(&format!("\x1b[31m✗ {err}\x1b[0m")),
+        Err(err) => ui.print_line(&format!("\x1b[31m✗ {}\x1b[0m", sanitize_inline(&err))),
     }
 }
 
@@ -498,7 +499,8 @@ fn open_picker_or_empty(
 }
 
 fn echo_slash_cmd(ui: &Arc<TerminalUI>, trimmed: &str) {
-    ui.write_stdout(&format!("\r\x1b[J\x1b[1;36m❯\x1b[0m \x1b[2m{trimmed}\x1b[0m\n"));
+    let safe = sanitize_inline(trimmed);
+    ui.write_stdout(&format!("\r\x1b[J\x1b[1;36m❯\x1b[0m \x1b[2m{safe}\x1b[0m\n"));
 }
 
 /// 处理本地交互斜杠命令（`/new`、`/help`、`/?`、`/clear`、`/model`、`/thinking`、`/approve`、`/quit`、`/exit`）。
@@ -530,6 +532,8 @@ pub(super) fn handle_slash_command(
             match create_session(bridge, &cwd_str, ctx.tinc_mcp_bin.as_deref()) {
                 Ok((new_sid, new_opts)) => {
                     ui.set_session_id(&new_sid);
+                    // 自动审批只作用于原 ACP 会话，切换/重置会话时恢复逐次确认。
+                    ui.set_skip_permissions(false);
                     *config_opts = new_opts;
                     let model_label = format_model_label(config_opts);
                     ui.set_status_model(&model_label);
@@ -539,7 +543,9 @@ pub(super) fn handle_slash_command(
                     ui.emit_session_header(&ctx.cwd, false);
                     ui.print_line("\x1b[32m✓ 已开启新会话\x1b[0m");
                 }
-                Err(err) => ui.print_line(&format!("\x1b[31m✗ {err}\x1b[0m")),
+                Err(err) => {
+                    ui.print_line(&format!("\x1b[31m✗ {}\x1b[0m", sanitize_inline(&err)));
+                }
             }
             ui.emit_prompt();
             SlashOutcome::Handled
@@ -568,7 +574,10 @@ pub(super) fn handle_slash_command(
                 ui.emit_prompt();
                 return SlashOutcome::Prefill(format_skill_prefill(&opt.label, &opt.value));
             }
-            ui.print_line(&format!("\x1b[31m✗ 未找到 Skill: {arg}\x1b[0m"));
+            ui.print_line(&format!(
+                "\x1b[31m✗ 未找到 Skill: {}\x1b[0m",
+                sanitize_inline(arg)
+            ));
             ui.emit_prompt();
             SlashOutcome::Handled
         }
@@ -650,7 +659,9 @@ pub(super) fn handle_slash_command(
                     None,
                     config_opts,
                 ),
-                Err(err) => ui.print_line(&format!("\x1b[31m✗ {err}\x1b[0m")),
+                Err(err) => {
+                    ui.print_line(&format!("\x1b[31m✗ {}\x1b[0m", sanitize_inline(&err)));
+                }
             }
             ui.emit_prompt();
             SlashOutcome::Handled
@@ -678,7 +689,9 @@ pub(super) fn handle_slash_command(
                     Some(&val),
                     config_opts,
                 ),
-                Err(err) => ui.print_line(&format!("\x1b[31m✗ {err}\x1b[0m")),
+                Err(err) => {
+                    ui.print_line(&format!("\x1b[31m✗ {}\x1b[0m", sanitize_inline(&err)));
+                }
             }
             ui.emit_prompt();
             SlashOutcome::Handled

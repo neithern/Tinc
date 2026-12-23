@@ -211,6 +211,8 @@ struct DaemonServer {
     idle_timeout: Duration,
     had_client: bool,
     last_process_poll: Option<Instant>,
+    /// 已退出但 md-render 过滤输出尚未排空的会话：`Exited` 延后到过滤尾帧之后再下发。
+    pending_exits: Vec<(u64, u16, i32)>,
 }
 
 #[cfg(unix)]
@@ -228,6 +230,7 @@ impl DaemonServer {
             idle_timeout,
             had_client: false,
             last_process_poll: None,
+            pending_exits: Vec::new(),
         }
     }
 
@@ -421,14 +424,36 @@ impl DaemonServer {
                 pixel_w,
                 pixel_h,
             } => {
-                // 先解绑该客户端同一 tab 上原先关联的其他会话。
-                if let Some(prev_sid) = self.find_session_by_tab(client_id, tab)
-                    && prev_sid != session_id
-                    && let Some(prev) = self.sessions.get_mut(&prev_sid)
-                {
-                    prev.attached = None;
-                }
-                let Some(sess) = self.sessions.get_mut(&session_id) else {
+                // 已在其他客户端上附加的会话不允许被静默抢走：保留原客户端的输入/输出归属，
+                // 明确拒绝本次 Attach；同客户端改挂到新 tab 仍沿用原有移动语义。
+                if let Some(sess) = self.sessions.get(&session_id) {
+                    if sess.closing.is_some() {
+                        self.queue_client_ctrl(
+                            client_id,
+                            &CtrlResponse::AttachResult {
+                                session_id,
+                                ok: false,
+                                reason: Some("session is closing".to_owned()),
+                            },
+                        );
+                        return;
+                    }
+                    if let Some((owner, _)) = sess.attached
+                        && owner != client_id
+                    {
+                        self.queue_client_ctrl(
+                            client_id,
+                            &CtrlResponse::AttachResult {
+                                session_id,
+                                ok: false,
+                                reason: Some(
+                                    "session is already attached to another client".to_owned(),
+                                ),
+                            },
+                        );
+                        return;
+                    }
+                } else {
                     self.queue_client_ctrl(
                         client_id,
                         &CtrlResponse::AttachResult {
@@ -438,18 +463,17 @@ impl DaemonServer {
                         },
                     );
                     return;
-                };
-                if sess.closing.is_some() {
-                    self.queue_client_ctrl(
-                        client_id,
-                        &CtrlResponse::AttachResult {
-                            session_id,
-                            ok: false,
-                            reason: Some("session is closing".to_owned()),
-                        },
-                    );
-                    return;
                 }
+                // 先解绑该客户端同一 tab 上原先关联的其他会话。
+                if let Some(prev_sid) = self.find_session_by_tab(client_id, tab)
+                    && prev_sid != session_id
+                    && let Some(prev) = self.sessions.get_mut(&prev_sid)
+                {
+                    prev.attached = None;
+                }
+                let Some(sess) = self.sessions.get_mut(&session_id) else {
+                    return;
+                };
                 sess.attached = Some((client_id, tab));
                 sess.credit = true;
                 if cols > 0 && rows > 0 && (cols != sess.cols || rows != sess.rows) {
@@ -516,14 +540,32 @@ impl DaemonServer {
                     }
                 }
             }
-            CtrlRequest::Detach { session_id, request_id } => {
-                let found = if let Some(sess) = self.sessions.get_mut(&session_id) {
-                    sess.attached = None;
-                    true
+            CtrlRequest::Detach {
+                session_id,
+                request_id,
+            } => {
+                let (found, reason) = if let Some(sess) = self.sessions.get_mut(&session_id) {
+                    match sess.attached {
+                        Some((owner, _)) if owner != client_id => (
+                            false,
+                            Some("session is attached to another client".to_owned()),
+                        ),
+                        _ => {
+                            sess.attached = None;
+                            (true, None)
+                        }
+                    }
                 } else {
-                    false
+                    (false, Some("session not found".to_owned()))
                 };
-                self.queue_session_ack(client_id, found, request_id);
+                self.queue_client_ctrl(
+                    client_id,
+                    &CtrlResponse::Ack {
+                        request_id,
+                        ok: found,
+                        reason,
+                    },
+                );
             }
             CtrlRequest::Kill { session_id, request_id } => {
                 let found = if let Some(sess) = self.sessions.get_mut(&session_id) {
@@ -808,7 +850,8 @@ impl DaemonServer {
         });
     }
 
-    fn reap_children(&mut self) {
+    /// 回收已退出的子进程并读取最后剩余输出；返回需在最终帧/事件之后发送的 `Exited` 通知。
+    fn reap_children(&mut self) -> Vec<(u64, u16, i32)> {
         let mut notifications: Vec<(u64, u16, i32)> = Vec::new();
         for sess in self.sessions.values_mut() {
             let Some(pid) = sess.child_pid else {
@@ -843,9 +886,7 @@ impl DaemonServer {
                 notifications.push((cid, tab, code));
             }
         }
-        for (cid, tab, code) in notifications {
-            self.queue_client_pty(cid, &FromHelper::Exited { tab, code });
-        }
+        notifications
     }
 
     fn settle_closing(&mut self) {
@@ -901,7 +942,13 @@ impl DaemonServer {
             if let Some(b) = &blocks {
                 sess.last_blocks.clone_from(b);
             }
-            let frame = if sess.attached.is_some() && sess.credit && !sess.term.syncing() {
+            // 退出时最后一批输出不会再触发新的 Credit；即使当前 credit=false 或同步输出未结束，
+            // 也要在 `Exited` 之前把最终增量帧取出来，避免自动关窗前丢失最后输出。
+            let exiting = sess.exited_code.is_some();
+            let frame = if sess.attached.is_some()
+                && (sess.credit || exiting)
+                && (!sess.term.syncing() || exiting)
+            {
                 sess.term.take_frame()
             } else {
                 // Detached 时保持终端状态最新，但丢弃中间帧 delta（附加时会下发全屏快照）。
@@ -1032,10 +1079,29 @@ impl DaemonServer {
     }
 
     fn tick_after_poll(&mut self) {
-        self.reap_children();
+        let exited = self.reap_children();
+        self.pending_exits.extend(exited);
         self.settle_closing();
         self.poll_foreground_processes();
         self.dispatch_session_outputs();
+        // `Exited` 必须排在最终 Frame/Event/Blocks 之后：客户端据此自动关窗，过早到达会丢弃末帧。
+        // md-render 过滤仍在收尾时继续延后，等过滤尾帧也发出后再通知。
+        let mut pending = std::mem::take(&mut self.pending_exits);
+        for (cid, tab, code) in pending.drain(..) {
+            let Some(sid) = self.find_session_by_tab(cid, tab) else {
+                // 会话已 Detach/断开或改挂到其他 tab：该客户端不再需要此通知。
+                continue;
+            };
+            if self
+                .sessions
+                .get(&sid)
+                .is_some_and(|sess| sess.md_filter.is_active())
+            {
+                self.pending_exits.push((cid, tab, code));
+                continue;
+            }
+            self.queue_client_pty(cid, &FromHelper::Exited { tab, code });
+        }
         self.flush_all_clients();
     }
 
@@ -1073,7 +1139,7 @@ impl DaemonServer {
         }
         let deadline = Instant::now() + HANGUP_GRACE + Duration::from_millis(200);
         loop {
-            self.reap_children();
+            let _ = self.reap_children();
             self.settle_closing();
             for sess in self.sessions.values_mut() {
                 sess.drain_md_filter();

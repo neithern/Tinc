@@ -1,5 +1,7 @@
 use std::collections::{BTreeMap, VecDeque};
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -13,7 +15,9 @@ use super::session::{MAX_RECORD_BYTES, Session, admit};
 use super::spawn::resolve_spawn_cwd;
 use super::{DaemonServer, ServerConfig, run_server};
 use crate::client::DaemonClient;
-use crate::protocol::CtrlResponse;
+use crate::protocol::{
+    CtrlRequest, CtrlResponse, FrameDecoder, RawFrame, decode_ctrl_response, decode_pty_message,
+};
 
 fn make_test_session(
     sid: &str,
@@ -56,9 +60,42 @@ fn connect_with_retry(sock: &std::path::Path) -> DaemonClient {
         if let Ok(c) = DaemonClient::connect_socket(sock) {
             return c;
         }
-        assert!(start.elapsed() < Duration::from_secs(3), "daemon failed to bind");
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "daemon failed to bind"
+        );
         std::thread::sleep(Duration::from_millis(15));
     }
+}
+
+/// 读取非阻塞 socket 上当前所有可读帧，按原始收发顺序返回 PTY 消息与 Ctrl 响应。
+fn read_from_peer(peer: &mut UnixStream) -> (Vec<FromHelper>, Vec<CtrlResponse>) {
+    let mut bytes = Vec::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        match peer.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => bytes.extend_from_slice(&buf[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    let mut decoder = FrameDecoder::default();
+    decoder.push(&bytes);
+    let mut pty = Vec::new();
+    let mut ctrl = Vec::new();
+    while let Ok(Some(frame)) = decoder.next_frame() {
+        match frame {
+            RawFrame::Pty(payload) => {
+                pty.push(decode_pty_message::<FromHelper>(&payload).expect("valid pty frame"));
+            }
+            RawFrame::Ctrl(payload) => {
+                ctrl.push(decode_ctrl_response(&payload).expect("valid ctrl frame"));
+            }
+        }
+    }
+    (pty, ctrl)
 }
 
 fn spawn_sh_msg(tab: u16, cwd: &std::path::Path, scrollback: u32, size: Size) -> ToHelper {
@@ -105,10 +142,7 @@ fn wait_for_frame_containing(client: &DaemonClient, needle: &str, timeout: Durat
 
 #[test]
 fn pty_daemon_persists_session_across_detach_reattach_and_kill() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "tinc-pty-daemon-e2e-{}",
-        std::process::id()
-    ));
+    let tmp_dir = std::env::temp_dir().join(format!("tinc-pty-daemon-e2e-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let sock = tmp_dir.join("test-daemon.sock");
@@ -148,7 +182,10 @@ fn pty_daemon_persists_session_across_detach_reattach_and_kill() {
                 assert_eq!(tab, 1);
                 break session_id;
             }
-            assert!(Instant::now() < deadline, "timed out waiting SessionCreated");
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting SessionCreated"
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
     };
@@ -241,10 +278,7 @@ fn settle_closing_reaps_exited_detached_husks_only() {
 
 #[test]
 fn daemon_exits_immediately_after_last_session_killed_and_client_dropped() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "tinc-pty-auto-exit-{}",
-        std::process::id()
-    ));
+    let tmp_dir = std::env::temp_dir().join(format!("tinc-pty-auto-exit-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let sock = tmp_dir.join("test-auto-exit.sock");
@@ -280,7 +314,10 @@ fn daemon_exits_immediately_after_last_session_killed_and_client_dropped() {
         if let Some(CtrlResponse::SessionCreated { session_id, .. }) = client.poll_ctrl() {
             break session_id;
         }
-        assert!(start.elapsed() < Duration::from_secs(3), "missing SessionCreated");
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "missing SessionCreated"
+        );
         std::thread::sleep(Duration::from_millis(10));
     };
 
@@ -319,10 +356,7 @@ fn resolve_spawn_cwd_falls_back_to_home_when_empty_or_missing() {
 
 #[test]
 fn record_ring_buffer_trims_to_latest_1mib_and_flushes_atomically() {
-    let dir = std::env::temp_dir().join(format!(
-        "tinc-pty-record-ring-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("tinc-pty-record-ring-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let target = dir.join("nested/output.bin");
 
@@ -346,10 +380,7 @@ fn record_ring_buffer_trims_to_latest_1mib_and_flushes_atomically() {
 
 #[test]
 fn record_save_false_clears_buffer_and_removes_existing_file() {
-    let dir = std::env::temp_dir().join(format!(
-        "tinc-pty-record-clear-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("tinc-pty-record-clear-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let target = dir.join("pane.out");
     std::fs::create_dir_all(&dir).expect("create dir");
@@ -360,7 +391,13 @@ fn record_save_false_clears_buffer_and_removes_existing_file() {
     sess.append_record(b"fresh bytes");
     srv.sessions.insert("rec-2".to_owned(), sess);
 
-    srv.handle_pty_message(1, ToHelper::Record { tab: 9, save: false });
+    srv.handle_pty_message(
+        1,
+        ToHelper::Record {
+            tab: 9,
+            save: false,
+        },
+    );
 
     let s = srv.sessions.get("rec-2").expect("session remains");
     assert!(!s.record_save);
@@ -372,10 +409,7 @@ fn record_save_false_clears_buffer_and_removes_existing_file() {
 
 #[test]
 fn pty_daemon_reports_foreground_process_changes() {
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "tinc-pty-daemon-proc-{}",
-        std::process::id()
-    ));
+    let tmp_dir = std::env::temp_dir().join(format!("tinc-pty-daemon-proc-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     std::fs::create_dir_all(&tmp_dir).unwrap();
     let sock = tmp_dir.join("proc-daemon.sock");
@@ -539,6 +573,288 @@ fn input_admission_accepts_or_rejects_whole_batch() {
     assert!(!admit(&mut pasting, 0, 0, 0));
     assert!(admit(&mut pasting, 10, 10, max - 20));
     assert_eq!(pasting, Some(true));
-    assert!(admit(&mut pasting, 0, max as usize, 0), "already-admitted batch keeps all chunks");
+    assert!(
+        admit(&mut pasting, 0, max as usize, 0),
+        "already-admitted batch keeps all chunks"
+    );
     assert_eq!(pasting, None);
+}
+
+#[test]
+// 子进程故意留给 DaemonServer::reap_children 的 waitpid 回收，验证真实退出路径。
+#[allow(clippy::zombie_processes)]
+fn exited_is_queued_after_final_frame_for_short_lived_child() {
+    use super::conn::ClientConn;
+
+    let (srv_stream, mut peer) = UnixStream::pair().expect("socket pair");
+    srv_stream
+        .set_nonblocking(true)
+        .expect("server nonblocking");
+    peer.set_nonblocking(true).expect("peer nonblocking");
+
+    let mut srv = DaemonServer::new(Duration::from_secs(60));
+    srv.clients.insert(1, ClientConn::new(srv_stream));
+    let child = std::process::Command::new("/bin/sh")
+        .args(["-c", "exit 0"])
+        .spawn()
+        .expect("spawn short lived child");
+    let mut sess = make_test_session("exit-order", Some((1, 1)), None, None);
+    sess.child_pid = Some(child.id() as libc::pid_t);
+    // 模拟尚未被 Credit 取走的最后一批终端输出：退出末帧也必须先于 Exited 下发。
+    sess.credit = false;
+    sess.term.feed(b"FINAL_MARKER\r\n");
+    srv.sessions.insert("exit-order".to_owned(), sess);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        srv.tick_after_poll();
+        if srv.sessions["exit-order"].exited_code.is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "test child did not exit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !srv.clients[&1].has_pending_write(),
+        "tick must flush the client outbox"
+    );
+    let (pty, _ctrl) = read_from_peer(&mut peer);
+    let frame_idx = pty.iter().position(|msg| {
+        matches!(msg, FromHelper::Frame { tab: 1, frame } if frame.lines.iter().any(|(_, line)| line.text.contains("FINAL_MARKER")))
+    });
+    let exited_idx = pty
+        .iter()
+        .position(|msg| matches!(msg, FromHelper::Exited { tab: 1, code: 0 }));
+    assert!(frame_idx.is_some(), "final output frame missing: {pty:?}");
+    assert!(exited_idx.is_some(), "Exited notification missing: {pty:?}");
+    assert!(
+        frame_idx < exited_idx,
+        "final Frame must be queued before Exited: {pty:?}"
+    );
+}
+
+#[test]
+fn short_lived_pty_final_output_precedes_exited() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("tinc-pty-exit-order-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let sock = tmp_dir.join("exit-order.sock");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let srv_stop = Arc::clone(&stop);
+    let srv_sock = sock.clone();
+    let srv_handle = std::thread::spawn(move || {
+        let cfg = ServerConfig {
+            socket_path: Some(srv_sock),
+            foreground: true,
+            idle_timeout: Duration::from_secs(30),
+        };
+        run_server(cfg, Some(srv_stop)).expect("daemon server ok");
+    });
+
+    let client = connect_with_retry(&sock);
+    let _ = client.hello(Duration::from_secs(2)).expect("hello");
+    let size = Size {
+        cols: 80,
+        rows: 24,
+        width: 0,
+        height: 0,
+    };
+    let mut spawn = spawn_sh_msg(1, &tmp_dir, 200, size);
+    if let ToHelper::Spawn { args, .. } = &mut spawn {
+        *args = vec![b"-c".to_vec(), b"printf TINC_EXIT_FINAL; exit 0".to_vec()];
+    }
+    client.send(&spawn).expect("spawn short lived command");
+
+    let mut saw_before = false;
+    let mut saw_after = false;
+    let mut exited = false;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !exited && Instant::now() < deadline {
+        match client.poll() {
+            Poll::Message(FromHelper::Frame { tab: 1, frame }) => {
+                if frame
+                    .lines
+                    .iter()
+                    .any(|(_, line)| line.text.contains("TINC_EXIT_FINAL"))
+                {
+                    if exited {
+                        saw_after = true;
+                    } else {
+                        saw_before = true;
+                    }
+                }
+                let _ = client.send(&ToHelper::Credit { tab: 1 });
+            }
+            Poll::Message(FromHelper::Exited { tab: 1, .. }) => exited = true,
+            Poll::Message(_) => {}
+            Poll::Empty => std::thread::sleep(Duration::from_millis(5)),
+            Poll::Closed => panic!("daemon closed early"),
+        }
+    }
+    assert!(exited, "short lived command should emit Exited");
+    // `Exited` 之后短暂排空，确保没有末帧被排到通知之后。
+    let drain_deadline = Instant::now() + Duration::from_millis(150);
+    while Instant::now() < drain_deadline {
+        match client.poll() {
+            Poll::Message(FromHelper::Frame { tab: 1, frame }) => {
+                if frame
+                    .lines
+                    .iter()
+                    .any(|(_, line)| line.text.contains("TINC_EXIT_FINAL"))
+                {
+                    saw_after = true;
+                }
+                let _ = client.send(&ToHelper::Credit { tab: 1 });
+            }
+            Poll::Message(_) => {}
+            Poll::Empty => std::thread::sleep(Duration::from_millis(5)),
+            Poll::Closed => break,
+        }
+    }
+    assert!(
+        saw_before,
+        "final output Frame must be delivered before Exited"
+    );
+    assert!(!saw_after, "no final output Frame may arrive after Exited");
+
+    stop.store(true, Ordering::SeqCst);
+    drop(client);
+    let _ = srv_handle.join();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn attach_and_detach_respect_session_ownership() {
+    use super::conn::ClientConn;
+
+    let (s1, mut p1) = UnixStream::pair().expect("client 1 socket pair");
+    let (s2, mut p2) = UnixStream::pair().expect("client 2 socket pair");
+    s1.set_nonblocking(true).expect("s1 nonblocking");
+    s2.set_nonblocking(true).expect("s2 nonblocking");
+    p1.set_nonblocking(true).expect("p1 nonblocking");
+    p2.set_nonblocking(true).expect("p2 nonblocking");
+
+    let mut srv = DaemonServer::new(Duration::from_secs(60));
+    srv.sessions.insert(
+        "own-1".to_owned(),
+        make_test_session("own-1", None, None, None),
+    );
+    srv.clients.insert(1, ClientConn::new(s1));
+    srv.clients.insert(2, ClientConn::new(s2));
+
+    let attach = |tab: u16| CtrlRequest::Attach {
+        session_id: "own-1".to_owned(),
+        tab,
+        cols: 80,
+        rows: 24,
+        pixel_w: 0,
+        pixel_h: 0,
+    };
+
+    // 客户端 1 先附加会话。
+    srv.handle_ctrl_request(1, attach(1));
+    srv.flush_all_clients();
+    let (_pty1, ctrl1) = read_from_peer(&mut p1);
+    assert!(
+        matches!(
+            ctrl1.as_slice(),
+            [CtrlResponse::AttachResult { ok: true, .. }, ..]
+        ),
+        "owner attach should succeed: {ctrl1:?}"
+    );
+    assert_eq!(srv.sessions["own-1"].attached, Some((1, 1)));
+
+    // 客户端 2 不能静默抢走已附加的会话；拒绝且归属保持不变。
+    srv.handle_ctrl_request(2, attach(2));
+    srv.flush_all_clients();
+    let (_pty2, ctrl2) = read_from_peer(&mut p2);
+    assert_eq!(
+        ctrl2.len(),
+        1,
+        "non-owner attach should produce one response: {ctrl2:?}"
+    );
+    match &ctrl2[0] {
+        CtrlResponse::AttachResult {
+            session_id,
+            ok: false,
+            reason: Some(reason),
+        } => {
+            assert_eq!(session_id, "own-1");
+            assert!(
+                reason.contains("already attached"),
+                "unexpected reason: {reason}"
+            );
+        }
+        other => panic!("expected rejected AttachResult, got {other:?}"),
+    }
+    assert_eq!(srv.sessions["own-1"].attached, Some((1, 1)));
+
+    // 客户端 2 的 Detach 不能清掉客户端 1 的归属。
+    srv.handle_ctrl_request(
+        2,
+        CtrlRequest::Detach {
+            session_id: "own-1".to_owned(),
+            request_id: 41,
+        },
+    );
+    srv.flush_all_clients();
+    let (_pty2, ctrl2) = read_from_peer(&mut p2);
+    assert!(
+        matches!(ctrl2.as_slice(), [CtrlResponse::Ack { request_id: 41, ok: false, reason: Some(reason) }] if reason.contains("another client")),
+        "non-owner detach should be rejected: {ctrl2:?}"
+    );
+    assert_eq!(srv.sessions["own-1"].attached, Some((1, 1)));
+
+    // 当前 owner 可以 Detach；之后客户端 2 才可附加。
+    srv.handle_ctrl_request(
+        1,
+        CtrlRequest::Detach {
+            session_id: "own-1".to_owned(),
+            request_id: 42,
+        },
+    );
+    srv.flush_all_clients();
+    let (_pty1, ctrl1) = read_from_peer(&mut p1);
+    assert!(
+        matches!(
+            ctrl1.as_slice(),
+            [CtrlResponse::Ack {
+                request_id: 42,
+                ok: true,
+                ..
+            }]
+        ),
+        "owner detach should succeed: {ctrl1:?}"
+    );
+    assert_eq!(srv.sessions["own-1"].attached, None);
+
+    srv.handle_ctrl_request(2, attach(2));
+    srv.flush_all_clients();
+    let (_pty2, ctrl2) = read_from_peer(&mut p2);
+    assert!(
+        matches!(
+            ctrl2.as_slice(),
+            [CtrlResponse::AttachResult { ok: true, .. }, ..]
+        ),
+        "attach after owner detach should succeed: {ctrl2:?}"
+    );
+    assert_eq!(srv.sessions["own-1"].attached, Some((2, 2)));
+
+    // 旧 owner 迟到的 Detach 不得清掉新 owner。
+    srv.handle_ctrl_request(
+        1,
+        CtrlRequest::Detach {
+            session_id: "own-1".to_owned(),
+            request_id: 43,
+        },
+    );
+    srv.flush_all_clients();
+    let (_pty1, ctrl1) = read_from_peer(&mut p1);
+    assert!(
+        matches!(ctrl1.as_slice(), [CtrlResponse::Ack { request_id: 43, ok: false, reason: Some(reason) }] if reason.contains("another client")),
+        "stale owner detach should be rejected: {ctrl1:?}"
+    );
+    assert_eq!(srv.sessions["own-1"].attached, Some((2, 2)));
 }

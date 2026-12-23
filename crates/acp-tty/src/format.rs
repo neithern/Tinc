@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use winc_json::Json;
 
-use super::osc::preview_text;
+use super::osc::{preview_text, sanitize_inline};
 
 const FMT_MAX_STR_CHARS: usize = 180;
 const FMT_MAX_ITEMS: usize = 10;
@@ -81,7 +81,7 @@ fn sanitize_single_line(text: &str, limit: usize) -> String {
         .chars()
         .map(|ch| match ch {
             '\n' | '\r' | '\t' => ' ',
-            c if c < ' ' || c == '\x7f' => ' ',
+            c if c.is_control() => ' ',
             c => c,
         })
         .collect();
@@ -127,7 +127,8 @@ fn push_kv_rows<'a>(entries: &[(&'a str, &'a Json)], ansi: bool, lines: &mut Vec
 
     for (k, v) in entries.iter().take(shown) {
         let mut row = String::new();
-        let padded_key = format!("{k:<max_key_len$}");
+        let clean_key = sanitize_inline(k);
+        let padded_key = format!("{clean_key:<max_key_len$}");
         push_ansi(&mut row, ansi, "\x1b[2m", &padded_key);
         row.push_str("  ");
         row.push_str(&format_scalar_value(v, ansi));
@@ -172,7 +173,8 @@ fn format_command_object(
         if let Some(Json::String(dir)) = map.get(cwd_key)
             && !dir.trim().is_empty()
         {
-            meta_parts.push(crate::registry::shorten_home(dir.trim()));
+            let clean_dir = sanitize_inline(dir.trim());
+            meta_parts.push(crate::registry::shorten_home(&clean_dir));
             consumed.push(cwd_key);
             break;
         }
@@ -232,7 +234,8 @@ fn format_file_object(
     ansi: bool,
 ) -> (String, Vec<String>) {
     let mut consumed = vec![path_key];
-    let short_path = crate::registry::shorten_home(path_str.trim());
+    let clean_path = sanitize_inline(path_str.trim());
+    let short_path = crate::registry::shorten_home(&clean_path);
     let mut header_suffix = format!(" {short_path}");
 
     let start_line = map
@@ -389,5 +392,41 @@ mod tests {
         assert!(kv_out.contains("  │ max_matches  50"));
         assert!(kv_out.contains("  │ ignore_case  true"));
         assert!(!kv_out.contains('"'));
+    }
+
+    #[test]
+    fn tool_input_block_strips_terminal_controls_from_agent_fields() {
+        let raw = Json::parse(
+            r#"{"command":"echo hi","cwd":"/tmp/\u001b]0;evil\u0007","\u001b[31mkey":"v\u009b2J"}"#,
+        )
+        .unwrap();
+        let out = format_tool_input_block(&raw, false);
+        assert!(
+            !out.chars().any(|ch| ch.is_control() && ch != '\n'),
+            "controls leaked: {out:?}"
+        );
+        assert!(out.contains("/tmp/]0;evil"));
+
+        let path = Json::parse(r#"{"path":"a\u001b]52;c;eA==\u0007.rs"}"#).unwrap();
+        let out = format_tool_input_block(&path, false);
+        assert!(
+            !out.chars().any(|ch| ch.is_control() && ch != '\n'),
+            "controls leaked: {out:?}"
+        );
+
+        let diff = Json::parse(
+            r#"{"path":"a.rs","old_text":"x\u001b[31my","new_text":"z\u009b"}"#,
+        )
+        .unwrap();
+        let out = format_tool_input_block(&diff, false);
+        assert!(
+            !out.chars().any(|ch| ch.is_control() && ch != '\n'),
+            "controls leaked: {out:?}"
+        );
+
+        // 有意生成的 ANSI 样式不受影响。
+        let styled = format_tool_input_block(&diff, true);
+        assert!(styled.contains("\x1b["));
+        assert!(!styled.contains("\x1b]"));
     }
 }

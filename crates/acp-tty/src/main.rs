@@ -446,9 +446,13 @@ fn cmd_list(argv: &[String]) -> ExitCode {
                     .map(|v| format!(" v{v}"))
                     .unwrap_or_default();
                 let reported = info.agent_name.as_deref().unwrap_or("ok");
-                format!("  [ACP ok: {reported}{ver}]")
+                format!(
+                    "  [ACP ok: {}{}]" ,
+                    osc::sanitize_inline(reported),
+                    osc::sanitize_multiline(&ver)
+                )
             }
-            Some(Err(err)) => format!("  [ACP failed: {err}]"),
+            Some(Err(err)) => format!("  [ACP failed: {}]", osc::sanitize_inline(err)),
         };
         println!(
             "{:<12} {:<18} ({:<7})  {}{}{}",
@@ -493,13 +497,18 @@ fn cmd_probe(argv: &[String]) -> ExitCode {
                 info.protocol_version
                     .map(|v| v.to_string())
                     .unwrap_or_else(|| "?".to_owned()),
-                info.agent_name.as_deref().unwrap_or("-"),
-                info.agent_version.as_deref().unwrap_or("-"),
+                osc::sanitize_inline(info.agent_name.as_deref().unwrap_or("-")),
+                osc::sanitize_inline(info.agent_version.as_deref().unwrap_or("-")),
             );
             ExitCode::SUCCESS
         }
         Err(err) => {
-            eprintln!("failed: {} ({}): {err}", spec.id, spec.program);
+            eprintln!(
+                "failed: {} ({}): {}",
+                spec.id,
+                spec.program,
+                osc::sanitize_inline(&err)
+            );
             ExitCode::FAILURE
         }
     }
@@ -747,6 +756,7 @@ fn run_session(argv: &[String]) -> ExitCode {
     tty::clear_signal_wake_fd();
 
     if let Err(err) = result {
+        let err = osc::sanitize_multiline(&err);
         let tail = bridge.stderr_summary();
         if tail.is_empty() {
             eprintln!("error: {err}");

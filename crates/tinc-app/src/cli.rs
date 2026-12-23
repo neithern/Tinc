@@ -3,7 +3,7 @@
 //! 当命令行首参命中子命令（`ls`、`new`、`split`、`send`、`wait`、`capture`、`focus`、`close`、
 //! `clear`、`zoom`、`tag`、`status`、`hooks`、`skill`、`--help`、`--version`）时直接以无界面 CLI 模式执行并退出；否则由 `tinc_app::run()` 启动桌面窗口。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -1097,7 +1097,10 @@ fn cmd_preview(args: &[String]) -> ExitCode {
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let mut resolved: Vec<String> = Vec::with_capacity(raw_paths.len());
-    for (idx, raw) in raw_paths.iter().enumerate() {
+    // stdin 临时文件由本结构管理：默认在出错/退出时删除；成功交给 GUI Quick Look
+    // 或 qlmanage 清理器后调用 `hand_off()` 移交所有权。
+    let mut temps = PreviewTemps::new();
+    for raw in &raw_paths {
         if raw == "-" {
             use std::io::Read;
             let mut buf = Vec::new();
@@ -1113,15 +1116,13 @@ fn cmd_preview(args: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
             let ext = sniff_image_ext(&buf);
-            let tmp = std::env::temp_dir().join(format!(
-                "tinc-preview-{}-{idx}.{ext}",
-                std::process::id()
-            ));
-            if let Err(err) = std::fs::write(&tmp, &buf) {
-                eprintln!("{}", crate::i18n::tr_fmt!("tinc preview: 写入临时图片失败：{err}", "tinc preview: failed to write temp image: {err}"));
-                return ExitCode::FAILURE;
+            match temps.create(&buf, ext) {
+                Ok(tmp) => resolved.push(tmp.to_string_lossy().into_owned()),
+                Err(err) => {
+                    eprintln!("{}", crate::i18n::tr_fmt!("tinc preview: 写入临时图片失败：{err}", "tinc preview: failed to write temp image: {err}"));
+                    return ExitCode::FAILURE;
+                }
             }
-            resolved.push(tmp.to_string_lossy().into_owned());
             continue;
         }
         let p = crate::paths::expand_home(raw).unwrap_or_else(|| PathBuf::from(raw));
@@ -1144,22 +1145,41 @@ fn cmd_preview(args: &[String]) -> ExitCode {
     payload.push('}');
     match send_request(&payload) {
         Ok(resp) => {
+            let ok = crate::ipc::json_is_ok(&resp);
+            if ok {
+                // 移交 GUI Quick Look 管理：其面板关闭/下次预览时会按 `tinc-preview-`
+                // 文件名清理；失败响应则留给本函数的守卫立即删除。
+                temps.hand_off();
+            }
             println!("{resp}");
-            exit_from_json(&resp)
+            if ok {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            }
         }
         Err(err) => {
             #[cfg(target_os = "macos")]
             {
                 use std::process::{Command, Stdio};
-                if Command::new("qlmanage")
+                if let Ok(mut child) = Command::new("qlmanage")
                     .arg("-p")
                     .args(&resolved)
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .spawn()
-                    .is_ok()
                 {
+                    if temps.has_files() {
+                        // qlmanage -p 独立于 CLI 进程存活；交给 detached watcher 在其退出后删除
+                        // 本次 stdin 临时文件（经私有 0700 目录 + 0600 权限保护）。
+                        if spawn_qlmanage_cleanup_watcher(child.id(), temps.files()) {
+                            temps.hand_off();
+                        } else {
+                            // watcher 不可用时退化为等待预览进程退出再清理，至少不留下文件。
+                            let _ = child.wait();
+                        }
+                    }
                     println!(r#"{{"ok":true,"count":{},"fallback":"qlmanage"}}"#, resolved.len());
                     return ExitCode::SUCCESS;
                 }
@@ -1189,6 +1209,176 @@ fn sniff_image_ext(buf: &[u8]) -> &'static str {
     } else {
         "png"
     }
+}
+
+/// `tinc preview -` 的 stdin 临时文件生命周期守卫。
+///
+/// 默认在 `Drop` 时删除本进程创建的全部临时文件；成功移交给 GUI Quick Look 面板或
+/// `qlmanage` 清理 watcher 时调用 [`Self::hand_off`] 放弃所有权。
+struct PreviewTemps {
+    files: Vec<PathBuf>,
+}
+
+impl PreviewTemps {
+    fn new() -> Self {
+        Self { files: Vec::new() }
+    }
+
+    fn has_files(&self) -> bool {
+        !self.files.is_empty()
+    }
+
+    fn files(&self) -> &[PathBuf] {
+        &self.files
+    }
+
+    fn create(&mut self, bytes: &[u8], ext: &str) -> std::io::Result<PathBuf> {
+        let dir = preview_temp_dir()?;
+        let path = create_preview_temp_file(&dir, bytes, ext)?;
+        self.files.push(path.clone());
+        Ok(path)
+    }
+
+    fn hand_off(&mut self) {
+        self.files.clear();
+    }
+}
+
+impl Drop for PreviewTemps {
+    fn drop(&mut self) {
+        cleanup_preview_files(&self.files);
+    }
+}
+
+/// 删除指定的临时预览文件（尽力而为；文件可能已被 Quick Look/用户移除）。
+fn cleanup_preview_files(files: &[PathBuf]) {
+    for path in files {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+/// 返回 `tinc preview -` 使用的私有临时目录（权限 `0700`、属主为当前 euid、拒绝符号链接）。
+#[cfg(unix)]
+fn preview_temp_dir() -> std::io::Result<PathBuf> {
+    tinc_pty::secure_private_temp_dir("tinc-preview").ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "cannot create private preview temp directory",
+        )
+    })
+}
+
+/// 非 Unix 平台保持可用：由该平台的临时目录承载（本函数只在 Unix 上做安全属主/权限校验）。
+#[cfg(not(unix))]
+fn preview_temp_dir() -> std::io::Result<PathBuf> {
+    Ok(std::env::temp_dir())
+}
+
+/// 生成不可预测的临时预览文件名：沿用 GUI Quick Look 清理逻辑识别的 `tinc-preview-` 前缀。
+fn preview_temp_file_name(ext: &str) -> std::io::Result<String> {
+    let mut token = [0u8; 16];
+    #[cfg(unix)]
+    {
+        use std::io::Read as _;
+        let mut random = std::fs::File::open("/dev/urandom")?;
+        random.read_exact(&mut token)?;
+    }
+    #[cfg(not(unix))]
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        token[..8].copy_from_slice(&now.to_le_bytes()[..8]);
+        token[8..12].copy_from_slice(&std::process::id().to_le_bytes());
+        token[12..].copy_from_slice(&(seq as u32).to_le_bytes());
+    }
+    let mut name = String::with_capacity(32 + ext.len());
+    name.push_str("tinc-preview-");
+    for byte in token {
+        use std::fmt::Write as _;
+        let _ = write!(name, "{byte:02x}");
+    }
+    name.push('.');
+    name.push_str(ext);
+    Ok(name)
+}
+
+/// 在私有目录中以 `create_new`（`O_CREAT|O_EXCL`，拒绝抢占既有文件/符号链接）创建唯一临时文件，
+/// 并在打开后的 fd 上把权限归一化为 `0600` 后写入全部字节。
+fn create_preview_temp_file(dir: &Path, bytes: &[u8], ext: &str) -> std::io::Result<PathBuf> {
+    use std::io::Write as _;
+
+    for _ in 0..16 {
+        let path = dir.join(preview_temp_file_name(ext)?);
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&path) {
+            Ok(mut file) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                    if let Err(err) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+                        let _ = std::fs::remove_file(&path);
+                        return Err(err);
+                    }
+                    let meta = file.metadata().inspect_err(|_| {
+                        let _ = std::fs::remove_file(&path);
+                    })?;
+                    let expected_uid = tinc_pty::current_user_tag().parse::<u32>().ok();
+                    if !meta.is_file() || expected_uid.is_none_or(|uid| meta.uid() != uid) {
+                        let _ = std::fs::remove_file(&path);
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::PermissionDenied,
+                            "preview temp file is not owned by current user",
+                        ));
+                    }
+                }
+                if let Err(err) = file.write_all(bytes) {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(err);
+                }
+                return Ok(path);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "failed to allocate a unique preview temp file",
+    ))
+}
+
+/// `qlmanage -p` 在 IPC 不可用的 macOS 上独立存活；由 detached shell 等待其退出后清理 stdin
+/// 临时文件（CLI 立即返回，不阻塞用户终端）。
+#[cfg(target_os = "macos")]
+fn spawn_qlmanage_cleanup_watcher(pid: u32, files: &[PathBuf]) -> bool {
+    use std::process::{Command, Stdio};
+
+    if files.is_empty() {
+        return true;
+    }
+    // 脚本是固定常量；pid 与路径经位置参数传入，避免拼接进 shell 文本。
+    const SCRIPT: &str = "pid=$1; shift; while kill -0 \"$pid\" 2>/dev/null; do sleep 0.2; done; rm -f -- \"$@\"";
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c")
+        .arg(SCRIPT)
+        .arg("tinc-preview-cleanup")
+        .arg(pid.to_string())
+        .args(files)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd.spawn().is_ok()
 }
 
 fn cmd_mcp(args: &[String]) -> ExitCode {
@@ -1380,5 +1570,45 @@ mod tests {
             parse_u16_flag("close", "--pane", Some(&"42".to_owned())).unwrap(),
             42
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preview_stdin_temp_files_are_private_and_removed_on_drop() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut temps = PreviewTemps::new();
+        let path = temps
+            .create(b"preview-bytes", "png")
+            .expect("create preview temp file");
+        let other = temps.create(b"other", "jpg").unwrap();
+        assert_ne!(path, other, "temp names must be unique/unpredictable");
+        let private_dir = preview_temp_dir().expect("private preview temp dir");
+        assert_eq!(path.parent(), Some(private_dir.as_path()));
+        assert!(path.starts_with(std::env::temp_dir()));
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap();
+        assert!(name.starts_with("tinc-preview-"), "GUI Quick Look relies on this prefix");
+        assert!(name.ends_with(".png"));
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"preview-bytes");
+        drop(temps);
+        assert!(!path.exists(), "PreviewTemps drop must remove owned temp files");
+        assert!(!other.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preview_stdin_temp_files_hand_off_leaves_cleanup_to_caller() {
+        let mut temps = PreviewTemps::new();
+        let path = temps.create(b"preview-handoff", "pdf").unwrap();
+        let files = temps.files().to_vec();
+        temps.hand_off();
+        drop(temps);
+        assert!(path.exists(), "handed-off temp file stays for GUI Quick Look cleanup");
+        cleanup_preview_files(&files);
+        assert!(!path.exists(), "explicit cleanup removes handed-off temp files");
     }
 }

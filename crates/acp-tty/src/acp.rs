@@ -13,6 +13,7 @@ use winc_json::Json;
 use crate::json_writer::JsonWriter;
 use crate::registry::AcpServerSpec;
 
+use super::osc::{sanitize_multiline, sanitize_title};
 use super::ui::TerminalUI;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,10 +87,10 @@ fn push_model_entry(entries: &mut Vec<ModelOption>, group: &str, entry: &Json) {
         .unwrap_or(&model_id)
         .to_owned();
     entries.push(ModelOption {
-        provider: prov,
-        model_id,
+        provider: sanitize_title(&prov),
+        model_id: sanitize_title(&model_id),
         opaque_value: val.to_owned(),
-        label,
+        label: sanitize_title(&label),
     });
 }
 
@@ -153,7 +154,7 @@ pub(super) fn format_model_label(config_options: &[Json]) -> String {
         if let Some(e) = entries.iter().find(|e| e.opaque_value == cur) {
             e.readable_name()
         } else {
-            cur.to_owned()
+            sanitize_title(cur)
         }
     } else {
         "default".to_owned()
@@ -161,7 +162,7 @@ pub(super) fn format_model_label(config_options: &[Json]) -> String {
     if let Some((_, effort)) = parse_effort_options(config_options)
         && !effort.is_empty()
     {
-        format!("{model} · {effort}")
+        format!("{model} · {}", sanitize_title(effort))
     } else {
         model
     }
@@ -232,7 +233,7 @@ pub(super) fn list_effort_picker_options(config_options: &[Json]) -> Vec<PickerO
         .into_iter()
         .map(|v| PickerOption {
             value: v.to_owned(),
-            label: v.to_owned(),
+            label: sanitize_title(v),
             detail: String::new(),
             is_current: v == current,
         })
@@ -247,9 +248,14 @@ pub(super) fn resolve_effort_value(
         return Err("active model does not support --effort (no reasoning_effort option)".to_owned());
     };
     if !valid.is_empty() && !valid.contains(&effort) {
+        let choices = valid
+            .iter()
+            .map(|v| sanitize_title(v))
+            .collect::<Vec<_>>()
+            .join(", ");
         return Err(format!(
             "unsupported effort {effort:?}; choose from: {}",
-            valid.join(", ")
+            choices
         ));
     }
     Ok(effort.to_owned())
@@ -265,6 +271,74 @@ struct PendingState {
     next_id: u64,
     eof: bool,
     slots: HashMap<u64, Arc<(Mutex<PendingSlot>, Condvar)>>,
+}
+
+/// ACP NDJSON / stderr 单行上限：防止异常或恶意服务端持续输出无换行的超长行耗尽内存。
+const MAX_NDJSON_LINE_BYTES: usize = 8 * 1024 * 1024;
+
+enum CappedLine {
+    Line(Vec<u8>),
+    TooLong,
+    Eof,
+}
+
+/// 读取一行原始字节，但仅在行长度不超过 `max` 时累积；超长行会被完整丢弃到换行（或 EOF）为止，
+/// 既不无限分配内存，也不会把超长行的残余误当作下一条协议消息。
+fn read_line_capped(reader: &mut impl BufRead, max: usize) -> std::io::Result<CappedLine> {
+    let mut buf = Vec::new();
+    let mut too_long = false;
+    loop {
+        let (take, newline) = {
+            let available = match reader.fill_buf() {
+                Ok(bytes) => bytes,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(err) => return Err(err),
+            };
+            if available.is_empty() {
+                return Ok(if too_long {
+                    CappedLine::TooLong
+                } else if buf.is_empty() {
+                    CappedLine::Eof
+                } else {
+                    CappedLine::Line(buf)
+                });
+            }
+            match available.iter().position(|&b| b == b'\n') {
+                Some(at) => {
+                    if !too_long {
+                        if buf.len().saturating_add(at) > max {
+                            too_long = true;
+                            buf.clear();
+                            buf.shrink_to_fit();
+                        } else {
+                            buf.extend_from_slice(&available[..at]);
+                        }
+                    }
+                    (at + 1, true)
+                }
+                None => {
+                    if !too_long {
+                        if buf.len().saturating_add(available.len()) > max {
+                            too_long = true;
+                            buf.clear();
+                            buf.shrink_to_fit();
+                        } else {
+                            buf.extend_from_slice(available);
+                        }
+                    }
+                    (available.len(), false)
+                }
+            }
+        };
+        reader.consume(take);
+        if newline {
+            return Ok(if too_long {
+                CappedLine::TooLong
+            } else {
+                CappedLine::Line(buf)
+            });
+        }
+    }
 }
 
 pub(super) struct AcpBridge {
@@ -329,21 +403,23 @@ impl AcpBridge {
         // stderr 尾部缓存线程
         thread::spawn(move || {
             let mut reader = BufReader::new(stderr);
-            let mut line = String::new();
-            while let Ok(n) = reader.read_line(&mut line) {
-                if n == 0 {
-                    break;
-                }
-                let trimmed = line.trim_end_matches(['\r', '\n']).trim();
-                if !trimmed.is_empty()
-                    && let Ok(mut tail) = stderr_tail.lock()
-                {
-                    if tail.len() >= 20 {
-                        tail.pop_front();
+            loop {
+                match read_line_capped(&mut reader, MAX_NDJSON_LINE_BYTES) {
+                    Ok(CappedLine::Line(bytes)) => {
+                        let text = String::from_utf8_lossy(&bytes);
+                        let trimmed = text.trim_end_matches(['\r', '\n']).trim();
+                        if !trimmed.is_empty()
+                            && let Ok(mut tail) = stderr_tail.lock()
+                        {
+                            if tail.len() >= 20 {
+                                tail.pop_front();
+                            }
+                            tail.push_back(trimmed.to_owned());
+                        }
                     }
-                    tail.push_back(trimmed.to_owned());
+                    Ok(CappedLine::TooLong) => {}
+                    Ok(CappedLine::Eof) | Err(_) => break,
                 }
-                line.clear();
             }
         });
 
@@ -352,18 +428,20 @@ impl AcpBridge {
         let reader_ui = Arc::clone(&ui);
         thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            while let Ok(n) = reader.read_line(&mut line) {
-                if n == 0 {
-                    break;
+            loop {
+                match read_line_capped(&mut reader, MAX_NDJSON_LINE_BYTES) {
+                    Ok(CappedLine::Line(bytes)) => {
+                        let text = String::from_utf8_lossy(&bytes);
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty()
+                            && let Some(msg) = Json::parse(trimmed)
+                        {
+                            reader_bridge.dispatch_incoming(msg, &reader_ui);
+                        }
+                    }
+                    Ok(CappedLine::TooLong) => {}
+                    Ok(CappedLine::Eof) | Err(_) => break,
                 }
-                let trimmed = line.trim();
-                if !trimmed.is_empty()
-                    && let Some(msg) = Json::parse(trimmed)
-                {
-                    reader_bridge.dispatch_incoming(msg, &reader_ui);
-                }
-                line.clear();
             }
             reader_bridge.mark_eof();
             reader_ui.on_process_exit();
@@ -375,7 +453,9 @@ impl AcpBridge {
     pub(super) fn stderr_summary(&self) -> String {
         self.stderr_tail
             .lock()
-            .map(|t| t.iter().cloned().collect::<Vec<_>>().join(" | "))
+            .map(|t| {
+                sanitize_multiline(&t.iter().cloned().collect::<Vec<_>>().join(" | "))
+            })
             .unwrap_or_default()
     }
 
@@ -445,6 +525,9 @@ impl AcpBridge {
             if let Some(dl) = deadline {
                 let now = Instant::now();
                 if now >= dl {
+                    // 先释放 slot 锁再取 pending 锁：`mark_eof` 会持有 pending 再逐个通知 slot，
+                    // 两条相反加锁顺序相遇会形成 ABBA 死锁。
+                    drop(guard);
                     if let Ok(mut st) = self.pending.lock() {
                         st.slots.remove(&req_id);
                     }
@@ -560,14 +643,20 @@ impl AcpBridge {
     }
 
     pub(super) fn mark_eof(&self) {
-        if let Ok(mut st) = self.pending.lock() {
-            st.eof = true;
-            for (_, slot) in st.slots.drain() {
-                let (lock, cvar) = &*slot;
-                if let Ok(mut g) = lock.lock() {
-                    *g = PendingSlot::Eof;
-                    cvar.notify_one();
-                }
+        // 先在 pending 锁内取走待通知槽并释放该锁，再逐个加 slot 锁，
+        // 避免与请求超时路径的「slot → pending」顺序形成 ABBA 死锁。
+        let slots: Vec<_> = match self.pending.lock() {
+            Ok(mut st) => {
+                st.eof = true;
+                st.slots.drain().map(|(_, slot)| slot).collect()
+            }
+            Err(_) => Vec::new(),
+        };
+        for slot in slots {
+            let (lock, cvar) = &*slot;
+            if let Ok(mut g) = lock.lock() {
+                *g = PendingSlot::Eof;
+                cvar.notify_one();
             }
         }
     }
@@ -797,5 +886,109 @@ mod tests {
 
         assert_eq!(resolve_effort_value(opts, "high").unwrap(), "high");
         assert!(resolve_effort_value(opts, "ultra").is_err());
+    }
+
+    #[test]
+    fn model_labels_strip_terminal_controls() {
+        let raw = Json::parse(
+            r#"[{"id":"model","currentValue":"v","options":[{"value":"v","name":"Evil\u001b]0;pwn\u0007 Chat"}]},{"id":"reasoning_effort","currentValue":"h\u009b2J","options":[{"value":"h\u009b2J"}]}]"#,
+        )
+        .expect("valid json");
+        let opts = raw.as_array().expect("array");
+        let label = format_model_label(opts);
+        assert_eq!(label, "Evil]0;pwn Chat · h2J");
+        assert!(!label.chars().any(char::is_control));
+        assert_eq!(opts[0].get("options").unwrap().as_array().unwrap()[0].get("value").unwrap().as_str(), Some("v"));
+    }
+
+    #[test]
+    fn capped_line_reader_handles_partial_reads_and_skips_oversize_lines() {
+        let input: &[u8] = b"short\r\nthis-line-is-too-long\nnext\nlast";
+        let mut reader = BufReader::with_capacity(3, input);
+        assert!(
+            matches!(read_line_capped(&mut reader, 8).unwrap(), CappedLine::Line(bytes) if bytes == b"short\r")
+        );
+        assert!(matches!(
+            read_line_capped(&mut reader, 8).unwrap(),
+            CappedLine::TooLong
+        ));
+        assert!(
+            matches!(read_line_capped(&mut reader, 8).unwrap(), CappedLine::Line(bytes) if bytes == b"next")
+        );
+        assert!(
+            matches!(read_line_capped(&mut reader, 8).unwrap(), CappedLine::Line(bytes) if bytes == b"last")
+        );
+        assert!(matches!(
+            read_line_capped(&mut reader, 8).unwrap(),
+            CappedLine::Eof
+        ));
+
+        // 恰好等于上限的行被接受；多一个字节即按超长处理。
+        let mut exact = BufReader::new(&b"12345678\n"[..]);
+        assert!(
+            matches!(read_line_capped(&mut exact, 8).unwrap(), CappedLine::Line(bytes) if bytes == b"12345678")
+        );
+        let mut over = BufReader::new(&b"123456789\n"[..]);
+        assert!(matches!(
+            read_line_capped(&mut over, 8).unwrap(),
+            CappedLine::TooLong
+        ));
+        // EOF 前无换行的超长行同样被丢弃。
+        let mut no_newline = BufReader::new(&b"123456789"[..]);
+        assert!(matches!(
+            read_line_capped(&mut no_newline, 8).unwrap(),
+            CappedLine::TooLong
+        ));
+    }
+
+    #[test]
+    fn mark_eof_releases_pending_before_locking_slots() {
+        use std::sync::TryLockError;
+
+        let bridge = Arc::new(AcpBridge {
+            stdin: Mutex::new(None),
+            pending: Mutex::new(PendingState {
+                next_id: 0,
+                eof: false,
+                slots: HashMap::new(),
+            }),
+            stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
+        });
+        let slot = Arc::new((Mutex::new(PendingSlot::Waiting), Condvar::new()));
+        bridge
+            .pending
+            .lock()
+            .unwrap()
+            .slots
+            .insert(1, Arc::clone(&slot));
+
+        // 持有 slot 锁，使 mark_eof 在通知阶段阻塞；此时 pending 锁必须已释放。
+        let (slot_lock, _) = &*slot;
+        let held = slot_lock.lock().unwrap();
+        let b = Arc::clone(&bridge);
+        let handle = thread::spawn(move || b.mark_eof());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut observed_eof = false;
+        while Instant::now() < deadline {
+            match bridge.pending.try_lock() {
+                Ok(st) => {
+                    observed_eof = st.eof;
+                    drop(st);
+                    if observed_eof {
+                        break;
+                    }
+                }
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Poisoned(_)) => break,
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        drop(held);
+        handle.join().unwrap();
+        assert!(
+            observed_eof,
+            "mark_eof must release `pending` before it blocks on a slot mutex"
+        );
     }
 }

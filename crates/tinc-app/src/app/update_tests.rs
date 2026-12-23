@@ -6,6 +6,48 @@ use super::{
     parse_sha256_entry, should_auto_check_now, validate_update_checksum,
 };
 
+#[cfg(target_os = "macos")]
+use super::{
+    codesign_requirement, expected_team_identifier, parse_codesign_identity,
+    verify_downloaded_app_identity,
+};
+
+#[cfg(target_os = "macos")]
+const DEVELOPER_ID_IDENTITY: &str = "\
+Executable=/Applications/Tinc.app/Contents/MacOS/tinc
+Identifier=com.deeix.tinc
+Format=app bundle with Mach-O thin (arm64)
+Authority=Developer ID Application: Example Corp (AB12CD34EF)
+Authority=Developer ID Certification Authority
+Authority=Apple Root CA
+TeamIdentifier=AB12CD34EF
+Sealed Resources version=2 rules=13 files=7
+";
+
+#[cfg(target_os = "macos")]
+const APPLE_DEVELOPMENT_IDENTITY: &str = "\
+Executable=/Applications/Tinc.app/Contents/MacOS/tinc
+Identifier=com.deeix.tinc
+Format=app bundle with Mach-O thin (arm64)
+Authority=Apple Development: Example (AB12CD34EF)
+Authority=Apple Worldwide Developer Relations Certification Authority
+Authority=Apple Root CA
+TeamIdentifier=AB12CD34EF
+";
+
+#[cfg(target_os = "macos")]
+const ADHOC_IDENTITY: &str = "\
+Executable=/Applications/Tinc.app/Contents/MacOS/tinc
+Identifier=tinc
+Format=Mach-O thin (arm64)
+CodeDirectory v=20400 size=33544 flags=0x20002(adhoc,linker-signed) hashes=1045+0 location=embedded
+Signature=adhoc
+Info.plist=not bound
+TeamIdentifier=not set
+Sealed Resources=none
+Internal requirements=none
+";
+
 #[test]
 fn parses_standard_and_prefixed_semver() {
     assert_eq!(parse_semver("0.3.62"), Some((0, 3, 62)));
@@ -157,4 +199,102 @@ fn merges_recent_github_releases_and_filters_newer_than() {
 
     let (_, all_two) = super::parse_github_releases_json(list, None, 2).unwrap();
     assert_eq!(all_two, "v0.4.8\n• 进度条：新增下载进度条\n\nv0.4.7\n• 按需初始化");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn parses_developer_id_apple_development_and_adhoc_identities() {
+    let dev = parse_codesign_identity(DEVELOPER_ID_IDENTITY);
+    assert_eq!(dev.identifier.as_deref(), Some("com.deeix.tinc"));
+    assert_eq!(dev.team_identifier.as_deref(), Some("AB12CD34EF"));
+    assert_eq!(dev.authorities.len(), 3);
+    assert!(!dev.adhoc);
+    assert!(dev.has_developer_id_authority());
+    assert!(dev.has_apple_signature_authority());
+
+    let apple_dev = parse_codesign_identity(APPLE_DEVELOPMENT_IDENTITY);
+    assert_eq!(apple_dev.identifier.as_deref(), Some("com.deeix.tinc"));
+    assert_eq!(apple_dev.team_identifier.as_deref(), Some("AB12CD34EF"));
+    assert!(!apple_dev.adhoc);
+    assert!(!apple_dev.has_developer_id_authority());
+    assert!(apple_dev.has_apple_signature_authority());
+
+    let adhoc = parse_codesign_identity(ADHOC_IDENTITY);
+    assert_eq!(adhoc.identifier.as_deref(), Some("tinc"));
+    assert_eq!(adhoc.team_identifier, None);
+    assert!(adhoc.adhoc);
+    assert!(adhoc.authorities.is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn pins_expected_team_from_running_app_identity_and_fails_closed() {
+    let dev = parse_codesign_identity(DEVELOPER_ID_IDENTITY);
+    assert_eq!(expected_team_identifier(&dev), Ok("AB12CD34EF".to_owned()));
+
+    // Apple Development 可明确当前 Team（本地开发签名）；下载包仍要求 Developer ID。
+    let apple_dev = parse_codesign_identity(APPLE_DEVELOPMENT_IDENTITY);
+    assert_eq!(
+        expected_team_identifier(&apple_dev),
+        Ok("AB12CD34EF".to_owned())
+    );
+
+    let adhoc = parse_codesign_identity(ADHOC_IDENTITY);
+    assert!(expected_team_identifier(&adhoc).is_err());
+
+    for output in [
+        "Identifier=com.deeix.tinc\nTeamIdentifier=not set\nAuthority=Developer ID Application: Example (AB12CD34EF)\n",
+        "Identifier=com.deeix.tinc\nTeamIdentifier=\nAuthority=Developer ID Application: Example (AB12CD34EF)\n",
+        "Identifier=com.deeix.tinc\nAuthority=Developer ID Application: Example (AB12CD34EF)\n",
+        "Identifier=com.example.tinc\nTeamIdentifier=AB12CD34EF\nAuthority=Developer ID Application: Example (AB12CD34EF)\n",
+        "Identifier=com.deeix.tinc\nTeamIdentifier=AB12CD34EF\nAuthority=Self Signed: Tinc\n",
+        "Identifier=com.deeix.tinc\nTeamIdentifier=AB12CD34EF\n",
+    ] {
+        let identity = parse_codesign_identity(output);
+        assert!(expected_team_identifier(&identity).is_err(), "{output}");
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn builds_codesign_requirement_binding_bundle_id_and_team() {
+    assert_eq!(
+        codesign_requirement("AB12CD34EF"),
+        Some(
+            "anchor apple generic and identifier \"com.deeix.tinc\" and certificate leaf[subject.OU] = \"AB12CD34EF\""
+                .to_owned()
+        )
+    );
+    assert!(codesign_requirement("").is_none());
+    assert!(codesign_requirement("AB12\" or true or \"").is_none());
+    assert!(codesign_requirement("AB12 CD34EF").is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn verifies_downloaded_identity_and_rejects_untrusted_signatures() {
+    let dev = parse_codesign_identity(DEVELOPER_ID_IDENTITY);
+    assert!(verify_downloaded_app_identity(&dev, "AB12CD34EF").is_ok());
+    // Team 不一致。
+    assert!(verify_downloaded_app_identity(&dev, "ZZZZZZZZZZ").is_err());
+    // 非合法 Team 字符串。
+    assert!(verify_downloaded_app_identity(&dev, "AB12 CD34EF").is_err());
+
+    // 同一 Team 但只是 Apple Development（非 Developer ID）不允许自动安装。
+    let apple_dev = parse_codesign_identity(APPLE_DEVELOPMENT_IDENTITY);
+    assert!(verify_downloaded_app_identity(&apple_dev, "AB12CD34EF").is_err());
+
+    // ad-hoc 与缺失 Team/Authority。
+    let adhoc = parse_codesign_identity(ADHOC_IDENTITY);
+    assert!(verify_downloaded_app_identity(&adhoc, "AB12CD34EF").is_err());
+    let no_authority = parse_codesign_identity(
+        "Identifier=com.deeix.tinc\nTeamIdentifier=AB12CD34EF\n",
+    );
+    assert!(verify_downloaded_app_identity(&no_authority, "AB12CD34EF").is_err());
+
+    // 标识不匹配。
+    let wrong_id = parse_codesign_identity(
+        "Identifier=com.example.tinc\nTeamIdentifier=AB12CD34EF\nAuthority=Developer ID Application: Example (AB12CD34EF)\n",
+    );
+    assert!(verify_downloaded_app_identity(&wrong_id, "AB12CD34EF").is_err());
 }

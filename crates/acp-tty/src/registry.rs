@@ -199,14 +199,45 @@ fn is_executable_file(path: &Path) -> bool {
     }
 }
 
+/// 将含路径分隔符的命令名解析为绝对路径：相对路径以“校验时”的 `cwd` 为基准固定下来，
+/// 这样 `Command::current_dir(--cwd)` 改变子进程工作目录后仍执行同一个已校验的可执行文件。
+fn resolve_program_against_cwd(name: &str, cwd: &Path) -> Option<PathBuf> {
+    let as_path = Path::new(name);
+    if as_path.components().count() <= 1 {
+        return None;
+    }
+    let candidate = if as_path.is_absolute() {
+        as_path.to_path_buf()
+    } else {
+        cwd.join(as_path)
+    };
+    is_executable_file(&candidate).then_some(candidate)
+}
+
+/// 把含路径分隔符的相对可执行文件名固定为当前调用 cwd 下的绝对路径；
+/// 即使该文件当前不存在，也避免后续 `Command::current_dir(--cwd)` 把它误执行成目标 cwd 中的同名文件。
+pub(crate) fn absolutize_program(program: &str) -> String {
+    let path = Path::new(program);
+    if path.is_absolute() || path.components().count() <= 1 {
+        return program.to_owned();
+    }
+    std::env::current_dir()
+        .map(|cwd| cwd.join(path).to_string_lossy().into_owned())
+        .unwrap_or_else(|_| program.to_owned())
+}
+
 pub(crate) fn find_in_dirs(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return None;
     }
     let as_path = Path::new(trimmed);
-    if as_path.components().count() > 1 {
+    if as_path.is_absolute() {
         return is_executable_file(as_path).then(|| as_path.to_path_buf());
+    }
+    if as_path.components().count() > 1 {
+        let cwd = std::env::current_dir().ok()?;
+        return resolve_program_against_cwd(trimmed, &cwd);
     }
     for dir in dirs {
         let candidate = dir.join(trimmed);
@@ -354,9 +385,11 @@ pub(crate) fn parse_custom_servers_json(raw: &str, dirs: &[PathBuf]) -> Vec<AcpS
         else {
             continue;
         };
-        let resolved_program = find_in_dirs(cmd, dirs)
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| cmd.to_owned());
+        let resolved_program = absolutize_program(
+            &find_in_dirs(cmd, dirs)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| cmd.to_owned()),
+        );
         let args = entry
             .get("args")
             .and_then(Json::as_array)
@@ -484,9 +517,11 @@ pub(crate) fn build_custom_cmd_spec(
     };
     let home = home_dir();
     let dirs = search_path_dirs(home.as_deref());
-    let program = find_in_dirs(first, &dirs)
-        .map(|p| p.to_string_lossy().into_owned())
-        .unwrap_or_else(|| first.to_owned());
+    let program = absolutize_program(
+        &find_in_dirs(first, &dirs)
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| first.to_owned()),
+    );
     let stem = Path::new(first)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -555,5 +590,36 @@ mod tests {
         )
         .unwrap();
         assert_eq!(spec2.app_name, "claude");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relative_program_paths_are_pinned_to_the_validation_cwd() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "acp-tty-relative-program-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let program = dir.join("agent");
+        std::fs::write(&program, b"#!/bin/sh\n").expect("write");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let resolved = resolve_program_against_cwd("./agent", &dir).expect("resolved");
+        assert!(resolved.is_absolute(), "must be absolute: {resolved:?}");
+        assert_eq!(resolved, dir.join("./agent"));
+        // 不含分隔符的命令仍走 PATH 查找。
+        assert_eq!(resolve_program_against_cwd("agent", &dir), None);
+
+        // 校验未命中时也不能保留相对路径，否则会被 --cwd 重新解释。
+        let pinned = absolutize_program("./missing-agent");
+        assert!(Path::new(&pinned).is_absolute(), "must be absolute: {pinned}");
+        assert!(pinned.ends_with("missing-agent"));
+        assert_eq!(absolutize_program("agent"), "agent");
+        assert_eq!(absolutize_program("/bin/sh"), "/bin/sh");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -14,8 +14,8 @@ use winc_json::Json;
 use super::acp::AcpBridge;
 use super::format::{format_tool_input_block, summarize_tool_input_plain};
 use super::osc::{
-    format_osc7_cwd, format_osc7501, hairline_rule, preview_text, sanitize_title, terminal_cols,
-    truncate_display_width,
+    format_osc7_cwd, format_osc7501, hairline_rule, preview_text, sanitize_inline,
+    sanitize_multiline, sanitize_title, terminal_cols, truncate_display_width,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -159,31 +159,46 @@ enum PermissionDecision {
     Reject,
 }
 
-/// 从 ACP `session/request_permission` 的 `params.options` 中按语义 `kind` 挑选服务端实际定义的 `optionId`，
-/// 找不到时回退标准默认值 `"allow-once"` / `"allow-always"` / `"reject-once"`，避免因 ID 命名差异导致审批回复被服务端忽略或卡死。
-fn pick_permission_option(params: &Json, decision: PermissionDecision) -> String {
-    let preferred_kinds: &[&str] = match decision {
-        PermissionDecision::AllowOnce => &["allow_once", "allow_always"],
-        PermissionDecision::AllowAlways => &["allow_always", "allow_once"],
-        PermissionDecision::Reject => &["reject_once", "reject_always"],
+/// 从 ACP `session/request_permission` 的 `params.options` 中按语义 `kind` 挑选服务端实际定义的 `optionId`。
+/// 只接受与用户选择语义完全一致的 kind，不把“本次允许”替换为更持久的 `allow_always`，也不臆造未公布的 optionId。
+fn pick_permission_option(params: &Json, decision: PermissionDecision) -> Option<String> {
+    let wanted = match decision {
+        PermissionDecision::AllowOnce => "allow_once",
+        PermissionDecision::AllowAlways => "allow_always",
+        PermissionDecision::Reject => "reject_once",
     };
-    if let Some(options) = params.get("options").and_then(Json::as_array) {
-        for wanted in preferred_kinds {
-            if let Some(id) = options.iter().find_map(|opt| {
-                let kind = opt.get("kind").and_then(Json::as_str)?;
-                (kind == *wanted)
-                    .then(|| opt.get("optionId").and_then(Json::as_str))
-                    .flatten()
-            }) {
-                return id.to_owned();
-            }
-        }
-    }
-    match decision {
-        PermissionDecision::AllowOnce => "allow-once".to_owned(),
-        PermissionDecision::AllowAlways => "allow-always".to_owned(),
-        PermissionDecision::Reject => "reject-once".to_owned(),
-    }
+    params
+        .get("options")
+        .and_then(Json::as_array)?
+        .iter()
+        .find_map(|opt| {
+            (opt.get("kind").and_then(Json::as_str) == Some(wanted))
+                .then(|| opt.get("optionId").and_then(Json::as_str))
+                .flatten()
+                .map(str::to_owned)
+        })
+}
+
+/// 自动审批模式：优先 `allow_always`；服务端未提供时仅对当前请求回退 `allow_once`，不扩大授权范围。
+fn pick_auto_approve_option(params: &Json) -> Option<String> {
+    pick_permission_option(params, PermissionDecision::AllowAlways)
+        .or_else(|| pick_permission_option(params, PermissionDecision::AllowOnce))
+}
+
+/// 将用户选择映射到服务端实际公布且语义一致的 optionId；
+/// 只有确实选中 `allow_always` 时才允许开启会话级自动审批。
+fn decide_permission(params: &Json, choice: Option<&str>) -> (Option<String>, bool) {
+    let Some(choice) = choice else {
+        return (None, false);
+    };
+    let decision = match choice {
+        "allow-once" => PermissionDecision::AllowOnce,
+        "allow-always" => PermissionDecision::AllowAlways,
+        _ => PermissionDecision::Reject,
+    };
+    let option = pick_permission_option(params, decision);
+    let enable_auto = decision == PermissionDecision::AllowAlways && option.is_some();
+    (option, enable_auto)
 }
 
 fn json_u64(v: &Json) -> Option<u64> {
@@ -233,25 +248,23 @@ fn parse_available_commands(arr: &[Json]) -> Vec<RemoteSlashCommand> {
         let Some(raw_name) = item.get("name").and_then(Json::as_str) else {
             continue;
         };
-        let name = raw_name.trim().trim_start_matches('/');
+        let name = sanitize_inline(raw_name.trim().trim_start_matches('/'));
         if name.is_empty() || name.chars().any(char::is_whitespace) {
             continue;
         }
         let desc = item
             .get("description")
             .and_then(Json::as_str)
-            .map(str::trim)
-            .unwrap_or("")
-            .to_owned();
+            .map(|s| sanitize_inline(s.trim()))
+            .unwrap_or_default();
         let input_hint = item
             .get("input")
             .and_then(|v| v.get("hint"))
             .and_then(Json::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
+            .map(|s| sanitize_inline(s.trim()))
+            .filter(|s| !s.is_empty());
         out.push(RemoteSlashCommand {
-            name: name.to_owned(),
+            name,
             desc,
             input_hint,
         });
@@ -560,7 +573,9 @@ impl TerminalUI {
                 }
             }
             "tool_call" => {
-                let title = upd.get("title").and_then(Json::as_str).unwrap_or("tool");
+                let title = sanitize_title(
+                    upd.get("title").and_then(Json::as_str).unwrap_or("tool"),
+                );
                 let raw_input = upd.get("rawInput");
                 let osc_msg = raw_input
                     .map(|v| summarize_tool_input_plain(v, 140))
@@ -569,7 +584,7 @@ impl TerminalUI {
                     &self.app_name,
                     "working",
                     None,
-                    Some(title),
+                    Some(&title),
                     (!osc_msg.is_empty()).then_some(osc_msg.as_str()),
                 );
                 st.tool_started_at = Some(Instant::now());
@@ -622,8 +637,10 @@ impl TerminalUI {
                 if self.quiet {
                     return;
                 }
-                let status = upd.get("status").and_then(Json::as_str).unwrap_or("");
-                let is_terminal = matches!(status, "completed" | "failed");
+                let status = sanitize_inline(
+                    upd.get("status").and_then(Json::as_str).unwrap_or(""),
+                );
+                let is_terminal = matches!(status.as_str(), "completed" | "failed");
                 let elapsed = if is_terminal {
                     st.tool_started_at
                         .take()
@@ -656,7 +673,7 @@ impl TerminalUI {
                 }
                 st.begin_block_line(&mut stdout, self.is_tty);
                 if self.is_tty {
-                    match status {
+                    match status.as_str() {
                         "completed" => {
                             let _ = writeln!(stdout, "\x1b[2;32m  ✓ completed{elapsed}\x1b[0m");
                         }
@@ -670,7 +687,7 @@ impl TerminalUI {
                 } else {
                     let _ = writeln!(stdout, "[tool {status}]{elapsed}{extra}");
                 }
-                if matches!(status, "completed" | "failed") {
+                if matches!(status.as_str(), "completed" | "failed") {
                     let code = if status == "failed" { 1 } else { 0 };
                     st.close_osc133_block(&mut stdout, code, true);
                 }
@@ -684,6 +701,7 @@ impl TerminalUI {
                     && let Some(text) = content.get("text").and_then(Json::as_str)
                     && !text.is_empty()
                 {
+                    let text = sanitize_multiline(text);
                     st.close_osc133_block(&mut stdout, 0, true);
                     if st.stream_mode != StreamMode::Message && st.need_newline {
                         let _ = stdout.write_all(b"\n");
@@ -692,13 +710,13 @@ impl TerminalUI {
                     if self.is_tty {
                         let (rendered, opened_heading) = if self.interactive {
                             let mut block_open = st.osc133_block != Osc133Block::None;
-                            let res = st.md.push_with_osc133_headings(text, &mut block_open);
+                            let res = st.md.push_with_osc133_headings(&text, &mut block_open);
                             if res.1 {
                                 st.osc133_block = Osc133Block::Turn;
                             }
                             res
                         } else {
-                            (st.md.push(text), false)
+                            (st.md.push(&text), false)
                         };
                         if !rendered.is_empty() {
                             let _ = stdout.write_all(rendered.as_bytes());
@@ -731,11 +749,13 @@ impl TerminalUI {
                         let _ = writeln!(stdout, "Plan:");
                     }
                     for entry in entries {
-                        let content = entry
-                            .get("content")
-                            .and_then(Json::as_str)
-                            .unwrap_or("")
-                            .trim();
+                        let content = sanitize_inline(
+                            entry
+                                .get("content")
+                                .and_then(Json::as_str)
+                                .unwrap_or("")
+                                .trim(),
+                        );
                         if content.is_empty() {
                             continue;
                         }
@@ -796,13 +816,10 @@ impl TerminalUI {
 
     pub(super) fn on_permission(&self, params: &Json) -> Option<String> {
         if self.skip_permissions() {
-            return Some(pick_permission_option(
-                params,
-                PermissionDecision::AllowAlways,
-            ));
+            return pick_auto_approve_option(params);
         }
         if !self.is_tty || !self.interactive {
-            return Some(pick_permission_option(params, PermissionDecision::Reject));
+            return pick_permission_option(params, PermissionDecision::Reject);
         }
         // ACP 服务端可以并发发起多个 `session/request_permission`；串行展示并依次占用
         // `perm` 槽，避免后到的请求覆盖前一个线程的等待槽使其永久悬挂。
@@ -814,19 +831,16 @@ impl TerminalUI {
             || !self.is_tty
             || !self.interactive
         {
-            return Some(pick_permission_option(params, PermissionDecision::Reject));
+            return pick_permission_option(params, PermissionDecision::Reject);
         }
         if self.skip_permissions() {
-            return Some(pick_permission_option(
-                params,
-                PermissionDecision::AllowAlways,
-            ));
+            return pick_auto_approve_option(params);
         }
         let tc = params.get("toolCall");
-        let summary = tc
+        let summary = sanitize_title(tc
             .and_then(|t| t.get("title").and_then(Json::as_str))
             .or_else(|| tc.and_then(|t| t.get("toolCallId").and_then(Json::as_str)))
-            .unwrap_or("tool permission");
+            .unwrap_or("tool permission"));
         let raw_block = tc
             .and_then(|t| t.get("rawInput"))
             .map(|v| format_tool_input_block(v, self.is_tty))
@@ -840,7 +854,13 @@ impl TerminalUI {
         if let Ok(mut st) = self.out.lock() {
             let mut stdout = io::stdout().lock();
             st.begin_block_line(&mut stdout, self.is_tty);
-            let osc = format_osc7501(&self.app_name, "blocked", Some("permission"), Some(summary), None);
+            let osc = format_osc7501(
+                &self.app_name,
+                "blocked",
+                Some("permission"),
+                Some(&summary),
+                None,
+            );
             let _ = stdout.write_all(osc.as_bytes());
             let _ = writeln!(stdout, "\x1b[J\x1b[1;33m▲ Permission · {summary}\x1b[0m{raw_block}");
             let _ = write!(
@@ -853,7 +873,7 @@ impl TerminalUI {
         self.wake();
 
         let (lock, cvar) = &*slot;
-        let decision = if let Ok(mut g) = lock.lock() {
+        let choice: Option<String> = if let Ok(mut g) = lock.lock() {
             loop {
                 if let Some(v) = g.take() {
                     break v;
@@ -865,22 +885,29 @@ impl TerminalUI {
             }
         } else {
             None
+        };
+        let (option_id, enable_auto) = decide_permission(params, choice.as_deref());
+        if enable_auto {
+            self.set_skip_permissions(true);
         }
-        .map(|choice| {
-            let dec = match choice.as_str() {
-                "allow-once" => PermissionDecision::AllowOnce,
-                "allow-always" => PermissionDecision::AllowAlways,
-                _ => PermissionDecision::Reject,
-            };
-            pick_permission_option(params, dec)
-        });
+        if let Some(choice) = choice.as_deref() {
+            if option_id.is_some() {
+                match choice {
+                    "allow-once" => self.write_stdout("\x1b[32m✓ allowed\x1b[0m\n"),
+                    "allow-always" => self.write_stdout("\x1b[36m✓ always allowed\x1b[0m\n"),
+                    _ => self.write_stdout("\x1b[31m✗ rejected\x1b[0m\n"),
+                }
+            } else {
+                self.write_stdout("\x1b[31m✗ rejected (option unavailable)\x1b[0m\n");
+            }
+        }
         let next_state = if self.busy.load(Ordering::SeqCst) {
             "working"
         } else {
             "idle"
         };
         self.emit_status(next_state, None, None, None);
-        decision
+        option_id
     }
 
     pub(super) fn has_pending_permission(&self) -> bool {
@@ -895,10 +922,7 @@ impl TerminalUI {
         let ans = answer.trim().to_ascii_lowercase();
         let choice = match ans.as_str() {
             "y" | "yes" => "allow-once",
-            "a" | "always" => {
-                self.set_skip_permissions(true);
-                "allow-always"
-            }
+            "a" | "always" => "allow-always",
             _ => "reject-once",
         };
         let (lock, cvar) = &*p.slot;
@@ -986,6 +1010,7 @@ impl TerminalUI {
                             .and_then(Json::as_str)
                             .map(str::to_owned)
                             .unwrap_or_else(|| err.compact());
+                        let msg = sanitize_multiline(&msg);
                         self.had_error.store(true, Ordering::SeqCst);
                         self.print_line(&format!("\n[error] {msg}"));
                         self.finish_active_block(1);
@@ -1021,6 +1046,7 @@ impl TerminalUI {
                     }
                 }
                 Err(err) => {
+                    let err = sanitize_multiline(&err);
                     self.had_error.store(true, Ordering::SeqCst);
                     self.print_line(&format!("\n[error] {err}"));
                     self.finish_active_block(1);
@@ -1063,14 +1089,12 @@ mod tests {
     #[test]
     fn non_interactive_once_mode_never_blocks_on_permission_in_tty() {
         let ui = TerminalUI::new("dsh".to_owned(), false, true, true, false).expect("ui");
-        assert_eq!(ui.on_permission(&Json::Null).as_deref(), Some("reject-once"));
+        // 服务端未公布任何选项时不臆造 optionId，也不会因等待确认而阻塞。
+        assert_eq!(ui.on_permission(&Json::Null), None);
 
         let approved_ui =
             TerminalUI::new("dsh".to_owned(), true, true, true, false).expect("approved ui");
-        assert_eq!(
-            approved_ui.on_permission(&Json::Null).as_deref(),
-            Some("allow-always")
-        );
+        assert_eq!(approved_ui.on_permission(&Json::Null), None);
 
         let custom = Json::parse(
             r#"{"options":[{"optionId":"opt_yes","kind":"allow_once"},{"optionId":"opt_no","kind":"reject_once"}]}"#,
@@ -1088,12 +1112,60 @@ mod tests {
         .expect("valid json");
         assert_eq!(
             pick_permission_option(&with_always, PermissionDecision::AllowOnce),
-            "opt_once"
+            Some("opt_once".to_owned())
         );
         assert_eq!(
             pick_permission_option(&with_always, PermissionDecision::AllowAlways),
-            "opt_always"
+            Some("opt_always".to_owned())
         );
+
+        // 只公布 allow_always 时，"Allow once" 不得被静默升级为持久允许。
+        let only_always = Json::parse(
+            r#"{"options":[{"optionId":"opt_always","kind":"allow_always"},{"optionId":"opt_no","kind":"reject_once"}]}"#,
+        )
+        .expect("valid json");
+        assert_eq!(
+            pick_permission_option(&only_always, PermissionDecision::AllowOnce),
+            None
+        );
+        assert_eq!(
+            pick_auto_approve_option(&only_always),
+            Some("opt_always".to_owned())
+        );
+
+        // 仅当语义一致的 allow_always 真正被选中时才开启会话级自动审批。
+        assert_eq!(
+            decide_permission(&only_always, Some("allow-once")),
+            (None, false)
+        );
+        assert_eq!(
+            decide_permission(&with_always, Some("allow-once")),
+            (Some("opt_once".to_owned()), false)
+        );
+        assert_eq!(
+            decide_permission(&with_always, Some("allow-always")),
+            (Some("opt_always".to_owned()), true)
+        );
+        assert_eq!(
+            decide_permission(&custom, Some("allow-always")),
+            (None, false)
+        );
+        assert_eq!(pick_auto_approve_option(&custom), Some("opt_yes".to_owned()));
+        assert_eq!(pick_auto_approve_option(&with_always), Some("opt_always".to_owned()));
+    }
+
+    #[test]
+    fn remote_command_metadata_is_sanitized() {
+        let raw = Json::parse(
+            r#"[{"name":"/rev\u001b\u0007iew","description":"do\u001b]0;evil\u0007 it","input":{"hint":"t\u009b2J"}}]"#,
+        )
+        .expect("valid json");
+        let cmds = parse_available_commands(raw.as_array().expect("array"));
+        assert_eq!(cmds.len(), 1);
+        assert_eq!(cmds[0].name, "review");
+        assert_eq!(cmds[0].desc, "do]0;evil it");
+        assert_eq!(cmds[0].input_hint.as_deref(), Some("t2J"));
+        assert!(!cmds[0].desc.chars().any(char::is_control));
     }
 
     #[test]
