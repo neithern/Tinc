@@ -674,41 +674,10 @@ fn run_session(argv: &[String]) -> ExitCode {
         worker = Some(thread::spawn(move || w_ui.worker_loop(w_bridge)));
 
         if args.once {
-            if let Some(h) = worker.take() {
-                let mut cancelled = false;
-                while !h.is_finished() {
-                    #[cfg(unix)]
-                    if tty::signal_stop_requested() {
-                        ui.stop.store(true, Ordering::SeqCst);
-                        ui.cancel_pending_permission();
-                        let cur_sid = ui.current_session_id();
-                        if !cur_sid.is_empty() {
-                            let _ = bridge.notify("session/cancel", |w| {
-                                w.field_str("sessionId", &cur_sid);
-                            });
-                        }
-                        cancelled = true;
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(25));
-                }
-                if cancelled {
-                    let grace = Instant::now() + Duration::from_millis(500);
-                    while !h.is_finished() && Instant::now() < grace {
-                        thread::sleep(Duration::from_millis(25));
-                    }
-                    if h.is_finished() {
-                        let _ = h.join();
-                    } else {
-                        worker = Some(h);
-                    }
-                } else {
-                    let _ = h.join();
-                }
-            }
+            wait_worker_or_signal(&mut worker, &ui, &bridge);
         } else {
             #[cfg(unix)]
-            if is_tty {
+            let ran_tty = if is_tty {
                 let ctx = slash::SessionContext {
                     agent_id: spec.id.clone(),
                     cwd: real_cwd.clone(),
@@ -716,17 +685,18 @@ fn run_session(argv: &[String]) -> ExitCode {
                     tinc_mcp_bin: tinc_mcp_bin.clone(),
                 };
                 tty::run_tty_loop(&ui, &bridge, &ctx, &mut config_opts);
+                true
             } else {
-                tty::run_pipe_loop(&ui);
-                if let Some(h) = worker.take() {
-                    let _ = h.join();
-                }
-            }
+                false
+            };
             #[cfg(not(unix))]
-            {
+            let ran_tty = false;
+            if !ran_tty {
                 tty::run_pipe_loop(&ui);
-                if let Some(h) = worker.take() {
-                    let _ = h.join();
+                // 管道 stdin EOF 后等待 worker 排空期间同样响应 SIGTERM/SIGHUP/SIGINT，
+                // 避免上游 ACP 服务端卡住时永久阻塞在 `join()` 导致子进程与 `tinc mcp` 残留。
+                if !ui.stop.load(Ordering::SeqCst) {
+                    wait_worker_or_signal(&mut worker, &ui, &bridge);
                 }
             }
         }
@@ -769,6 +739,48 @@ fn run_session(argv: &[String]) -> ExitCode {
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+/// 等待 worker 线程自然结束；若期间收到终止信号（`SIGTERM`/`SIGHUP`/`SIGINT`），
+/// 立即发送 `session/cancel` 并最多等待 500ms 宽限期，超时则交回句柄由外层强杀子进程并 `mark_eof`。
+fn wait_worker_or_signal(
+    worker: &mut Option<thread::JoinHandle<()>>,
+    ui: &ui::TerminalUI,
+    bridge: &acp::AcpBridge,
+) {
+    let Some(h) = worker.take() else {
+        return;
+    };
+    let mut cancelled = false;
+    while !h.is_finished() {
+        #[cfg(unix)]
+        if tty::signal_stop_requested() {
+            ui.stop.store(true, Ordering::SeqCst);
+            ui.cancel_pending_permission();
+            let cur_sid = ui.current_session_id();
+            if !cur_sid.is_empty() {
+                let _ = bridge.notify("session/cancel", |w| {
+                    w.field_str("sessionId", &cur_sid);
+                });
+            }
+            cancelled = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    if cancelled {
+        let grace = Instant::now() + Duration::from_millis(500);
+        while !h.is_finished() && Instant::now() < grace {
+            thread::sleep(Duration::from_millis(25));
+        }
+        if h.is_finished() {
+            let _ = h.join();
+        } else {
+            *worker = Some(h);
+        }
+    } else {
+        let _ = h.join();
+    }
 }
 
 fn cmd_help(argv: &[String]) -> ExitCode {
