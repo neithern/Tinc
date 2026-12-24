@@ -52,7 +52,7 @@ pub(crate) mod find;
 pub(crate) mod geometry;
 mod render_loop;
 mod init;
-mod ui_state;
+pub(crate) mod ui_state;
 pub(crate) mod tabs;
 mod hc_ops;
 pub(crate) mod helper;
@@ -73,6 +73,7 @@ use layout::{PaneDir, SplitAxis, SplitDivider, TabLayout};
 mod menu_ops;
 mod mouse;
 pub(crate) mod output;
+pub(crate) mod palette;
 pub(crate) mod paste;
 pub(crate) mod popup_menu;
 /// 设置浮层状态与动作（外观、终端、快捷键、关于）。
@@ -312,6 +313,8 @@ pub(crate) enum Focus {
     Find,
     /// 全局查找浮层输入框（`⇧⌘F`）。
     GlobalFind,
+    /// 命令面板浮层输入框（`⇧⌘P` / `Ctrl+Shift+P`）。
+    CommandPalette,
     /// 顶栏标签重命名输入框。
     Rename,
     /// 设置浮层左侧搜索框。
@@ -402,6 +405,14 @@ pub(crate) enum HeaderHit {
     GlobalFindCard,
     /// 全局查找浮层：背景遮罩（点击关闭浮层）。
     GlobalFindBackdrop,
+    /// 命令面板：输入框。
+    PaletteField,
+    /// 命令面板：第 `usize` 条命中结果行。
+    PaletteRow(usize),
+    /// 命令面板：卡片主体（吞掉点击与悬停）。
+    PaletteCard,
+    /// 命令面板：背景遮罩（点击关闭浮层）。
+    PaletteBackdrop,
     /// 顶栏右侧「新建 Agent 终端」下拉菜单按钮。
     NewAgentTab,
     /// 终端行内 Agent 快捷指令胶囊：输入框区域。
@@ -572,7 +583,7 @@ pub(crate) struct GlobalFindState {
     pub selected: usize,
     pub scroll: usize,
     pub scroll_acc: f32,
-    pub entered: Instant,
+    pub motion: ui_state::CardMotion,
 }
 
 /// 轻量字体度量快照（避免依赖 `cpui_render::Metrics` 的 `#[non_exhaustive]` 构造限制，支持窗口挂载前零开销占位）。
@@ -942,6 +953,7 @@ impl TincApp {
             Focus::Rename => self.tabs_state.search_state.rename.is_none(),
             Focus::Find => self.tabs_state.search_state.find.is_none(),
             Focus::GlobalFind => self.tabs_state.search_state.global_find.is_none(),
+            Focus::CommandPalette => self.tabs_state.search_state.command_palette.is_none(),
             Focus::SettingsSearch | Focus::SettingsHcPath | Focus::SettingsAgentArgs => {
                 !self.settings.open
             }
@@ -977,6 +989,7 @@ impl TincApp {
         match self.focus {
             Focus::Find => self.tabs_state.search_state.find.is_some(),
             Focus::GlobalFind => self.tabs_state.search_state.global_find.is_some(),
+            Focus::CommandPalette => self.tabs_state.search_state.command_palette.is_some(),
             Focus::Rename => self.tabs_state.search_state.rename.is_some(),
             Focus::InlineAgent => self.tabs_state.agent_panel.inline_agent.active.is_some(),
             Focus::SettingsSearch
@@ -996,6 +1009,7 @@ impl TincApp {
         match self.focus {
             Focus::Find => self.tabs_state.search_state.find.as_mut().map(|f| &mut f.field),
             Focus::GlobalFind => self.tabs_state.search_state.global_find.as_mut().map(|g| &mut g.field),
+            Focus::CommandPalette => self.tabs_state.search_state.command_palette.as_mut().map(|p| &mut p.field),
             Focus::Rename => self.tabs_state.search_state.rename.as_deref_mut().map(|(_, f)| f),
             Focus::InlineAgent => self.tabs_state.agent_panel.inline_agent.active.as_mut().map(|p| &mut p.field),
             Focus::SettingsSearch => self.settings.open.then_some(&mut self.settings.search),
@@ -1193,6 +1207,7 @@ impl TincApp {
         match self.focus {
             Focus::Find => self.tabs_state.search_state.find.as_ref().map(|f| &f.field),
             Focus::GlobalFind => self.tabs_state.search_state.global_find.as_ref().map(|g| &g.field),
+            Focus::CommandPalette => self.tabs_state.search_state.command_palette.as_ref().map(|p| &p.field),
             Focus::Rename => self.tabs_state.search_state.rename.as_deref().map(|(_, f)| f),
             Focus::InlineAgent => self.tabs_state.agent_panel.inline_agent.active.as_ref().map(|p| &p.field),
             Focus::SettingsSearch => self.settings.open.then_some(&self.settings.search),
@@ -1216,6 +1231,7 @@ impl TincApp {
             }
             Focus::Find
             | Focus::GlobalFind
+            | Focus::CommandPalette
             | Focus::Rename
             | Focus::InlineAgent
             | Focus::SettingsSearch

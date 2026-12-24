@@ -34,7 +34,6 @@ pub(crate) enum ConfirmHit {
 }
 
 /// 窗口内非阻塞确认浮层状态（替代 `NSAlert::runModal`，避免 `winit` 回调重入）。
-#[derive(Debug, Clone)]
 pub(crate) struct ConfirmDialog {
     /// 标题主句。
     pub title: String,
@@ -60,8 +59,8 @@ pub(crate) struct ConfirmDialog {
     pub detail_scroll: f32,
     /// 说明正文区最大可滚动偏移（逻辑像素）。
     pub detail_max_scroll: f32,
-    /// 弹窗打开时刻（用于平滑缩放淡入动效）。
-    pub entered: Instant,
+    /// 整卡缩放淡入/淡出动画状态。
+    pub motion: ui_state::CardMotion,
     /// 正文单行最大宽度缓存 `(detail_size_bits, max_w)`（避免滚动时逐帧重复测量全篇）。
     pub cached_detail_max_w: Option<(u32, f32)>,
     /// 正文折行缓存 `(wrap_w_bits, detail_size_bits, lines)`（`Arc` 共享，滚动时零堆分配）。
@@ -130,6 +129,7 @@ impl TincApp {
             }
         }
         let animations = self.animations_enabled();
+        self.window_host.confirm_leaving = None;
         self.runtime_caches.render_cache.scrollbars
             .reset_target(geometry::ScrollbarTarget::Confirm, true, animations);
         self.window_host.confirm = Some(Box::new(ConfirmDialog {
@@ -149,7 +149,7 @@ impl TincApp {
             cancel_rect: Rect::new(0.0, 0.0, 0.0, 0.0),
             detail_scroll: 0.0,
             detail_max_scroll: 0.0,
-            entered: Instant::now(),
+            motion: ui_state::CardMotion::new(),
             cached_detail_max_w: None,
             cached_detail_lines: None,
         }));
@@ -178,7 +178,8 @@ impl TincApp {
 
     /// 取消并关闭当前确认浮层。
     pub(super) fn dismiss_confirm(&mut self) {
-        if self.window_host.confirm.take().is_some() {
+        if let Some(dialog) = self.window_host.confirm.take() {
+            self.window_host.confirm_leaving = dialog.motion.into_ghost(self.animations_enabled());
             self.update_cursor_icon();
             self.request_redraw();
         }
@@ -189,6 +190,7 @@ impl TincApp {
         let Some(dialog) = self.window_host.confirm.take() else {
             return;
         };
+        self.window_host.confirm_leaving = dialog.motion.into_ghost(self.animations_enabled());
         self.update_cursor_icon();
         self.request_redraw();
         match dialog.action {

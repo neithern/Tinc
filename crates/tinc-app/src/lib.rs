@@ -65,6 +65,25 @@ pub(crate) use winc_theme as theme;
 /// 直接挂载 `winc-app` 的单行/多行输入框模块（通过符号链接保持 `field/tests.rs` 子模块解析）。
 #[allow(dead_code)]
 pub(crate) mod field;
+/// 供零拷贝挂载的 `view/fields/page.rs` 引用的最小多行输入框排版类型桩（不引入 Winc 插件系统）。
+#[allow(dead_code, missing_docs)]
+pub(crate) mod plugin_page {
+    #[derive(Debug)]
+    pub(crate) struct FieldLines {
+        pub font: cpui_render::Font,
+        pub preedit: Option<(usize, Option<usize>, String)>,
+        pub wrap: crate::field::AreaWrap<crate::field::Rows>,
+        pub widths: std::collections::VecDeque<f32>,
+        pub spans: Option<[(usize, usize); 2]>,
+        pub needed: usize,
+        pub tail: Option<Box<FieldTail>>,
+    }
+
+    #[derive(Debug)]
+    pub(crate) struct FieldTail {
+        pub starts: crate::field::Rows,
+    }
+}
 
 /// 供零拷贝挂载的 `winc-app/src/macos/text_input.rs` 引用的最小事件代理适配层。
 #[cfg(target_os = "macos")]

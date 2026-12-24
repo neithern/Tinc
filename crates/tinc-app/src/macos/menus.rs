@@ -837,6 +837,16 @@ unsafe fn build_main_menu(shortcuts: &ShortcutMap) {
         // 4. 「视图」菜单：按「面板与关注 / 标签与窗格 / 命令与输出 / 显示缩放」分组整理。
         let view_title = tr("视图", "View");
         if let Some(menu) = new_menu(view_title) {
+            // 命令面板
+            add_mapped_cmd_item(
+                &menu,
+                tr("显示所有命令…", "Show All Commands…"),
+                MenuCommand::ShowCommands,
+                shortcuts,
+                delegate,
+            );
+            add_separator(&menu);
+
             // 面板与关注
             add_mapped_cmd_item(&menu, tr("Agent 面板", "Agent Panel"), MenuCommand::ToggleAgentPanel, shortcuts, delegate);
             add_mapped_cmd_item(

@@ -24,15 +24,38 @@ const DETAIL_LINE: f32 = 19.0;
 const MIN_W: f32 = 340.0;
 const MAX_W: f32 = 500.0;
 
-/// 绘制居中确认浮层，并将按钮命中区域写回 `app.window_host.confirm`。
+/// 绘制居中确认浮层，并将按钮命中区域写回 `app.window_host.confirm`（复用 Winc 整卡图层快照动效）。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
-    let Some(confirm) = app.window_host.confirm.as_ref() else {
-        return;
-    };
+    let animations = app.animations_enabled();
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let full = Rect::new(0.0, 0.0, app.window_host.window_geometry.window_size.0, app.window_host.window_geometry.window_size.1);
-    frame.rect(full, p.scrim_strong);
+    if app.window_host.confirm.is_none() {
+        if let Some(g) = app.window_host.confirm_leaving.as_ref() {
+            let elapsed = g.leaving_at.elapsed();
+            if animations && elapsed < crate::app::ui_state::CARD_OUT {
+                let (fade, _) = card_dialog_curve(false, elapsed);
+                frame.with_opacity(fade, |frame| frame.rect(full, p.scrim_strong));
+            }
+        }
+        draw_card_ghost(
+            frame,
+            p,
+            RADIUS_CARD,
+            animations,
+            &mut app.window_host.confirm_leaving,
+        );
+        return;
+    }
+    let Some(confirm) = app.window_host.confirm.as_ref() else {
+        return;
+    };
+    let scrim_fade = if animations && confirm.motion.entered.elapsed() < crate::app::ui_state::CARD_IN {
+        card_dialog_curve(true, confirm.motion.entered.elapsed()).0
+    } else {
+        1.0
+    };
+    frame.with_opacity(scrim_fade, |frame| frame.rect(full, p.scrim_strong));
 
     let title_size = app.theme_state.fonts.ui;
     let detail_size = app.theme_state.fonts.ui_small;
@@ -43,8 +66,6 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let destructive = confirm.destructive;
     let hover = confirm.hover;
     let focused_btn = confirm.focused;
-    let entered = confirm.entered;
-    let (opacity, scale) = popup_enter_scale(entered.elapsed(), app.animations_enabled());
 
     let detail_scroll_raw = confirm.detail_scroll;
     let detail_size_bits = detail_size.to_bits();
@@ -132,7 +153,6 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         card_h,
     );
 
-    let surface = popup_scale_rect(card, PopupAnchor::Center, scale);
     let row_y = card.bottom() - PAD - BUTTON_H;
     let confirm_rect = Rect::new(card.right() - PAD - action_w, row_y, action_w, BUTTON_H);
     let cancel_rect = Rect::new(
@@ -142,8 +162,22 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         BUTTON_H,
     );
 
-    frame.with_opacity(opacity, |frame| {
-        draw_card_surface(frame, p, surface, RADIUS_CARD, p.editor_bg);
+    let mut motion = app
+        .window_host
+        .confirm
+        .as_mut()
+        .map(|c| std::mem::replace(&mut c.motion, crate::app::ui_state::CardMotion::new()))
+        .unwrap_or_else(crate::app::ui_state::CardMotion::new);
+    draw_card_fx(
+        frame,
+        p,
+        card,
+        RADIUS_CARD,
+        PopupAnchor::Center,
+        animations,
+        &mut motion,
+        |frame| {
+        draw_card_surface(frame, p, card, RADIUS_CARD, p.editor_bg);
 
         let mut y = card.y + PAD;
         for line in &title_lines {
@@ -240,6 +274,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     });
 
     if let Some(confirm) = app.window_host.confirm.as_mut() {
+        confirm.motion = motion;
         confirm.confirm_rect = confirm_rect;
         confirm.cancel_rect = cancel_rect;
         confirm.detail_scroll = detail_scroll;

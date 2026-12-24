@@ -62,8 +62,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     with_terminal_palette(app, |app| {
         draw_panes(app, frame, frame_bg, per_pixel_alpha);
         draw_find(app, frame);
-        draw_global_find(app, frame);
     });
+    draw_global_find(app, frame);
+    palette::draw_command_palette(app, frame);
     let upload_rect = draw_upload_toast(app, frame);
     draw_error_toast(app, frame, upload_rect);
 }
@@ -81,6 +82,7 @@ fn with_terminal_palette(app: &mut App, draw: impl FnOnce(&mut App)) {
 
 
 mod overlays;
+mod palette;
 mod tab_bar;
 
 use overlays::{draw_error_toast, draw_find, draw_find_marks, draw_global_find, draw_upload_toast};

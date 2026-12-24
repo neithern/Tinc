@@ -6,6 +6,8 @@ impl TincApp {
     /// 打开查找条（`⌘F`）。
     pub(super) fn open_find(&mut self) {
         self.stash_inline_agent_for_switch();
+        self.tabs_state.search_state.command_palette = None;
+        self.tabs_state.search_state.command_palette_leaving = None;
         if self.tabs_state.agent_panel.pending_payload.is_some() {
             self.cancel_agent_pick();
         }
@@ -496,6 +498,8 @@ impl TincApp {
     /// 打开跨标签 / 跨窗格全局查找浮层（`⇧⌘F`）。
     pub(super) fn open_global_find(&mut self) {
         self.stash_inline_agent_for_switch();
+        self.tabs_state.search_state.command_palette = None;
+        self.tabs_state.search_state.command_palette_leaving = None;
         if self.tabs_state.agent_panel.pending_payload.is_some() {
             self.cancel_agent_pick();
         }
@@ -515,6 +519,7 @@ impl TincApp {
                 self.record_search_history(q);
             }
             let animations = self.animations_enabled();
+            self.tabs_state.search_state.global_find_leaving = None;
             self.runtime_caches.render_cache.scrollbars
                 .reset_target(geometry::ScrollbarTarget::GlobalFind, false, animations);
             self.tabs_state.search_state.global_find = Some(Box::new(GlobalFindState {
@@ -527,7 +532,7 @@ impl TincApp {
                 selected: 0,
                 scroll: 0,
                 scroll_acc: 0.0,
-                entered: Instant::now(),
+                motion: ui_state::CardMotion::new(),
             }));
         } else {
             if let Some(gf) = &mut self.tabs_state.search_state.global_find {
@@ -551,12 +556,13 @@ impl TincApp {
 
     /// 关闭跨标签 / 跨窗格全局查找浮层并记忆非空搜索词。
     pub(super) fn close_global_find(&mut self) {
-        if let Some(gf) = &mut self.tabs_state.search_state.global_find {
+        if let Some(mut gf) = self.tabs_state.search_state.global_find.take() {
             gf.field.remember();
             let query = gf.field.text().to_owned();
             self.record_search_history(&query);
+            self.tabs_state.search_state.global_find_leaving =
+                gf.motion.into_ghost(self.animations_enabled());
         }
-        self.tabs_state.search_state.global_find = None;
         self.ime.field_preedit.clear();
         self.settle_focus();
         self.restore_inline_agent_for_active_pane();

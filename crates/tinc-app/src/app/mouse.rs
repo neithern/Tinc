@@ -22,6 +22,38 @@ pub(super) fn settings_cursor_icon(hover: Option<settings::Hit>) -> CursorIcon {
     }
 }
 
+/// 触控板/滚轮驱动居中浮层列表（命令面板、全局查找）按行平滑滚动，返回是否发生偏移变化。
+fn step_overlay_list_scroll(
+    scroll: &mut usize,
+    scroll_acc: &mut f32,
+    max_scroll: usize,
+    delta: MouseScrollDelta,
+    phase: TouchPhase,
+    scale: f32,
+) -> bool {
+    let mut redraw = false;
+    let dy = match delta {
+        MouseScrollDelta::LineDelta(_, y) => -y,
+        MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32 / scale) / 24.0,
+    };
+    if max_scroll > 0 {
+        *scroll_acc += dy;
+        let whole = scroll_acc.trunc() as isize;
+        if whole != 0 {
+            *scroll_acc -= whole as f32;
+            let next = (*scroll as isize + whole).clamp(0, max_scroll as isize) as usize;
+            if next != *scroll {
+                *scroll = next;
+                redraw = true;
+            }
+        }
+    }
+    if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+        *scroll_acc = 0.0;
+    }
+    redraw
+}
+
 /// 触控板按住主修饰键调整字号时，每调整一档所需的滚动距离（逻辑像素，对齐 Winc）。
 const ZOOM_WHEEL_PIXELS: f32 = 48.0;
 
@@ -95,6 +127,13 @@ impl TincApp {
         }
     }
 
+    /// 是否存在阻断底栏/边栏交互的模态搜索浮层（全局查找或命令面板）。
+    #[inline]
+    fn has_modal_search_overlay(&self) -> bool {
+        self.tabs_state.search_state.global_find.is_some()
+            || self.tabs_state.search_state.command_palette.is_some()
+    }
+
     pub(super) fn update_cursor_icon(&self) {
         let Some(window) = &self.window_host.window else {
             return;
@@ -146,12 +185,23 @@ impl TincApp {
             CursorIcon::Text
         } else if matches!(
             self.tabs_state.header_state.hover_state.hover,
-            Some(HeaderHit::Toast | HeaderHit::GlobalFindCard | HeaderHit::GlobalFindBackdrop)
+            Some(
+                HeaderHit::Toast
+                    | HeaderHit::GlobalFindCard
+                    | HeaderHit::GlobalFindBackdrop
+                    | HeaderHit::PaletteCard
+                    | HeaderHit::PaletteBackdrop
+            )
         ) {
             CursorIcon::Default
         } else if matches!(
             self.tabs_state.header_state.hover_state.hover,
-            Some(HeaderHit::FindBar | HeaderHit::GlobalFindField | HeaderHit::InlineAgentField)
+            Some(
+                HeaderHit::FindBar
+                    | HeaderHit::GlobalFindField
+                    | HeaderHit::PaletteField
+                    | HeaderHit::InlineAgentField
+            )
         )
             || matches!(self.tabs_state.header_state.hover_state.hover, Some(HeaderHit::Tab(i)) if self.is_renaming_tab(i))
         {
@@ -375,7 +425,7 @@ impl TincApp {
             Drag::None => {}
         }
 
-        if self.tabs_state.search_state.global_find.is_none()
+        if !self.has_modal_search_overlay()
             && !self.sidebar_button_rect().contains(x, y)
             && !self.window_control_at(x, y)
             && self.in_agent_sidebar(x, y)
@@ -403,6 +453,10 @@ impl TincApp {
         let sb = if self.tabs_state.search_state.global_find.is_some() {
             self.runtime_caches.render_cache.scrollbars
                 .hit_at(x, y, |t| t == geometry::ScrollbarTarget::GlobalFind)
+                .map(|s| s.target)
+        } else if self.tabs_state.search_state.command_palette.is_some() {
+            self.runtime_caches.render_cache.scrollbars
+                .hit_at(x, y, |t| t == geometry::ScrollbarTarget::CommandPalette)
                 .map(|s| s.target)
         } else {
             self.runtime_caches.render_cache.scrollbars
@@ -436,6 +490,10 @@ impl TincApp {
                     | HeaderHit::GlobalFindRow(_)
                     | HeaderHit::GlobalFindCard
                     | HeaderHit::GlobalFindBackdrop
+                    | HeaderHit::PaletteField
+                    | HeaderHit::PaletteRow(_)
+                    | HeaderHit::PaletteCard
+                    | HeaderHit::PaletteBackdrop
                     | HeaderHit::InlineAgentField
                     | HeaderHit::InlineAgentCycle
                     | HeaderHit::InlineAgentContinue
@@ -548,6 +606,8 @@ impl TincApp {
                 | HeaderHit::Toast
                 | HeaderHit::GlobalFindField
                 | HeaderHit::GlobalFindCard
+                | HeaderHit::PaletteField
+                | HeaderHit::PaletteCard
                 | HeaderHit::InlineAgentCycle
                 | HeaderHit::InlineAgentField
                 | HeaderHit::InlineAgentCard
@@ -675,6 +735,12 @@ impl TincApp {
             HeaderHit::GlobalFindRow(idx) => {
                 self.jump_to_global_find_hit(idx);
             }
+            HeaderHit::PaletteBackdrop => {
+                self.close_command_palette();
+            }
+            HeaderHit::PaletteRow(idx) => {
+                self.execute_command_palette_item(idx);
+            }
             HeaderHit::InlineAgentContinue => {
                 self.toggle_inline_agent_continue();
             }
@@ -690,6 +756,8 @@ impl TincApp {
             | HeaderHit::Toast
             | HeaderHit::GlobalFindField
             | HeaderHit::GlobalFindCard
+            | HeaderHit::PaletteField
+            | HeaderHit::PaletteCard
             | HeaderHit::InlineAgentCycle
             | HeaderHit::InlineAgentField
             | HeaderHit::InlineAgentCard => {}
@@ -759,7 +827,7 @@ impl TincApp {
         let now = Instant::now();
         let count = self.next_click_count(x, y);
 
-        if self.tabs_state.search_state.global_find.is_none()
+        if !self.has_modal_search_overlay()
             && button == MouseButton::Middle
             && let Some(&(_, HeaderHit::Tab(i) | HeaderHit::Close(i))) =
                 self.tabs_state.header_state.header_hits.iter().find(|(r, _)| r.contains(x, y))
@@ -770,7 +838,7 @@ impl TincApp {
             return;
         }
 
-        if self.tabs_state.search_state.global_find.is_none()
+        if !self.has_modal_search_overlay()
             && !self.sidebar_button_rect().contains(x, y)
             && !self.window_control_at(x, y)
             && self.in_agent_sidebar(x, y)
@@ -780,7 +848,7 @@ impl TincApp {
             }
             return;
         }
-        if self.tabs_state.search_state.global_find.is_none() && self.focus == Focus::AgentPanel {
+        if !self.has_modal_search_overlay() && self.focus == Focus::AgentPanel {
             self.set_focus(Focus::Terminal);
         }
 
@@ -913,32 +981,33 @@ impl TincApp {
             }
             return;
         }
-        if self.tabs_state.search_state.global_find.is_some() {
+        if let Some(pal) = &mut self.tabs_state.search_state.command_palette {
+            let max_scroll = pal.results.len().saturating_sub(palette::PALETTE_VISIBLE_ROWS);
+            let redraw = step_overlay_list_scroll(
+                &mut pal.scroll,
+                &mut pal.scroll_acc,
+                max_scroll,
+                delta,
+                phase,
+                scale,
+            );
             self.dismiss_tooltip();
-            let mut redraw = false;
-            if let Some(gf) = &mut self.tabs_state.search_state.global_find {
-                let dy = match delta {
-                    MouseScrollDelta::LineDelta(_, y) => -y,
-                    MouseScrollDelta::PixelDelta(pos) => -(pos.y as f32 / scale) / 24.0,
-                };
-                let max_scroll = gf.hits.len().saturating_sub(find::GLOBAL_FIND_VISIBLE_ROWS);
-                if max_scroll > 0 {
-                    gf.scroll_acc += dy;
-                    let whole = gf.scroll_acc.trunc() as isize;
-                    if whole != 0 {
-                        gf.scroll_acc -= whole as f32;
-                        let next =
-                            (gf.scroll as isize + whole).clamp(0, max_scroll as isize) as usize;
-                        if next != gf.scroll {
-                            gf.scroll = next;
-                            redraw = true;
-                        }
-                    }
-                }
-                if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                    gf.scroll_acc = 0.0;
-                }
+            if redraw {
+                self.request_redraw();
             }
+            return;
+        }
+        if let Some(gf) = &mut self.tabs_state.search_state.global_find {
+            let max_scroll = gf.hits.len().saturating_sub(find::GLOBAL_FIND_VISIBLE_ROWS);
+            let redraw = step_overlay_list_scroll(
+                &mut gf.scroll,
+                &mut gf.scroll_acc,
+                max_scroll,
+                delta,
+                phase,
+                scale,
+            );
+            self.dismiss_tooltip();
             if redraw {
                 self.request_redraw();
             }

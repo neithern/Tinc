@@ -159,6 +159,64 @@ pub(crate) struct HcRuntime {
 }
 
 
+/// 浮层卡片出现动画时长（对齐 Winc `DIALOG_IN`）。
+pub(crate) const CARD_IN: Duration = Duration::from_millis(220);
+/// 浮层卡片关闭淡出动画时长（对齐 Winc `DIALOG_OUT`）。
+pub(crate) const CARD_OUT: Duration = Duration::from_millis(150);
+
+/// 居中浮层卡片关闭后的淡出鬼影快照（对齐 Winc `CardFx::closing`）。
+pub(crate) struct CardGhost {
+    pub(crate) leaving_at: Instant,
+    pub(crate) rect: Rect,
+    pub(crate) shot: cpui_render::Capture,
+}
+
+impl CardGhost {
+    /// 当前是否仍在淡出动画周期内（含尾帧缓冲）。
+    #[inline]
+    pub(crate) fn is_active(&self, settle: Duration) -> bool {
+        self.leaving_at.elapsed() < CARD_OUT + settle
+    }
+}
+
+/// 居中浮层卡片的整卡图层缩放淡入/淡出动画状态（对齐 Winc `CardFx`）。
+pub(crate) struct CardMotion {
+    pub(crate) entered: Instant,
+    /// 最近一帧卡片快照（逻辑像素，不含阴影），用于关闭后的图层淡出。
+    pub(crate) shot: Option<(Rect, cpui_render::Capture)>,
+    /// 淡入途中复用保存卡片下方背景（含阴影）的缓冲，淡入结束后释放。
+    pub(crate) base: Option<cpui_render::Capture>,
+}
+
+impl CardMotion {
+    pub(crate) fn new() -> Self {
+        Self {
+            entered: Instant::now(),
+            shot: None,
+            base: None,
+        }
+    }
+
+    /// 当前是否仍在淡入动画周期内（含尾帧缓冲）。
+    #[inline]
+    pub(crate) fn is_entering(&self, settle: Duration) -> bool {
+        self.entered.elapsed() < CARD_IN + settle
+    }
+
+    /// 关闭卡片时将末帧快照转为淡出鬼影（关闭动效或尚未捕获快照时返回 `None`）。
+    pub(crate) fn into_ghost(mut self, animations: bool) -> Option<CardGhost> {
+        if !animations {
+            return None;
+        }
+        let (rect, shot) = self.shot.take()?;
+        Some(CardGhost {
+            leaving_at: Instant::now(),
+            rect,
+            shot,
+        })
+    }
+}
+
 /// 悬停工具提示、链接检测、窗口控件与 Hint 模式状态。
 #[derive(Debug)]
 pub(crate) struct HoverState {
@@ -208,6 +266,14 @@ pub(crate) struct SearchState {
     pub(crate) find: Option<Box<TermFind>>,
     /// 跨标签/跨窗格全局查找浮层状态（`⇧⌘F`）。
     pub(crate) global_find: Option<Box<GlobalFindState>>,
+    /// 全局查找关闭后的淡出鬼影快照。
+    pub(crate) global_find_leaving: Option<CardGhost>,
+    /// 命令面板浮层状态（`⇧⌘P` / `Ctrl+Shift+P`）。
+    pub(crate) command_palette: Option<Box<super::palette::CommandPaletteState>>,
+    /// 命令面板关闭后的淡出鬼影快照（对齐 Winc `CardFx::closing`）。
+    pub(crate) command_palette_leaving: Option<CardGhost>,
+    /// 本次会话最近通过命令面板执行的命令下标（空查询时置顶展示）。
+    pub(crate) recent_palette_cmds: Vec<usize>,
     /// 跨窗口共享的最近搜索词与最近远程连接主机历史。
     pub(crate) shared_history: Box<SharedHistory>,
 }
@@ -452,6 +518,8 @@ pub(crate) struct WindowHost {
     pub(crate) window: Option<Arc<Window>>,
     /// 窗口内非阻塞确认浮层。
     pub(crate) confirm: Option<Box<ConfirmDialog>>,
+    /// 确认浮层关闭后的淡出鬼影快照。
+    pub(crate) confirm_leaving: Option<CardGhost>,
     /// 窗口内自绘多级弹出菜单（非 macOS 替代原生 `NSMenu`）。
     pub(crate) popup_menu: Option<Box<popup_menu::PopupMenu>>,
     /// 字体系统与字形缓存。

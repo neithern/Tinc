@@ -330,6 +330,10 @@ impl TincApp {
             self.on_key_global_find(event, cmd);
             return;
         }
+        if self.focus == Focus::CommandPalette {
+            self.on_key_command_palette(event, cmd);
+            return;
+        }
         if self.tabs_state.header_state.hover_state.link_hints.is_some() && self.on_key_link_hints(event, cmd) {
             return;
         }

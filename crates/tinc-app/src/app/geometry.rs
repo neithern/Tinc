@@ -24,6 +24,8 @@ pub(crate) enum ScrollbarTarget {
     Confirm,
     /// 全局查找结果列表滚动条。
     GlobalFind,
+    /// 命令面板结果列表滚动条。
+    CommandPalette,
 }
 
 /// 单帧内登记的一条可见滚动条几何信息（供命中测试、悬停加宽与拖动换算共用）。

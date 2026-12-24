@@ -599,6 +599,7 @@ impl TincApp {
             }
             ShortcutAction::Find => self.open_find(),
             ShortcutAction::GlobalFind => self.open_global_find(),
+            ShortcutAction::ShowCommands => self.open_command_palette(),
             ShortcutAction::UseSelectionForFind => self.open_find_with_selection(),
             ShortcutAction::PrevBlock => self.jump_block(true),
             ShortcutAction::NextBlock => self.jump_block(false),
@@ -1337,6 +1338,7 @@ impl TincApp {
             }
             Focus::Find
             | Focus::GlobalFind
+            | Focus::CommandPalette
             | Focus::Rename
             | Focus::InlineAgent
             | Focus::SettingsSearch
@@ -1398,6 +1400,14 @@ impl TincApp {
                 if let Some(gf) = &mut self.tabs_state.search_state.global_find {
                     gf.field.insert(text);
                     self.recompute_global_find();
+                    self.reset_blink();
+                    self.request_redraw();
+                }
+            }
+            Focus::CommandPalette => {
+                if let Some(pal) = &mut self.tabs_state.search_state.command_palette {
+                    pal.field.insert(text);
+                    self.recompute_command_palette();
                     self.reset_blink();
                     self.request_redraw();
                 }
@@ -1562,7 +1572,7 @@ impl TincApp {
     }
 }
 
-fn handle_field_key(
+pub(super) fn handle_field_key(
     field: &mut TextField,
     event: &KeyEvent,
     m: ModifiersState,

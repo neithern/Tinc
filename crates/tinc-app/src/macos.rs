@@ -690,6 +690,7 @@ pub use window::{
 };
 
 /// 直接零拷贝挂载 `winc-app` 的 macOS 辅助功能选区暴露模块（通过符号链接支持 `accessibility/tests.rs` 解析）。
+#[allow(dead_code)]
 mod accessibility;
 
 pub use accessibility::{SelectedText, expose_selection, publish_selection};

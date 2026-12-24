@@ -555,6 +555,7 @@ pub(crate) enum ShortcutAction {
     Clear,
     Find,
     GlobalFind,
+    ShowCommands,
     UseSelectionForFind,
     PrevBlock,
     NextBlock,
@@ -575,7 +576,7 @@ pub(crate) enum ShortcutAction {
 }
 
 impl ShortcutAction {
-    pub(crate) const COUNT: usize = 52;
+    pub(crate) const COUNT: usize = 53;
 
     pub(crate) const ALL: [Self; Self::COUNT] = [
         Self::OpenSettings,
@@ -615,6 +616,7 @@ impl ShortcutAction {
         Self::Clear,
         Self::Find,
         Self::GlobalFind,
+        Self::ShowCommands,
         Self::UseSelectionForFind,
         Self::PrevBlock,
         Self::NextBlock,
@@ -677,6 +679,7 @@ impl ShortcutAction {
             Self::Clear => "terminal.clear",
             Self::Find => "find.open",
             Self::GlobalFind => "find.global",
+            Self::ShowCommands => "palette.showCommands",
             Self::UseSelectionForFind => "find.useSelection",
             Self::PrevBlock => "command.prev",
             Self::NextBlock => "command.next",
@@ -779,6 +782,13 @@ impl ShortcutAction {
             Self::Clear => Some(KeyChord::new(cmd, K::Char(b'k'))),
             Self::Find => Some(KeyChord::new(cmd, K::Char(b'f'))),
             Self::GlobalFind => Some(KeyChord::new(cmd_shift, K::Char(b'f'))),
+            Self::ShowCommands => {
+                if is_macos {
+                    Some(KeyChord::new(cmd_shift, K::Char(b'p')))
+                } else {
+                    Some(KeyChord::new(cmd, K::Char(b'p')))
+                }
+            }
             Self::UseSelectionForFind => Some(KeyChord::new(cmd, K::Char(b'e'))),
             Self::PrevBlock => Some(KeyChord::new(cmd, K::ArrowUp)),
             Self::NextBlock => Some(KeyChord::new(cmd, K::ArrowDown)),
@@ -850,6 +860,7 @@ impl ShortcutAction {
             Self::Clear => Some(MenuCommand::Clear),
             Self::Find => Some(MenuCommand::Find),
             Self::GlobalFind => Some(MenuCommand::GlobalFind),
+            Self::ShowCommands => Some(MenuCommand::ShowCommands),
             Self::PrevBlock => Some(MenuCommand::PrevBlock),
             Self::NextBlock => Some(MenuCommand::NextBlock),
             Self::FoldOutput => Some(MenuCommand::FoldOutput),
@@ -908,6 +919,7 @@ impl ShortcutAction {
             MenuCommand::Clear => Self::Clear,
             MenuCommand::Find => Self::Find,
             MenuCommand::GlobalFind => Self::GlobalFind,
+            MenuCommand::ShowCommands => Self::ShowCommands,
             MenuCommand::PrevBlock => Self::PrevBlock,
             MenuCommand::NextBlock => Self::NextBlock,
             MenuCommand::FoldOutput => Self::FoldOutput,
@@ -961,6 +973,7 @@ impl ShortcutAction {
             Self::Clear => (G::FindAndNavigation, tr("清空屏幕与回滚", "Clear Screen & Scrollback"), "clear screen scrollback 清屏 清空 回滚"),
             Self::Find => (G::FindAndNavigation, tr("在回滚缓冲中查找", "Find in Scrollback"), "find search scrollback 查找 搜索 回滚"),
             Self::GlobalFind => (G::FindAndNavigation, tr("全局查找（跨标签 / 窗格）", "Global Find (Across Tabs & Panes)"), "global find search all tabs 全局 查找 搜索"),
+            Self::ShowCommands => (G::FindAndNavigation, tr("显示所有命令", "Show All Commands"), "command palette show all commands 命令 面板 所有命令"),
             Self::UseSelectionForFind => (G::FindAndNavigation, tr("用选中文本查找", "Use Selection for Find"), "selection find 选中 查找"),
             Self::PrevBlock => (G::FindAndNavigation, tr("跳转到上一条命令", "Jump to Previous Command"), "previous command block 上一条 命令 跳转"),
             Self::NextBlock => (G::FindAndNavigation, tr("跳转到下一条命令", "Jump to Next Command"), "next command block 下一条 命令 跳转"),

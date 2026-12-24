@@ -213,15 +213,49 @@ impl TincApp {
             self.tabs_state.agent_panel.popover_entered.map(|(_, at)| at),
             self.tabs_state.header_state.toast.error.is_some().then_some(self.tabs_state.header_state.toast.entered).flatten(),
             self.tabs_state.header_state.toolbar_entered.map(|(_, at)| at),
-            self.window_host.confirm.as_ref().map(|c| c.entered),
-            self.tabs_state.search_state.global_find.as_ref().map(|g| g.entered),
         ];
         let leaving = [
             self.tabs_state.agent_panel.popover_leaving.map(|(_, _, at)| at),
             self.tabs_state.header_state.toast.leaving.as_ref().map(|(_, _, _, at)| *at),
             self.tabs_state.header_state.toolbar_leaving.map(|(_, at)| at),
         ];
-        entering
+        let card_in = self
+            .tabs_state
+            .search_state
+            .command_palette
+            .as_ref()
+            .is_some_and(|p| p.motion.is_entering(settle))
+            || self
+                .tabs_state
+                .search_state
+                .global_find
+                .as_ref()
+                .is_some_and(|g| g.motion.is_entering(settle))
+            || self
+                .window_host
+                .confirm
+                .as_ref()
+                .is_some_and(|c| c.motion.is_entering(settle));
+        let card_out = self
+            .tabs_state
+            .search_state
+            .command_palette_leaving
+            .as_ref()
+            .is_some_and(|g| g.is_active(settle))
+            || self
+                .tabs_state
+                .search_state
+                .global_find_leaving
+                .as_ref()
+                .is_some_and(|g| g.is_active(settle))
+            || self
+                .window_host
+                .confirm_leaving
+                .as_ref()
+                .is_some_and(|g| g.is_active(settle));
+        card_in
+            || card_out
+            || entering
             .into_iter()
             .flatten()
             .any(|at| at.elapsed() < agent_panel::POPUP_IN + settle)
@@ -881,6 +915,7 @@ impl TincApp {
                 }
                 Focus::Find
                 | Focus::GlobalFind
+                | Focus::CommandPalette
                 | Focus::Rename
                 | Focus::InlineAgent
                 | Focus::SettingsSearch

@@ -239,15 +239,22 @@ pub(super) fn draw_find(app: &mut App, frame: &mut Frame<'_>) {
     app.tabs_state.header_state.header_hits.splice(0..0, hits);
 }
 
-/// 跨标签 / 跨窗格全局查找居中浮层卡片（`⇧⌘F`）。
+/// 跨标签 / 跨窗格全局查找居中浮层卡片（`⇧⌘F`，与命令面板共用 Winc 整卡图层快照动效）。
 pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
-    if app.tabs_state.search_state.global_find.is_none() {
-        return;
-    }
+    let animations = app.animations_enabled();
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
+    if app.tabs_state.search_state.global_find.is_none() {
+        draw_card_ghost(
+            frame,
+            p,
+            RADIUS_CARD,
+            animations,
+            &mut app.tabs_state.search_state.global_find_leaving,
+        );
+        return;
+    }
     let full = Rect::new(0.0, 0.0, app.window_host.window_geometry.window_size.0, app.window_host.window_geometry.window_size.1);
-    frame.rect(full, p.scrim);
 
     let body = app.body_rect();
     let Some(mut gf) = app.tabs_state.search_state.global_find.take() else {
@@ -276,8 +283,6 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
         .min((full.bottom() - card_h - 16.0).max(body.y + 8.0))
         .round();
     let card = Rect::new(card_x, card_y, card_w, card_h);
-    let (gf_opacity, gf_scale) = popup_enter_scale(gf.entered.elapsed(), app.animations_enabled());
-    let card_surface = popup_scale_rect(card, PopupAnchor::TopCenter, gf_scale);
 
     let focused = app.window_host.flags.focused && app.focus == Focus::GlobalFind;
     let cur_hover = app.tabs_state.header_state.hover_state.hover;
@@ -302,8 +307,17 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
 
     let mut field_box_rect = Rect::new(0.0, 0.0, 0.0, 0.0);
     let mut row_hits = Vec::new();
-    frame.with_opacity(gf_opacity, |frame| {
-        draw_popup_surface(frame, p, card_surface, RADIUS_CARD);
+    let mut motion = std::mem::replace(&mut gf.motion, crate::app::ui_state::CardMotion::new());
+    draw_card_fx(
+        frame,
+        p,
+        card,
+        RADIUS_CARD,
+        PopupAnchor::TopCenter,
+        animations,
+        &mut motion,
+        |frame| {
+        draw_popup_surface(frame, p, card, RADIUS_CARD);
         draw_button(
             frame,
             p,
@@ -427,7 +441,7 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
                 let is_sel = idx == gf.selected;
                 let is_hov = hovered(HeaderHit::GlobalFindRow(idx));
                 if is_sel {
-                    frame.rect_clipped(row, RADIUS_ROW, p.selected, card);
+                    frame.rect_clipped(row, RADIUS_ROW, p.selected_inactive, card);
                 } else if is_hov {
                     frame.rect_clipped(row, RADIUS_ROW, p.hover, card);
                 }
@@ -474,6 +488,7 @@ pub(super) fn draw_global_find(app: &mut App, frame: &mut Frame<'_>) {
         }
     }
     });
+    gf.motion = motion;
 
     app.tabs_state.search_state.global_find = Some(gf);
 

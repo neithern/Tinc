@@ -105,6 +105,7 @@ impl TincApp {
                 renderer: None,
                 window: None,
                 confirm: None,
+                confirm_leaving: None,
                 popup_menu: None,
                 font_system,
                 clipboard: None,
@@ -237,6 +238,10 @@ impl TincApp {
                     rename: None,
                     find: None,
                     global_find: None,
+                    global_find_leaving: None,
+                    command_palette: None,
+                    command_palette_leaving: None,
+                    recent_palette_cmds: Vec::new(),
                     shared_history: Box::new(SharedHistory {
                         search_history,
                         recent_remotes,

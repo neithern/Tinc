@@ -23,7 +23,6 @@ pub(in crate::view) mod shaped;
 pub(in crate::view) mod controls;
 
 /// 直接零拷贝挂载 `winc-app` 的单行/多行输入框绘制模块。
-#[path = "../../../vendor/winc/crates/winc-app/src/view/fields.rs"]
 #[allow(dead_code)]
 pub(in crate::view) mod fields;
 
@@ -868,6 +867,140 @@ pub(in crate::view) fn draw_popup_surface(
     radius: f32,
 ) {
     draw_card_surface(frame, p, rect, radius, p.popup_bg);
+}
+
+/// 浮层卡片出现/消失时的阴影外扩范围（逻辑像素，对齐 Winc `view/card.rs::CARD_SHADOW`）。
+const CARD_SHADOW: f32 = 24.0;
+
+/// 计算 Winc 同款三次缓出曲线下的 `(opacity, scale)`（对齐 `winc-app::animation::dialog_curve`）：
+/// - 打开：整体淡入 `0 → 1`，从 `95%` 放大到 `100%`；
+/// - 关闭：整体淡出 `1 → 0`，从 `100%` 微缩到 `98%`。
+pub(in crate::view) fn card_dialog_curve(opening: bool, elapsed: std::time::Duration) -> (f32, f32) {
+    let dur = if opening {
+        crate::app::ui_state::CARD_IN
+    } else {
+        crate::app::ui_state::CARD_OUT
+    };
+    let linear = (elapsed.as_secs_f32() / dur.as_secs_f32()).clamp(0.0, 1.0);
+    let t = 1.0 - (1.0 - linear).powi(3);
+    if opening {
+        (t, 0.95 + 0.05 * t)
+    } else {
+        (1.0 - t, 1.0 - 0.02 * t)
+    }
+}
+
+fn card_origin_shift(frame: &Frame<'_>, rect: Rect, anchor: PopupAnchor, scale: f32) -> (i32, i32) {
+    let (ox, oy) = match anchor {
+        PopupAnchor::TopCenter => (rect.x + rect.w * 0.5, rect.y),
+        PopupAnchor::TopRight => (rect.right(), rect.y),
+        PopupAnchor::Center => (rect.x + rect.w * 0.5, rect.y + rect.h * 0.5),
+    };
+    let k = frame.scale();
+    (
+        ((1.0 - scale) * (ox - rect.x - rect.w * 0.5) * k).round() as i32,
+        ((1.0 - scale) * (oy - rect.y - rect.h * 0.5) * k).round() as i32,
+    )
+}
+
+fn blend_card_capture(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    (rect, shot): (Rect, &cpui_render::Capture),
+    radius: f32,
+    (fade, scale): (f32, f32),
+) {
+    let shown = Rect::new(
+        rect.x + rect.w * (1.0 - scale) * 0.5,
+        rect.y + rect.h * (1.0 - scale) * 0.5,
+        rect.w * scale,
+        rect.h * scale,
+    );
+    frame.with_opacity(fade, |frame| {
+        draw_card_frame(frame, p, shown, radius * scale);
+    });
+    frame.blend(shot, radius, fade, scale);
+}
+
+/// 以 Winc 同款整张卡片图层快照方式绘制浮层卡片（对齐 `winc-app::view::card::draw_moving_card`）：
+/// - 淡入途中捕获下方背景（含阴影）与卡片快照，按 `anchor` 锚点整卡缩放淡入；
+/// - 淡入结束后释放背景缓冲并持续更新末帧快照，供关闭时由 [`draw_card_ghost`] 播放淡出。
+#[allow(clippy::too_many_arguments)]
+pub(in crate::view) fn draw_card_fx<R>(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    card: Rect,
+    radius: f32,
+    anchor: PopupAnchor,
+    animations: bool,
+    motion: &mut crate::app::ui_state::CardMotion,
+    draw: impl FnOnce(&mut Frame<'_>) -> R,
+) -> R {
+    let elapsed = motion.entered.elapsed();
+    let opening = animations && elapsed < crate::app::ui_state::CARD_IN;
+    let mut shot = motion.shot.take().map(|(_, s)| s).unwrap_or_default();
+    if opening {
+        let mut base = motion.base.take().unwrap_or_default();
+        let curve = card_dialog_curve(true, elapsed);
+        let shift = card_origin_shift(frame, card, anchor, curve.1);
+        let k = frame.scale();
+        let all = frame.bounds();
+        let clip = (
+            0,
+            0,
+            (all.right() * k).ceil() as i32,
+            (all.bottom() * k).ceil() as i32,
+        );
+        let mut result = None;
+        frame.shifted(shift, clip, |frame| {
+            frame.capture_into(card.inset(-CARD_SHADOW, -CARD_SHADOW), &mut base);
+            result = Some(draw(frame));
+            frame.capture_into(card, &mut shot);
+            frame.restore(&base, Color::hex(0).alpha(0.0));
+            blend_card_capture(frame, p, (card, &shot), radius, curve);
+        });
+        motion.base = Some(base);
+        let at = Rect::new(
+            card.x + shift.0 as f32 / k,
+            card.y + shift.1 as f32 / k,
+            card.w,
+            card.h,
+        );
+        motion.shot = Some((at, shot));
+        result.expect("draw_card_fx closure always runs")
+    } else {
+        motion.base = None;
+        let result = draw(frame);
+        if animations {
+            frame.capture_into(card, &mut shot);
+            motion.shot = Some((card, shot));
+        } else {
+            motion.shot = None;
+        }
+        result
+    }
+}
+
+/// 关闭后播放 Winc 同款整卡淡出 + 微缩鬼影，动画结束后自动释放快照。
+pub(in crate::view) fn draw_card_ghost(
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    radius: f32,
+    animations: bool,
+    ghost: &mut Option<crate::app::ui_state::CardGhost>,
+) {
+    let Some(g) = ghost.as_ref() else {
+        return;
+    };
+    let elapsed = g.leaving_at.elapsed();
+    if !animations || elapsed >= crate::app::ui_state::CARD_OUT {
+        *ghost = None;
+        return;
+    }
+    if g.shot.covers(g.rect, frame.scale()) {
+        let curve = card_dialog_curve(false, elapsed);
+        blend_card_capture(frame, p, (g.rect, &g.shot), radius, curve);
+    }
 }
 
 /// 浮层卡片贴靠锚点的缩放展开基准边/角（对齐 Winc `040669871`）。

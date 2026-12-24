@@ -23,6 +23,11 @@ impl Target {
         Cow::Borrowed(&self.0)
     }
 
+    /// 返回用于界面显示的主机名。
+    pub fn display_name(&self) -> Cow<'_, str> {
+        Cow::Borrowed(&self.0)
+    }
+
     /// 返回端口号。
     pub fn port(&self) -> Option<u16> {
         None

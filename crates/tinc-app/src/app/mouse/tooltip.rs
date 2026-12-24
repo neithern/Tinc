@@ -180,6 +180,10 @@ impl TincApp {
             | HeaderHit::GlobalFindRow(_)
             | HeaderHit::GlobalFindCard
             | HeaderHit::GlobalFindBackdrop
+            | HeaderHit::PaletteField
+            | HeaderHit::PaletteRow(_)
+            | HeaderHit::PaletteCard
+            | HeaderHit::PaletteBackdrop
             | HeaderHit::InlineAgentField
             | HeaderHit::InlineAgentCard => return None,
         })

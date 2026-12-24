@@ -116,6 +116,12 @@ impl TincApp {
                 gf.scroll = next;
                 moved
             }),
+            geometry::ScrollbarTarget::CommandPalette => self.tabs_state.search_state.command_palette.as_mut().is_some_and(|pal| {
+                let next = (frac * slot.max_scroll).round() as usize;
+                let moved = next != pal.scroll;
+                pal.scroll = next;
+                moved
+            }),
         };
         if changed {
             self.request_redraw();
