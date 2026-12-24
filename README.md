@@ -1,8 +1,8 @@
 # Tinc
 
-面向 **AI Coding Agent** 与现代命令行工作流的轻量级独立 macOS 终端应用。
+面向 **AI Coding Agent** 与现代命令行工作流的轻量级独立 **macOS & Linux** 终端应用。
 
-Tinc 基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 的终端与渲染底座（`winc-pty`、`winc-config`、`winc-theme`、`winc-i18n`、`cpui-render`）构建，剥离编辑器、LSP、Markdown 解析与插件等重型模块，专注于多终端协作、Agent 状态感知、自动化控制与原生 macOS 体验。
+Tinc 基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 的终端与渲染底座（`winc-pty`、`winc-config`、`winc-theme`、`winc-i18n`、`cpui-render`）构建，剥离编辑器、LSP、Markdown 解析与插件等重型模块，专注于多终端协作、Agent 状态感知、自动化控制与原生桌面体验。
 
 > **关于名字**：**Tinc** 读音同 *tink*，摹拟金属轻碰时清脆、短促的「叮当」声——寄托了应用**清脆、干脆、轻快**的产品定位。
 
@@ -27,16 +27,19 @@ GUI 启动时自动创建仅当前用户可读写的本地 Unix Domain Socket，
 
 ### 3. 现代终端体验与会话保活
 - **命令块交互**：支持长输出 **命令吸顶（Sticky Header）**、单条命令输出 **折叠/展开与一键复制**、左侧状态色带与退出码/耗时标注。
-- **高效导航与搜索**：单窗格查找条（`⌘F`，支持 `Aa` / `ab` / `.*` 与滚动条刻度）、跨标签/跨窗格全局查找面板（`⇧⌘F`）、URL 与 `path:line:col` `⌘+点击` 直达，以及 `⇧⌘U` 键盘 Hint 模式。
-- **内联图片与剪贴板协同**：支持 Kitty 图形协议与 iTerm2 内联图片（macOS 上由 `shims/winc-preview` 直连系统 **ImageIO / CoreGraphics** 解码缩放）；本地粘贴截图/文件自动落盘插路径，SSH / `herdr-core` 窗格自动复用 OpenSSH `ControlMaster` 后台分块上传。
+- **统一多模式命令面板（`⇧⌘P` / `Ctrl+Shift+P`）**：支持中文拼音首字母/全拼模糊搜索与全角前缀自动归一化，一站式切换命令（`>`）、标签页（`@`）、连接已安装 Agent / SSH 主机 / 本地 Shell（`~`，带真实 Agent 图标）、跨窗格全局查找（`/`）、命令块跳转（`:`）与目录快跳（无前缀）。
+- **高效导航与搜索**：单窗格查找条（`⌘F`，支持 `Aa` / `ab` / `.*` 与滚动条刻度）、跨标签/跨窗格全局查找面板（`⇧⌘F`）、URL 与 `path:line:col` `⌘/Ctrl+点击` 直达，以及 `⇧⌘U` 键盘 Hint 模式。
+- **内联图片与剪贴板协同**：支持 Kitty 图形协议与 iTerm2 内联图片（macOS 由 `shims/winc-preview` 直连系统 **ImageIO / CoreGraphics** 解码缩放，Linux 支持 `gdk-pixbuf` 解码回退）；本地粘贴截图/文件自动落盘插路径（Linux 支持 Wayland 剪贴板 PNG 直读、中键 Primary 粘贴与 Wayland 拖放），SSH / `herdr-core` 窗格自动复用 OpenSSH `ControlMaster` 后台分块上传。
 - **岛屿式分屏与标签栏**：岛屿卡片分屏（单标签上限 25 窗格，同向拆分自动均分并按窗口尺寸自适应最小宽高）、右上角悬停浮动工具栏、自适应分段胶囊标签栏与 **跨窗口移动标签页**，统一标题优先级并清晰区分本地、保活与 Herdr 远程会话。
 - **本地保活与 Herdr 跨端后端**（同窗混排、正交配置）：
   - **本地会话保活**（独立零 GUI `tinc-pty --daemon`）：提供 `关闭`（直连管道 + 崩溃输出录制回放）/ `仅活跃`（默认，仅保活运行中命令或 Agent）/ `全部`（无损保活全部本地终端与画面状态）三档策略，支持跨版本共存与过期会话自动清理。
   - **跨端与远程**（`herdr-core` / `hc`）：支持远程机器托管、外部终端附加与跨端协同。
 
-### 4. 原生 macOS 体验
-- **CPUI 高刷渲染**：原生支持宽字符与 Emoji 组合序列、Powerline 矢量符号精准衔接、最低对比度保护、硬件 `DisplayLink` 帧合并与光标闪烁局部增量重绘（`damage_next_frame`）。
-- **原生交互打磨**：毛玻璃窗口背景与可调不透明度、全屏与按窗口红绿灯适配、自动隐藏且悬停/按住平滑加粗可拖动滚动条、锚点缩放浮层与悬停保活 Toast、原生菜单栏与带副标题右键菜单、应用内带进度条自动更新与多版本合并更新日志、全局下拉终端（Quick Terminal，支持多方位停靠与独立会话持久化）、进程内 Quick Look 预览、辅助功能（Accessibility）选区暴露、中/英双语实时切换与多窗口防抖持久化。
+### 4. 原生 macOS 与 Linux 桌面体验
+- **CPUI 高刷渲染**：原生支持宽字符与 Emoji 组合序列、Powerline 矢量符号精准衔接、最低对比度保护、精选 4 套深色 + 4 套浅色内置主题（完整兼容自定义主题）、硬件 `DisplayLink` 帧合并与光标闪烁局部增量重绘（`damage_next_frame`）。
+- **macOS 原生交互**：毛玻璃窗口背景与可调不透明度、全屏与按窗口红绿灯适配、原生菜单栏与带副标题右键菜单、全局下拉终端（Quick Terminal，支持多方位停靠与独立会话持久化）、进程内 Quick Look 预览、辅助功能（Accessibility）选区暴露。
+- **Linux 原生桌面（Wayland & X11）**：自绘顶栏与真圆角裁剪、`wl_subsurface` 客户端外阴影、跟随 GTK/GNOME 窗口按钮排布/系统主题/字体变化（`xdg-desktop-portal` + `gsettings`）、统一背景透明与不透明度控制、X11 XIM 输入法、D-Bus 单实例与 `xdg-activation-v1` 激活、自绘弹出菜单与外部编辑器直达。
+- **跨平台体验打磨**：自动隐藏且悬停/按住平滑加粗可拖动滚动条、统一卡片进出场动效与悬停保活 Toast、macOS / Linux 应用内带进度条自动更新与多版本合并更新日志、中/英双语实时切换与多窗口防抖持久化。
 
 ---
 
@@ -91,14 +94,14 @@ Tinc/
 │   ├── winc-config/            # 零拷贝挂载 winc-config（链接精简版 shims）
 │   ├── winc-theme/             # 零拷贝挂载 winc-theme（链接精简版 shims）
 │   ├── winc-i18n/              # 静态有序词条表（免 Fluent 运行时开销）
-│   ├── winc-preview/           # 基于 macOS ImageIO 的轻量图片解码/缩放
+│   ├── winc-preview/           # 轻量图片解码/缩放（macOS ImageIO / Linux gdk-pixbuf）
 │   ├── winc-version/           # 读取根目录 VERSION
 │   ├── winc-backend/           # 纯本地路径桩
 │   ├── winc-editor/            # 轻量查找/行列解析桩
 │   ├── winc-syntax/            # 主题标记占位桩
 │   ├── winc-json/              # acp-tty 用 winc-config Json 零拷贝最小封装
 │   └── winc-core-min/          # acp-tty 用 winc-core fence 零拷贝最小封装
-├── xtask/                      # macOS 应用包与 DMG 打包工具
+├── xtask/                      # macOS 应用包/DMG 与 Linux 安装/卸载工具
 └── vendor/
     └── winc/                   # Git Submodule -> DEEIX-AI/Winc (dev)
 ```
@@ -124,7 +127,7 @@ cargo check --offline -p tinc -p tinc-app -p tinc-pty -p acp-tty -p xtask
 cargo clippy --offline -p tinc-pty -p tinc-app -p acp-tty -p xtask -- -D warnings
 
 # 运行单元测试
-cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty
+cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty -p xtask
 
 # 校验上游子仓挂载路径
 cargo xtask check-links
@@ -133,7 +136,9 @@ cargo xtask check-links
 cargo xtask agent-icons
 ```
 
-### 打包 macOS 应用与 DMG
+### 打包与安装
+
+**macOS（`.app` / `.dmg`）**：
 ```bash
 # 构建并签名 Tinc.app（产物位于 target/release/bundle-tinc/Tinc.app）
 cargo xtask tinc-app
@@ -141,6 +146,16 @@ cargo xtask tinc-app
 # 生成安装镜像 DMG
 cargo xtask tinc-dmg
 ```
+
+**Linux（本地安装 / 卸载）**：
+```bash
+# 安装到 ~/.local（二进制、.desktop 与图标）；加 --system 可安装到 /usr/local
+cargo xtask linux-install
+
+# 卸载
+cargo xtask linux-uninstall
+```
+> GitHub Releases 同时提供 Linux `x86_64` / `aarch64` 的 `.tar.gz`、`.rpm` 与 `.deb` 预构建包。
 
 ### 同步上游 Winc
 ```bash

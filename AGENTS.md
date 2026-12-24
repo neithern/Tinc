@@ -6,7 +6,7 @@
 
 ## 1. 产品定位与核心能力
 
-**Tinc** 是基于 `DEEIX-AI/Winc` 终端与渲染底座构建的 **macOS 优先、轻量、Agent-First 独立终端应用**，剥离编辑器、LSP、Markdown 解析、Git 与插件等重型模块，聚焦多终端协作与 AI Coding Agent 工作流：
+**Tinc** 是基于 `DEEIX-AI/Winc` 终端与渲染底座构建的 **跨平台（macOS & Linux）、轻量、Agent-First 独立终端应用**，剥离编辑器、LSP、Markdown 解析、Git 与插件等重型模块，聚焦多终端协作与 AI Coding Agent 工作流：
 
 - **AI Agent 协作**：
   - 终端行内快捷指令（空提示符 `?` 呼出，支持 20 种 Agent、窗格续接对话、Vi 模式 `Esc → ?` 避让、自定义快捷键、失败 OSC 133 上下文拼装与独立 `Page::Agent` 设置页）。
@@ -16,9 +16,11 @@
 - **独立零 GUI 辅助进程**：
   - `crates/tinc-pty/`（`tinc-pty`）：直连 stdio 管道 + `--daemon` 单线程 `poll()` 本地后台保活守护进程（`LocalKeepAlive`: `Off` / `BusyOnly`（默认） / `All`）+ OSC 7502 流式 Markdown 过滤器。
   - `crates/acp-tty/`（`acp-tty`）：通用 ACP 桥接 TUI（内置预设 + `servers.json` + `--cmd` + `list --probe` / `probe` 握手探活 + 自动注入 `tinc mcp`）与 `md-render` 流式 Markdown 渲染器；`tinc-app` 主程序零 `pulldown-cmark` / Markdown 依赖。
-- **双终端后端与原生 macOS 体验**：
+- **双终端后端与原生桌面体验（macOS & Linux）**：
   - 本地保活（`tinc-pty --daemon`）与 `herdr-core`（`hc`，严格直连 `Pipe` 不嵌套保活）正交配置、同窗混排；统一标签标题优先级（`tab.name` > 活跃 Agent > OSC 0/2 > `tab.label()`），克制语义微染色并收口后端归属至 Tooltip。
-  - 原生菜单栏/右键菜单、毛玻璃与不透明度、`TrafficLights` 全屏适配、自动隐藏/悬停加粗可拖动滚动条、锚点缩放浮层与悬停保活 Toast、跨窗口移动标签页、应用内带进度条升级与合并更新日志、Quick Terminal 下拉终端、Quick Look 预览、剪贴板截图/文件粘贴与 SSH `ControlMaster` 分块上传、中/英双语实时切换（`zh-CN` / `en-US`）。
+  - 统一多模式命令面板（`⇧⌘P` / `Ctrl+Shift+P`，拼音搜索 + `>`/`@`/`~`/`/`/`:`/无前缀与全角归一化）、精选 4 套深色 + 4 套浅色内置主题（兼容自定义与历史主题配置）、跨平台统一窗口透明度与不透明度控制。
+  - macOS 原生菜单栏/右键菜单、毛玻璃、`TrafficLights` 全屏适配、Quick Terminal 下拉终端、Quick Look 预览；Linux（Wayland & X11）自绘顶栏与真圆角、`wl_subsurface` 外阴影、GTK/GNOME `button-layout`/主题/字体实时监听、X11 XIM 输入法、D-Bus 单实例与 `xdg-activation-v1`、Wayland DnD / Primary 粘贴 / 剪贴板 PNG 直读、自绘弹出菜单。
+  - 自动隐藏/悬停加粗可拖动滚动条、统一卡片动效与悬停保活 Toast、跨窗口移动标签页、macOS / Linux 应用内带进度条升级与合并更新日志、剪贴板截图/文件粘贴与 SSH `ControlMaster` 分块上传、中/英双语实时切换（`zh-CN` / `en-US`）。
 
 ---
 
@@ -42,7 +44,7 @@
 - **直接路径依赖**：直接复用 `vendor/winc` 中的 `winc-pty`、`winc-core`、`winc-emoji`（以及 `xtask` 打包图标用的 `winc-preview`）与 `cpui-render`、`cpui-icons`。
 - **轻量封装与桩依赖（`shims/winc-*`）**：
   - 零拷贝封装：`shims/winc-config`、`shims/winc-theme` 直接指向 `vendor/winc/crates/winc-{config,theme}/src/lib.rs`，但链接 Tinc 精简桩依赖，截断编辑器/LSP/Markdown/Fluent 等重型依赖。
-  - 轻量替代与桩：`shims/winc-i18n`（静态二分词条表）、`shims/winc-preview`（macOS ImageIO 图片解码/缩放）、`shims/winc-version`（读取根目录 `VERSION`）、`shims/winc-{backend,editor,syntax}`。
+  - 轻量替代与桩：`shims/winc-i18n`（静态二分词条表）、`shims/winc-preview`（macOS ImageIO / Linux `gdk-pixbuf` 图片解码与缩放）、`shims/winc-version`（读取根目录 `VERSION`）、`shims/winc-{backend,editor,syntax}`。
   - 独立 `acp-tty` 的依赖收口：`shims/winc-json` 与 `shims/winc-core-min` 用符号链接零拷贝只挂载 `winc-config::Json` 与 `winc-core::text::fence`，避免带入完整配置/终端核心依赖链。
 - **源码级零拷贝挂载**：
   - **符号链接**（保留原目录 `tests.rs` 子模块解析）：`src/field`、`src/icons`、`src/macos/{accessibility,text_input}`、`src/app/terminal/{locate,tab}.rs` 等；`src/macos/{display_link,pasteboard,text_input}.rs` 为文件级链接。
@@ -70,10 +72,10 @@
   - `app/terminal.rs` & `app/terminal/` / `app/find.rs`：终端状态、OSC 133/7501、链接定位、单窗格与全局查找。
   - `app/helper.rs` / `app/output.rs` / `app/hc.rs` / `app/hc_ops.rs`：`PtyTransport`（`Pipe` / `Daemon`）、`DaemonPool`、崩溃输出录制回放、`herdr-core` 集成与重连。
   - `app/agent_panel.rs` / `app/inline_agent.rs` / `app/paste.rs` / `app/ssh_config.rs`：Agent 边栏、行内快捷指令、剪贴板与 SSH 上传。
-  - `app/settings.rs` & `app/settings/{actions,prefs}.rs` / `app/shortcuts.rs` / `app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs` / `app/update.rs`。
+  - `app/settings.rs` & `app/settings/{actions,prefs}.rs` / `app/palette.rs`（统一多模式命令面板与拼音索引）/ `app/popup_menu.rs`（非 macOS 自绘弹出菜单）/ `app/shortcuts.rs` / `app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs` / `app/update.rs` & `app/update/{macos,linux,tests}.rs`。
 - **视图与平台桥接**：
-  - `view.rs` & `view/{terminal,agent_panel,agent_icons,settings,confirm,tooltip}`。
-  - `ipc.rs`（含零中间分配 `JsonWriter`）、`mcp.rs`、`cli.rs`、`worker.rs`（进程级懒启动常驻 worker 封装）、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`paths.rs`、`i18n.rs`。
+  - `view.rs` & `view/{terminal,agent_panel,agent_icons,settings,confirm,tooltip,popup_menu}`。
+  - `ipc.rs`（含零中间分配 `JsonWriter`）、`mcp.rs`、`cli.rs`、`worker.rs`（进程级懒启动常驻 worker 封装）、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`linux.rs` & `linux/{chrome,dbus_instance,wayland_dnd,wayland_shadow,x11}.rs`、`paths.rs`、`i18n.rs`。
 
 ### `crates/tinc-pty/src/`
 - `server.rs`：`ServerConfig`、`DaemonServer` 调度与 `run_server` / `run_stdio_pipe` 主循环。
@@ -95,7 +97,7 @@
 
 ### 内存紧凑度与启动优化
 - 冷状态装箱保持 `std::mem::size_of::<TincApp>() <= 4096 B`（由单测 `tinc_app_size_stays_compact` 守卫）；IPC/MCP 序列化统一使用 `ipc::JsonWriter`。
-- 首窗创建前 `spawn_pty_prewarm` 在 `tinc-pty-prewarm` 后台线程并行拉起 `Daemon` 或 `Pipe` 传输；自定义主题异步加载，字体列表、本地 Shell、`hc`、Agent 探活与 `~/.ssh/config` 均按需在首次触达对应入口时后台异步探测，不在启动阶段抢占主线程或拉起多余子进程；多窗口与多标签错峰恢复。
+- 首窗创建前 `spawn_pty_prewarm` 在 `worker::run_blocking` 后台并行拉起 `Daemon`（失败就地回退 `Pipe`）或 `Pipe` 传输，主窗经 `PrewarmSlot`（`Condvar` 120ms 有界认领）避免首帧空窗闪现；`tinc-pty --daemon` 仅在合法 `CtrlRequest::Hello` 后置 `had_client = true`，`cleanup_stale_sockets` 与 `connect_or_spawn_with_wake` 共用 `SpawnLockGuard` 串行化以杜绝冷启动探活竞态。自定义主题异步加载，字体列表、本地 Shell、`hc`、Agent 探活与 `~/.ssh/config` 均按需在首次触达对应入口时后台异步探测，不在启动阶段抢占主线程或拉起多余子进程；多窗口与多标签错峰恢复。
 - 字体枚举、集成页探测（30s TTL）、`⌘+悬停` 路径探测（`tinc-link-probe`，5s TTL）、`~/.ssh/config`（30s TTL）、剪贴板 `TIFF → PNG` 编码与 SSH 上传全部下沉后台线程，主线程零阻塞。
 
 ### 线程模型与后台任务规范
@@ -124,15 +126,15 @@
   - 单体文件超过 ~1,500–2,000 行时按职责拆分为高内聚子模块，严禁改动指向 `vendor/winc/` 的符号链接；及时清理无调用辅助函数与冗余依赖。
 - **必跑验证命令**：
   ```bash
+  cargo xtask check-links
   cargo build --offline -p tinc-pty -p tinc -p acp-tty
   cargo clippy --offline -p tinc-pty -p tinc-app -p acp-tty -p xtask -- -D warnings
-  cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty
+  cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty -p xtask
   ```
-  如修改了 `xtask`，补充运行 `cargo test --offline -p xtask tinc_dmg`。
 - **版本升级与发版规范**：
   - 版本号唯一来源为根目录 `VERSION`（由 `shims/winc-version` 编译期读取）。
   - 第 3 位补丁号等于自当前次版本基线提交以来的累计非 merge 提交数（不含本次 `bump version` 提交本身；`0.4.x` 基线为 `de73297` `chore(tinc): bump version to 0.4.0`），通过 `git rev-list --count --no-merges de73297..HEAD` 计算。
-  - 升级前须通过上述必跑验证命令，随后以 `chore(tinc): bump version to <ver>` 单独提交 `VERSION`；若需发版，使用附注标签 `git tag -a v<ver> -m "<Release Notes>"`（或 `-F <notes_file>`）写入更新日志并推送 `main` 与 `v<ver>` 触发 `.github/workflows/release-tinc-macos.yml`（勿提前手动创建 GitHub Release），CI 会自动读取 tag 注释并附带安装说明直接发布完整 Release（无注释的轻量 tag 仍回退到默认说明 + `--generate-notes`）。
+  - 升级前须通过上述必跑验证命令，随后以 `chore(tinc): bump version to <ver>` 单独提交 `VERSION`；若需发版，使用附注标签 `git tag -a v<ver> -m "<Release Notes>"`（或 `-F <notes_file>`）写入更新日志并推送 `main` 与 `v<ver>`，触发 `.github/workflows/release-tinc-macos.yml` 与 `.github/workflows/release-tinc-linux.yml`（`.tar.gz` / `.rpm` / `.deb`，`x86_64` + `aarch64`），勿提前手动创建 GitHub Release。
 - **Git 提交守则**：
   - 提交前检查 `git status -s` 与 `git -C vendor/winc status -s`，确保 `vendor/winc/` 内部零改动。
   - 仅在用户明确要求时执行本地 `git commit`；未经明确指示绝不执行 `git push`。
