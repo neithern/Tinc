@@ -61,13 +61,37 @@ impl Clipboard {
         }
     }
 
-    /// 读取系统剪贴板中的图片并编码为 PNG（Linux 复用持久 `arboard::Clipboard` 连接）。
+    /// 读取系统剪贴板中的 PNG 截图原始字节流（零解码/零重编码：Wayland 优先直读 `wl_data_device`
+    /// Selection，回退 `wl-paste` / `xclip`）。
     #[cfg(all(unix, not(target_os = "macos")))]
     pub(crate) fn get_image_png(&mut self) -> Option<Vec<u8>> {
-        let img = self.inner.get_image().ok()?;
-        let w = u32::try_from(img.width).ok()?;
-        let h = u32::try_from(img.height).ok()?;
-        crate::linux_chrome::encode_rgba_png(&img.bytes, w, h)
+        use std::process::{Command, Stdio};
+
+        if let Some(bytes) = crate::wayland_dnd::read_clipboard_png() {
+            return Some(bytes);
+        }
+
+        const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
+        let read_cmd = |program: &str, args: &[&str]| -> Option<Vec<u8>> {
+            let out = Command::new(program)
+                .args(args)
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            if out.status.success() && out.stdout.starts_with(PNG_MAGIC) {
+                Some(out.stdout)
+            } else {
+                None
+            }
+        };
+
+        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+            && let Some(bytes) = read_cmd("wl-paste", &["--no-newline", "--type", "image/png"])
+        {
+            return Some(bytes);
+        }
+        read_cmd("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"])
     }
 
     /// 读取系统剪贴板中的本地文件列表（Linux 经 `arboard` `text/uri-list` 解析）。

@@ -474,23 +474,6 @@ pub(crate) fn decode_file_uri(uri: &str) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes)))
 }
 
-/// 将 8-bit RGBA 像素编码为 PNG 字节流（供剪贴板截图粘贴与桌面图标写入共用）。
-#[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    if width == 0 || height == 0 || rgba.len() < (width as usize).checked_mul(height as usize)?.checked_mul(4)? {
-        return None;
-    }
-    let mut buf = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut buf, width, height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        let mut writer = enc.write_header().ok()?;
-        writer.write_image_data(rgba).ok()?;
-    }
-    Some(buf)
-}
-
 #[cfg(all(unix, not(target_os = "macos")))]
 const LINUX_SOUND_DIRS: &[&str] = &[
     "/usr/share/sounds/freedesktop/stereo",

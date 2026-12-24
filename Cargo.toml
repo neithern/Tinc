@@ -28,7 +28,7 @@ winc-preview = { path = "vendor/winc/crates/winc-preview" }
 cpui-render = "0.4.3"
 cpui-icons = "0.4.3"
 unicode-segmentation = "1"
-winit = "0.30"
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 libc = "0.2"
 roxmltree = "0.20"
 resvg = { version = "0.51", default-features = false }

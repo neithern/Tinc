@@ -32,8 +32,11 @@ use winit::window::Window;
 use crate::shell::TincEvent;
 
 const MIME_URI_LIST: &str = "text/uri-list";
+const MIME_PNG: &str = "image/png";
 /// 单次拖放读取 `text/uri-list` 的最大字节数（1 MiB）。
 const MAX_URI_LIST_BYTES: u64 = 1024 * 1024;
+/// 单次从 Wayland 剪贴板读取 `image/png` 的最大字节数（50 MiB，与 `paste::MAX_UPLOAD` 对齐）。
+const MAX_CLIPBOARD_PNG_BYTES: u64 = 50 * 1024 * 1024;
 
 static WAYLAND_DND: OnceLock<Option<Mutex<WaylandDnd>>> = OnceLock::new();
 static NEXT_DROP_ID: AtomicU64 = AtomicU64::new(1);
@@ -50,6 +53,7 @@ struct WaylandDnd {
 #[derive(Default)]
 struct OfferMeta {
     has_uri_list: bool,
+    has_png: bool,
 }
 
 struct State {
@@ -57,6 +61,8 @@ struct State {
     active_surface: Option<u32>,
     active_pos: (f32, f32),
     active_offer: Option<WlDataOffer>,
+    /// 当前 Wayland 剪贴板（`wl_data_device::Selection`）offer，供零编解码直读 `image/png`。
+    selection_offer: Option<WlDataOffer>,
     pending_finish: HashMap<u64, WlDataOffer>,
     finish_tx: mpsc::Sender<u64>,
     finish_rx: mpsc::Receiver<u64>,
@@ -108,10 +114,13 @@ impl Dispatch<WlDataOffer, Arc<Mutex<OfferMeta>>> for State {
         _: &QueueHandle<Self>,
     ) {
         if let wl_data_offer::Event::Offer { mime_type } = event
-            && mime_type == MIME_URI_LIST
             && let Ok(mut meta) = data.lock()
         {
-            meta.has_uri_list = true;
+            if mime_type == MIME_URI_LIST {
+                meta.has_uri_list = true;
+            } else if mime_type == MIME_PNG {
+                meta.has_png = true;
+            }
         }
     }
 }
@@ -200,10 +209,11 @@ impl Dispatch<WlDataDevice, ()> for State {
                     });
             }
             wl_data_device::Event::Selection { id } => {
-                // 不处理普通剪贴板 selection，及时释放 offer 避免对象泄漏。
-                if let Some(offer) = id {
-                    offer.destroy();
+                // 保留当前剪贴板 offer（替换前释放旧 offer 避免泄漏），供粘贴截图时直读 `image/png`。
+                if let Some(prev) = state.selection_offer.take() {
+                    prev.destroy();
                 }
+                state.selection_offer = id;
             }
             _ => {}
         }
@@ -219,6 +229,42 @@ fn offer_has_uri_list(offer: &WlDataOffer) -> bool {
         .data::<Arc<Mutex<OfferMeta>>>()
         .and_then(|d| d.lock().ok())
         .is_some_and(|m| m.has_uri_list)
+}
+
+fn offer_has_png(offer: &WlDataOffer) -> bool {
+    offer
+        .data::<Arc<Mutex<OfferMeta>>>()
+        .and_then(|d| d.lock().ok())
+        .is_some_and(|m| m.has_png)
+}
+
+/// 从当前 Wayland `wl_data_device::Selection` 直接读取原始 `image/png` 字节流（零外部 CLI、零二次编解码）。
+pub(crate) fn read_clipboard_png() -> Option<Vec<u8>> {
+    const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
+
+    let mutex = WAYLAND_DND.get()?.as_ref()?;
+    let mut reader = {
+        let mut dnd = mutex.lock().ok()?;
+        let WaylandDnd {
+            connection,
+            queue,
+            state,
+            ..
+        } = &mut *dnd;
+        let _ = queue.dispatch_pending(state);
+        let offer = state.selection_offer.as_ref()?;
+        if !offer_has_png(offer) {
+            return None;
+        }
+        let (reader, writer) = std::io::pipe().ok()?;
+        offer.receive(MIME_PNG.to_owned(), writer.as_fd());
+        let _ = connection.flush();
+        drop(writer);
+        reader
+    };
+    let mut buf = Vec::new();
+    let _ = (&mut reader).take(MAX_CLIPBOARD_PNG_BYTES).read_to_end(&mut buf);
+    buf.starts_with(PNG_MAGIC).then_some(buf)
 }
 
 /// 首次创建 Wayland 窗口时挂载 `wl_data_device` 拖放监听（非 Wayland 窗口直接忽略）。
@@ -245,6 +291,7 @@ pub(crate) fn ensure_init(window: &Window, proxy: &EventLoopProxy<TincEvent>) {
             active_surface: None,
             active_pos: (0.0, 0.0),
             active_offer: None,
+            selection_offer: None,
             pending_finish: HashMap::new(),
             finish_tx,
             finish_rx,

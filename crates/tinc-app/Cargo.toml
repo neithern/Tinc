@@ -45,10 +45,8 @@ x11-dl = "2.21"
 x11rb = { version = "0.13", default-features = false }
 zed-xim = { version = "0.4.0-zed", default-features = false, features = ["x11rb-client"] }
 encoding_rs = "0.8"
-# Wayland 原生剪贴板（支持 ext/wlr data-control 协议，无协议时自动回退 X11，对齐 Winc）。
-arboard = { version = "3.6", default-features = false, features = ["image-data", "wayland-data-control"] }
-# 将剪贴板 RGBA 截图与桌面图标编码为 PNG。
-png.workspace = true
+# Wayland 原生剪贴板（支持 ext/wlr data-control 协议，无协议时自动回退 X11，对齐 Winc；去掉 `image-data` 避免拉入 `image`/`moxcms`）。
+arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
 # Wayland 阴影共享内存（memfd_create）。
 libc.workspace = true
 
