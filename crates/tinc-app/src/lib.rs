@@ -15,6 +15,14 @@ pub(crate) mod i18n;
 pub(crate) mod ipc;
 /// 非 macOS 无边框窗口控制按钮、GTK `button-layout` 解析与边缘缩放。
 pub(crate) mod linux_chrome;
+/// 直接零拷贝挂载 `winc-app` 的 Wayland 协议辅助（`xdg-activation-v1` 与 `xdg-foreign-unstable-v2`）。
+#[cfg(all(unix, not(target_os = "macos")))]
+#[allow(dead_code, missing_docs)]
+#[path = "../../../vendor/winc/crates/winc-app/src/wayland.rs"]
+pub(crate) mod wayland;
+/// Wayland 客户端四边同步外阴影子表面（`wl_subsurface` + `wl_shm` `ARGB8888`）。
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) mod wayland_shadow;
 /// 内置 stdio JSON-RPC 2.0 MCP Server。
 pub(crate) mod mcp;
 /// macOS 原生菜单栏与右键菜单。

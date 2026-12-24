@@ -4,6 +4,42 @@ mod appearance;
 pub use appearance::build_font_set;
 pub(crate) use appearance::terminal_palette_for;
 use appearance::{configured_fonts, palette_for};
+
+/// 返回当前平台的系统内置提示音名称列表（跨平台统一入口）。
+pub(crate) fn system_sound_names() -> &'static [String] {
+    #[cfg(target_os = "macos")]
+    {
+        crate::macos::system_sound_names()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        crate::linux_chrome::system_sound_names()
+    }
+    #[cfg(not(unix))]
+    {
+        &[]
+    }
+}
+
+/// 异步播放一条系统提示音（跨平台统一入口，替代各处重复的 `#[cfg]` 平台分发）。
+pub(crate) fn play_notification_sound(sound_name: &str) {
+    #[cfg(target_os = "macos")]
+    crate::macos::play_notification_sound(sound_name);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    crate::linux_chrome::play_notification_sound(sound_name);
+    #[cfg(not(unix))]
+    let _ = sound_name;
+}
+
+/// 发送一条桌面系统通知（跨平台统一入口，替代各处重复的 `#[cfg]` 平台分发）。
+pub(crate) fn post_system_notification(title: &str, subtitle: &str, body: &str) {
+    #[cfg(target_os = "macos")]
+    crate::macos::post_notification(title, subtitle, body);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    crate::linux_chrome::post_notification(title, subtitle, body);
+    #[cfg(not(unix))]
+    let _ = (title, subtitle, body);
+}
 /// `herdr-core`（`hc`）终端后端集成。
 pub mod hc;
 /// 轻量级渲染性能采样（由 `TINC_PERF` 环境变量启用）。
@@ -25,7 +61,6 @@ mod keyboard;
 mod links;
 pub(crate) use links::{open_paths_with_system, open_url};
 pub(crate) mod ssh_config;
-#[cfg(target_os = "macos")]
 use ssh_config::local_ssh_hosts_cached;
 use ssh_config::{SshUrlSpec, parse_ssh_url_spec};
 pub(crate) mod agent_panel;
@@ -39,6 +74,7 @@ mod menu_ops;
 mod mouse;
 pub(crate) mod output;
 pub(crate) mod paste;
+pub(crate) mod popup_menu;
 /// 设置浮层状态与动作（外观、终端、快捷键、关于）。
 pub mod settings;
 /// 自定义快捷键核心模型、零分配查表与冲突校验。
@@ -137,6 +173,7 @@ pub(crate) enum UserEvent {
 
 /// 系统交由 Tinc 打开的外部目标（本地文件/目录或 `ssh://` 链接）。
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub enum OpenTarget {
     /// 本地目录、脚本或可执行文件。
     Path(PathBuf),
@@ -756,12 +793,17 @@ impl TincApp {
         self.window_host.clipboard.as_mut()
     }
 
-    /// 同步系统窗口四角圆角半径（全屏时为 `0`），供岛屿卡片计算同心圆角。
+    /// 同步系统窗口四角圆角半径（macOS 读取系统圆角，Wayland 浮动窗为 `12px`，最大化/全屏或 X11 为 `0`），
+    /// 供岛屿卡片计算同心圆角与 Wayland 客户端圆角裁剪。
     pub(crate) fn sync_window_corners(&mut self) {
         self.window_host.window_geometry.corner_radii = match &self.window_host.window {
             Some(window) if window.fullscreen().is_some() => [0.0; 4],
             #[cfg(target_os = "macos")]
             Some(window) => crate::macos::window_corner_radii(window),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Some(_) if self.uses_wayland_rounded_corners() => {
+                [crate::wayland_shadow::WAYLAND_CORNER_RADIUS; 4]
+            }
             _ => [0.0; 4],
         };
     }
@@ -999,6 +1041,8 @@ impl TincApp {
         }
         self.refresh_frame_interval();
         self.window_frame_changed();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        self.apply_window_appearance();
         self.place_traffic_lights();
         let rescaled = self.window_host.renderer.as_mut().is_some_and(|renderer| {
             let before = renderer.scale();

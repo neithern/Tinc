@@ -386,6 +386,14 @@ pub(crate) fn clear_logo_caches() {
     }
 }
 
+/// 光栅化静态 Tinc 应用图标为直通 RGBA8 像素（供非 macOS 任务栏/Alt-Tab 窗口图标使用）。
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn window_icon_rgba(size: u32) -> Vec<u8> {
+    let mut buf = Vec::new();
+    rasterize_tinc_icon_into(size, None, 1.0, &mut buf);
+    buf
+}
+
 /// 按 Tinc 自身图标 `assets/icon.svg`（90° `>` + 光标横条 + 圆点，各前景元素独立 85% 透明度）绘制，
 /// 支持「主图标 → Ti → 停顿 0.5 秒 → 主图标 → 停顿 0.5 秒」循环变形动效。
 pub(super) fn draw_tinc_logo(frame: &mut Frame<'_>, rect: Rect, clip: Rect, elapsed_ms: Option<f32>) {

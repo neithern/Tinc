@@ -1184,15 +1184,11 @@ impl TincApp {
                         )
                     });
                     let mut changed = false;
-                    #[cfg(target_os = "macos")]
                     let mut tab_label = String::new();
                     if let Some(tab) = self.pane_by_id_mut(id) {
                         changed = tab.status != status;
                         tab.status = status.clone();
-                        #[cfg(target_os = "macos")]
-                        {
-                            tab_label = tab.label().to_owned();
-                        }
+                        tab_label = tab.label().to_owned();
                         if notify && !is_viewed {
                             tab.status_seen = false;
                         }
@@ -1200,7 +1196,6 @@ impl TincApp {
                     if notify && !self.window_host.flags.focused {
                         self.request_attention();
                     }
-                    #[cfg(target_os = "macos")]
                     if notify
                         && changed
                         && (!self.window_host.flags.focused || !is_viewed)
@@ -1209,7 +1204,9 @@ impl TincApp {
                         match self.prefs_state.prefs.agent_notify {
                             settings::AgentNotifyMode::Off => {}
                             settings::AgentNotifyMode::Sound => {
-                                crate::macos::play_notification_sound(&self.prefs_state.prefs.agent_notify_sound);
+                                crate::app::play_notification_sound(
+                                    &self.prefs_state.prefs.agent_notify_sound,
+                                );
                             }
                             settings::AgentNotifyMode::System => {
                                 let title = s
@@ -1232,7 +1229,7 @@ impl TincApp {
                                     .as_deref()
                                     .filter(|v| !v.is_empty())
                                     .unwrap_or(default_body);
-                                crate::macos::post_notification(title, subtitle, body);
+                                crate::app::post_system_notification(title, subtitle, body);
                             }
                         }
                     }
@@ -1252,27 +1249,25 @@ impl TincApp {
                         self.tabs_state.pane_ui.bell_flashes.insert(id, Instant::now());
                         redraw_bell = true;
                     }
-                    #[cfg(target_os = "macos")]
                     if matches!(
                         self.prefs_state.prefs.bell_mode,
                         settings::BellMode::Sound | settings::BellMode::Both
                     ) {
-                        crate::macos::play_notification_sound(&self.prefs_state.prefs.bell_sound);
+                        crate::app::play_notification_sound(&self.prefs_state.prefs.bell_sound);
                     }
                     redraw_bell
                 }
                 Event::Notify { title, body } => {
-                    #[cfg(not(target_os = "macos"))]
-                    let _ = (&title, &body);
                     if !self.window_host.flags.focused {
                         self.request_attention();
                     }
-                    #[cfg(target_os = "macos")]
                     if !self.window_host.flags.focused || !self.is_pane_viewed(id) {
                         match self.prefs_state.prefs.agent_notify {
                             settings::AgentNotifyMode::Off => {}
                             settings::AgentNotifyMode::Sound => {
-                                crate::macos::play_notification_sound(&self.prefs_state.prefs.agent_notify_sound);
+                                crate::app::play_notification_sound(
+                                    &self.prefs_state.prefs.agent_notify_sound,
+                                );
                             }
                             settings::AgentNotifyMode::System => {
                                 let fallback = self
@@ -1284,7 +1279,7 @@ impl TincApp {
                                 } else {
                                     title.as_str()
                                 };
-                                crate::macos::post_notification(display_title, "", &body);
+                                crate::app::post_system_notification(display_title, "", &body);
                             }
                         }
                     }

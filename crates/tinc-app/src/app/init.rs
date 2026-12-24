@@ -35,7 +35,8 @@ impl TincApp {
         #[cfg(target_os = "macos")]
         let system_dark = crate::macos::system_is_dark();
         #[cfg(not(target_os = "macos"))]
-        let system_dark = true;
+        let system_dark = crate::linux_chrome::current_system_theme()
+            .map_or(true, |t| t == winit::window::Theme::Dark);
         let dark = match config.theme.unwrap_or(ThemeChoice::Auto) {
             ThemeChoice::Dark => true,
             ThemeChoice::Light => false,
@@ -88,6 +89,10 @@ impl TincApp {
                 published_selection: None,
                 #[cfg(not(target_os = "macos"))]
                 window_controls: crate::linux_chrome::WindowControls::default(),
+                #[cfg(all(unix, not(target_os = "macos")))]
+                portal_parent: None,
+                #[cfg(all(unix, not(target_os = "macos")))]
+                wayland_shadow: None,
         });
         let initial_shared_history = state::SharedUiState {
             search_history: search_history.clone(),
@@ -100,6 +105,7 @@ impl TincApp {
                 renderer: None,
                 window: None,
                 confirm: None,
+                popup_menu: None,
                 font_system,
                 clipboard: None,
                 wake,
@@ -317,7 +323,12 @@ impl TincApp {
         if self.window_host.flags.is_quick_terminal {
             self.tabs_state.agent_panel.open = false;
         }
-        if let Some(theme) = window.theme() {
+        #[cfg(target_os = "macos")]
+        let initial_theme = window.theme();
+        #[cfg(not(target_os = "macos"))]
+        let initial_theme =
+            crate::linux_chrome::current_system_theme().or_else(|| window.theme());
+        if let Some(theme) = initial_theme {
             self.apply_system_theme(theme);
         }
         let base_bg = if self.window_host.flags.is_settings_window {
@@ -343,6 +354,11 @@ impl TincApp {
             }
         }
         self.window_host.window = Some(window.clone());
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            self.window_host.platform_state.wayland_shadow =
+                crate::wayland_shadow::WaylandShadow::new(&window);
+        }
         self.apply_window_appearance();
         #[cfg(target_os = "macos")]
         {

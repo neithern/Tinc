@@ -2,7 +2,6 @@
 //!
 //! 视图绘制位于 `crate::view::settings`；改动即时生效并增量写回 Tinc 独立的 `config.json`。
 
-#[cfg(target_os = "macos")]
 use std::borrow::Cow;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -15,10 +14,8 @@ use crate::i18n::tr;
 
 use crate::app::hc::{HcConfig, LocalKeepAlive, TerminalBackend};
 use crate::app::terminal::ShellChoice;
-#[cfg(target_os = "macos")]
 use crate::app::terminal::command_words;
 use crate::field::TextField;
-#[cfg(target_os = "macos")]
 use crate::menu::{MenuCommand, PopupEntry};
 use crate::theme::{CODE_FONT, Themes, UI_FONT};
 mod key_impl;
@@ -34,7 +31,6 @@ pub(crate) const DEFAULT_FONT_WEIGHT: u16 = 450;
 pub(crate) const FONT_WEIGHT_STEP: u16 = 50;
 
 /// 界面字体菜单中直接列出的常用界面字体（与 Winc `COMMON_UI_FONTS` 一致）。
-#[cfg(target_os = "macos")]
 const COMMON_UI_FONTS: &[&str] = &[
     "Cantarell",
     "DejaVu Sans",
@@ -53,7 +49,6 @@ const COMMON_UI_FONTS: &[&str] = &[
 ];
 
 /// 终端字体菜单中直接列出的常用等宽字体（与 Winc `COMMON_FONTS` 一致）。
-#[cfg(target_os = "macos")]
 const COMMON_MONO_FONTS: &[&str] = &[
     "Cascadia Code",
     "Cascadia Mono",
@@ -674,8 +669,8 @@ pub(crate) enum Hit {
     /// 切换是否将 Tinc 设为 macOS 默认终端。
     #[cfg(target_os = "macos")]
     ToggleDefaultTerminal,
-    /// 安装、更新或卸载 `/usr/local/bin/tinc` 命令行入口。
-    #[cfg(target_os = "macos")]
+    /// 安装、更新或卸载命令行入口（macOS `/usr/local/bin/tinc`，Linux `~/.local/bin/tinc` + 桌面启动器）。
+    #[cfg(unix)]
     ToggleShellCommand,
     /// 安装或更新 `herdr-core`（`hc`）命令行工具。
     InstallHerdrCore,
@@ -848,7 +843,7 @@ pub(crate) enum HitEffect {
     #[cfg(target_os = "macos")]
     ToggleDefaultTerminal,
     /// 点击了「安装 / 更新 / 卸载 tinc 命令」。
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     ToggleShellCommand,
     /// 点击了「安装 / 更新 herdr-core」。
     InstallHerdrCore,
@@ -894,7 +889,7 @@ pub(crate) struct SettingsProbeResult {
     pub pty_daemon_status: Option<tinc_pty::client::DaemonProbeInfo>,
     #[cfg(target_os = "macos")]
     pub default_terminal: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     pub shell_command_status: crate::shell_command::InstallStatus,
     pub clear_notices: bool,
 }
@@ -985,14 +980,14 @@ pub(crate) struct SettingsUi {
     /// Tinc 当前是否为 macOS 系统默认终端。
     #[cfg(target_os = "macos")]
     pub default_terminal: bool,
-    /// `/usr/local/bin/tinc` 当前的安装状态。
-    #[cfg(target_os = "macos")]
+    /// `tinc` 命令行入口当前的安装状态。
+    #[cfg(unix)]
     pub shell_command_status: crate::shell_command::InstallStatus,
-    /// 是否正在等待 macOS 管理员授权完成安装或卸载。
-    #[cfg(target_os = "macos")]
+    /// 是否正在等待系统授权完成安装或卸载。
+    #[cfg(unix)]
     pub shell_command_busy: bool,
     /// 最近一次安装或卸载命令行入口的简短提示（文案，是否错误）。
-    #[cfg(target_os = "macos")]
+    #[cfg(unix)]
     pub shell_command_notice: Option<(String, bool)>,
     /// 当前探测到的 `herdr-core`（`hc`）可执行文件路径；未安装时为 `None`。
     pub hc_bin_path: Option<String>,
@@ -1056,11 +1051,11 @@ impl Default for SettingsUi {
             backdrop_at: None,
             #[cfg(target_os = "macos")]
             default_terminal: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             shell_command_status: crate::shell_command::InstallStatus::NotInstalled,
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             shell_command_busy: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             shell_command_notice: None,
             hc_bin_path: None,
             hc_installing: false,
@@ -1166,7 +1161,7 @@ impl SettingsUi {
                 pty_daemon_status: tinc_pty::client::DaemonClient::probe_active_info(),
                 #[cfg(target_os = "macos")]
                 default_terminal: crate::macos::is_default_terminal(),
-                #[cfg(target_os = "macos")]
+                #[cfg(unix)]
                 shell_command_status: crate::shell_command::current_status(),
                 clear_notices,
             };
@@ -1204,6 +1199,9 @@ impl SettingsUi {
             #[cfg(target_os = "macos")]
             {
                 self.default_terminal = res.default_terminal;
+            }
+            #[cfg(unix)]
+            {
                 self.shell_command_status = res.shell_command_status;
                 if res.clear_notices && !self.shell_command_busy {
                     self.shell_command_notice = None;
@@ -1423,7 +1421,6 @@ impl SettingsUi {
 mod actions;
 pub(crate) mod prefs;
 
-#[cfg(target_os = "macos")]
 pub(crate) use actions::{
     agent_menu_entries, default_agent_menu_entries, default_shell_menu_entries,
     setting_menu_entries, start_folder_menu_entries, term_font_menu_entries, ui_font_menu_entries,

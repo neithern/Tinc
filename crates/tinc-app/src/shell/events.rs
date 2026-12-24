@@ -227,6 +227,10 @@ impl ApplicationHandler<TincEvent> for TincShell {
             TincEvent::SaveState => {
                 self.save_all_windows();
             }
+            TincEvent::Quit => {
+                self.prepare_app_exit();
+                event_loop.exit();
+            }
             TincEvent::MenuCommand(cmd) => {
                 self.handle_menu_command(event_loop, cmd);
             }
@@ -384,6 +388,28 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     slot.app.adopt_window_controls(controls.clone());
                 }
             }
+            #[cfg(not(target_os = "macos"))]
+            TincEvent::SystemFontsChanged => {
+                let mut reloaded = false;
+                for slot in &mut self.windows {
+                    slot.app.adopt_system_fonts(!reloaded);
+                    reloaded = true;
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            TincEvent::SystemThemeChanged(theme) => {
+                for slot in &mut self.windows {
+                    slot.app.apply_system_theme(theme);
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            TincEvent::StartFolderPicked(key, path) => {
+                if let Some(slot) = self.slot_mut(key)
+                    && !slot.app.window_host.flags.should_close
+                {
+                    slot.app.apply_picked_start_folder(path);
+                }
+            }
         }
         self.drop_closed(event_loop);
     }
@@ -415,6 +441,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 app.on_moved();
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                app.dismiss_popup();
                 app.on_resized();
             }
             WindowEvent::Occluded(occluded) => {
@@ -429,6 +456,9 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     .send_event(TincEvent::RepositionTrafficLights(key));
             }
             WindowEvent::Focused(focused) => {
+                if !focused {
+                    app.dismiss_popup();
+                }
                 app.on_focus(focused);
                 #[cfg(target_os = "macos")]
                 if !focused
@@ -455,6 +485,13 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 app.on_modifiers_changed(mods.state());
             }
             WindowEvent::DroppedFile(path) => {
+                #[cfg(all(unix, not(target_os = "macos")))]
+                if let Some(window) = &app.window_host.window
+                    && let Some((x, y)) = crate::linux_chrome::x11_mouse_location(window)
+                {
+                    let zoom = app.ui_zoom_factor();
+                    app.pointer.input_state.mouse = (x / zoom, y / zoom);
+                }
                 app.on_dropped_file(&path);
             }
             WindowEvent::KeyboardInput {
@@ -491,6 +528,20 @@ impl ApplicationHandler<TincEvent> for TincShell {
             }
             WindowEvent::RedrawRequested => {
                 app.redraw();
+            }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            WindowEvent::ActivationTokenDone { serial, token } => {
+                if let Some((expected, target_key)) = self.pending_raise
+                    && expected == serial
+                {
+                    self.pending_raise = None;
+                    if let Some(slot) = self.slot(target_key)
+                        && let Some(target_win) = &slot.app.window_host.window
+                    {
+                        let _ = crate::wayland::activate(target_win, token);
+                    }
+                }
+                return;
             }
             _ => {}
         }

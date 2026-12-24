@@ -41,7 +41,11 @@ fn place_window(
     let Some(frame) = frame else {
         let mut width = DEFAULT_WIDTH;
         let mut height = DEFAULT_HEIGHT;
-        if let Some(&(_, _, sw, sh, scale)) = primary {
+        if let Some(&(_, _, sw, sh, scale)) = primary
+            && sw > 0.0
+            && sh > 0.0
+            && scale > 0.0
+        {
             width = width.min(sw / scale);
             height = height.min(sh / scale);
         }
@@ -61,7 +65,11 @@ fn place_window(
 
     let mut width = frame.width;
     let mut height = frame.height;
-    if let Some(&(_, _, sw, sh, scale)) = screen {
+    if let Some(&(_, _, sw, sh, scale)) = screen
+        && sw > 0.0
+        && sh > 0.0
+        && scale > 0.0
+    {
         width = width.min(sw / scale);
         height = height.min(sh / scale);
     }
@@ -80,6 +88,20 @@ fn place_window(
     )
 }
 
+/// 检测当前事件循环是否运行在 Wayland 显示服务器上。
+#[cfg(all(unix, not(target_os = "macos")))]
+fn is_wayland_display(event_loop: &ActiveEventLoop) -> bool {
+    use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    event_loop
+        .display_handle()
+        .is_ok_and(|h| matches!(h.as_raw(), RawDisplayHandle::Wayland(_)))
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn is_wayland_display(_event_loop: &ActiveEventLoop) -> bool {
+    false
+}
+
 /// 构造 Tinc 窗口通用基础属性（含 macOS 透明沉浸式标题栏），供终端窗口与设置窗口共用。
 fn base_window_attributes(
     title: &str,
@@ -87,6 +109,7 @@ fn base_window_attributes(
     height: f64,
     min_w: f64,
     min_h: f64,
+    #[allow(unused_variables)] wayland_transparent: bool,
 ) -> WindowAttributes {
     #[allow(unused_mut)]
     let mut attrs = Window::default_attributes()
@@ -104,10 +127,35 @@ fn base_window_attributes(
     }
     #[cfg(not(target_os = "macos"))]
     {
-        // 非 macOS 使用应用自绘顶栏与窗口按钮，禁用 GTK/系统原生边框与标题栏。
+        // 非 macOS 使用应用自绘顶栏与窗口按钮；Wayland 下启用透明表面以支持真圆角裁剪，
+        // X11 下保持不透明避免无合成器环境四角发黑。
         attrs = attrs.with_decorations(false);
+        if wayland_transparent {
+            attrs = attrs.with_transparent(true);
+        }
+        #[cfg(unix)]
+        {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            use winit::platform::x11::WindowAttributesExtX11;
+            attrs = WindowAttributesExtWayland::with_name(attrs, "tinc", "tinc");
+            attrs = WindowAttributesExtX11::with_name(attrs, "tinc", "tinc");
+        }
+        if let Some(icon) = cached_window_icon() {
+            attrs = attrs.with_window_icon(Some(icon));
+        }
     }
     attrs
+}
+
+#[cfg(not(target_os = "macos"))]
+fn cached_window_icon() -> Option<winit::window::Icon> {
+    static ICON: std::sync::OnceLock<Option<winit::window::Icon>> = std::sync::OnceLock::new();
+    ICON.get_or_init(|| {
+        const SIZE: u32 = 128;
+        let rgba = crate::view::window_icon_rgba(SIZE);
+        winit::window::Icon::from_rgba(rgba, SIZE, SIZE).ok()
+    })
+    .clone()
 }
 
 impl TincShell {
@@ -312,8 +360,26 @@ impl TincShell {
         if !quick && std::mem::take(&mut self.show_welcome_help) {
             app.set_welcome_help_replay(crate::cli::welcome_help_replay());
         }
-        let mut attrs = base_window_attributes("Tinc", width, height, MIN_WIDTH, MIN_HEIGHT)
+        let wayland_transparent = is_wayland_display(event_loop);
+        let mut attrs = base_window_attributes(
+            "Tinc",
+            width,
+            height,
+            MIN_WIDTH,
+            MIN_HEIGHT,
+            wayland_transparent,
+        )
             .with_maximized(maximized && cfg!(not(windows)));
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if !self.startup_token_consumed {
+            self.startup_token_consumed = true;
+            use winit::platform::startup_notify::{
+                EventLoopExtStartupNotify, WindowAttributesExtStartupNotify,
+            };
+            if let Some(token) = event_loop.read_token_from_env() {
+                attrs = attrs.with_activation_token(token);
+            }
+        }
         if let Some(pos) = position {
             attrs = attrs.with_position(pos);
         }
@@ -383,21 +449,25 @@ impl TincShell {
         {
             let size = monitor.size();
             let scale = monitor.scale_factor();
-            let mon_w = f64::from(size.width) / scale;
-            let mon_h = f64::from(size.height) / scale;
-            width = width.min(mon_w).max(min_w.min(mon_w));
-            height = height.min(mon_h).max(min_h.min(mon_h));
+            if size.width > 0 && size.height > 0 && scale > 0.0 {
+                let mon_w = f64::from(size.width) / scale;
+                let mon_h = f64::from(size.height) / scale;
+                width = width.min(mon_w).max(min_w.min(mon_w));
+                height = height.min(mon_h).max(min_h.min(mon_h));
+            }
         }
 
         let (key, mut app) = self.create_app(font_system, None, true);
         app.open_settings_page(page);
 
+        let wayland_transparent = is_wayland_display(event_loop);
         let attrs = base_window_attributes(
             crate::i18n::tr("设置", "Settings"),
             width,
             height,
             min_w,
             min_h,
+            wayland_transparent,
         );
         match event_loop.create_window(attrs) {
             Ok(window) => {
@@ -608,8 +678,13 @@ impl TincShell {
         }
         for slot in &mut self.windows {
             if slot.app.window_host.flags.should_close {
-                // 先释放挂载在 NSView 上的渲染器，再隐藏窗口，避免析构顺序倒置与
-                // `windowShouldClose:` 栈帧内直接释放 NSWindow 触发 NSThemeFrame 崩溃。
+                // 先释放挂载在窗口上的 Wayland 阴影子表面、门户父窗口句柄与渲染器，再隐藏窗口，
+                // 避免析构顺序倒置（`wl_display` 先关闭或 `windowShouldClose:` 内析构 `NSThemeFrame`）。
+                #[cfg(all(unix, not(target_os = "macos")))]
+                {
+                    slot.app.window_host.platform_state.wayland_shadow = None;
+                    slot.app.window_host.platform_state.portal_parent = None;
+                }
                 slot.app.window_host.renderer = None;
                 if let Some(window) = &slot.app.window_host.window {
                     window.set_visible(false);
@@ -717,8 +792,22 @@ impl TincShell {
         self.drop_closed(event_loop);
     }
 
-    /// 取消最小化并将指定窗口带到前台聚焦（对齐 Winc `d832180b`）。
+    /// 取消最小化并将指定窗口带到前台聚焦（对齐 Winc `d832180b`，Wayland 下通过 `xdg-activation-v1` 切前台）。
     pub(super) fn raise_window(&mut self, key: u32) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            let prev_key = self.focused_key.filter(|&prev| prev != key);
+            if let Some(prev_key) = prev_key
+                && let Some(src_slot) = self.slot(prev_key)
+                && let Some(src_win) = src_slot.app.window_host.window.as_ref()
+                && crate::wayland::is_wayland(src_win)
+            {
+                use winit::platform::startup_notify::WindowExtStartupNotify;
+                if let Ok(serial) = src_win.request_activation_token() {
+                    self.pending_raise = Some((serial, key));
+                }
+            }
+        }
         self.focused_key = Some(key);
         if let Some(slot) = self.slot(key)
             && let Some(window) = &slot.app.window_host.window

@@ -19,15 +19,23 @@ use crate::menu::MenuCommand;
 mod key_spec;
 
 /// `AppKit` `NSEventModifierFlags` 位掩码常量（用于 `NSMenuItem.keyEquivalentModifierMask`）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const APPKIT_MOD_SHIFT: usize = 1 << 17;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const APPKIT_MOD_CONTROL: usize = 1 << 18;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const APPKIT_MOD_OPTION: usize = 1 << 19;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const APPKIT_MOD_COMMAND: usize = 1 << 20;
 
 /// Carbon `RegisterEventHotKey` 修饰键位掩码常量（与 `AppKit` 掩码不同，严禁混用）。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const CARBON_CMD_KEY: u32 = 1 << 8;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const CARBON_SHIFT_KEY: u32 = 1 << 9;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const CARBON_OPTION_KEY: u32 = 1 << 11;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) const CARBON_CONTROL_KEY: u32 = 1 << 12;
 
 /// 4-bit 规范化修饰键掩码（`CTRL` / `ALT` / `SHIFT` / `SUPER`）。
@@ -255,6 +263,7 @@ impl KeyChord {
     /// **`AppKit` 关键约束**：仅当组合键包含 `⌘`（`SUPER`）或 `⌃`（`CTRL`）时才挂到顶部菜单项；
     /// 若为纯 `⌥+键`、纯 `⇧+键` 或无修饰功能键（如 `F2`），返回 `("", 0)` 解绑菜单项加速键，
     /// 交由 `winit` `on_key()` 路由，防止 `AppKit` 误拦或蜂鸣。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) const fn to_macos_menu_equivalent(self) -> (&'static str, usize) {
         if !self.mods.super_key() && !self.mods.ctrl() {
             return ("", 0);
@@ -282,6 +291,7 @@ impl KeyChord {
     /// 转换为 macOS Carbon `RegisterEventHotKey` 所需的 `(key_code, modifiers)`。
     ///
     /// 全局热键必须至少包含 `Ctrl`/`Opt`/`Cmd` 之一，或为功能键 `F1..=F20`；否则返回 `None`。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) const fn to_carbon_hotkey(self) -> Option<(u32, u32)> {
         let is_fn = matches!(self.key, KeySpec::F(_));
         if !is_fn && !self.mods.ctrl() && !self.mods.alt() && !self.mods.super_key() {
@@ -1187,6 +1197,7 @@ impl ShortcutMap {
     }
 
     /// 查询某 `MenuCommand` 对应的 macOS `NSMenuItem` 加速键 `(keyEquivalent, modifierMask)`（零堆分配）。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn menu_key_equivalent(&self, cmd: MenuCommand) -> (&'static str, usize) {
         if cmd == MenuCommand::Cut {
             return ("x", APPKIT_MOD_COMMAND);

@@ -124,6 +124,10 @@ impl ShellBridge {
         let _ = self.proxy.send_event(TincEvent::SaveState);
     }
 
+    pub(crate) fn quit(&self) {
+        let _ = self.proxy.send_event(TincEvent::Quit);
+    }
+
     pub(crate) fn check_updates(&self) {
         let _ = self
             .proxy
@@ -154,6 +158,13 @@ impl ShellBridge {
         let _ = self.proxy.send_event(TincEvent::ProbeConnectMenu);
     }
 
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn notify_start_folder_picked(&self, path: Option<PathBuf>) {
+        let _ = self
+            .proxy
+            .send_event(TincEvent::StartFolderPicked(self.window_key, path));
+    }
+
     #[cfg(target_os = "macos")]
     pub(crate) fn notify_shell_command(&self, done: crate::shell_command::Done) {
         let _ = self
@@ -175,6 +186,8 @@ pub(crate) enum TincEvent {
     SettingsChanged(Box<SettingsChange>),
     /// 汇总所有普通窗口状态并写回 `state.json`。
     SaveState,
+    /// 请求退出整个应用（保存会话并结束事件循环）。
+    Quit,
     /// 顶部菜单栏或右键菜单触发的命令。
     MenuCommand(MenuCommand),
     /// 本地 Unix Socket IPC 控制请求（供 `tinc` CLI 与 AI Agent 使用）。
@@ -195,6 +208,7 @@ pub(crate) enum TincEvent {
     #[cfg(target_os = "macos")]
     RepositionTrafficLights(u32),
     /// 后台升级后同步结果提示（如需要管理员权限更新 `/usr/local/bin/tinc`）。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     PostUpgradeNotice(String),
     /// 任意窗口的软件更新状态变更（同步给外壳及其他窗口的设置页）。
     UpdateStateChanged(crate::app::update::UpdateUiState),
@@ -224,9 +238,18 @@ pub(crate) enum TincEvent {
         pane_id: u16,
         bytes: Vec<u8>,
     },
-    /// 非 macOS 后台读取 GTK/GNOME 窗口按钮排布完成。
+    /// 非 macOS 后台经 XDG 桌面门户监听到 GTK/GNOME 窗口按钮排布变化。
     #[cfg(not(target_os = "macos"))]
     WindowControlsChanged(crate::linux_chrome::WindowControls),
+    /// 非 macOS 后台经 XDG 桌面门户监听到 GTK/GNOME 系统界面或等宽字体变化。
+    #[cfg(not(target_os = "macos"))]
+    SystemFontsChanged,
+    /// 非 macOS 后台经 XDG 桌面门户监听到系统深浅色外观变化。
+    #[cfg(not(target_os = "macos"))]
+    SystemThemeChanged(winit::window::Theme),
+    /// 非 macOS 经 XDG 桌面门户目录选择器结束（确认返回路径，取消返回 `None` 以释放父窗口导出守卫）。
+    #[cfg(not(target_os = "macos"))]
+    StartFolderPicked(u32, Option<PathBuf>),
 }
 
 struct WindowSlot {
@@ -307,6 +330,12 @@ pub struct TincShell {
     /// 非 macOS 自绘顶栏窗口按钮排布（跟随 GTK/GNOME `button-layout`）。
     #[cfg(not(target_os = "macos"))]
     window_controls: crate::linux_chrome::WindowControls,
+    /// Wayland 跨窗口切前台等待中的 `xdg-activation-v1` 令牌请求 `(serial, target_key)`。
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pending_raise: Option<(winit::event_loop::AsyncRequestSerial, u32)>,
+    /// 进程启动时从环境读取的 `XDG_ACTIVATION_TOKEN` 是否已消费。
+    #[cfg(all(unix, not(target_os = "macos")))]
+    startup_token_consumed: bool,
 }
 
 /// 创建 [`TincShell`] 所需的冷启动初始化参数包。
@@ -410,10 +439,19 @@ impl TincShell {
         #[cfg(not(target_os = "macos"))]
         {
             let ctrl_proxy = proxy.clone();
-            let _ = crate::worker::run_blocking(move || {
-                let controls = crate::linux_chrome::detect_gtk_button_layout();
-                let _ = ctrl_proxy.send_event(TincEvent::WindowControlsChanged(controls));
-            });
+            let font_proxy = proxy.clone();
+            let theme_proxy = proxy.clone();
+            crate::linux_chrome::watch_desktop_settings(
+                move |controls| {
+                    let _ = ctrl_proxy.send_event(TincEvent::WindowControlsChanged(controls));
+                },
+                move |_fonts| {
+                    let _ = font_proxy.send_event(TincEvent::SystemFontsChanged);
+                },
+                move |theme| {
+                    let _ = theme_proxy.send_event(TincEvent::SystemThemeChanged(theme));
+                },
+            );
         }
         startup_trace.mark("shell_ready");
         Self {
@@ -460,6 +498,10 @@ impl TincShell {
             update_state: crate::app::update::UpdateUiState::default(),
             #[cfg(not(target_os = "macos"))]
             window_controls: crate::linux_chrome::WindowControls::default(),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            pending_raise: None,
+            #[cfg(all(unix, not(target_os = "macos")))]
+            startup_token_consumed: false,
         }
     }
 

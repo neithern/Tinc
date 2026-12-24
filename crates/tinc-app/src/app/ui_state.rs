@@ -412,6 +412,12 @@ pub(crate) struct PlatformState {
     /// 非 macOS 自绘顶栏窗口控制按钮排布（跟随 GTK/GNOME `button-layout`）。
     #[cfg(not(target_os = "macos"))]
     pub(crate) window_controls: crate::linux_chrome::WindowControls,
+    /// Linux 门户文件对话框打开期间持有的父窗口导出守卫（关闭时在主线程释放）。
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(crate) portal_parent: Option<crate::linux_chrome::ParentWindow>,
+    /// Wayland 客户端四边同步外阴影子表面（非 Wayland 或不支持子表面时为 `None`）。
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(crate) wayland_shadow: Option<crate::wayland_shadow::WaylandShadow>,
 }
 
 /// 跨窗口共享的最近搜索词与最近远程连接主机历史。
@@ -446,6 +452,8 @@ pub(crate) struct WindowHost {
     pub(crate) window: Option<Arc<Window>>,
     /// 窗口内非阻塞确认浮层。
     pub(crate) confirm: Option<Box<ConfirmDialog>>,
+    /// 窗口内自绘多级弹出菜单（非 macOS 替代原生 `NSMenu`）。
+    pub(crate) popup_menu: Option<Box<popup_menu::PopupMenu>>,
     /// 字体系统与字形缓存。
     pub(crate) font_system: FontSystem,
     /// 剪贴板句柄。

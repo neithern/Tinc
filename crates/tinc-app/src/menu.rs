@@ -165,35 +165,50 @@ pub enum MenuCommand {
     MoveTabToNewWindow(usize),
     /// 将当前窗口的活动标签页移动到指定窗口键对应的已打开窗口。
     MoveTabToWindow(u32),
+    /// 切换当前窗口全屏状态（非 macOS 应用菜单使用）。
+    ToggleFullScreen,
+    /// 最小化当前窗口（非 macOS 应用菜单使用）。
+    MinimizeWindow,
+    /// 最大化或还原当前窗口（非 macOS 应用菜单使用）。
+    ToggleMaximizeWindow,
+    /// 退出 Tinc 应用（非 macOS 应用菜单使用）。
+    Quit,
 }
 
-const RENAME_BASE: isize = 10_000;
-const CLOSE_BASE: isize = 20_000;
-const SHELL_BASE: isize = 30_000;
-const DEFAULT_SHELL_BASE: isize = 40_000;
-const COPY_CMD_BASE: isize = 100_000;
-const COPY_OUT_BASE: isize = 200_000;
-const RERUN_CMD_BASE: isize = 300_000;
-const UI_FONT_BASE: isize = 400_000;
-const UI_FALLBACK_FONT_BASE: isize = 500_000;
-const TERM_FONT_BASE: isize = 600_000;
-const TERM_FALLBACK_FONT_BASE: isize = 700_000;
-const ATTACH_HC_BASE: isize = 800_000;
-const COPY_HC_ADDR_BASE: isize = 900_000;
-const REMOTE_HC_MACHINE_BASE: isize = 1_000_000;
-const CONNECT_SSH_BASE: isize = 1_100_000;
-const SEND_BLOCK_AGENT_BASE: isize = 1_200_000;
-const PIN_TAB_BASE: isize = 1_300_000;
-const CLOSE_OTHER_TABS_BASE: isize = 1_400_000;
-const SEARCH_HISTORY_BASE: isize = 1_500_000;
-const SETTING_CHOICE_BASE: isize = 1_600_000;
-const DUPLICATE_TAB_BASE: isize = 1_700_000;
-const DEFAULT_AGENT_BASE: isize = 1_800_000;
-const INLINE_AGENT_BASE: isize = 1_900_000;
-const NEW_AGENT_TAB_BASE: isize = 2_000_000;
-const MOVE_TAB_NEW_WIN_BASE: isize = 2_100_000;
-const MOVE_TAB_WIN_BASE: isize = 2_200_000;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod nsmenu_tags {
+    pub(super) const RENAME_BASE: isize = 10_000;
+    pub(super) const CLOSE_BASE: isize = 20_000;
+    pub(super) const SHELL_BASE: isize = 30_000;
+    pub(super) const DEFAULT_SHELL_BASE: isize = 40_000;
+    pub(super) const COPY_CMD_BASE: isize = 100_000;
+    pub(super) const COPY_OUT_BASE: isize = 200_000;
+    pub(super) const RERUN_CMD_BASE: isize = 300_000;
+    pub(super) const UI_FONT_BASE: isize = 400_000;
+    pub(super) const UI_FALLBACK_FONT_BASE: isize = 500_000;
+    pub(super) const TERM_FONT_BASE: isize = 600_000;
+    pub(super) const TERM_FALLBACK_FONT_BASE: isize = 700_000;
+    pub(super) const ATTACH_HC_BASE: isize = 800_000;
+    pub(super) const COPY_HC_ADDR_BASE: isize = 900_000;
+    pub(super) const REMOTE_HC_MACHINE_BASE: isize = 1_000_000;
+    pub(super) const CONNECT_SSH_BASE: isize = 1_100_000;
+    pub(super) const SEND_BLOCK_AGENT_BASE: isize = 1_200_000;
+    pub(super) const PIN_TAB_BASE: isize = 1_300_000;
+    pub(super) const CLOSE_OTHER_TABS_BASE: isize = 1_400_000;
+    pub(super) const SEARCH_HISTORY_BASE: isize = 1_500_000;
+    pub(super) const SETTING_CHOICE_BASE: isize = 1_600_000;
+    pub(super) const DUPLICATE_TAB_BASE: isize = 1_700_000;
+    pub(super) const DEFAULT_AGENT_BASE: isize = 1_800_000;
+    pub(super) const INLINE_AGENT_BASE: isize = 1_900_000;
+    pub(super) const NEW_AGENT_TAB_BASE: isize = 2_000_000;
+    pub(super) const MOVE_TAB_NEW_WIN_BASE: isize = 2_100_000;
+    pub(super) const MOVE_TAB_WIN_BASE: isize = 2_200_000;
+}
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code, unused_imports))]
+use nsmenu_tags::*;
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 impl MenuCommand {
     /// 编码为 `NSMenuItem.tag` 使用的整数编号。
     pub fn to_tag(self) -> isize {
@@ -279,6 +294,10 @@ impl MenuCommand {
             Self::NewAgentTab(i) => NEW_AGENT_TAB_BASE + i as isize,
             Self::MoveTabToNewWindow(i) => MOVE_TAB_NEW_WIN_BASE + i as isize,
             Self::MoveTabToWindow(key) => MOVE_TAB_WIN_BASE + key as isize,
+            Self::ToggleFullScreen => 56,
+            Self::MinimizeWindow => 57,
+            Self::ToggleMaximizeWindow => 58,
+            Self::Quit => 59,
         }
     }
 
@@ -292,6 +311,10 @@ impl MenuCommand {
                 | Self::SelectAll
                 | Self::ClosePane
                 | Self::CloseWindow
+                | Self::ToggleFullScreen
+                | Self::MinimizeWindow
+                | Self::ToggleMaximizeWindow
+                | Self::Quit
                 | Self::ZoomIn
                 | Self::ZoomOut
                 | Self::ZoomReset
@@ -453,6 +476,10 @@ impl MenuCommand {
             53 => Self::DefaultAgentAuto,
             54 => Self::NewHcTab,
             55 => Self::ReleaseNotes,
+            56 => Self::ToggleFullScreen,
+            57 => Self::MinimizeWindow,
+            58 => Self::ToggleMaximizeWindow,
+            59 => Self::Quit,
             _ => return None,
         })
     }

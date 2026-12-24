@@ -1224,10 +1224,12 @@ impl PreviewTemps {
         Self { files: Vec::new() }
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn has_files(&self) -> bool {
         !self.files.is_empty()
     }
 
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     fn files(&self) -> &[PathBuf] {
         &self.files
     }

@@ -379,6 +379,14 @@ impl TincApp {
             self.blink.only_redraw = false;
             self.blink.rects.borrow_mut().clear();
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let (Some(window), Some(shadow)) = (
+            self.window_host.window.as_deref(),
+            self.window_host.platform_state.wayland_shadow.as_mut(),
+        ) {
+            let visible = !window.is_maximized() && window.fullscreen().is_none();
+            shadow.sync(window, self.theme_state.palette.dark, visible);
+        }
         let t_draw = t_redraw.map(|_| Instant::now());
         let _ = renderer.draw(|frame| {
             crate::view::draw(self, frame);

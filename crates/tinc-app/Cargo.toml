@@ -33,6 +33,22 @@ block2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes", "objc2"] }
 ropey = "1"
 
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# 对齐 vendor/winc/crates/winc-app/Cargo.toml：经 XDG 桌面门户读取并实时监听 GNOME/GTK 顶栏按钮、系统字体与深浅色，以及目录选择与桌面通知。
+zbus = { version = "5.19", default-features = false, features = ["async-io", "blocking-api"] }
+# Wayland 协议辅助（xdg-activation 切前台、xdg-foreign 导出父窗口句柄给门户对话框），均已由 winit 引入。
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+# X11 拖放文件时查询指针位置（XQueryPointer），已由 winit 引入。
+x11-dl = "2.21"
+# Wayland 原生剪贴板（支持 ext/wlr data-control 协议，无协议时自动回退 X11，对齐 Winc）。
+arboard = { version = "3.6", default-features = false, features = ["image-data", "wayland-data-control"] }
+# 将剪贴板 RGBA 截图与桌面图标编码为 PNG。
+png.workspace = true
+# Wayland 阴影共享内存（memfd_create）。
+libc.workspace = true
+
 
 [dev-dependencies]
 tempfile = "3"

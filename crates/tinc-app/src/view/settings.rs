@@ -11,6 +11,8 @@ use winc_i18n::t;
 use crate::i18n::{is_en, tr};
 
 pub(crate) use about::clear_logo_caches as clear_about_logo_caches;
+#[cfg(not(target_os = "macos"))]
+pub(crate) use about::window_icon_rgba;
 
 use super::*;
 use crate::app::settings::{
@@ -120,7 +122,11 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     #[cfg(not(target_os = "macos"))]
     let has_left_win_controls = standalone
         && !is_fullscreen
-        && !app.window_host.platform_state.window_controls.left.is_empty();
+        && crate::linux_chrome::WindowControls::iter_without_menu(
+            &app.window_host.platform_state.window_controls.left,
+        )
+        .next()
+        .is_some();
     #[cfg(target_os = "macos")]
     let has_left_win_controls = false;
     let (search_inset, search_top) = if standalone {
@@ -137,7 +143,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     if has_left_win_controls {
         let mut lx = nav.x + 12.0;
         let ly = nav.y + (SETTINGS_HEADER - BUTTON) / 2.0;
-        for &ctrl in &app.window_host.platform_state.window_controls.left {
+        for ctrl in crate::linux_chrome::WindowControls::iter_without_menu(
+            &app.window_host.platform_state.window_controls.left,
+        ) {
             let rect = Rect::new(lx, ly, BUTTON, BUTTON);
             let hovered = app.settings.hover == Some(Hit::WinControl(ctrl));
             draw_window_control_button(frame, p, rect, nav, ctrl, hovered, is_maximized);
@@ -208,14 +216,22 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
     let open_right = if standalone {
         #[cfg(not(target_os = "macos"))]
         {
-            let right_ctrls = &app.window_host.platform_state.window_controls.right;
-            if !is_fullscreen && !right_ctrls.is_empty() {
-                let group_w =
-                    crate::linux_chrome::WindowControls::group_width(right_ctrls.len());
+            let right_count = if !is_fullscreen {
+                crate::linux_chrome::WindowControls::iter_without_menu(
+                    &app.window_host.platform_state.window_controls.right,
+                )
+                .count()
+            } else {
+                0
+            };
+            if right_count > 0 {
+                let group_w = crate::linux_chrome::WindowControls::group_width(right_count);
                 let start_x = header.right() - SETTINGS_PAD - group_w;
                 let ry = header.y + (header.h - BUTTON) / 2.0;
                 let mut rx = start_x;
-                for &ctrl in right_ctrls {
+                for ctrl in crate::linux_chrome::WindowControls::iter_without_menu(
+                    &app.window_host.platform_state.window_controls.right,
+                ) {
                     let rect = Rect::new(rx, ry, BUTTON, BUTTON);
                     let hovered = app.settings.hover == Some(Hit::WinControl(ctrl));
                     draw_window_control_button(frame, p, rect, header, ctrl, hovered, is_maximized);

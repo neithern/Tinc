@@ -10,6 +10,9 @@ impl TincApp {
         if event.state != ElementState::Pressed {
             return;
         }
+        if self.popup_key(event) {
+            return;
+        }
         let m = self.pointer.input_state.modifiers;
         let cmd = if cfg!(target_os = "macos") {
             m.super_key()

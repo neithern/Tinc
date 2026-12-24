@@ -299,11 +299,14 @@ pub(crate) struct TincPrefs {
     pub shortcuts: BTreeMap<String, String>,
 }
 
+/// 默认窗口背景不透明度（macOS 搭配原生毛玻璃默认 75%，Linux/其他平台无毛玻璃默认 100% 实色）。
+pub(crate) const DEFAULT_WINDOW_OPACITY: u8 = if cfg!(target_os = "macos") { 75 } else { 100 };
+
 impl Default for TincPrefs {
     fn default() -> Self {
         Self {
             click_to_move_cursor: true,
-            window_opacity: 75,
+            window_opacity: DEFAULT_WINDOW_OPACITY,
             window_vibrancy: WindowVibrancyMode::Chrome,
             quick_terminal_hotkey: QuickTerminalHotkey::platform_default(),
             quick_terminal_position: QuickTerminalPosition::Top,
@@ -386,7 +389,7 @@ impl TincPrefs {
         let window_opacity = obj
             .get("windowOpacity")
             .and_then(winc_config::Json::as_number)
-            .map_or(75, |v| (v.round() as i64).clamp(40, 100) as u8);
+            .map_or(DEFAULT_WINDOW_OPACITY, |v| (v.round() as i64).clamp(40, 100) as u8);
         // 兼容旧版 bool `windowVibrancy` + `windowVibrancyScope` 与新版三态字符串 `windowVibrancy`。
         let legacy_scope = obj
             .get("windowVibrancyScope")

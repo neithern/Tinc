@@ -542,7 +542,6 @@ impl TincApp {
         );
     }
 
-    #[cfg(target_os = "macos")]
     fn popup_hc_menu(&mut self, entries: &[crate::menu::PopupEntry]) {
         let (x, y) = self
             .tabs_state.header_state.header_hits
@@ -560,7 +559,6 @@ impl TincApp {
         self.popup_menu_right(x, y, entries);
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) fn show_hc_attach_menu(&mut self) {
         use crate::menu::PopupEntry;
         if self.transport_state.hc_runtime.live_cache.is_empty() {
@@ -601,9 +599,6 @@ impl TincApp {
         );
         self.popup_hc_menu(&entries);
     }
-
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_hc_attach_menu(&mut self) {}
 
     /// 附加到一个已存在的 `herdr-core` 终端（若本窗口已打开则直接切换焦点；关闭仅 detach 不 kill）。
     pub(super) fn attach_hc_terminal(&mut self, addr: String, cwd: String) {
@@ -714,7 +709,6 @@ impl TincApp {
         }
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) fn show_hc_machines_menu(&mut self) {
         use crate::menu::PopupEntry;
         if self.transport_state.hc_runtime.machines_cache.is_empty() {
@@ -758,9 +752,6 @@ impl TincApp {
         );
         self.popup_hc_menu(&entries);
     }
-
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_hc_machines_menu(&mut self) {}
 
     /// 创建并激活一个 `HcMode::Owned` 托管终端标签壳（供本地/远端/SSH `herdr-core` 入口共用）。
     fn create_hc_owned_tab(

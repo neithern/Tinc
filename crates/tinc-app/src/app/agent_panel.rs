@@ -629,11 +629,10 @@ impl TincApp {
         if !self.window_host.flags.focused {
             self.request_attention();
         }
-        #[cfg(target_os = "macos")]
         match self.prefs_state.prefs.agent_notify {
             settings::AgentNotifyMode::Off => {}
             settings::AgentNotifyMode::Sound => {
-                crate::macos::play_notification_sound(&self.prefs_state.prefs.agent_notify_sound);
+                crate::app::play_notification_sound(&self.prefs_state.prefs.agent_notify_sound);
             }
             settings::AgentNotifyMode::System => {
                 let title = agent_name
@@ -644,11 +643,9 @@ impl TincApp {
                         tab_label
                     });
                 let body = tr("任务已完成", "Task completed");
-                crate::macos::post_notification(title, "", body);
+                crate::app::post_system_notification(title, "", body);
             }
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = (agent_name, tab_label);
     }
 
     /// `O(1)` 读取指定窗格的统一 Agent 快照（调用前应先执行 [`Self::sync_agent_snapshots`]）。

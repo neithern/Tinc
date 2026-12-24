@@ -30,6 +30,13 @@ impl TincApp {
         if query_system && choice == ThemeChoice::Auto {
             self.theme_state.system_dark = crate::macos::system_is_dark();
         }
+        #[cfg(not(target_os = "macos"))]
+        if query_system
+            && choice == ThemeChoice::Auto
+            && let Some(theme) = crate::linux_chrome::current_system_theme()
+        {
+            self.theme_state.system_dark = theme == Theme::Dark;
+        }
         let _ = query_system;
         let dark = match choice {
             ThemeChoice::Dark => true,
@@ -146,18 +153,37 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 当前窗口是否启用逐像素背景透明合成（macOS 终端窗不透明度 `< 100%`，或设置窗启用「外框 / 整窗」毛玻璃）。
+    /// 当前窗口是否启用逐像素背景透明合成：
+    /// - macOS：终端窗不透明度 `< 100%`，或设置窗启用「外框 / 整窗」毛玻璃；
+    /// - Linux Wayland：不透明度 `< 100%` 时经 `WaylandShm ARGB8888` 透出桌面背景。
     pub(crate) fn per_pixel_transparent(&self) -> bool {
-        cfg!(target_os = "macos")
-            && self.prefs_state.prefs.window_alpha() < 0.999
-            && (!self.window_host.flags.is_settings_window
-                || self.prefs_state.prefs.window_vibrancy != settings::WindowVibrancyMode::Off)
+        if self.prefs_state.prefs.window_alpha() >= 0.999 {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            !self.window_host.flags.is_settings_window
+                || self.prefs_state.prefs.window_vibrancy != settings::WindowVibrancyMode::Off
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            self.window_host
+                .window
+                .as_ref()
+                .is_some_and(|w| crate::wayland::is_wayland(w))
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
     }
 
-    /// 当前窗口的终端窗格（或设置窗右侧内容区）是否也透出背景（整窗毛玻璃或终端窗关闭毛玻璃且不透明度 `< 100%`）。
+    /// 当前窗口的终端窗格（或设置窗右侧内容区）是否也透出背景（整窗毛玻璃、非 macOS 透明模式，
+    /// 或 macOS 终端窗关闭毛玻璃且不透明度 `< 100%`）。
     pub(crate) fn translucent_panes(&self) -> bool {
         self.per_pixel_transparent()
-            && self.prefs_state.prefs.window_vibrancy != settings::WindowVibrancyMode::Chrome
+            && (!cfg!(target_os = "macos")
+                || self.prefs_state.prefs.window_vibrancy != settings::WindowVibrancyMode::Chrome)
     }
 
     /// 返回窗口外框底色：逐像素透明模式下按不透明度带 alpha，其余模式保持不透明 `frame_bg`。
@@ -178,9 +204,28 @@ impl TincApp {
         }
     }
 
+    /// Wayland 浮动窗口是否启用客户端透明圆角裁剪（最大化/全屏时关闭，切回不透明快路径）。
+    pub(crate) fn uses_wayland_rounded_corners(&self) -> bool {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            self.window_host
+                .window
+                .as_ref()
+                .is_some_and(|w| {
+                    crate::wayland::is_wayland(w)
+                        && !w.is_maximized()
+                        && w.fullscreen().is_none()
+                })
+        }
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        {
+            false
+        }
+    }
+
     /// 应用当前窗口的透明度、外观模式与 macOS 毛玻璃效果。
     pub(crate) fn apply_window_appearance(&mut self) {
-        let transparent = self.per_pixel_transparent();
+        let transparent = self.per_pixel_transparent() || self.uses_wayland_rounded_corners();
         if let Some(renderer) = &mut self.window_host.renderer {
             renderer.set_transparent(transparent);
         }
@@ -212,6 +257,25 @@ impl TincApp {
             self.window_host.platform_state.window_controls = controls;
             self.request_redraw();
         }
+    }
+
+    /// 桌面 GTK/GNOME 系统字体变化后，若当前未手动覆盖界面或终端字体则重新加载字体集并刷新网格度量。
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn adopt_system_fonts(&mut self, reload_shared: bool) {
+        if self.config.ui_font.is_some()
+            && self.config.terminal_font.is_some()
+            && self.config.editor_font.is_some()
+        {
+            return;
+        }
+        if reload_shared {
+            let _ = self.apply_fonts();
+        } else if let Some(renderer) = &mut self.window_host.renderer {
+            renderer.invalidate();
+        }
+        self.measure_fonts();
+        self.sync_terminal_sizes();
+        self.request_redraw();
     }
 
     /// 采用外壳广播的共享快捷键表（多窗口零拷贝共享 `Arc<ShortcutMap>`）。
@@ -615,6 +679,9 @@ impl TincApp {
 /// 构造 `tinc-app` 所用的字体集合（与 Winc `font_set` 保持一致的默认等宽回退与 CJK 语言提示）。
 pub fn build_font_set(config: &Config) -> FontSet {
     let mut mono = configured_fonts(&config.editor_font);
+    #[cfg(not(target_os = "macos"))]
+    let mut ui = configured_fonts(&config.ui_font);
+    #[cfg(target_os = "macos")]
     let ui = configured_fonts(&config.ui_font);
     let terminal = configured_fonts(&config.terminal_font);
     let terminal = if terminal == mono {
@@ -622,6 +689,20 @@ pub fn build_font_set(config: &Config) -> FontSet {
     } else {
         terminal
     };
+    #[cfg(not(target_os = "macos"))]
+    if !cfg!(test) {
+        let sys = crate::linux_chrome::current_system_fonts();
+        if ui.is_empty()
+            && let Some(family) = sys.ui
+        {
+            ui.push(FontSpec::Name(family));
+        }
+        if mono.is_empty()
+            && let Some(family) = sys.mono
+        {
+            mono.push(FontSpec::Name(family));
+        }
+    }
     mono.extend(preferred_mono());
     let mut fonts = FontSet::default();
     fonts.mono = mono;

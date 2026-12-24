@@ -313,11 +313,31 @@ impl TincApp {
             }
             MenuCommand::PickSearchHistory(i) => self.pick_search_history(i),
             MenuCommand::ClearSearchHistory => self.clear_search_history(),
+            MenuCommand::ToggleFullScreen => {
+                if let Some(window) = &self.window_host.window {
+                    let next = if window.fullscreen().is_some() {
+                        None
+                    } else {
+                        Some(winit::window::Fullscreen::Borderless(None))
+                    };
+                    window.set_fullscreen(next);
+                }
+            }
+            MenuCommand::MinimizeWindow => {
+                if let Some(window) = &self.window_host.window {
+                    window.set_minimized(true);
+                }
+            }
+            MenuCommand::ToggleMaximizeWindow => {
+                if let Some(window) = &self.window_host.window {
+                    window.set_maximized(!window.is_maximized());
+                }
+            }
+            MenuCommand::Quit => self.window_host.shell.quit(),
         }
     }
 
     /// 按最近连接置顶 + 字母排序重排列表并追加到弹出菜单，置顶与常规项之间自动插入分隔线。
-    #[cfg(target_os = "macos")]
     pub(super) fn append_ordered_entries<T>(
         entries: &mut Vec<crate::menu::PopupEntry>,
         items: &mut [T],
@@ -393,33 +413,64 @@ impl TincApp {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(super) fn choose_start_folder(&mut self) {
+        if self.window_host.platform_state.portal_parent.is_some() {
+            return;
+        }
+        let current = self
+            .config
+            .terminal_start_folder
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let (parent_handle, guard) =
+            crate::linux_chrome::ParentWindow::prepare(self.window_host.window.as_deref());
+        self.window_host.platform_state.portal_parent = Some(guard);
+        let shell = self.window_host.shell.clone();
+        let title = tr("选择启动目录", "Choose Start Folder").to_owned();
+        crate::linux_chrome::pick_folder_portal(title, parent_handle, current, move |picked| {
+            shell.notify_start_folder_picked(picked);
+        });
+    }
+
+    #[cfg(all(not(unix), not(target_os = "macos")))]
     pub(super) fn choose_start_folder(&mut self) {}
 
-    /// 在界面逻辑坐标 `(x, y)` 左对齐弹出原生菜单：弹出前先补绘脏帧，并按 `ui_zoom` 换算为窗口点坐标。
-    #[cfg(target_os = "macos")]
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn apply_picked_start_folder(&mut self, path: Option<PathBuf>) {
+        #[cfg(unix)]
+        {
+            self.window_host.platform_state.portal_parent = None;
+        }
+        if let Some(path) = path {
+            self.config.terminal_start_folder = Some(path.to_string_lossy().into_owned());
+            self.save_config();
+        }
+    }
+
+    /// 在界面逻辑坐标 `(x, y)` 左对齐弹出菜单：macOS 走原生 `NSMenu`，其他平台走窗口内自绘 `PopupMenu`。
     pub(super) fn popup_menu_at(
         &mut self,
         x: f32,
         y: f32,
         entries: &[crate::menu::PopupEntry],
     ) {
-        self.popup_menu_placed(x, y, false, 0.0, entries);
+        self.popup_menu_placed(x, y, false, 0.0, false, entries);
     }
 
-    /// 在界面逻辑坐标 `(x, y)` 右对齐弹出原生菜单（`(x, y)` 作为菜单右上角，向左展开）。
-    #[cfg(target_os = "macos")]
+    /// 在界面逻辑坐标 `(x, y)` 右对齐弹出菜单（`(x, y)` 作为菜单右上角，向左展开）。
     pub(super) fn popup_menu_right(
         &mut self,
         x: f32,
         y: f32,
         entries: &[crate::menu::PopupEntry],
     ) {
-        self.popup_menu_placed(x, y, true, 0.0, entries);
+        self.popup_menu_placed(x, y, true, 0.0, false, entries);
     }
 
-    /// 在右侧控件 `rect` 下方右对齐弹出原生下拉菜单（对齐 Winc 设置项下拉菜单：最小宽度等于控件宽度，超出时向左展开）。
-    #[cfg(target_os = "macos")]
+    /// 在右侧控件 `rect` 下方右对齐弹出下拉菜单（对齐 Winc 设置项下拉菜单：最小宽度等于控件宽度，超出时向左展开）。
     pub(super) fn popup_menu_below_right(
         &mut self,
         rect: Rect,
@@ -430,43 +481,372 @@ impl TincApp {
             rect.bottom() + MENU_BELOW_OFFSET,
             true,
             rect.w,
+            false,
             entries,
         );
     }
 
-    #[cfg(target_os = "macos")]
     fn popup_menu_placed(
         &mut self,
         x: f32,
         y: f32,
         right_aligned: bool,
         min_width: f32,
+        is_app_menu: bool,
         entries: &[crate::menu::PopupEntry],
     ) {
         self.dismiss_tooltip();
         self.dismiss_popover(false);
-        if self.window_host.flags.dirty {
-            self.redraw();
+        #[cfg(target_os = "macos")]
+        {
+            let _ = is_app_menu;
+            if self.window_host.flags.dirty {
+                self.redraw();
+            }
+            let Some(window) = self.window_host.window.clone() else {
+                return;
+            };
+            let zoom = self.ui_zoom_factor();
+            crate::macos::popup_menu(
+                &window,
+                x * zoom,
+                y * zoom,
+                right_aligned,
+                min_width * zoom,
+                entries,
+            );
+            // 原生 NSMenu 嵌套事件循环会吞掉松键与离开事件，关闭后主动清悬停态避免按钮高亮卡住。
+            if self.tabs_state.header_state.hover_state.hover.take().is_some()
+                || self.settings.hover.take().is_some()
+            {
+                self.request_redraw();
+            }
         }
-        let Some(window) = self.window_host.window.clone() else {
-            return;
-        };
-        let zoom = self.ui_zoom_factor();
-        crate::macos::popup_menu(
-            &window,
-            x * zoom,
-            y * zoom,
-            right_aligned,
-            min_width * zoom,
-            entries,
-        );
-        // 原生 NSMenu 嵌套事件循环会吞掉松键与离开事件，关闭后主动清悬停态避免按钮高亮卡住。
-        if self.tabs_state.header_state.hover_state.hover.take().is_some() || self.settings.hover.take().is_some() {
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.window_host.popup_menu = Some(Box::new(super::popup_menu::PopupMenu::from_entries(
+                entries,
+                &self.prefs_state.shortcuts,
+                (x, y),
+                right_aligned,
+                min_width,
+                is_app_menu,
+            )));
+            self.update_cursor_icon();
             self.request_redraw();
         }
     }
 
-    #[cfg(target_os = "macos")]
+    /// 点击顶栏「菜单」按钮时弹出与 macOS 顶部菜单栏结构一致的 Tinc 完整应用菜单。
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn toggle_app_menu(&mut self) {
+        if self
+            .window_host
+            .popup_menu
+            .as_ref()
+            .is_some_and(|p| p.is_app_menu)
+        {
+            self.dismiss_popup();
+            return;
+        }
+        let anchor = if self.window_host.flags.is_settings_window {
+            self.settings
+                .rect_of(settings::Hit::WinControl(crate::linux_chrome::WindowControl::Menu))
+        } else {
+            self.tabs_state
+                .header_state
+                .header_hits
+                .iter()
+                .find(|(_, hit)| {
+                    *hit == HeaderHit::WinControl(crate::linux_chrome::WindowControl::Menu)
+                })
+                .map(|&(rect, _)| rect)
+        };
+        let win_w = self.window_host.window_geometry.window_size.0;
+        let (x, y, right_aligned) = if let Some(rect) = anchor {
+            let on_right = rect.x + rect.w / 2.0 > win_w / 2.0;
+            let x = if on_right { rect.right() } else { rect.x };
+            (x, rect.bottom() + MENU_GAP, on_right)
+        } else {
+            ((win_w - 8.0).max(8.0), HEADER_HEIGHT + MENU_GAP, true)
+        };
+        let entries = self.build_app_menu_entries();
+        self.popup_menu_placed(x, y, right_aligned, 180.0, true, &entries);
+    }
+
+    /// 构造与 macOS 顶部标准菜单栏一致的 Tinc 应用菜单（Tinc / Shell / 编辑 / 视图 / 窗口 / 帮助）。
+    #[cfg(not(target_os = "macos"))]
+    fn build_app_menu_entries(&self) -> Vec<crate::menu::PopupEntry> {
+        use std::borrow::Cow;
+        use crate::menu::PopupEntry;
+
+        let is_settings = self.window_host.flags.is_settings_window;
+        let in_terminal = !is_settings && !self.settings.open;
+        let is_fullscreen = self
+            .window_host
+            .window
+            .as_ref()
+            .is_some_and(|w| w.fullscreen().is_some());
+        let is_maximized = self
+            .window_host
+            .window
+            .as_ref()
+            .is_some_and(|w| w.is_maximized());
+
+        let tinc_menu = PopupEntry::Submenu {
+            title: Cow::Borrowed("Tinc"),
+            items: vec![
+                PopupEntry::item(tr("关于 Tinc", "About Tinc"), MenuCommand::About, true),
+                PopupEntry::item(
+                    tr("检查更新…", "Check for Updates…"),
+                    MenuCommand::CheckForUpdates,
+                    true,
+                ),
+                PopupEntry::Separator,
+                PopupEntry::item(tr("设置…", "Settings…"), MenuCommand::Settings, true),
+                PopupEntry::Separator,
+                PopupEntry::item(tr("退出 Tinc", "Quit Tinc"), MenuCommand::Quit, true),
+            ],
+        };
+
+        let herdr_menu = PopupEntry::Submenu {
+            title: Cow::Borrowed("Herdr"),
+            items: vec![
+                PopupEntry::item(
+                    tr("新建 Herdr 终端", "New Herdr Terminal"),
+                    MenuCommand::NewHcTab,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("附加到运行中终端…", "Attach to Running Terminal…"),
+                    MenuCommand::AttachHcMenu,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("在远程机器新建终端…", "New Terminal on Remote Machine…"),
+                    MenuCommand::RemoteHcMachinesMenu,
+                    in_terminal,
+                ),
+            ],
+        };
+
+        let shell_menu = PopupEntry::Submenu {
+            title: Cow::Borrowed("Shell"),
+            items: vec![
+                PopupEntry::item(tr("新建标签", "New Tab"), MenuCommand::NewTab, in_terminal),
+                PopupEntry::item(tr("新建窗口", "New Window"), MenuCommand::NewWindow, true),
+                PopupEntry::Separator,
+                PopupEntry::item(
+                    tr("向右拆分", "Split Right"),
+                    MenuCommand::SplitRight,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("向下拆分", "Split Down"),
+                    MenuCommand::SplitDown,
+                    in_terminal,
+                ),
+                PopupEntry::Separator,
+                PopupEntry::item(
+                    tr("广播输入到所有窗格", "Broadcast Input to All Panes"),
+                    MenuCommand::ToggleBroadcastInput,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("锁定 / 解锁当前窗格", "Lock / Unlock Current Pane"),
+                    MenuCommand::ToggleLockPane,
+                    in_terminal,
+                )
+                .with_subtitle(tr("防止外部写入", "Prevent external writes")),
+                PopupEntry::item(
+                    tr("发送选区 / 命令给 Agent", "Send Selection / Command to Agent"),
+                    MenuCommand::SendToAgent,
+                    in_terminal,
+                ),
+                PopupEntry::Separator,
+                herdr_menu,
+                PopupEntry::Separator,
+                PopupEntry::item(tr("关闭窗格", "Close Pane"), MenuCommand::ClosePane, true),
+                PopupEntry::item(tr("关闭窗口", "Close Window"), MenuCommand::CloseWindow, true),
+            ],
+        };
+
+        let edit_menu = PopupEntry::Submenu {
+            title: Cow::Borrowed(tr("编辑", "Edit")),
+            items: vec![
+                PopupEntry::item(tr("剪切", "Cut"), MenuCommand::Cut, true),
+                PopupEntry::item(tr("复制", "Copy"), MenuCommand::Copy, true),
+                PopupEntry::item(tr("粘贴", "Paste"), MenuCommand::Paste, true),
+                PopupEntry::item(tr("全选", "Select All"), MenuCommand::SelectAll, true),
+                PopupEntry::Separator,
+                PopupEntry::item(tr("查找…", "Find…"), MenuCommand::Find, in_terminal),
+                PopupEntry::item(
+                    tr("全局查找…", "Global Find…"),
+                    MenuCommand::GlobalFind,
+                    in_terminal,
+                ),
+                PopupEntry::item(tr("清屏", "Clear"), MenuCommand::Clear, in_terminal),
+            ],
+        };
+
+        let switch_pane_menu = PopupEntry::Submenu {
+            title: Cow::Borrowed(tr("切换窗格", "Switch Pane")),
+            items: vec![
+                PopupEntry::item(
+                    tr("上一个窗格", "Previous Pane"),
+                    MenuCommand::PrevPane,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("下一个窗格", "Next Pane"),
+                    MenuCommand::NextPane,
+                    in_terminal,
+                ),
+                PopupEntry::Separator,
+                PopupEntry::item(
+                    tr("切换到左侧窗格", "Focus Left Pane"),
+                    MenuCommand::FocusPaneLeft,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("切换到右侧窗格", "Focus Right Pane"),
+                    MenuCommand::FocusPaneRight,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("切换到上方窗格", "Focus Upper Pane"),
+                    MenuCommand::FocusPaneUp,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("切换到下方窗格", "Focus Lower Pane"),
+                    MenuCommand::FocusPaneDown,
+                    in_terminal,
+                ),
+            ],
+        };
+
+        let view_menu = PopupEntry::Submenu {
+            title: Cow::Borrowed(tr("视图", "View")),
+            items: vec![
+                PopupEntry::item(
+                    tr("Agent 面板", "Agent Panel"),
+                    MenuCommand::ToggleAgentPanel,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("跳到需要关注的终端", "Jump to Terminal Needing Attention"),
+                    MenuCommand::NextAttention,
+                    in_terminal,
+                ),
+                PopupEntry::Separator,
+                PopupEntry::item(
+                    tr("上一个标签", "Previous Tab"),
+                    MenuCommand::PrevTab,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("下一个标签", "Next Tab"),
+                    MenuCommand::NextTab,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("放大 / 还原当前窗格", "Zoom / Restore Current Pane"),
+                    MenuCommand::ToggleZoomPane,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("均分窗格", "Equalize Panes"),
+                    MenuCommand::EqualizeSplits,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("与下一窗格互换位置", "Swap with Next Pane"),
+                    MenuCommand::SwapPaneNext,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("拆出为独立标签", "Detach Pane to New Tab"),
+                    MenuCommand::DetachPane,
+                    in_terminal,
+                ),
+                switch_pane_menu,
+                PopupEntry::Separator,
+                PopupEntry::item(
+                    tr("上一个命令", "Previous Command"),
+                    MenuCommand::PrevBlock,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("下一个命令", "Next Command"),
+                    MenuCommand::NextBlock,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("折叠输出", "Fold Output"),
+                    MenuCommand::FoldOutput,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("展开输出", "Unfold Output"),
+                    MenuCommand::UnfoldOutput,
+                    in_terminal,
+                ),
+                PopupEntry::Separator,
+                PopupEntry::item(tr("放大", "Zoom In"), MenuCommand::ZoomIn, true),
+                PopupEntry::item(tr("缩小", "Zoom Out"), MenuCommand::ZoomOut, true),
+                PopupEntry::item(tr("实际大小", "Actual Size"), MenuCommand::ZoomReset, true),
+            ],
+        };
+
+        let window_menu = PopupEntry::Submenu {
+            title: Cow::Borrowed(tr("窗口", "Window")),
+            items: vec![
+                PopupEntry::item(
+                    if is_fullscreen {
+                        tr("退出全屏幕", "Exit Full Screen")
+                    } else {
+                        tr("进入全屏幕", "Enter Full Screen")
+                    },
+                    MenuCommand::ToggleFullScreen,
+                    true,
+                ),
+                PopupEntry::item(tr("最小化", "Minimize"), MenuCommand::MinimizeWindow, true),
+                PopupEntry::item(
+                    if is_maximized {
+                        tr("还原窗口", "Restore")
+                    } else {
+                        tr("最大化", "Maximize")
+                    },
+                    MenuCommand::ToggleMaximizeWindow,
+                    true,
+                ),
+            ],
+        };
+
+        let help_menu = PopupEntry::Submenu {
+            title: Cow::Borrowed(tr("帮助", "Help")),
+            items: vec![
+                PopupEntry::item(tr("快捷键…", "Keyboard Shortcuts…"), MenuCommand::Shortcuts, true),
+                PopupEntry::item(tr("更新日志", "Release Notes"), MenuCommand::ReleaseNotes, true),
+                PopupEntry::item(tr("项目主页", "Project Homepage"), MenuCommand::OpenGitHub, true),
+                PopupEntry::item(tr("关于 Tinc", "About Tinc"), MenuCommand::About, true),
+            ],
+        };
+
+        vec![
+            tinc_menu,
+            shell_menu,
+            edit_menu,
+            view_menu,
+            window_menu,
+            help_menu,
+            PopupEntry::Separator,
+            PopupEntry::item(tr("设置…", "Settings…"), MenuCommand::Settings, true),
+            PopupEntry::item(tr("退出 Tinc", "Quit Tinc"), MenuCommand::Quit, true),
+        ]
+    }
+
     pub(super) fn show_ui_font_menu(&mut self) {
         let Some(rect) = self.settings.rect_of(settings::Hit::UiFontMenu) else {
             return;
@@ -475,10 +855,6 @@ impl TincApp {
         self.popup_menu_below_right(rect, &entries);
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_ui_font_menu(&mut self) {}
-
-    #[cfg(target_os = "macos")]
     pub(super) fn show_term_font_menu(&mut self) {
         let Some(rect) = self.settings.rect_of(settings::Hit::TermFontMenu) else {
             return;
@@ -487,10 +863,6 @@ impl TincApp {
         self.popup_menu_below_right(rect, &entries);
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_term_font_menu(&mut self) {}
-
-    #[cfg(target_os = "macos")]
     pub(super) fn show_default_shell_menu(&mut self) {
         let Some(rect) = self.settings.rect_of(settings::Hit::DefaultShellMenu) else {
             return;
@@ -500,10 +872,6 @@ impl TincApp {
         self.popup_menu_below_right(rect, &entries);
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_default_shell_menu(&mut self) {}
-
-    #[cfg(target_os = "macos")]
     pub(super) fn show_start_folder_menu(&mut self) {
         let Some(rect) = self.settings.rect_of(settings::Hit::StartFolderMenu) else {
             return;
@@ -513,10 +881,6 @@ impl TincApp {
         self.popup_menu_below_right(rect, &entries);
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_start_folder_menu(&mut self) {}
-
-    #[cfg(target_os = "macos")]
     pub(super) fn show_default_agent_menu(&mut self) {
         self.ensure_installed_agents_probed();
         let Some(rect) = self.settings.rect_of(settings::Hit::DefaultAgentMenu) else {
@@ -529,9 +893,6 @@ impl TincApp {
         self.popup_menu_below_right(rect, &entries);
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_default_agent_menu(&mut self) {}
-
     /// 在当前活动目录新建一个直接运行指定 Agent 交互式 TUI 的终端标签。
     pub(super) fn open_new_agent_tab(&mut self, kind: crate::agent::AgentKind) {
         let shell = crate::agent::resolve_agent_tui_shell(
@@ -541,8 +902,7 @@ impl TincApp {
         self.new_tab_with_shell(self.active_cwd(), Some(shell));
     }
 
-    /// 点击行内快捷指令的 Agent 图标时，在图标下方弹出与设置页同款的原生 Agent 选择菜单。
-    #[cfg(target_os = "macos")]
+    /// 点击行内快捷指令的 Agent 图标时，在图标下方弹出与设置页同款的 Agent 选择菜单。
     pub(super) fn show_inline_agent_menu(&mut self, rect: Rect) {
         let is_remote = self
             .tabs_state.agent_panel.inline_agent
@@ -563,11 +923,6 @@ impl TincApp {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_inline_agent_menu(&mut self, _rect: Rect) {
-        self.cycle_inline_agent_target();
-    }
-
     /// 未检测到本机可用 AI Agent 时的统一提示。
     pub(super) fn notify_no_installed_agent(&mut self) {
         self.show_notice_level(
@@ -576,8 +931,7 @@ impl TincApp {
         );
     }
 
-    /// 点击顶栏「新建 Agent 终端」按钮时，复用同款原生 Agent 菜单选择已安装且支持交互式 TUI 的 Agent 并新建终端运行。
-    #[cfg(target_os = "macos")]
+    /// 点击顶栏「新建 Agent 终端」按钮时，复用同款 Agent 菜单选择已安装且支持交互式 TUI 的 Agent 并新建终端运行。
     pub(super) fn show_new_agent_tab_menu(&mut self, rect: Rect) {
         if !self.runtime_caches.probes.agents_probed {
             self.runtime_caches.probes.pending_new_agent_tab_menu = Some(rect);
@@ -594,21 +948,6 @@ impl TincApp {
         self.popup_menu_below_right(rect, &entries);
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_new_agent_tab_menu(&mut self, rect: Rect) {
-        if !self.runtime_caches.probes.agents_probed {
-            self.runtime_caches.probes.pending_new_agent_tab_menu = Some(rect);
-            self.ensure_installed_agents_probed();
-            return;
-        }
-        let tui_mask =
-            crate::agent::AgentKind::filter_tui_mask(self.effective_installed_agents_mask());
-        if let Some(kind) = crate::agent::first_agent_in_mask(tui_mask) {
-            self.open_new_agent_tab(kind);
-        }
-    }
-
-    #[cfg(target_os = "macos")]
     pub(super) fn show_setting_menu(&mut self, key: settings::SettingKey) {
         let Some(rect) = self.settings.rect_of(settings::Hit::SettingMenu(key)) else {
             return;
@@ -618,10 +957,6 @@ impl TincApp {
         self.popup_menu_below_right(rect, &entries);
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_setting_menu(&mut self, _key: settings::SettingKey) {}
-
-    #[cfg(target_os = "macos")]
     fn build_connect_menu_entries(
         &mut self,
         include_empty_placeholder: bool,
@@ -666,7 +1001,6 @@ impl TincApp {
         entries
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) fn show_connect_menu(&mut self, rect: Rect) {
         if !self.runtime_caches.probes.connect_probed {
             self.runtime_caches.probes.pending_connect_menu = Some(rect);
@@ -678,10 +1012,6 @@ impl TincApp {
         self.popup_menu_below_right(rect, &entries);
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_connect_menu(&mut self, _rect: Rect) {}
-
-    #[cfg(target_os = "macos")]
     pub(super) fn show_search_history_menu(&mut self, rect: Rect) {
         use crate::menu::PopupEntry;
         let mut entries: Vec<PopupEntry> = self
@@ -717,10 +1047,6 @@ impl TincApp {
         self.popup_menu_below_right(rect, &entries);
     }
 
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_search_history_menu(&mut self, _rect: Rect) {}
-
-    #[cfg(target_os = "macos")]
     fn show_tab_bar_context_menu(&mut self, x: f32, y: f32) {
         use crate::menu::PopupEntry;
         if !self.runtime_caches.probes.shells_probed {
@@ -771,7 +1097,6 @@ impl TincApp {
         self.popup_menu_at(x, y, &entries);
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) fn show_context_menu(&mut self, x: f32, y: f32) {
         use crate::menu::PopupEntry;
         if self.tabs_state.search_state.global_find.is_some() {
@@ -1010,7 +1335,4 @@ impl TincApp {
         ]);
         self.popup_menu_at(x, y, &entries);
     }
-
-    #[cfg(not(target_os = "macos"))]
-    pub(super) fn show_context_menu(&mut self, _x: f32, _y: f32) {}
 }

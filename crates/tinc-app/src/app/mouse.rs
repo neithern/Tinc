@@ -77,9 +77,7 @@ impl TincApp {
         use crate::linux_chrome::WindowControl;
         match control {
             WindowControl::Menu => {
-                if !self.window_host.flags.is_settings_window {
-                    self.open_settings();
-                }
+                self.toggle_app_menu();
             }
             WindowControl::Minimize => {
                 if let Some(window) = &self.window_host.window {
@@ -101,6 +99,10 @@ impl TincApp {
         let Some(window) = &self.window_host.window else {
             return;
         };
+        if self.window_host.popup_menu.is_some() {
+            window.set_cursor(CursorIcon::Default);
+            return;
+        }
         #[cfg(not(target_os = "macos"))]
         if self.pointer.drag == Drag::None
             && let Some(dir) = self.resize_edge_at(
@@ -182,6 +184,9 @@ impl TincApp {
             if cur_resize_edge != prev_resize_edge {
                 self.update_cursor_icon();
             }
+        }
+        if self.popup_mouse_move(x, y) {
+            return;
         }
         if let Drag::Scrollbar { target, grab } = self.pointer.drag {
             self.drag_scrollbar(target, y, grab);
@@ -712,6 +717,20 @@ impl TincApp {
             self.request_redraw();
             return;
         }
+        if self.window_host.popup_menu.is_some() {
+            match state {
+                ElementState::Pressed => {
+                    if self.popup_mouse_down(button, x, y) {
+                        return;
+                    }
+                }
+                ElementState::Released => {
+                    if self.popup_mouse_up(button, x, y) {
+                        return;
+                    }
+                }
+            }
+        }
         #[cfg(not(target_os = "macos"))]
         if state == ElementState::Pressed
             && button == MouseButton::Left
@@ -876,6 +895,9 @@ impl TincApp {
             MouseScrollDelta::LineDelta(_, y) => y * 36.0,
             MouseScrollDelta::PixelDelta(pos) => pos.y as f32 / scale,
         };
+        if self.popup_wheel(wheel_dy()) {
+            return;
+        }
         if let Some(confirm) = &mut self.window_host.confirm {
             if confirm.scroll_detail(-wheel_dy()) {
                 self.request_redraw();

@@ -227,6 +227,7 @@ impl Drop for UpdateCheckSendGuard {
 #[derive(Debug, Clone)]
 pub(super) enum UpdateDownloadResult {
     /// 已静默替换 `.app` 包并验签，等待用户点击重启生效。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     InstalledAndReady { version: String, app_path: PathBuf },
     /// 已完成下载并校验（当前为开发构建或无可写 `.app` 包），已通过系统打开 `.dmg`。
     OpenedDmg { version: String, dmg_path: PathBuf },

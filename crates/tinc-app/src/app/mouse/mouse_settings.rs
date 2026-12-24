@@ -168,7 +168,7 @@ impl TincApp {
                     .spawn_toggle_default_terminal(next, Arc::clone(&self.window_host.wake));
                 self.request_redraw();
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(unix)]
             settings::HitEffect::ToggleShellCommand => self.toggle_shell_command(),
             settings::HitEffect::InstallHerdrCore => self.install_herdr_core(),
             settings::HitEffect::PrunePtyDaemon => {

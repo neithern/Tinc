@@ -78,7 +78,7 @@ pub(crate) fn is_changed(
         SettingKey::LocalKeepAlive => hc.local_keep_alive != LocalKeepAlive::BusyOnly,
         SettingKey::TerminalBackend => hc.backend != TerminalBackend::Local,
         SettingKey::HcPath => hc.hc_path.as_deref().is_some_and(|s| !s.trim().is_empty()),
-        SettingKey::WindowOpacity => prefs.window_opacity != 75,
+        SettingKey::WindowOpacity => prefs.window_opacity != prefs::DEFAULT_WINDOW_OPACITY,
         SettingKey::WindowVibrancy => prefs.window_vibrancy != WindowVibrancyMode::Chrome,
         SettingKey::QuickTerminalPosition => {
             prefs.quick_terminal_position != QuickTerminalPosition::Top
@@ -489,8 +489,7 @@ pub(crate) fn apply_hit(
                     }
                     if let Some(slot) = sound_pref_mut(key, prefs) {
                         *slot = prefs::DEFAULT_NOTIFICATION_SOUND.to_owned();
-                        #[cfg(target_os = "macos")]
-                        crate::macos::play_notification_sound(slot);
+                        crate::app::play_notification_sound(slot);
                     }
                     return HitEffect::PrefsChanged;
                 }
@@ -508,7 +507,7 @@ pub(crate) fn apply_hit(
                     return HitEffect::HcConfigChanged;
                 }
                 SettingKey::WindowOpacity => {
-                    prefs.window_opacity = 75;
+                    prefs.window_opacity = prefs::DEFAULT_WINDOW_OPACITY;
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::WindowVibrancy => {
@@ -573,7 +572,7 @@ pub(crate) fn apply_hit(
         }
         #[cfg(target_os = "macos")]
         Hit::ToggleDefaultTerminal => HitEffect::ToggleDefaultTerminal,
-        #[cfg(target_os = "macos")]
+        #[cfg(unix)]
         Hit::ToggleShellCommand => HitEffect::ToggleShellCommand,
         Hit::InstallHerdrCore => HitEffect::InstallHerdrCore,
         Hit::InstallAgent(kind) => HitEffect::InstallAgent(kind),
@@ -617,8 +616,7 @@ pub(crate) fn apply_hit(
     }
 }
 
-/// 构造「界面字体」原生弹出菜单（对齐 Winc `font_menu(Setting::UiFont, current)`）。
-#[cfg(target_os = "macos")]
+/// 构造「界面字体」弹出菜单（对齐 Winc `font_menu(Setting::UiFont, current)`）。
 pub(crate) fn ui_font_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
     font_menu_entries(
         current,
@@ -630,8 +628,7 @@ pub(crate) fn ui_font_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
     )
 }
 
-/// 构造「终端字体」原生弹出菜单（对齐 Winc `font_menu(Setting::TerminalFont, current)`）。
-#[cfg(target_os = "macos")]
+/// 构造「终端字体」弹出菜单（对齐 Winc `font_menu(Setting::TerminalFont, current)`）。
 pub(crate) fn term_font_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
     font_menu_entries(
         current,
@@ -644,7 +641,6 @@ pub(crate) fn term_font_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
 }
 
 /// 构造界面或终端字体弹出菜单；`mono_first` 为真时在「其他字体」子菜单中先列其余等宽字体。
-#[cfg(target_os = "macos")]
 fn font_menu_entries(
     current: Option<&str>,
     common_list: &[&str],
@@ -727,8 +723,7 @@ fn font_menu_entries(
     menu
 }
 
-/// 构造「默认 Shell」原生弹出菜单。
-#[cfg(target_os = "macos")]
+/// 构造「默认 Shell」弹出菜单。
 pub(crate) fn default_shell_menu_entries(
     shells: &[ShellChoice],
     current: Option<&str>,
@@ -755,7 +750,6 @@ pub(crate) fn default_shell_menu_entries(
 
 /// 按展示名称字母序向弹出菜单追加带官方图标的 Agent 选项
 /// （供设置页「默认 Agent」、行内快捷指令与顶栏「新建 Agent 终端」菜单共用）。
-#[cfg(target_os = "macos")]
 fn append_agent_menu_entries(
     menu: &mut Vec<PopupEntry>,
     mask: u32,
@@ -786,8 +780,7 @@ fn append_agent_menu_entries(
     }
 }
 
-/// 构造「默认 Agent」原生弹出菜单（自动选择 + 已安装 Agent；若配置值未检测到则额外标注）。
-#[cfg(target_os = "macos")]
+/// 构造「默认 Agent」弹出菜单（自动选择 + 已安装 Agent；若配置值未检测到则额外标注）。
 pub(crate) fn default_agent_menu_entries(
     installed: &[(crate::agent::AgentKind, crate::agent::AgentStatus)],
     current: Option<crate::agent::AgentKind>,
@@ -822,9 +815,8 @@ pub(crate) fn default_agent_menu_entries(
     menu
 }
 
-/// 按位掩码构造带官方图标、按名称排序的原生 Agent 选择菜单
+/// 按位掩码构造带官方图标、按名称排序的 Agent 选择菜单
 /// （供行内快捷指令与顶栏「新建 Agent 终端」菜单共用）。
-#[cfg(target_os = "macos")]
 pub(crate) fn agent_menu_entries(
     mask: u32,
     current: Option<crate::agent::AgentKind>,
@@ -835,8 +827,7 @@ pub(crate) fn agent_menu_entries(
     menu
 }
 
-/// 构造「启动目录」原生弹出菜单。
-#[cfg(target_os = "macos")]
+/// 构造「启动目录」弹出菜单。
 pub(crate) fn start_folder_menu_entries(current: Option<&str>) -> Vec<PopupEntry> {
     let custom = current.map(str::trim).filter(|s| !s.is_empty());
     vec![
@@ -942,15 +933,14 @@ pub(crate) fn setting_choice_label(
     )
 }
 
-/// 构造多选设置项的原生弹出菜单。
-#[cfg(target_os = "macos")]
+/// 构造多选设置项的弹出菜单。
 pub(crate) fn setting_menu_entries(
     key: SettingKey,
     config: &Config,
     prefs: &TincPrefs,
 ) -> Vec<PopupEntry> {
     if let Some(current) = sound_pref(key, prefs) {
-        let sounds = crate::macos::system_sound_names();
+        let sounds = crate::app::system_sound_names();
         let mut entries = Vec::with_capacity(sounds.len() + 2);
         entries.push(PopupEntry::checked(
             tr("系统默认", "System Default"),
@@ -1033,33 +1023,26 @@ pub(crate) fn apply_setting_choice(
             HitEffect::PrefsChanged
         }
         SettingKey::BellSound | SettingKey::AgentNotifySound => {
-            #[cfg(target_os = "macos")]
-            {
-                if !is_setting_enabled(key, prefs) {
-                    return HitEffect::None;
-                }
-                let next = if index == 0 {
-                    String::new()
-                } else if let Some(name) = crate::macos::system_sound_names().get(index - 1) {
-                    name.clone()
-                } else {
-                    return HitEffect::None;
-                };
-                crate::macos::play_notification_sound(&next);
-                let Some(slot) = sound_pref_mut(key, prefs) else {
-                    return HitEffect::None;
-                };
-                if *slot == next {
-                    return HitEffect::None;
-                }
-                *slot = next;
-                HitEffect::PrefsChanged
+            if !is_setting_enabled(key, prefs) {
+                return HitEffect::None;
             }
-            #[cfg(not(target_os = "macos"))]
-            {
-                let _ = index;
-                HitEffect::None
+            let sounds = crate::app::system_sound_names();
+            let next = if index == 0 {
+                String::new()
+            } else if let Some(name) = sounds.get(index - 1) {
+                name.clone()
+            } else {
+                return HitEffect::None;
+            };
+            crate::app::play_notification_sound(&next);
+            let Some(slot) = sound_pref_mut(key, prefs) else {
+                return HitEffect::None;
+            };
+            if *slot == next {
+                return HitEffect::None;
             }
+            *slot = next;
+            HitEffect::PrefsChanged
         }
         _ => HitEffect::None,
     }
@@ -1093,7 +1076,7 @@ pub(crate) fn toggle_fallback_font(current: Option<&str>, name: &str) -> Option<
     Some(list.join(", "))
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::agent::AgentKind;

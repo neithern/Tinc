@@ -1039,30 +1039,43 @@ pub(crate) fn format_size(bytes: u64) -> String {
     }
 }
 
-/// 读取系统剪贴板里的本地文件列表。
-fn read_clipboard_files() -> Vec<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        crate::macos::clipboard_files()
+/// 读取系统剪贴板里的本地文件列表与原始图片数据（主线程不执行 macOS TIFF→PNG 转码）。
+impl TincApp {
+    fn read_clipboard_files(&mut self) -> Vec<PathBuf> {
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos::clipboard_files()
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            self.clipboard_mut()
+                .map(Clipboard::get_file_list)
+                .unwrap_or_default()
+        }
+        #[cfg(not(unix))]
+        {
+            Vec::new()
+        }
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Vec::new()
-    }
-}
 
-/// 读取系统剪贴板里的原始图片数据（主线程不执行 TIFF→PNG 转码）。
-fn read_clipboard_image() -> Option<ClipboardImagePayload> {
-    #[cfg(target_os = "macos")]
-    {
-        crate::macos::pasteboard_image_raw().map(|img| match img {
-            crate::macos::ClipboardImage::Png(png) => ClipboardImagePayload::Png(png),
-            crate::macos::ClipboardImage::Tiff(tiff) => ClipboardImagePayload::Tiff(tiff),
-        })
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        None
+    fn read_clipboard_image(&mut self) -> Option<ClipboardImagePayload> {
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos::pasteboard_image_raw().map(|img| match img {
+                crate::macos::ClipboardImage::Png(png) => ClipboardImagePayload::Png(png),
+                crate::macos::ClipboardImage::Tiff(tiff) => ClipboardImagePayload::Tiff(tiff),
+            })
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            self.clipboard_mut()
+                .and_then(Clipboard::get_image_png)
+                .map(ClipboardImagePayload::Png)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
     }
 }
 
@@ -1238,14 +1251,14 @@ impl TincApp {
     ///
     /// 返回 `true` 表示已接管处理；返回 `false` 时由调用方按普通文本粘贴。
     pub(super) fn paste_files_or_image(&mut self, pane_id: u16, text_empty: bool) -> bool {
-        let files = read_clipboard_files();
+        let files = self.read_clipboard_files();
         if let Some(target) = self.resolve_pane_ssh(pane_id) {
             if !files.is_empty() {
                 self.start_remote_upload(pane_id, target, UploadPayload::Files(files));
                 return true;
             }
             if text_empty
-                && let Some(img) = read_clipboard_image()
+                && let Some(img) = self.read_clipboard_image()
             {
                 self.start_remote_upload(pane_id, target, UploadPayload::Image(img));
                 return true;
@@ -1263,7 +1276,7 @@ impl TincApp {
             return true;
         }
         if text_empty
-            && let Some(img) = read_clipboard_image()
+            && let Some(img) = self.read_clipboard_image()
         {
             let tx = self.transport_state.paste_state.paste_tx.clone();
             let wake = Arc::clone(&self.window_host.wake);

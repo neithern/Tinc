@@ -194,7 +194,7 @@ impl TincApp {
             .as_ref()
             .is_some_and(|w| w.is_maximized());
         match control {
-            WindowControl::Menu => tr("设置", "Settings"),
+            WindowControl::Menu => tr("菜单", "Menu"),
             WindowControl::Minimize => tr("最小化", "Minimize"),
             WindowControl::Maximize => {
                 if maximized {

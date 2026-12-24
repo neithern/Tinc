@@ -452,6 +452,7 @@ impl TincApp {
     /// - 目录：在该目录打开新终端标签；
     /// - 可执行文件或脚本：在其所在目录直接运行（不可执行文件则在其所在目录打开默认 Shell）；
     /// - `ssh://` 链接：解析主机、用户名与端口后在新标签启动 `ssh` 会话。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn open_targets(&mut self, targets: &[OpenTarget]) {
         for target in targets {
             match target {

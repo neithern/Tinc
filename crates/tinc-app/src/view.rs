@@ -32,8 +32,11 @@ pub(in crate::view) use fields::draw_bar_field;
 pub(crate) mod agent_icons;
 pub(in crate::view) mod agent_panel;
 pub(in crate::view) mod confirm;
+pub(in crate::view) mod popup_menu;
 pub(in crate::view) mod settings;
 pub(crate) use settings::clear_about_logo_caches;
+#[cfg(not(target_os = "macos"))]
+pub(crate) use settings::window_icon_rgba;
 pub(crate) mod terminal;
 pub(in crate::view) mod tooltip;
 
@@ -201,16 +204,38 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     let full = Rect::new(0.0, 0.0, app.window_host.window_geometry.window_size.0, app.window_host.window_geometry.window_size.1);
     app.ime.cursor = None;
     app.runtime_caches.render_cache.scrollbars.begin_frame();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let clip_radius = if app.uses_wayland_rounded_corners() {
+        crate::wayland_shadow::WAYLAND_CORNER_RADIUS / app.ui_zoom_factor()
+    } else {
+        0.0
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if clip_radius > 0.0 {
+        // 在透明 `ARGB8888` 表面上用 `within_rounded` 对整窗做抗锯齿圆角裁剪，
+        // 四个角的外侧像素恢复为全透明，与下方 `wl_subsurface` 外阴影无缝衔接。
+        frame.within_rounded(full, clip_radius, (0, 0), (0, 0, i32::MAX, i32::MAX), |frame| {
+            draw_contents(app, frame, full);
+            draw_window_border(app, frame, full, clip_radius);
+        });
+        return;
+    }
+    draw_contents(app, frame, full);
+    #[cfg(not(target_os = "macos"))]
+    draw_window_border(app, frame, full, 0.0);
+}
+
+fn draw_contents(app: &mut App, frame: &mut Frame<'_>, full: Rect) {
     if app.window_host.flags.is_settings_window {
         app.settings.backdrop = None;
         settings::draw(app, frame, false);
         if app.window_host.confirm.is_some() {
             confirm::draw(app, frame);
+        } else if app.window_host.popup_menu.is_some() {
+            popup_menu::draw(app, frame);
         } else {
             tooltip::draw(app, frame);
         }
-        #[cfg(not(target_os = "macos"))]
-        draw_window_border(app, frame, full);
         return;
     }
     let bg_animating = app.tabs_state.agent_panel.motion.is_some()
@@ -225,9 +250,11 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             frame.restore(&base, app.theme_state.palette.scrim_strong.alpha(0.0));
             app.settings.backdrop = Some(base);
             settings::draw(app, frame, false);
-            tooltip::draw(app, frame);
-            #[cfg(not(target_os = "macos"))]
-            draw_window_border(app, frame, full);
+            if app.window_host.popup_menu.is_some() {
+                popup_menu::draw(app, frame);
+            } else {
+                tooltip::draw(app, frame);
+            }
             return;
         }
         draw_window_chrome_bg(app, frame, full);
@@ -241,9 +268,11 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             app.settings.backdrop_at = Some(std::time::Instant::now());
         }
         settings::draw(app, frame, false);
-        tooltip::draw(app, frame);
-        #[cfg(not(target_os = "macos"))]
-        draw_window_border(app, frame, full);
+        if app.window_host.popup_menu.is_some() {
+            popup_menu::draw(app, frame);
+        } else {
+            tooltip::draw(app, frame);
+        }
         return;
     }
     app.settings.invalidate_backdrop();
@@ -258,16 +287,16 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     }
     if app.window_host.confirm.is_some() {
         confirm::draw(app, frame);
+    } else if app.window_host.popup_menu.is_some() {
+        popup_menu::draw(app, frame);
     } else {
         tooltip::draw(app, frame);
     }
-    #[cfg(not(target_os = "macos"))]
-    draw_window_border(app, frame, full);
 }
 
-/// 非 macOS 无边框窗口外缘 1px 细边框（最大化与全屏时隐藏）。
+/// 非 macOS 无边框窗口外缘 1px 细边框（最大化与全屏时隐藏；Wayland 浮动窗使用抗锯齿圆角描边）。
 #[cfg(not(target_os = "macos"))]
-fn draw_window_border(app: &App, frame: &mut Frame<'_>, full: Rect) {
+fn draw_window_border(app: &App, frame: &mut Frame<'_>, full: Rect, clip_radius: f32) {
     let suppress = app
         .window_host
         .window
@@ -277,6 +306,16 @@ fn draw_window_border(app: &App, frame: &mut Frame<'_>, full: Rect) {
         return;
     }
     let border = app.theme_state.palette.separator;
+    if clip_radius > 0.0 {
+        frame.stroke_rounded(
+            full.inset(0.5, 0.5),
+            (clip_radius - 0.5).max(0.0),
+            cpui_render::StrokeStyle::new(1.0),
+            border,
+            full,
+        );
+        return;
+    }
     frame.rect(Rect::new(full.x, full.y, full.w, 1.0), border);
     frame.rect(Rect::new(full.x, full.bottom() - 1.0, full.w, 1.0), border);
     frame.rect(Rect::new(full.x, full.y + 1.0, 1.0, full.h - 2.0), border);

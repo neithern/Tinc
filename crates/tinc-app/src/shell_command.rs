@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 /// macOS 系统默认 `PATH`（`/etc/paths`）中的命令行安装路径。
+#[cfg(target_os = "macos")]
 pub const LINK_PATH: &str = "/usr/local/bin/tinc";
 
 /// 符号链接的位置和它指向的 `tinc` 可执行文件。
@@ -20,6 +21,7 @@ pub struct Placement {
 }
 
 /// 从 `tinc --version` 输出（如 `"tinc 0.4.0\n"`）中提取版本号字符串。
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn parse_cli_version_output(stdout: &str) -> Option<&str> {
     let line = stdout.lines().next()?.trim();
     let ver = line.strip_prefix("tinc ").unwrap_or(line).trim();
@@ -86,7 +88,7 @@ pub struct Done {
     pub outcome: Option<Outcome>,
 }
 
-/// 返回当前运行方式下的安装位置（macOS 上始终指向 `/usr/local/bin/tinc`）。
+/// 返回当前运行方式下的安装位置（macOS 指向 `/usr/local/bin/tinc`，Linux 指向 `~/.local/bin/tinc`）。
 pub fn placement() -> Option<Placement> {
     #[cfg(target_os = "macos")]
     {
@@ -97,7 +99,17 @@ pub fn placement() -> Option<Placement> {
             target,
         })
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let exe = std::env::current_exe().ok()?;
+        let target = std::fs::canonicalize(&exe).unwrap_or(exe);
+        let home = crate::paths::cached_home()?;
+        Some(Placement {
+            link: PathBuf::from(home).join(".local/bin/tinc"),
+            target,
+        })
+    }
+    #[cfg(not(unix))]
     {
         None
     }
@@ -165,12 +177,65 @@ pub fn install(placement: &Placement) -> Outcome {
         std::fs::rename(&temporary, link)
     };
     match create() {
-        Ok(()) => Outcome::Installed,
+        Ok(()) => {
+            #[cfg(not(target_os = "macos"))]
+            install_linux_desktop_entry(&placement.target);
+            Outcome::Installed
+        }
         Err(e) => {
             let _ = std::fs::remove_file(&temporary);
             failure(&e)
         }
     }
+}
+
+/// 返回 Linux 用户级 XDG 数据目录（`$XDG_DATA_HOME` 或 `~/.local/share`）。
+#[cfg(all(unix, not(target_os = "macos")))]
+fn linux_data_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| crate::paths::cached_home().map(|h| PathBuf::from(h).join(".local/share")))
+}
+
+/// 在 Linux 用户目录写入 `tinc.desktop` 与 128×128 PNG 应用图标，使桌面启动器与停靠栏可按 `app_id = "tinc"` 识别图标。
+#[cfg(all(unix, not(target_os = "macos")))]
+fn install_linux_desktop_entry(target: &Path) {
+    let Some(data_home) = linux_data_home() else {
+        return;
+    };
+    let icon_dir = data_home.join("icons/hicolor/128x128/apps");
+    if std::fs::create_dir_all(&icon_dir).is_ok() {
+        let rgba = crate::view::window_icon_rgba(128);
+        if let Some(png_bytes) = crate::linux_chrome::encode_rgba_png(&rgba, 128, 128) {
+            let _ = std::fs::write(icon_dir.join("tinc.png"), &png_bytes);
+        }
+    }
+    let apps_dir = data_home.join("applications");
+    if std::fs::create_dir_all(&apps_dir).is_ok() {
+        let exec = target.to_string_lossy();
+        let desktop = format!(
+            "[Desktop Entry]\n\
+             Type=Application\n\
+             Name=Tinc\n\
+             Comment=AI Agent Terminal\n\
+             Exec=\"{exec}\" %F\n\
+             Icon=tinc\n\
+             Terminal=false\n\
+             Categories=System;TerminalEmulator;\n\
+             StartupWMClass=tinc\n"
+        );
+        let _ = std::fs::write(apps_dir.join("tinc.desktop"), desktop);
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn uninstall_linux_desktop_entry() {
+    let Some(data_home) = linux_data_home() else {
+        return;
+    };
+    let _ = std::fs::remove_file(data_home.join("applications/tinc.desktop"));
+    let _ = std::fs::remove_file(data_home.join("icons/hicolor/128x128/apps/tinc.png"));
 }
 
 /// 移除符号链接；只移除属于 Tinc 的链接。
@@ -188,7 +253,11 @@ pub fn uninstall(placement: &Placement) -> Outcome {
         _ => return Outcome::Occupied,
     }
     match std::fs::remove_file(link) {
-        Ok(()) => Outcome::Uninstalled,
+        Ok(()) => {
+            #[cfg(not(target_os = "macos"))]
+            uninstall_linux_desktop_entry();
+            Outcome::Uninstalled
+        }
         Err(e) => failure(&e),
     }
 }
@@ -228,7 +297,7 @@ pub fn run_authorized(placement: &Placement, installing: bool) -> Option<Outcome
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn authorized_script(command: &str, prompt: Option<&str>) -> String {
     let escape = |text: &str| text.replace('\\', r"\\").replace('"', "\\\"");
     let prompt = prompt.map_or_else(String::new, |p| format!(" with prompt \"{}\"", escape(p)));

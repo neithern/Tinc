@@ -257,6 +257,7 @@ impl KeySpec {
     }
 
     /// 返回供 macOS `NSMenuItem.keyEquivalent` 使用的字符或 `NSEvent` 功能键码。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) const fn macos_menu_key(self) -> &'static str {
         match self {
             Self::Char(b) => match b {
@@ -350,6 +351,7 @@ impl KeySpec {
     }
 
     /// 将主键映射为 macOS `<Carbon/HIToolbox/Events.h>` 硬件虚拟键码（`kVK_*`）。
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) const fn carbon_key_code(self) -> Option<u32> {
         Some(match self {
             Self::Char(b) => match b {
