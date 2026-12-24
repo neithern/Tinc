@@ -20,13 +20,10 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let y = ISLAND_MARGIN + (TOP_BAR - TAB_PILL_HEIGHT) / 2.0;
     let button_y = ISLAND_MARGIN + (TOP_BAR - BUTTON) / 2.0;
     let sidebar_btn = app.sidebar_button_rect();
-    let visible_w = app.agent_sidebar_visible_w();
     let bar_gap = crate::theme::TAB_GAP;
-    let left = if visible_w > 0.0 {
-        header.x
-    } else {
-        header.x.max(sidebar_btn.right() + bar_gap)
-    };
+    // 边栏收起/展开动画期间 `header.x` 会滑过红绿灯与边栏按钮区域，始终以 `sidebar_btn.right() + bar_gap`
+    // 作为标签栏左边界下限，避免动画中段标签页闪现到红绿灯下方。
+    let left = header.x.max(sidebar_btn.right() + bar_gap);
 
     let find = Rect::new(header.right() - BUTTONS_END - BUTTON, button_y, BUTTON, BUTTON);
     let connect = Rect::new(find.x - bar_gap - BUTTON, button_y, BUTTON, BUTTON);
