@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Tinc
+Comment=AI Agent Terminal
+Exec=/usr/bin/tinc %U
+Icon=tinc
+Terminal=false
+Categories=System;TerminalEmulator;
+MimeType=inode/directory;application/x-shellscript;text/x-shellscript;x-scheme-handler/ssh;
+StartupWMClass=tinc

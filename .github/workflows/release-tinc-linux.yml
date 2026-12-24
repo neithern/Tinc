@@ -98,20 +98,6 @@ jobs:
         run: |
           cargo build --release --locked --target "$TARGET" -p tinc -p tinc-pty -p acp-tty
           cargo test --locked -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty
-      - name: Prepare shared desktop entry
-        run: |
-          cat > tinc.desktop <<'DESKTOP'
-          [Desktop Entry]
-          Type=Application
-          Name=Tinc
-          Comment=AI Agent Terminal
-          Exec=/usr/bin/tinc %U
-          Icon=tinc
-          Terminal=false
-          Categories=System;TerminalEmulator;
-          MimeType=inode/directory;application/x-shellscript;text/x-shellscript;x-scheme-handler/ssh;
-          StartupWMClass=tinc
-          DESKTOP
       - name: Package tarball
         run: |
           set -euo pipefail
@@ -120,7 +106,7 @@ jobs:
           install -m 755 "target/$TARGET/release/tinc" "$stage/bin/tinc"
           install -m 755 "target/$TARGET/release/tinc-pty" "$stage/bin/tinc-pty"
           install -m 755 "target/$TARGET/release/acp-tty" "$stage/bin/acp-tty"
-          install -m 644 "tinc.desktop" "$stage/share/tinc.desktop"
+          install -m 644 "crates/tinc-app/assets/tinc.desktop" "$stage/share/tinc.desktop"
           install -m 644 "crates/tinc-app/assets/icon.svg" "$stage/share/tinc.svg"
           cat > "$stage/install.sh" <<'EOF'
           #!/usr/bin/env bash
@@ -177,7 +163,7 @@ jobs:
           install -Dm755 "$PWD/target/$TARGET/release/tinc" "%{buildroot}/usr/bin/tinc"
           install -Dm755 "$PWD/target/$TARGET/release/tinc-pty" "%{buildroot}/usr/bin/tinc-pty"
           install -Dm755 "$PWD/target/$TARGET/release/acp-tty" "%{buildroot}/usr/bin/acp-tty"
-          install -Dm644 "$PWD/tinc.desktop" "%{buildroot}/usr/share/applications/tinc.desktop"
+          install -Dm644 "$PWD/crates/tinc-app/assets/tinc.desktop" "%{buildroot}/usr/share/applications/tinc.desktop"
           install -Dm644 "$PWD/crates/tinc-app/assets/icon.svg" "%{buildroot}/usr/share/icons/hicolor/scalable/apps/tinc.svg"
 
           %files
@@ -204,7 +190,7 @@ jobs:
           install -m 755 "target/$TARGET/release/tinc" "$deb_root/usr/bin/tinc"
           install -m 755 "target/$TARGET/release/tinc-pty" "$deb_root/usr/bin/tinc-pty"
           install -m 755 "target/$TARGET/release/acp-tty" "$deb_root/usr/bin/acp-tty"
-          install -m 644 "tinc.desktop" "$deb_root/usr/share/applications/tinc.desktop"
+          install -m 644 "crates/tinc-app/assets/tinc.desktop" "$deb_root/usr/share/applications/tinc.desktop"
           install -m 644 "crates/tinc-app/assets/icon.svg" "$deb_root/usr/share/icons/hicolor/scalable/apps/tinc.svg"
           cat > "$deb_root/DEBIAN/control" <<EOF
           Package: tinc
@@ -265,3 +251,37 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           overwrite: true
+
+  publish:
+    name: Upload Linux release assets
+    if: github.event_name == 'push' && !github.event.deleted
+    needs: [version, assemble]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: Tinc-${{ env.VERSION }}-linux
+          path: dist
+      - name: Upload verified Linux assets to GitHub Release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          sha256sum --check --strict SHA256SUMS-linux
+          # 等待 macOS release 工作流完成创建 Release，避免并发创建冲突。
+          for _ in $(seq 1 60); do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              gh release upload "$TAG" --clobber -- *.tar.gz *.rpm *.deb SHA256SUMS-linux
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::Release $TAG was not found after waiting 15 minutes."
+          exit 1

@@ -226,11 +226,14 @@ impl Drop for UpdateCheckSendGuard {
 /// 后台下载与安装更新的完成结果。
 #[derive(Debug, Clone)]
 pub(super) enum UpdateDownloadResult {
-    /// 已静默替换 `.app` 包并验签，等待用户点击重启生效。
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    /// 已静默替换应用包或完成系统包升级，等待用户点击重启生效。
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
     InstalledAndReady { version: String, app_path: PathBuf },
-    /// 已完成下载并校验（当前为开发构建或无可写 `.app` 包），已通过系统打开 `.dmg`。
+    /// 已完成下载并校验（当前为开发构建或不可自动安装），已通过系统打开安装包或所在目录。
     OpenedDmg { version: String, dmg_path: PathBuf },
+    /// 用户取消了系统授权对话框（如 Linux `pkexec`），静默回退到可更新状态。
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Canceled { version: String, release_url: String },
     /// 下载、校验或安装失败（保留 Release 页面入口供手动下载）。
     Failed { reason: String, release_url: String },
 }
@@ -421,9 +424,9 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 触发指定版本的安装更新（macOS 走应用内下载安装，其他平台打开 Release 页面）。
+    /// 触发指定版本的安装更新（macOS 与 Linux 走应用内下载安装，其他平台打开 Release 页面）。
     pub(super) fn trigger_install_update(&self, version: String, release_url: String) {
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
             self.window_host.shell.install_update(version, release_url);
         } else {
             super::links::open_url(&release_url);
@@ -583,7 +586,7 @@ impl TincApp {
                     "Current version v{current}. Click below to download and install v{version}."
                 )
             });
-        let action_label = if cfg!(target_os = "macos") {
+        let action_label = if cfg!(any(target_os = "macos", target_os = "linux")) {
             tr("下载更新", "Download Update")
         } else {
             tr("前往发布页", "Open Release")
@@ -853,16 +856,40 @@ impl TincApp {
                 let file = dmg_path
                     .file_name()
                     .and_then(|s| s.to_str())
-                    .unwrap_or("Tinc.dmg")
+                    .unwrap_or(if cfg!(target_os = "macos") {
+                        "Tinc.dmg"
+                    } else {
+                        "Tinc"
+                    })
                     .to_owned();
                 self.emit_update_state(UpdateUiState::OpenedDmg {
                     version: version.clone(),
                     dmg_path,
                 });
                 if !suppress_toast {
-                    let text = crate::i18n::tr_fmt!("已下载 v{version}（{file}），请在镜像窗口拖入应用程序", "Downloaded v{version} ({file}): drag Tinc.app to Applications");
+                    let text = if cfg!(target_os = "macos") {
+                        crate::i18n::tr_fmt!(
+                            "已下载 v{version}（{file}），请在镜像窗口拖入应用程序",
+                            "Downloaded v{version} ({file}): drag Tinc.app to Applications"
+                        )
+                    } else {
+                        crate::i18n::tr_fmt!(
+                            "已下载并校验 v{version}（{file}），请在文件管理器中打开安装",
+                            "Downloaded & verified v{version} ({file}): open it to install"
+                        )
+                    };
                     self.show_notice_level(NoticeLevel::Success, text);
                 }
+            }
+            UpdateDownloadResult::Canceled {
+                version,
+                release_url,
+            } => {
+                self.emit_update_state(UpdateUiState::Available {
+                    latest: version,
+                    release_url,
+                    notes: None,
+                });
             }
             UpdateDownloadResult::Failed {
                 reason,
@@ -1055,6 +1082,7 @@ fn parse_github_release_value(val: &Json) -> Option<(String, String, Option<Stri
 }
 
 /// 根据版本号与 CPU 架构生成与 GitHub Release 工作流一致的 DMG 文件名。
+#[cfg(any(not(target_os = "linux"), test))]
 fn dmg_asset_name(version: &str, arch: &str) -> Option<String> {
     let suffix = match arch {
         "aarch64" => "arm64",
@@ -1173,7 +1201,19 @@ fn download_and_install_update(
         )
         .to_owned());
     };
-    let Some(dmg_name) = dmg_asset_name(&clean_ver, std::env::consts::ARCH) else {
+    #[cfg(target_os = "linux")]
+    let linux_mode = linux::detect_install_mode();
+    #[cfg(target_os = "linux")]
+    let (asset_name, sums_asset_name) = (
+        linux::linux_asset_name(&clean_ver, std::env::consts::ARCH, linux_mode.asset_ext()),
+        "SHA256SUMS-linux",
+    );
+    #[cfg(not(target_os = "linux"))]
+    let (asset_name, sums_asset_name) = (
+        dmg_asset_name(&clean_ver, std::env::consts::ARCH),
+        "SHA256SUMS",
+    );
+    let Some(dmg_name) = asset_name else {
         return fail(
             tr("当前系统架构暂不支持自动更新", "Automatic update is unsupported on this architecture")
                 .to_owned(),
@@ -1279,7 +1319,7 @@ fn download_and_install_update(
         }
     }
 
-    let Some(sums_url) = release_asset_url(&clean_ver, "SHA256SUMS") else {
+    let Some(sums_url) = release_asset_url(&clean_ver, sums_asset_name) else {
         let _ = std::fs::remove_file(&dmg_path);
         return fail(
             tr("更新校验文件地址无效，已取消安装", "Invalid update checksum URL; installation cancelled")
@@ -1351,10 +1391,34 @@ fn download_and_install_update(
         }
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        return match linux::install_verified_package(&linux_mode, &dmg_path, &dir) {
+            linux::LinuxInstallOutcome::InstalledAndReady { exe_path } => {
+                UpdateDownloadResult::InstalledAndReady {
+                    version: clean_ver,
+                    app_path: exe_path,
+                }
+            }
+            linux::LinuxInstallOutcome::OpenedPackage { pkg_path } => {
+                UpdateDownloadResult::OpenedDmg {
+                    version: clean_ver,
+                    dmg_path: pkg_path,
+                }
+            }
+            linux::LinuxInstallOutcome::Canceled => UpdateDownloadResult::Canceled {
+                version: clean_ver,
+                release_url: release_url.to_owned(),
+            },
+            linux::LinuxInstallOutcome::Failed(reason) => fail(reason),
+        };
+    }
+
     #[cfg(target_os = "macos")]
     {
         let _ = Command::new("open").arg(&dmg_path).status();
     }
+    #[cfg(not(target_os = "linux"))]
     UpdateDownloadResult::OpenedDmg {
         version: clean_ver,
         dmg_path,
@@ -1362,11 +1426,14 @@ fn download_and_install_update(
 }
 
 fn verify_sha256(path: &Path, expected_hex: &str) -> bool {
-    let Ok(out) = Command::new("/usr/bin/shasum")
+    #[cfg(target_os = "macos")]
+    let out = Command::new("/usr/bin/shasum")
         .args(["-a", "256"])
         .arg(path)
-        .output()
-    else {
+        .output();
+    #[cfg(not(target_os = "macos"))]
+    let out = Command::new("sha256sum").arg(path).output();
+    let Ok(out) = out else {
         return false;
     };
     if !out.status.success() {
@@ -1902,6 +1969,10 @@ fn normalized_release_version(raw: &str) -> Option<String> {
 pub(crate) fn is_newer(remote: &str, local: &str) -> Option<bool> {
     Some(parse_semver(remote)? > parse_semver(local)?)
 }
+
+#[cfg(any(target_os = "linux", test))]
+#[path = "update_linux.rs"]
+mod linux;
 
 #[cfg(test)]
 #[path = "update_tests.rs"]

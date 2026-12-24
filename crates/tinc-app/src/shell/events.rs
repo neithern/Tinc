@@ -314,7 +314,22 @@ impl ApplicationHandler<TincEvent> for TincShell {
                         .args(["-c", "sleep 0.3 && open -n \"$1\"", "_", path_str])
                         .spawn();
                 }
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(all(unix, not(target_os = "macos")))]
+                if let Some(path_str) = app_path.to_str() {
+                    use std::process::{Command, Stdio};
+                    let _ = Command::new("/bin/sh")
+                        .args([
+                            "-c",
+                            "sleep 0.3; exec \"$1\" >/dev/null 2>&1 </dev/null",
+                            "_",
+                            path_str,
+                        ])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn();
+                }
+                #[cfg(not(unix))]
                 let _ = app_path;
                 event_loop.exit();
                 return;

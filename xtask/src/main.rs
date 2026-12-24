@@ -1,11 +1,12 @@
-//! Tinc 独立仓开发与打包自动化（`cargo run -p xtask -- tinc-app | tinc-dmg | agent-icons | check-links`）。
+//! Tinc 独立仓开发与打包自动化（`cargo xtask <tinc-app | tinc-dmg | linux-install | linux-uninstall | agent-icons | check-links>`）。
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
-mod dmg;
-mod tinc_dmg;
 mod agent_icons;
+mod dmg;
+mod linux;
+mod tinc_dmg;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -17,9 +18,11 @@ fn main() -> ExitCode {
             }),
         Some("tinc-dmg") => dmg_options(&args[1..])
             .and_then(|(app, output)| tinc_dmg::dmg(app, output)),
+        Some("linux-install") => linux_install_options(&args[1..]).and_then(linux::install),
+        Some("linux-uninstall") => linux_uninstall_options(&args[1..]).and_then(linux::uninstall),
         Some("agent-icons") => agent_icons::generate(&root()),
         Some("check-links") => check_links(),
-        _ => Err("用法: cargo run -p xtask -- <tinc-app [--target <triple>] [--no-build] | tinc-dmg [--app <Tinc.app>] [--output <path>] | agent-icons | check-links>".into()),
+        _ => Err("用法: cargo xtask <tinc-app [--target <triple>] [--no-build] | tinc-dmg [--app <Tinc.app>] [--output <path>] | linux-install [--prefix <dir> | --system] [--target <triple>] [--no-build] | linux-uninstall [--prefix <dir> | --system] | agent-icons | check-links>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -75,6 +78,55 @@ fn dmg_options(args: &[String]) -> Result<(Option<&Path>, Option<&Path>), String
         }
     }
     Ok((app, output))
+}
+
+fn linux_install_options(args: &[String]) -> Result<linux::InstallOptions<'_>, String> {
+    let mut opts = linux::InstallOptions::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--prefix" => {
+                let value = args.get(i + 1).ok_or("--prefix 缺少安装目录")?;
+                opts.prefix = Some(Path::new(value.as_str()));
+                i += 2;
+            }
+            "--system" => {
+                opts.prefix = Some(Path::new("/usr"));
+                i += 1;
+            }
+            "--target" => {
+                let value = args.get(i + 1).ok_or("--target 缺少目标三元组")?;
+                opts.target = Some(value.as_str());
+                i += 2;
+            }
+            "--no-build" | "--prebuilt" => {
+                opts.prebuilt = true;
+                i += 1;
+            }
+            other => return Err(format!("未知参数: {other}")),
+        }
+    }
+    Ok(opts)
+}
+
+fn linux_uninstall_options(args: &[String]) -> Result<Option<&Path>, String> {
+    let mut prefix = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--prefix" => {
+                let value = args.get(i + 1).ok_or("--prefix 缺少安装目录")?;
+                prefix = Some(Path::new(value.as_str()));
+                i += 2;
+            }
+            "--system" => {
+                prefix = Some(Path::new("/usr"));
+                i += 1;
+            }
+            other => return Err(format!("未知参数: {other}")),
+        }
+    }
+    Ok(prefix)
 }
 
 /// 仓库根目录（`xtask` 所在目录的上一级）。

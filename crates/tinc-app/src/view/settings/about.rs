@@ -271,7 +271,17 @@ pub(super) fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: 
             true,
         ),
         UpdateUiState::OpenedDmg { version, .. } => (
-            crate::i18n::tr_fmt!("已下载 v{version}，请在镜像窗口拖入应用程序", "Downloaded v{version}: drag Tinc.app to Applications"),
+            if cfg!(target_os = "macos") {
+                crate::i18n::tr_fmt!(
+                    "已下载 v{version}，请在镜像窗口拖入应用程序",
+                    "Downloaded v{version}: drag Tinc.app to Applications"
+                )
+            } else {
+                crate::i18n::tr_fmt!(
+                    "已下载 v{version}，请在文件管理器中打开安装",
+                    "Downloaded v{version}: open the package to install"
+                )
+            },
             p.accent,
             tr("重新检查", "Recheck"),
             false,
