@@ -1184,6 +1184,30 @@ fn cmd_preview(args: &[String]) -> ExitCode {
                     return ExitCode::SUCCESS;
                 }
             }
+            #[cfg(target_os = "linux")]
+            {
+                use std::process::{Command, Stdio};
+                let mut opened = 0usize;
+                for path in &resolved {
+                    if Command::new("xdg-open")
+                        .arg(path)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn()
+                        .is_ok()
+                    {
+                        opened += 1;
+                    }
+                }
+                if opened > 0 {
+                    if temps.has_files() && spawn_delayed_cleanup_watcher(temps.files()) {
+                        temps.hand_off();
+                    }
+                    println!(r#"{{"ok":true,"count":{opened},"fallback":"xdg-open"}}"#);
+                    return ExitCode::SUCCESS;
+                }
+            }
             eprintln!("tinc preview: {err}");
             ExitCode::FAILURE
         }
@@ -1381,6 +1405,28 @@ fn spawn_qlmanage_cleanup_watcher(pid: u32, files: &[PathBuf]) -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     cmd.spawn().is_ok()
+}
+
+/// Linux 下 `xdg-open` 启动外部查看器后会立即退出；延迟 60 秒再清理 `tinc preview -` 的 stdin 临时文件，
+/// 让外部查看器有充足时间读取，同时不阻塞 CLI 返回。
+#[cfg(target_os = "linux")]
+fn spawn_delayed_cleanup_watcher(files: &[PathBuf]) -> bool {
+    use std::process::{Command, Stdio};
+
+    if files.is_empty() {
+        return true;
+    }
+    const SCRIPT: &str = "sleep 60; rm -f -- \"$@\"";
+    Command::new("/bin/sh")
+        .arg("-c")
+        .arg(SCRIPT)
+        .arg("tinc-preview-cleanup")
+        .args(files)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .is_ok()
 }
 
 fn cmd_mcp(args: &[String]) -> ExitCode {

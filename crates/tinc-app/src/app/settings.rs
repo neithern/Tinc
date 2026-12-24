@@ -255,11 +255,11 @@ impl Page {
             },
             SettingSection {
                 title: SectionTitle::Tr("剪贴板与提示", "Clipboard & Alerts"),
-                items: &[K::CopyOnSelect, K::Osc52Write, K::BellMode],
+                items: &[K::CopyOnSelect, K::Osc52Write, K::BellMode, K::BellSound],
             },
         ];
 
-        const AGENT_SECTIONS_MAC: &[SettingSection] = &[
+        const AGENT_SECTIONS: &[SettingSection] = &[
             SettingSection {
                 title: SectionTitle::Tr("快捷指令", "Inline Commands"),
                 items: &[
@@ -276,25 +276,6 @@ impl Page {
                     K::InlineAgentAttachErrorContext,
                     K::AgentNotify,
                     K::AgentNotifySound,
-                ],
-            },
-        ];
-        const AGENT_SECTIONS_OTHER: &[SettingSection] = &[
-            SettingSection {
-                title: SectionTitle::Tr("快捷指令", "Inline Commands"),
-                items: &[
-                    K::InlineAgentEnabled,
-                    K::DefaultAgent,
-                    K::InlineAgentPermissionMode,
-                    K::InlineAgentExtraArgs,
-                ],
-            },
-            SettingSection {
-                title: SectionTitle::Tr("上下文与通知", "Context & Notifications"),
-                items: &[
-                    K::InlineAgentContinue,
-                    K::InlineAgentAttachErrorContext,
-                    K::AgentNotify,
                 ],
             },
         ];
@@ -340,13 +321,7 @@ impl Page {
                     INTERACTION_SECTIONS_OTHER
                 }
             }
-            Page::Agent => {
-                if is_macos {
-                    AGENT_SECTIONS_MAC
-                } else {
-                    AGENT_SECTIONS_OTHER
-                }
-            }
+            Page::Agent => AGENT_SECTIONS,
             Page::Integration => INTEGRATION_SECTIONS,
             Page::Shortcuts | Page::About => &[],
         }
@@ -669,8 +644,8 @@ pub(crate) enum Hit {
     /// 切换是否将 Tinc 设为 macOS 默认终端。
     #[cfg(target_os = "macos")]
     ToggleDefaultTerminal,
-    /// 安装、更新或卸载命令行入口（macOS `/usr/local/bin/tinc`，Linux `~/.local/bin/tinc` + 桌面启动器）。
-    #[cfg(unix)]
+    /// 安装、更新或卸载 `/usr/local/bin/tinc` 命令行入口。
+    #[cfg(target_os = "macos")]
     ToggleShellCommand,
     /// 安装或更新 `herdr-core`（`hc`）命令行工具。
     InstallHerdrCore,
@@ -843,7 +818,7 @@ pub(crate) enum HitEffect {
     #[cfg(target_os = "macos")]
     ToggleDefaultTerminal,
     /// 点击了「安装 / 更新 / 卸载 tinc 命令」。
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     ToggleShellCommand,
     /// 点击了「安装 / 更新 herdr-core」。
     InstallHerdrCore,
@@ -889,7 +864,7 @@ pub(crate) struct SettingsProbeResult {
     pub pty_daemon_status: Option<tinc_pty::client::DaemonProbeInfo>,
     #[cfg(target_os = "macos")]
     pub default_terminal: bool,
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     pub shell_command_status: crate::shell_command::InstallStatus,
     pub clear_notices: bool,
 }
@@ -980,14 +955,14 @@ pub(crate) struct SettingsUi {
     /// Tinc 当前是否为 macOS 系统默认终端。
     #[cfg(target_os = "macos")]
     pub default_terminal: bool,
-    /// `tinc` 命令行入口当前的安装状态。
-    #[cfg(unix)]
+    /// `/usr/local/bin/tinc` 命令行入口当前的安装状态。
+    #[cfg(target_os = "macos")]
     pub shell_command_status: crate::shell_command::InstallStatus,
     /// 是否正在等待系统授权完成安装或卸载。
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     pub shell_command_busy: bool,
     /// 最近一次安装或卸载命令行入口的简短提示（文案，是否错误）。
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     pub shell_command_notice: Option<(String, bool)>,
     /// 当前探测到的 `herdr-core`（`hc`）可执行文件路径；未安装时为 `None`。
     pub hc_bin_path: Option<String>,
@@ -1051,11 +1026,11 @@ impl Default for SettingsUi {
             backdrop_at: None,
             #[cfg(target_os = "macos")]
             default_terminal: false,
-            #[cfg(unix)]
+            #[cfg(target_os = "macos")]
             shell_command_status: crate::shell_command::InstallStatus::NotInstalled,
-            #[cfg(unix)]
+            #[cfg(target_os = "macos")]
             shell_command_busy: false,
-            #[cfg(unix)]
+            #[cfg(target_os = "macos")]
             shell_command_notice: None,
             hc_bin_path: None,
             hc_installing: false,
@@ -1161,7 +1136,7 @@ impl SettingsUi {
                 pty_daemon_status: tinc_pty::client::DaemonClient::probe_active_info(),
                 #[cfg(target_os = "macos")]
                 default_terminal: crate::macos::is_default_terminal(),
-                #[cfg(unix)]
+                #[cfg(target_os = "macos")]
                 shell_command_status: crate::shell_command::current_status(),
                 clear_notices,
             };
@@ -1199,9 +1174,6 @@ impl SettingsUi {
             #[cfg(target_os = "macos")]
             {
                 self.default_terminal = res.default_terminal;
-            }
-            #[cfg(unix)]
-            {
                 self.shell_command_status = res.shell_command_status;
                 if res.clear_notices && !self.shell_command_busy {
                     self.shell_command_notice = None;

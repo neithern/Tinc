@@ -148,6 +148,10 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 self.spawn_window(event_loop);
             }
         }
+        if !self.initial_open_targets.is_empty() {
+            let targets = std::mem::take(&mut self.initial_open_targets);
+            let _ = self.proxy.send_event(TincEvent::OpenTargets(targets));
+        }
         if !self.menus_installed {
             self.menus_installed = true;
             #[cfg(target_os = "macos")]
@@ -245,7 +249,6 @@ impl ApplicationHandler<TincEvent> for TincShell {
                     slot.app.on_ime_commit(&text);
                 }
             }
-            #[cfg(target_os = "macos")]
             TincEvent::OpenTargets(targets) => {
                 if !self.windows.iter().any(super::WindowSlot::is_open_normal) {
                     self.spawn_window(event_loop);
@@ -459,6 +462,10 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 if !focused {
                     app.dismiss_popup();
                 }
+                #[cfg(all(unix, not(target_os = "macos")))]
+                if let Some(window) = &app.window_host.window {
+                    crate::x11::xim::focus(window, focused);
+                }
                 app.on_focus(focused);
                 #[cfg(target_os = "macos")]
                 if !focused
@@ -487,7 +494,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
             WindowEvent::DroppedFile(path) => {
                 #[cfg(all(unix, not(target_os = "macos")))]
                 if let Some(window) = &app.window_host.window
-                    && let Some((x, y)) = crate::linux_chrome::x11_mouse_location(window)
+                    && let Some((x, y)) = crate::x11::mouse_location(window)
                 {
                     let zoom = app.ui_zoom_factor();
                     app.pointer.input_state.mouse = (x / zoom, y / zoom);
@@ -500,9 +507,22 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 ..
             } => {
                 app.track_option_side(&event);
-                #[cfg(target_os = "macos")]
-                let event = crate::macos::with_inserted_text(event);
-                app.on_key(&event);
+                #[cfg(all(unix, not(target_os = "macos")))]
+                let forwarded = app
+                    .window_host
+                    .window
+                    .as_ref()
+                    .is_some_and(|window| crate::x11::xim::key(window, &event));
+                #[cfg(not(all(unix, not(target_os = "macos"))))]
+                let forwarded = false;
+                if forwarded {
+                    #[cfg(all(unix, not(target_os = "macos")))]
+                    app.poll_xim();
+                } else {
+                    #[cfg(target_os = "macos")]
+                    let event = crate::macos::with_inserted_text(event);
+                    app.on_key(&event);
+                }
             }
             WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
                 app.on_ime_preedit(&text, cursor);
@@ -590,12 +610,26 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 );
             }
         }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let xim_wake = {
+            if crate::x11::xim::poll() {
+                for slot in &mut self.windows {
+                    if !slot.app.window_host.flags.should_close {
+                        slot.app.poll_xim();
+                    }
+                }
+            }
+            crate::x11::xim::poll_interval().map(|delay| std::time::Instant::now() + delay)
+        };
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        let xim_wake: Option<std::time::Instant> = None;
         let update_wake = self.poll_auto_update_check();
         let wake = self
             .windows
             .iter_mut()
             .filter_map(|slot| slot.app.next_wake())
             .chain(update_wake)
+            .chain(xim_wake)
             .min();
         event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }

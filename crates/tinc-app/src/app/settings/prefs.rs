@@ -161,7 +161,8 @@ impl Osc52Policy {
 }
 
 /// 默认提示音效名称（macOS `/System/Library/Sounds/Glass.aiff`）；空字符串表示系统默认 `NSBeep`。
-pub(crate) const DEFAULT_NOTIFICATION_SOUND: &str = "Glass";
+pub(crate) const DEFAULT_NOTIFICATION_SOUND: &str =
+    if cfg!(target_os = "macos") { "Glass" } else { "bell" };
 
 /// 终端响铃（BEL / `\x07`）提示方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

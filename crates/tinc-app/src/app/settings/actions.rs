@@ -572,7 +572,7 @@ pub(crate) fn apply_hit(
         }
         #[cfg(target_os = "macos")]
         Hit::ToggleDefaultTerminal => HitEffect::ToggleDefaultTerminal,
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
         Hit::ToggleShellCommand => HitEffect::ToggleShellCommand,
         Hit::InstallHerdrCore => HitEffect::InstallHerdrCore,
         Hit::InstallAgent(kind) => HitEffect::InstallAgent(kind),

@@ -146,6 +146,8 @@ impl TincApp {
                 cursor: None,
                 last_cursor: None,
                 allowed: None,
+                #[cfg(all(unix, not(target_os = "macos")))]
+                last_focus: None,
             }),
             settings: Box::new(settings::SettingsUi::default()),
             pointer: Box::new(PointerState {

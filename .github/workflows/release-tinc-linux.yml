@@ -1,0 +1,267 @@
+name: Tinc Linux release
+
+on:
+  push:
+    tags:
+      - 'tinc-v[0-9]*.[0-9]*.[0-9]*'
+      - 'v[0-9]*.[0-9]*.[0-9]*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tinc-linux-release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Validate package version
+    if: github.event_name == 'workflow_dispatch' || !github.event.deleted
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      tag: ${{ steps.package.outputs.tag }}
+      commit: ${{ steps.package.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: package
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          version = Path("VERSION").read_text(encoding="utf-8").strip()
+          core = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
+          semver = core + r"(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?"
+          if not re.fullmatch(semver, version):
+              raise SystemExit(f"Invalid VERSION value: {version!r}")
+
+          tag = f"tinc-v{version}"
+          if os.environ["GITHUB_EVENT_NAME"] == "push":
+              ref_name = os.environ["GITHUB_REF_NAME"]
+              if ref_name.startswith("tinc-v"):
+                  tag_version = ref_name[len("tinc-v"):]
+                  if tag_version != version:
+                      raise SystemExit(f"Release tag {ref_name!r} does not match VERSION {version!r}")
+                  tag = ref_name
+              elif re.fullmatch(core, version) and ref_name == f"v{version}":
+                  tag = ref_name
+              else:
+                  raise SystemExit(f"Unsupported tag format: {ref_name!r}")
+
+          commit = os.environ["GITHUB_SHA"]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"version={version}\n")
+              fh.write(f"tag={tag}\n")
+              fh.write(f"commit={commit}\n")
+          PY
+
+  build:
+    name: Build Linux (${{ matrix.arch }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      ARCH: ${{ matrix.arch }}
+      TARGET: ${{ matrix.target }}
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Install Linux packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm
+      - name: Install Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install stable
+          rustup target add "$TARGET"
+      - name: Build release binaries
+        run: |
+          cargo build --release --locked --target "$TARGET" -p tinc -p tinc-pty -p acp-tty
+          cargo test --locked -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty
+      - name: Prepare shared desktop entry
+        run: |
+          cat > tinc.desktop <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=Tinc
+          Comment=AI Agent Terminal
+          Exec=/usr/bin/tinc %U
+          Icon=tinc
+          Terminal=false
+          Categories=System;TerminalEmulator;
+          MimeType=inode/directory;application/x-shellscript;text/x-shellscript;x-scheme-handler/ssh;
+          StartupWMClass=tinc
+          DESKTOP
+      - name: Package tarball
+        run: |
+          set -euo pipefail
+          stage="tinc-$VERSION-linux-$ARCH"
+          mkdir -p "$stage/bin" "$stage/share"
+          install -m 755 "target/$TARGET/release/tinc" "$stage/bin/tinc"
+          install -m 755 "target/$TARGET/release/tinc-pty" "$stage/bin/tinc-pty"
+          install -m 755 "target/$TARGET/release/acp-tty" "$stage/bin/acp-tty"
+          install -m 644 "tinc.desktop" "$stage/share/tinc.desktop"
+          install -m 644 "crates/tinc-app/assets/icon.svg" "$stage/share/tinc.svg"
+          cat > "$stage/install.sh" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          DATA_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}"
+          PREFIX="${DATA_HOME}/tinc"
+          BIN_DIR="${HOME}/.local/bin"
+          APPS_DIR="${DATA_HOME}/applications"
+          ICON_DIR="${DATA_HOME}/icons/hicolor/scalable/apps"
+          mkdir -p "$PREFIX/bin" "$BIN_DIR" "$APPS_DIR" "$ICON_DIR"
+          install -m 755 "$DIR/bin/tinc" "$PREFIX/bin/tinc"
+          install -m 755 "$DIR/bin/tinc-pty" "$PREFIX/bin/tinc-pty"
+          install -m 755 "$DIR/bin/acp-tty" "$PREFIX/bin/acp-tty"
+          ln -sfn "$PREFIX/bin/tinc" "$BIN_DIR/tinc"
+          install -m 644 "$DIR/share/tinc.svg" "$ICON_DIR/tinc.svg"
+          sed "s|^Exec=.*|Exec=${PREFIX}/bin/tinc %U|" "$DIR/share/tinc.desktop" > "$APPS_DIR/tinc.desktop"
+          chmod 644 "$APPS_DIR/tinc.desktop"
+          echo "Installed Tinc to $PREFIX/bin/tinc (symlinked at $BIN_DIR/tinc) and desktop entry to $APPS_DIR/tinc.desktop."
+          EOF
+          chmod 755 "$stage/install.sh"
+          archive="Tinc-$VERSION-linux-$ARCH.tar.gz"
+          tar -czf "$archive" "$stage"
+          test -s "$archive"
+      - name: Package RPM
+        run: |
+          set -euo pipefail
+          rpm_ver="${VERSION%%-*}"
+          if [[ "$VERSION" == *-* ]]; then
+            rpm_rel="0.${VERSION#*-}"
+            rpm_rel="${rpm_rel//-/.}"
+          else
+            rpm_rel="1"
+          fi
+          topdir="$PWD/rpmbuild"
+          mkdir -p "$topdir"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          cat > "$topdir/SPECS/tinc.spec" <<EOF
+          %define debug_package %{nil}
+          %define _build_id_links none
+          Name:           tinc
+          Version:        ${rpm_ver}
+          Release:        ${rpm_rel}
+          Summary:        AI Agent Terminal
+          License:        Apache-2.0
+          URL:            https://github.com/nanling/Tinc
+          AutoReqProv:    no
+          Requires:       libxkbcommon
+          Recommends:     xdg-utils
+
+          %description
+          Tinc is an AI Agent terminal built in Rust.
+
+          %install
+          install -Dm755 "$PWD/target/$TARGET/release/tinc" "%{buildroot}/usr/bin/tinc"
+          install -Dm755 "$PWD/target/$TARGET/release/tinc-pty" "%{buildroot}/usr/bin/tinc-pty"
+          install -Dm755 "$PWD/target/$TARGET/release/acp-tty" "%{buildroot}/usr/bin/acp-tty"
+          install -Dm644 "$PWD/tinc.desktop" "%{buildroot}/usr/share/applications/tinc.desktop"
+          install -Dm644 "$PWD/crates/tinc-app/assets/icon.svg" "%{buildroot}/usr/share/icons/hicolor/scalable/apps/tinc.svg"
+
+          %files
+          /usr/bin/tinc
+          /usr/bin/tinc-pty
+          /usr/bin/acp-tty
+          /usr/share/applications/tinc.desktop
+          /usr/share/icons/hicolor/scalable/apps/tinc.svg
+          EOF
+          rpmbuild -bb --define "_topdir $topdir" --target "$ARCH" "$topdir/SPECS/tinc.spec"
+          rpm_src="$(find "$topdir/RPMS" -name '*.rpm' -type f | head -n 1)"
+          test -s "$rpm_src"
+          cp "$rpm_src" "Tinc-$VERSION-linux-$ARCH.rpm"
+      - name: Package DEB
+        run: |
+          set -euo pipefail
+          if [[ "$ARCH" == "x86_64" ]]; then
+            deb_arch="amd64"
+          else
+            deb_arch="arm64"
+          fi
+          deb_root="$PWD/debroot"
+          mkdir -p "$deb_root/DEBIAN" "$deb_root/usr/bin" "$deb_root/usr/share/applications" "$deb_root/usr/share/icons/hicolor/scalable/apps"
+          install -m 755 "target/$TARGET/release/tinc" "$deb_root/usr/bin/tinc"
+          install -m 755 "target/$TARGET/release/tinc-pty" "$deb_root/usr/bin/tinc-pty"
+          install -m 755 "target/$TARGET/release/acp-tty" "$deb_root/usr/bin/acp-tty"
+          install -m 644 "tinc.desktop" "$deb_root/usr/share/applications/tinc.desktop"
+          install -m 644 "crates/tinc-app/assets/icon.svg" "$deb_root/usr/share/icons/hicolor/scalable/apps/tinc.svg"
+          cat > "$deb_root/DEBIAN/control" <<EOF
+          Package: tinc
+          Version: ${VERSION}
+          Section: utils
+          Priority: optional
+          Architecture: ${deb_arch}
+          Maintainer: Tinc Contributors
+          Depends: libc6, libxkbcommon0, libwayland-client0 | libx11-6
+          Recommends: xdg-utils
+          Homepage: https://github.com/nanling/Tinc
+          Description: AI Agent Terminal
+           Tinc is an AI Agent terminal built in Rust.
+          EOF
+          dpkg-deb --build --root-owner-group "$deb_root" "Tinc-$VERSION-linux-$ARCH.deb"
+          test -s "Tinc-$VERSION-linux-$ARCH.deb"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tinc-linux-${{ matrix.arch }}
+          path: |
+            Tinc-${{ env.VERSION }}-linux-${{ matrix.arch }}.tar.gz
+            Tinc-${{ env.VERSION }}-linux-${{ matrix.arch }}.rpm
+            Tinc-${{ env.VERSION }}-linux-${{ matrix.arch }}.deb
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  assemble:
+    name: Assemble Linux release artifacts
+    needs: [version, build]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: tinc-linux-*
+          merge-multiple: true
+          path: packages
+      - name: Verify archives and generate checksums
+        run: |
+          set -euo pipefail
+          mkdir dist
+          for arch in x86_64 aarch64; do
+            for ext in tar.gz rpm deb; do
+              name="Tinc-$VERSION-linux-$arch.$ext"
+              test -s "packages/$name"
+              mv "packages/$name" dist/
+            done
+          done
+          cd dist
+          sha256sum -- *.tar.gz *.rpm *.deb > SHA256SUMS-linux
+          sha256sum --check --strict SHA256SUMS-linux
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Tinc-${{ env.VERSION }}-linux
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true

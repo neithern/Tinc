@@ -414,7 +414,7 @@ pub(crate) struct PlatformState {
     pub(crate) window_controls: crate::linux_chrome::WindowControls,
     /// Linux 门户文件对话框打开期间持有的父窗口导出守卫（关闭时在主线程释放）。
     #[cfg(all(unix, not(target_os = "macos")))]
-    pub(crate) portal_parent: Option<crate::linux_chrome::ParentWindow>,
+    pub(crate) portal_parent: Option<crate::portal::ParentWindow>,
     /// Wayland 客户端四边同步外阴影子表面（非 Wayland 或不支持子表面时为 `None`）。
     #[cfg(all(unix, not(target_os = "macos")))]
     pub(crate) wayland_shadow: Option<crate::wayland_shadow::WaylandShadow>,

@@ -682,6 +682,9 @@ impl TincShell {
                 // 避免析构顺序倒置（`wl_display` 先关闭或 `windowShouldClose:` 内析构 `NSThemeFrame`）。
                 #[cfg(all(unix, not(target_os = "macos")))]
                 {
+                    if let Some(window) = &slot.app.window_host.window {
+                        crate::x11::xim::close(window);
+                    }
                     slot.app.window_host.platform_state.wayland_shadow = None;
                     slot.app.window_host.platform_state.portal_parent = None;
                 }

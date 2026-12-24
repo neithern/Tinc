@@ -14,7 +14,6 @@ use cpui_render::FontSystem;
 use winc_config::Config;
 use winit::event_loop::{EventLoop, EventLoopProxy};
 
-#[cfg(target_os = "macos")]
 use crate::app::OpenTarget;
 use crate::app::state::{SavedWindow, SharedUiState, TincState};
 use crate::app::{NoticeLevel, SettingsChange, TincApp, ToastAction, ToastActionKind};
@@ -195,8 +194,7 @@ pub(crate) enum TincEvent {
     /// macOS 字符面板（表情与符号）等在按键外提交的原生文字。
     #[cfg(target_os = "macos")]
     NativeText(u32, String),
-    /// 访达「打开方式」、拖到程序坞、`ssh://` 链接或「服务 → 在 Tinc 中打开」交来的目标。
-    #[cfg(target_os = "macos")]
+    /// 访达/桌面文件管理器「打开方式」、拖到程序坞、`ssh://` 链接或命令行位置参数交来的打开目标。
     OpenTargets(Vec<OpenTarget>),
     /// 后台 macOS 管理员授权安装/卸载 `/usr/local/bin/tinc` 完成。
     #[cfg(target_os = "macos")]
@@ -327,6 +325,8 @@ pub struct TincShell {
     pending_upgrade_notice: Option<String>,
     /// 跨窗口共享的软件更新实时状态。
     update_state: crate::app::update::UpdateUiState,
+    /// 启动时通过命令行位置参数传入的待打开目标（首窗就绪后一次性派发）。
+    initial_open_targets: Vec<OpenTarget>,
     /// 非 macOS 自绘顶栏窗口按钮排布（跟随 GTK/GNOME `button-layout`）。
     #[cfg(not(target_os = "macos"))]
     window_controls: crate::linux_chrome::WindowControls,
@@ -351,6 +351,7 @@ struct TincShellInit {
         std::thread::JoinHandle<Result<cpui_render::FontPreload, cpui_render::Error>>,
     >,
     startup_trace: StartupTrace,
+    initial_open_targets: Vec<OpenTarget>,
 }
 
 impl TincShell {
@@ -365,6 +366,7 @@ impl TincShell {
             theme_preload,
             font_preload,
             startup_trace,
+            initial_open_targets,
         } = init;
         // 尽早启动 `tinc-pty` 后台预热，与 `TincState::load()`、running_marker 及主题/字体加载完全并行。
         let prewarmed_transport = spawn_pty_prewarm(&proxy, &hc_config);
@@ -496,6 +498,7 @@ impl TincShell {
             auto_update_not_before: std::time::Instant::now() + std::time::Duration::from_secs(3),
             pending_upgrade_notice: None,
             update_state: crate::app::update::UpdateUiState::default(),
+            initial_open_targets,
             #[cfg(not(target_os = "macos"))]
             window_controls: crate::linux_chrome::WindowControls::default(),
             #[cfg(all(unix, not(target_os = "macos")))]
@@ -747,7 +750,7 @@ fn spawn_post_upgrade_sync(proxy: EventLoopProxy<TincEvent>) {
 }
 
 /// 启动 Tinc 事件循环。
-pub fn run() {
+pub fn run(initial_open_targets: Vec<OpenTarget>) {
     let startup_trace = StartupTrace::from_env();
     crate::shell_command::enter_real_path();
     // 单次读取 `config.json` 源码，同时解析 `Config`、`TincPrefs` 与 `HcConfig`，避免冷启动重复读盘。
@@ -830,6 +833,7 @@ pub fn run() {
         theme_preload,
         font_preload,
         startup_trace,
+        initial_open_targets,
     });
     if let Err(err) = event_loop.run_app(&mut shell) {
         eprintln!(

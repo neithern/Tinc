@@ -169,7 +169,14 @@ pub(super) fn draw_about_page(
         (tr("Herdr 集成", "Herdr Integration"), tr("跨端接管、外部终端附加与远程机器托管", "Cross-device sync, external attach & remote machines")),
         (tr("标签与会话", "Tabs & Sessions"), tr("固定标签、拖拽排序与多窗口恢复", "Pinned tabs, drag reorder & session restore")),
         (tr("图像与文件粘贴", "Image & File Paste"), tr("粘贴截图自动落盘，SSH 下自动上传", "Paste saves screenshots; auto-uploads over SSH")),
-        (tr("文件与预览", "Files & Preview"), tr("⌘+点击跳行，tinc preview 速览", "⌘+Click jump; Quick Look preview")),
+        (
+            tr("文件与预览", "Files & Preview"),
+            if cfg!(target_os = "macos") {
+                tr("⌘+点击跳行，tinc preview 速览", "⌘+Click jump; Quick Look preview")
+            } else {
+                tr("Ctrl+点击跳行，tinc preview 速览", "Ctrl+Click jump; tinc preview")
+            },
+        ),
         (tr("交互体验", "Ergonomics"), tr("单击移光标、滚轮/捏合缩放、下拉终端", "Click cursor, zoom & global Quick Terminal")),
     ];
     let feat_group = Rect::new(x, feat_y, w, SETTINGS_ROW * feat_rows.len() as f32);

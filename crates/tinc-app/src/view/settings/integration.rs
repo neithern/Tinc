@@ -87,30 +87,19 @@ pub(super) fn draw_integration_page(
     draw_setting_row(app, frame, r_remote_md, SettingKey::RemoteMdRender, clip);
     let y = mcp_group.bottom();
 
-    // 4. 系统分组（macOS：默认终端与 tinc 命令；Linux：tinc 命令与桌面启动器）。
-    #[cfg(unix)]
+    // 4. macOS 系统分组（设为默认终端与 `/usr/local/bin/tinc` 命令行入口）。
+    #[cfg(target_os = "macos")]
     let y = {
         let y = y + SETTINGS_GROUP_GAP;
         let y = draw_heading(app, frame, x, y, w, tr("系统", "System"), clip);
-        #[cfg(target_os = "macos")]
-        {
-            let g = Rect::new(x, y, w, SETTINGS_ROW * 2.0);
-            frame.rect_clipped(g, RADIUS_CARD, p.group_bg, clip);
-            let r0 = Rect::new(x, y, w, SETTINGS_ROW);
-            draw_default_terminal_row(app, frame, r0, clip);
-            draw_separator(frame, p, x, r0.bottom(), w, clip);
-            let r1 = Rect::new(x, r0.bottom(), w, SETTINGS_ROW);
-            draw_shell_command_row(app, frame, r1, clip);
-            g.bottom()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let g = Rect::new(x, y, w, SETTINGS_ROW);
-            frame.rect_clipped(g, RADIUS_CARD, p.group_bg, clip);
-            let r0 = Rect::new(x, y, w, SETTINGS_ROW);
-            draw_shell_command_row(app, frame, r0, clip);
-            g.bottom()
-        }
+        let g = Rect::new(x, y, w, SETTINGS_ROW * 2.0);
+        frame.rect_clipped(g, RADIUS_CARD, p.group_bg, clip);
+        let r0 = Rect::new(x, y, w, SETTINGS_ROW);
+        draw_default_terminal_row(app, frame, r0, clip);
+        draw_separator(frame, p, x, r0.bottom(), w, clip);
+        let r1 = Rect::new(x, r0.bottom(), w, SETTINGS_ROW);
+        draw_shell_command_row(app, frame, r1, clip);
+        g.bottom()
     };
 
     y
@@ -451,7 +440,7 @@ pub(super) fn draw_default_terminal_row(app: &mut App, frame: &mut Frame<'_>, ro
     );
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 pub(super) fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
     use crate::shell_command::InstallStatus;
 
@@ -467,34 +456,10 @@ pub(super) fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: 
         (msg.clone(), if *is_err { p.error } else { p.accent })
     } else {
         match status {
-            InstallStatus::Installed => (
-                if cfg!(target_os = "macos") {
-                    tr("已安装至 /usr/local/bin/tinc", "Installed at /usr/local/bin/tinc")
-                } else {
-                    tr("已安装至 ~/.local/bin/tinc", "Installed at ~/.local/bin/tinc")
-                }
-                .to_owned(),
-                p.text_dim,
-            ),
+            InstallStatus::Installed => (tr("已安装至 /usr/local/bin/tinc", "Installed at /usr/local/bin/tinc").to_owned(), p.text_dim),
             InstallStatus::Outdated => (tr("已指向旧路径，可更新至当前版本", "Points to an older path; ready to update").to_owned(), p.text_dim),
-            InstallStatus::Occupied => (
-                if cfg!(target_os = "macos") {
-                    tr("/usr/local/bin/tinc 已被其他程序占用", "/usr/local/bin/tinc is owned by another program")
-                } else {
-                    tr("~/.local/bin/tinc 已被其他程序占用", "~/.local/bin/tinc is owned by another program")
-                }
-                .to_owned(),
-                p.error,
-            ),
-            InstallStatus::NotInstalled => (
-                if cfg!(target_os = "macos") {
-                    tr("安装到 /usr/local/bin，供终端与 Agent 调用", "Install to /usr/local/bin for shell & Agent use")
-                } else {
-                    tr("安装 ~/.local/bin/tinc 与桌面启动器", "Install ~/.local/bin/tinc & desktop entry")
-                }
-                .to_owned(),
-                p.text_dim,
-            ),
+            InstallStatus::Occupied => (tr("/usr/local/bin/tinc 已被其他程序占用", "/usr/local/bin/tinc is owned by another program").to_owned(), p.error),
+            InstallStatus::NotInstalled => (tr("安装到 /usr/local/bin，供终端与 Agent 调用", "Install to /usr/local/bin for shell & Agent use").to_owned(), p.text_dim),
         }
     };
 

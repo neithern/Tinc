@@ -453,135 +453,25 @@ pub(crate) fn watch_desktop_settings(
 ) {
 }
 
-/// 桌面门户模态对话框的父窗口导出守卫（对齐 `vendor/winc/.../portal.rs::ParentWindow`）。
-///
-/// 在对话框打开期间保持 Wayland `zxdg_exported_v2` 句柄存活，对话框关闭后在主线程释放以撤销导出。
+/// 解码 `file://` URI 为本地文件系统路径（供 `.desktop` 启动参数解析使用）。
 #[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) struct ParentWindow {
-    _wayland: Option<crate::wayland::ExportedToplevel>,
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-impl ParentWindow {
-    /// 准备门户规范格式的 `parent_window` 标识（`wayland:<handle>` 或 `x11:<xid>`）及配套守卫。
-    pub(crate) fn prepare(window: Option<&winit::window::Window>) -> (String, Self) {
-        use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        let Some(window) = window else {
-            return (String::new(), Self { _wayland: None });
-        };
-        if let Some(exported) = crate::wayland::export_toplevel(window) {
-            let handle = format!("wayland:{}", exported.handle());
-            return (
-                handle,
-                Self {
-                    _wayland: Some(exported),
-                },
-            );
-        }
-        let handle = window
-            .window_handle()
-            .ok()
-            .and_then(|raw| match raw.as_raw() {
-                RawWindowHandle::Xlib(h) if h.window != 0 => Some(format!("x11:{:x}", h.window)),
-                RawWindowHandle::Xcb(h) => Some(format!("x11:{:x}", h.window.get())),
-                _ => None,
-            })
-            .unwrap_or_default();
-        (handle, Self { _wayland: None })
-    }
-}
-
-/// 后台通过 XDG 桌面门户 `org.freedesktop.portal.FileChooser`（对齐 `vendor/winc/.../portal.rs`）
-/// 弹出系统原生目录选择器，用户确认后把选中的本地路径交给 `done`。
-#[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) fn pick_folder_portal(
-    title: String,
-    parent_window: String,
-    initial_dir: Option<std::path::PathBuf>,
-    done: impl FnOnce(Option<std::path::PathBuf>) + Send + 'static,
-) {
-    use std::collections::HashMap;
+pub(crate) fn decode_file_uri(uri: &str) -> Option<std::path::PathBuf> {
     use std::os::unix::ffi::OsStringExt;
-    use std::sync::atomic::{AtomicU32, Ordering};
-    use zbus::blocking::{Connection, Proxy};
-    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 
-    fn decode_file_uri(uri: &str) -> Option<std::path::PathBuf> {
-        let rest = uri.strip_prefix("file://")?;
-        let rest = &rest[rest.find('/')?..];
-        let mut bytes = Vec::with_capacity(rest.len());
-        let mut iter = rest.bytes();
-        while let Some(b) = iter.next() {
-            if b == b'%' {
-                let hex = [iter.next()?, iter.next()?];
-                let hex = std::str::from_utf8(&hex).ok()?;
-                bytes.push(u8::from_str_radix(hex, 16).ok()?);
-            } else {
-                bytes.push(b);
-            }
+    let rest = uri.strip_prefix("file://")?;
+    let rest = &rest[rest.find('/')?..];
+    let mut bytes = Vec::with_capacity(rest.len());
+    let mut iter = rest.bytes();
+    while let Some(b) = iter.next() {
+        if b == b'%' {
+            let hex = [iter.next()?, iter.next()?];
+            let hex = std::str::from_utf8(&hex).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+        } else {
+            bytes.push(b);
         }
-        Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes)))
     }
-
-    std::thread::spawn(move || {
-        let chosen = (|| -> Option<std::path::PathBuf> {
-            static NEXT: AtomicU32 = AtomicU32::new(0);
-            let conn = Connection::session().ok()?;
-            let token = format!("tinc{}_{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-            let sender = conn
-                .unique_name()
-                .map(|n| n.trim_start_matches(':').replace('.', "_"))
-                .unwrap_or_default();
-            let req_path = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
-            let request = Proxy::new(
-                &conn,
-                "org.freedesktop.portal.Desktop",
-                req_path.as_str(),
-                "org.freedesktop.portal.Request",
-            )
-            .ok()?;
-            let mut responses = request.receive_signal("Response").ok()?;
-
-            let chooser = Proxy::new(
-                &conn,
-                "org.freedesktop.portal.Desktop",
-                "/org/freedesktop/portal/desktop",
-                "org.freedesktop.portal.FileChooser",
-            )
-            .ok()?;
-            if chooser.get_property::<u32>("version").ok()? < 3 {
-                return None;
-            }
-            let dir_bytes = initial_dir.map(|d| {
-                let mut b = d.as_os_str().as_encoded_bytes().to_vec();
-                b.push(0);
-                b
-            });
-            let mut options: HashMap<&str, Value<'_>> = HashMap::new();
-            options.insert("handle_token", Value::from(token.as_str()));
-            options.insert("modal", Value::from(true));
-            options.insert("directory", Value::from(true));
-            if let Some(bytes) = &dir_bytes {
-                options.insert("current_folder", Value::from(bytes.as_slice()));
-            }
-            let _: OwnedObjectPath = chooser
-                .call("OpenFile", &(parent_window.as_str(), title.as_str(), options))
-                .ok()?;
-
-            let message = responses.next()?;
-            let (response, results): (u32, HashMap<String, OwnedValue>) =
-                message.body().deserialize().ok()?;
-            if response != 0 {
-                return None;
-            }
-            let uris = results
-                .get("uris")
-                .and_then(|v| Vec::<String>::try_from(v.try_clone().ok()?).ok())
-                .unwrap_or_default();
-            uris.first().and_then(|u| decode_file_uri(u))
-        })();
-        done(chosen);
-    });
+    Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes)))
 }
 
 /// 将 8-bit RGBA 像素编码为 PNG 字节流（供剪贴板截图粘贴与桌面图标写入共用）。
@@ -736,53 +626,6 @@ pub(crate) fn post_notification(title: &str, subtitle: &str, body: &str) {
             ),
         );
     });
-}
-
-/// X11 上通过 `XQueryPointer` 查询鼠标当前在窗口内的逻辑像素坐标（对齐 `vendor/winc/.../x11.rs`）。
-///
-/// 从文件管理器拖放文件进入窗口时，X11 拖动源会抓走指针导致窗口收不到 `CursorMoved`，
-/// 松手触发 `DroppedFile` 时调用此函数即可精准定位目标分屏窗格。
-#[cfg(all(unix, not(target_os = "macos")))]
-#[allow(unsafe_code)]
-pub(crate) fn x11_mouse_location(window: &winit::window::Window) -> Option<(f32, f32)> {
-    use std::os::raw::{c_int, c_uint, c_ulong};
-    use winit::raw_window_handle::{
-        HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
-    };
-    use x11_dl::xlib::Xlib;
-
-    let (Ok(display), Ok(handle)) = (window.display_handle(), window.window_handle()) else {
-        return None;
-    };
-    let (RawDisplayHandle::Xlib(display), RawWindowHandle::Xlib(handle)) =
-        (display.as_raw(), handle.as_raw())
-    else {
-        return None;
-    };
-    let display = display.display?.as_ptr().cast();
-    let xlib = Xlib::open().ok()?;
-    let (mut root, mut child): (c_ulong, c_ulong) = (0, 0);
-    let (mut root_x, mut root_y, mut x, mut y): (c_int, c_int, c_int, c_int) = (0, 0, 0, 0);
-    let mut mask: c_uint = 0;
-    // SAFETY: `display` 与 `handle.window` 属于存活的 winit X11 窗口并在主线程调用，输出参数为栈变量。
-    let same_screen = unsafe {
-        (xlib.XQueryPointer)(
-            display,
-            handle.window,
-            &mut root,
-            &mut child,
-            &mut root_x,
-            &mut root_y,
-            &mut x,
-            &mut y,
-            &mut mask,
-        )
-    };
-    if same_screen == 0 {
-        return None;
-    }
-    let scale = window.scale_factor() as f32;
-    Some((x as f32 / scale, y as f32 / scale))
 }
 
 /// 无边框窗口四边与四角拖拽缩放热区判定（单位：逻辑像素）。

@@ -226,6 +226,9 @@ pub(crate) struct ImeState {
     pub(crate) last_cursor: Option<Rect>,
     /// 上次提交给系统的输入法启停状态。
     pub(crate) allowed: Option<bool>,
+    /// 上次同步 XIM 时的焦点目标（用于切换输入框时重置 XIM 上下文）。
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(crate) last_focus: Option<Focus>,
 }
 
 

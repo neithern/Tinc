@@ -144,8 +144,8 @@ fn bell_mode_roundtrips_and_defaults_to_visual() {
 #[test]
 fn notification_sound_prefs_roundtrip_and_sparse_default() {
     let def = TincPrefs::default();
-    assert_eq!(def.bell_sound, "Glass");
-    assert_eq!(def.agent_notify_sound, "Glass");
+    assert_eq!(def.bell_sound, super::prefs::DEFAULT_NOTIFICATION_SOUND);
+    assert_eq!(def.agent_notify_sound, super::prefs::DEFAULT_NOTIFICATION_SOUND);
     let json_def = def.to_json_string();
     assert!(!json_def.contains("bellSound"));
     assert!(!json_def.contains("agentNotifySound"));

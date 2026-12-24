@@ -20,6 +20,14 @@ pub(crate) mod linux_chrome;
 #[allow(dead_code, missing_docs)]
 #[path = "../../../vendor/winc/crates/winc-app/src/wayland.rs"]
 pub(crate) mod wayland;
+/// 直接零拷贝挂载 `winc-app` 的 XDG 桌面门户文件/目录选择器（`org.freedesktop.portal.FileChooser` 与 `ParentWindow`）。
+#[cfg(all(unix, not(target_os = "macos")))]
+#[allow(dead_code, missing_docs)]
+#[path = "../../../vendor/winc/crates/winc-app/src/portal.rs"]
+pub(crate) mod portal;
+/// X11 窗口辅助（`XQueryPointer` 落点查询 + 零拷贝挂载 `winc-app` 的直接 XIM 输入法候选框定位）。
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) mod x11;
 /// Wayland 客户端四边同步外阴影子表面（`wl_subsurface` + `wl_shm` `ARGB8888`）。
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) mod wayland_shadow;
@@ -72,6 +80,37 @@ pub(crate) mod winc {
     }
 }
 
+/// 将命令行位置参数解析为图形界面启动时的打开目标（文件夹、脚本、`file://` 与 `ssh://`）。
+fn parse_cli_open_targets(args: &[String]) -> Vec<app::OpenTarget> {
+    let mut targets = Vec::new();
+    for raw in args {
+        if raw.is_empty() || raw.starts_with('-') {
+            continue;
+        }
+        if raw.get(..6).is_some_and(|prefix| prefix.eq_ignore_ascii_case("ssh://")) {
+            targets.push(app::OpenTarget::SshUrl(raw.clone()));
+            continue;
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let Some(path) = linux_chrome::decode_file_uri(raw) {
+            targets.push(app::OpenTarget::Path(path));
+            continue;
+        }
+        let path = std::path::PathBuf::from(raw);
+        let abs = if path.is_absolute() {
+            path
+        } else if let Ok(cwd) = std::env::current_dir() {
+            cwd.join(path)
+        } else {
+            path
+        };
+        if abs.exists() {
+            targets.push(app::OpenTarget::Path(abs));
+        }
+    }
+    targets
+}
+
 /// 启动 Tinc 独立终端应用（命令行命中控制子命令时以无界面 CLI 模式执行）。
 pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -82,5 +121,26 @@ pub fn run() {
             1
         });
     }
-    shell::run();
+    let initial_targets = parse_cli_open_targets(&args);
+    shell::run(initial_targets);
+}
+
+#[cfg(test)]
+mod cli_open_target_tests {
+    use super::*;
+
+    #[test]
+    fn parse_cli_open_targets_handles_utf8_and_ssh_urls() {
+        let dir = std::env::temp_dir();
+        let args = vec![
+            "-v".to_owned(),
+            "中文路径不存在.sh".to_owned(),
+            "SSH://user@example.com:2222".to_owned(),
+            dir.to_string_lossy().into_owned(),
+        ];
+        let parsed = parse_cli_open_targets(&args);
+        assert_eq!(parsed.len(), 2);
+        assert!(matches!(&parsed[0], app::OpenTarget::SshUrl(u) if u == "SSH://user@example.com:2222"));
+        assert!(matches!(&parsed[1], app::OpenTarget::Path(p) if p == &dir));
+    }
 }

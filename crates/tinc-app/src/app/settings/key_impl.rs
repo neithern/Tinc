@@ -17,8 +17,6 @@ impl SettingKey {
                 self,
                 Self::WindowVibrancy
                     | Self::OptionAsMeta
-                    | Self::BellSound
-                    | Self::AgentNotifySound
                     | Self::QuickTerminalPosition
                     | Self::QuickTerminalWidth
                     | Self::QuickTerminalHeight
@@ -181,7 +179,11 @@ impl SettingKey {
             SettingKey::ClickToMoveCursor => (
                 Page::Interaction,
                 tr("单击移动光标", "Click to Move Cursor"),
-                Some(tr("命令行内单击移光标（关闭后可用 ⌥+单击）", "Click prompt to move cursor (⌥+Click when off)")),
+                Some(if cfg!(target_os = "macos") {
+                    tr("命令行内单击移光标（关闭后可用 ⌥+单击）", "Click prompt to move cursor (⌥+Click when off)")
+                } else {
+                    tr("命令行内单击移光标（关闭后可用 Alt+单击）", "Click prompt to move cursor (Alt+Click when off)")
+                }),
                 "click cursor move prompt mouse 单击 光标 鼠标 命令行",
             ),
             SettingKey::WheelZoom => (

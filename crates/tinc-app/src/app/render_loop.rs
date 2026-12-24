@@ -3,6 +3,28 @@
 use super::*;
 
 impl TincApp {
+    /// 收取 X11 XIM 产生的输入法事件（组字、提交与未被输入法消费的按键）并分发（对齐 Winc `poll_xim`）。
+    #[cfg(all(unix, not(target_os = "macos")))]
+    pub(crate) fn poll_xim(&mut self) {
+        let Some(window) = self.window_host.window.clone() else {
+            return;
+        };
+        for event in crate::x11::xim::take_events(&window) {
+            match event {
+                crate::x11::xim::XimEvent::Ime(winit::event::Ime::Preedit(text, cursor)) => {
+                    self.on_ime_preedit(&text, cursor);
+                }
+                crate::x11::xim::XimEvent::Ime(winit::event::Ime::Commit(text)) => {
+                    self.on_ime_commit(&text);
+                }
+                crate::x11::xim::XimEvent::Ime(_) => {}
+                crate::x11::xim::XimEvent::Key(key) => {
+                    self.on_key(&key);
+                }
+            }
+        }
+    }
+
     /// 标记需要重绘并唤醒系统窗口。
     pub fn request_redraw(&mut self) {
         self.request_redraw_with(perf::RedrawCause::Other);
@@ -395,29 +417,53 @@ impl TincApp {
         let draw_us = t_draw.map_or(0, |t| t.elapsed().as_micros() as u64);
         self.window_host.renderer = Some(renderer);
         let ime_allowed = self.takes_ime();
-        if self.ime.allowed != Some(ime_allowed) {
-            self.ime.allowed = Some(ime_allowed);
-            if let Some(window) = &self.window_host.window {
-                window.set_ime_allowed(ime_allowed);
-            }
-            if !ime_allowed {
-                self.ime.last_cursor = None;
-                self.ime.preedit.clear();
-                self.ime.field_preedit.clear();
-                self.ime.preedit_cursor = None;
-            }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let xim_handled = if let Some(window) = &self.window_host.window {
+            let switched = self.ime.last_focus != Some(self.focus);
+            self.ime.last_focus = Some(self.focus);
+            let zoom = self.ui_zoom_factor();
+            let area = ime_allowed.then_some(self.ime.cursor).flatten().map(|rect| {
+                Rect::new(
+                    rect.x * zoom,
+                    rect.y * zoom,
+                    rect.w.max(1.0) * zoom,
+                    rect.h.max(1.0) * zoom,
+                )
+            });
+            crate::x11::xim::sync(window, ime_allowed, area, switched)
+        } else {
+            false
+        };
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        let xim_handled = false;
+        if !ime_allowed {
+            self.ime.last_cursor = None;
+            self.ime.preedit.clear();
+            self.ime.field_preedit.clear();
+            self.ime.preedit_cursor = None;
         }
-        if ime_allowed && self.ime.cursor != self.ime.last_cursor {
-            self.ime.last_cursor = self.ime.cursor;
-            if let (Some(window), Some(rect)) = (&self.window_host.window, self.ime.cursor) {
-                let zoom = f64::from(self.ui_zoom_factor());
-                window.set_ime_cursor_area(
-                    LogicalPosition::new(f64::from(rect.x) * zoom, f64::from(rect.y) * zoom),
-                    LogicalSize::new(
-                        f64::from(rect.w.max(1.0)) * zoom,
-                        f64::from(rect.h.max(1.0)) * zoom,
-                    ),
-                );
+        if xim_handled {
+            self.ime.allowed = None;
+            self.ime.last_cursor = None;
+        } else {
+            if self.ime.allowed != Some(ime_allowed) {
+                self.ime.allowed = Some(ime_allowed);
+                if let Some(window) = &self.window_host.window {
+                    window.set_ime_allowed(ime_allowed);
+                }
+            }
+            if ime_allowed && self.ime.cursor != self.ime.last_cursor {
+                self.ime.last_cursor = self.ime.cursor;
+                if let (Some(window), Some(rect)) = (&self.window_host.window, self.ime.cursor) {
+                    let zoom = f64::from(self.ui_zoom_factor());
+                    window.set_ime_cursor_area(
+                        LogicalPosition::new(f64::from(rect.x) * zoom, f64::from(rect.y) * zoom),
+                        LogicalSize::new(
+                            f64::from(rect.w.max(1.0)) * zoom,
+                            f64::from(rect.h.max(1.0)) * zoom,
+                        ),
+                    );
+                }
             }
         }
         self.send_visible_credits();

@@ -486,7 +486,7 @@ fn draw_pending_banner(
             ),
             BindingWarningReason::SystemAppMenuKey => tr(
                 "与系统标准菜单快捷键重叠，再按一次确认",
-                "Overlaps with a standard macOS menu shortcut — press again to confirm",
+                "Overlaps with a standard system shortcut — press again to confirm",
             ),
         }),
     };

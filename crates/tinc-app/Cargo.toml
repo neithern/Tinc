@@ -40,8 +40,11 @@ zbus = { version = "5.19", default-features = false, features = ["async-io", "bl
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
-# X11 拖放文件时查询指针位置（XQueryPointer），已由 winit 引入。
+# X11 拖放文件时查询指针位置与直接 XIM 输入法候选框定位（对齐 vendor/winc/.../x11.rs）。
 x11-dl = "2.21"
+x11rb = { version = "0.13", default-features = false }
+zed-xim = { version = "0.4.0-zed", default-features = false, features = ["x11rb-client"] }
+encoding_rs = "0.8"
 # Wayland 原生剪贴板（支持 ext/wlr data-control 协议，无协议时自动回退 X11，对齐 Winc）。
 arboard = { version = "3.6", default-features = false, features = ["image-data", "wayland-data-control"] }
 # 将剪贴板 RGBA 截图与桌面图标编码为 PNG。

@@ -5,6 +5,8 @@
 //! - 仅替换或移除属于 Tinc 自身创建的符号链接，避免误覆盖同名第三方工具；
 //! - 当 `/usr/local/bin` 需要管理员权限时，在后台线程调用 macOS 系统授权对话框（`osascript`）。
 
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 use std::path::{Path, PathBuf};
 
 /// macOS 系统默认 `PATH`（`/etc/paths`）中的命令行安装路径。
@@ -88,7 +90,7 @@ pub struct Done {
     pub outcome: Option<Outcome>,
 }
 
-/// 返回当前运行方式下的安装位置（macOS 指向 `/usr/local/bin/tinc`，Linux 指向 `~/.local/bin/tinc`）。
+/// 返回当前运行方式下的安装位置（macOS 上始终指向 `/usr/local/bin/tinc`）。
 pub fn placement() -> Option<Placement> {
     #[cfg(target_os = "macos")]
     {
@@ -99,17 +101,7 @@ pub fn placement() -> Option<Placement> {
             target,
         })
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let exe = std::env::current_exe().ok()?;
-        let target = std::fs::canonicalize(&exe).unwrap_or(exe);
-        let home = crate::paths::cached_home()?;
-        Some(Placement {
-            link: PathBuf::from(home).join(".local/bin/tinc"),
-            target,
-        })
-    }
-    #[cfg(not(unix))]
+    #[cfg(not(target_os = "macos"))]
     {
         None
     }
@@ -177,65 +169,12 @@ pub fn install(placement: &Placement) -> Outcome {
         std::fs::rename(&temporary, link)
     };
     match create() {
-        Ok(()) => {
-            #[cfg(not(target_os = "macos"))]
-            install_linux_desktop_entry(&placement.target);
-            Outcome::Installed
-        }
+        Ok(()) => Outcome::Installed,
         Err(e) => {
             let _ = std::fs::remove_file(&temporary);
             failure(&e)
         }
     }
-}
-
-/// 返回 Linux 用户级 XDG 数据目录（`$XDG_DATA_HOME` 或 `~/.local/share`）。
-#[cfg(all(unix, not(target_os = "macos")))]
-fn linux_data_home() -> Option<PathBuf> {
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| crate::paths::cached_home().map(|h| PathBuf::from(h).join(".local/share")))
-}
-
-/// 在 Linux 用户目录写入 `tinc.desktop` 与 128×128 PNG 应用图标，使桌面启动器与停靠栏可按 `app_id = "tinc"` 识别图标。
-#[cfg(all(unix, not(target_os = "macos")))]
-fn install_linux_desktop_entry(target: &Path) {
-    let Some(data_home) = linux_data_home() else {
-        return;
-    };
-    let icon_dir = data_home.join("icons/hicolor/128x128/apps");
-    if std::fs::create_dir_all(&icon_dir).is_ok() {
-        let rgba = crate::view::window_icon_rgba(128);
-        if let Some(png_bytes) = crate::linux_chrome::encode_rgba_png(&rgba, 128, 128) {
-            let _ = std::fs::write(icon_dir.join("tinc.png"), &png_bytes);
-        }
-    }
-    let apps_dir = data_home.join("applications");
-    if std::fs::create_dir_all(&apps_dir).is_ok() {
-        let exec = target.to_string_lossy();
-        let desktop = format!(
-            "[Desktop Entry]\n\
-             Type=Application\n\
-             Name=Tinc\n\
-             Comment=AI Agent Terminal\n\
-             Exec=\"{exec}\" %F\n\
-             Icon=tinc\n\
-             Terminal=false\n\
-             Categories=System;TerminalEmulator;\n\
-             StartupWMClass=tinc\n"
-        );
-        let _ = std::fs::write(apps_dir.join("tinc.desktop"), desktop);
-    }
-}
-
-#[cfg(all(unix, not(target_os = "macos")))]
-fn uninstall_linux_desktop_entry() {
-    let Some(data_home) = linux_data_home() else {
-        return;
-    };
-    let _ = std::fs::remove_file(data_home.join("applications/tinc.desktop"));
-    let _ = std::fs::remove_file(data_home.join("icons/hicolor/128x128/apps/tinc.png"));
 }
 
 /// 移除符号链接；只移除属于 Tinc 的链接。
@@ -253,11 +192,7 @@ pub fn uninstall(placement: &Placement) -> Outcome {
         _ => return Outcome::Occupied,
     }
     match std::fs::remove_file(link) {
-        Ok(()) => {
-            #[cfg(not(target_os = "macos"))]
-            uninstall_linux_desktop_entry();
-            Outcome::Uninstalled
-        }
+        Ok(()) => Outcome::Uninstalled,
         Err(e) => failure(&e),
     }
 }

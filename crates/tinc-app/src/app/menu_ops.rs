@@ -426,13 +426,22 @@ impl TincApp {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
         let (parent_handle, guard) =
-            crate::linux_chrome::ParentWindow::prepare(self.window_host.window.as_deref());
+            crate::portal::ParentWindow::prepare(self.window_host.window.as_deref());
         self.window_host.platform_state.portal_parent = Some(guard);
         let shell = self.window_host.shell.clone();
-        let title = tr("选择启动目录", "Choose Start Folder").to_owned();
-        crate::linux_chrome::pick_folder_portal(title, parent_handle, current, move |picked| {
-            shell.notify_start_folder_picked(picked);
-        });
+        let title = tr("选择启动目录", "Choose Start Folder");
+        crate::portal::choose(
+            crate::portal::Choose::Open {
+                directory: true,
+                dir: current.as_deref(),
+                types: None,
+            },
+            title,
+            parent_handle,
+            move |result| {
+                shell.notify_start_folder_picked(result.ok().flatten());
+            },
+        );
     }
 
     #[cfg(all(not(unix), not(target_os = "macos")))]
@@ -574,7 +583,7 @@ impl TincApp {
         self.popup_menu_placed(x, y, right_aligned, 180.0, true, &entries);
     }
 
-    /// 构造与 macOS 顶部标准菜单栏一致的 Tinc 应用菜单（Tinc / Shell / 编辑 / 视图 / 窗口 / 帮助）。
+    /// 构造非 macOS 顶栏应用菜单（Shell / 编辑 / 视图 / 窗口 / 帮助，底部直放设置、检查更新、关于与退出）。
     #[cfg(not(target_os = "macos"))]
     fn build_app_menu_entries(&self) -> Vec<crate::menu::PopupEntry> {
         use std::borrow::Cow;
@@ -592,22 +601,6 @@ impl TincApp {
             .window
             .as_ref()
             .is_some_and(|w| w.is_maximized());
-
-        let tinc_menu = PopupEntry::Submenu {
-            title: Cow::Borrowed("Tinc"),
-            items: vec![
-                PopupEntry::item(tr("关于 Tinc", "About Tinc"), MenuCommand::About, true),
-                PopupEntry::item(
-                    tr("检查更新…", "Check for Updates…"),
-                    MenuCommand::CheckForUpdates,
-                    true,
-                ),
-                PopupEntry::Separator,
-                PopupEntry::item(tr("设置…", "Settings…"), MenuCommand::Settings, true),
-                PopupEntry::Separator,
-                PopupEntry::item(tr("退出 Tinc", "Quit Tinc"), MenuCommand::Quit, true),
-            ],
-        };
 
         let herdr_menu = PopupEntry::Submenu {
             title: Cow::Borrowed("Herdr"),
@@ -830,12 +823,10 @@ impl TincApp {
                 PopupEntry::item(tr("快捷键…", "Keyboard Shortcuts…"), MenuCommand::Shortcuts, true),
                 PopupEntry::item(tr("更新日志", "Release Notes"), MenuCommand::ReleaseNotes, true),
                 PopupEntry::item(tr("项目主页", "Project Homepage"), MenuCommand::OpenGitHub, true),
-                PopupEntry::item(tr("关于 Tinc", "About Tinc"), MenuCommand::About, true),
             ],
         };
 
         vec![
-            tinc_menu,
             shell_menu,
             edit_menu,
             view_menu,
@@ -843,6 +834,13 @@ impl TincApp {
             help_menu,
             PopupEntry::Separator,
             PopupEntry::item(tr("设置…", "Settings…"), MenuCommand::Settings, true),
+            PopupEntry::item(
+                tr("检查更新…", "Check for Updates…"),
+                MenuCommand::CheckForUpdates,
+                true,
+            ),
+            PopupEntry::item(tr("关于 Tinc", "About Tinc"), MenuCommand::About, true),
+            PopupEntry::Separator,
             PopupEntry::item(tr("退出 Tinc", "Quit Tinc"), MenuCommand::Quit, true),
         ]
     }

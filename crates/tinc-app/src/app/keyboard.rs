@@ -909,12 +909,10 @@ impl TincApp {
         self.settle_focus();
     }
 
-    /// 安装、更新或卸载命令行入口（macOS `/usr/local/bin/tinc`，Linux `~/.local/bin/tinc` + 桌面启动器）。
-    #[cfg(unix)]
+    /// 安装、更新或卸载 `/usr/local/bin/tinc` 命令行入口；权限不足时自动弹出 macOS 系统授权对话框。
+    #[cfg(target_os = "macos")]
     pub(super) fn toggle_shell_command(&mut self) {
-        use crate::shell_command::{self, Done, InstallStatus};
-        #[cfg(target_os = "macos")]
-        use crate::shell_command::Outcome;
+        use crate::shell_command::{self, Done, InstallStatus, Outcome};
 
         if self.settings.shell_command_busy {
             return;
@@ -928,7 +926,6 @@ impl TincApp {
         } else {
             shell_command::uninstall(&placement)
         };
-        #[cfg(target_os = "macos")]
         if outcome == Outcome::Denied {
             self.settings.shell_command_busy = true;
             self.settings.shell_command_notice = None;
@@ -944,7 +941,7 @@ impl TincApp {
     }
 
     /// 处理命令行入口安装或卸载结果并刷新「集成」页状态与提示。
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     pub(crate) fn on_shell_command_done(&mut self, done: crate::shell_command::Done) {
         use crate::shell_command::{self, Outcome};
 
@@ -952,27 +949,11 @@ impl TincApp {
         self.settings.shell_command_status = shell_command::current_status();
         self.settings.shell_command_notice = done.outcome.map(|outcome| match outcome {
             Outcome::Installed => (
-                if cfg!(target_os = "macos") {
-                    crate::i18n::tr("已安装至 /usr/local/bin/tinc", "Installed to /usr/local/bin/tinc")
-                } else {
-                    crate::i18n::tr(
-                        "已安装 ~/.local/bin/tinc 与桌面启动器",
-                        "Installed ~/.local/bin/tinc & desktop entry",
-                    )
-                }
-                .to_owned(),
+                crate::i18n::tr("已安装至 /usr/local/bin/tinc", "Installed to /usr/local/bin/tinc").to_owned(),
                 false,
             ),
             Outcome::Uninstalled => (
-                if cfg!(target_os = "macos") {
-                    crate::i18n::tr("已卸载 /usr/local/bin/tinc", "Uninstalled /usr/local/bin/tinc")
-                } else {
-                    crate::i18n::tr(
-                        "已卸载 ~/.local/bin/tinc 与桌面启动器",
-                        "Uninstalled ~/.local/bin/tinc & desktop entry",
-                    )
-                }
-                .to_owned(),
+                crate::i18n::tr("已卸载 /usr/local/bin/tinc", "Uninstalled /usr/local/bin/tinc").to_owned(),
                 false,
             ),
             Outcome::NotInstalled => (
@@ -980,32 +961,18 @@ impl TincApp {
                 false,
             ),
             Outcome::Occupied => (
-                if cfg!(target_os = "macos") {
-                    crate::i18n::tr(
-                        "/usr/local/bin/tinc 已被其他程序占用",
-                        "/usr/local/bin/tinc is already used by another program",
-                    )
-                } else {
-                    crate::i18n::tr(
-                        "~/.local/bin/tinc 已被其他程序占用",
-                        "~/.local/bin/tinc is already used by another program",
-                    )
-                }
+                crate::i18n::tr(
+                    "/usr/local/bin/tinc 已被其他程序占用",
+                    "/usr/local/bin/tinc is already used by another program",
+                )
                 .to_owned(),
                 true,
             ),
             Outcome::Denied => (
-                if cfg!(target_os = "macos") {
-                    crate::i18n::tr(
-                        "权限不足，未能写入 /usr/local/bin",
-                        "Permission denied writing to /usr/local/bin",
-                    )
-                } else {
-                    crate::i18n::tr(
-                        "权限不足，未能写入 ~/.local/bin",
-                        "Permission denied writing to ~/.local/bin",
-                    )
-                }
+                crate::i18n::tr(
+                    "权限不足，未能写入 /usr/local/bin",
+                    "Permission denied writing to /usr/local/bin",
+                )
                 .to_owned(),
                 true,
             ),
