@@ -18,9 +18,9 @@ static STAGE_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 /// Linux 当前运行实例的安装方式。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum LinuxInstallMode {
-    /// 系统 RPM 包托管（`/usr/bin/tinc` 且 `rpm -q tinc` 成功）。
+    /// 系统 RPM 包托管（`/usr/bin/tinc` 由已安装 RPM 拥有，通过 `rpm -qf /usr/bin/tinc` 判定，避免与 VPN 软件 `tinc` 混淆）。
     Rpm { exe_path: PathBuf },
-    /// 系统 DEB 包托管（`/usr/bin/tinc` 且 `dpkg -s tinc` 成功）。
+    /// 系统 DEB 包托管（`/usr/bin/tinc` 由已安装 DEB 拥有，通过 `dpkg -S /usr/bin/tinc` 判定，避免与 VPN 软件 `tinc` 混淆）。
     Deb { exe_path: PathBuf },
     /// 用户可写目录自安装（`.tar.gz` 或 `cargo xtask linux-install`）。
     UserDir { exe_path: PathBuf, bin_dir: PathBuf },
@@ -92,10 +92,10 @@ pub(super) fn detect_install_mode() -> LinuxInstallMode {
         };
     }
     if exe == Path::new("/usr/bin/tinc") {
-        if command_succeeds("rpm", &["-q", "tinc"]) {
+        if command_succeeds("rpm", &["-qf", "/usr/bin/tinc"]) {
             return LinuxInstallMode::Rpm { exe_path: exe };
         }
-        if command_succeeds("dpkg", &["-s", "tinc"]) {
+        if command_succeeds("dpkg", &["-S", "/usr/bin/tinc"]) {
             return LinuxInstallMode::Deb { exe_path: exe };
         }
     }

@@ -143,15 +143,15 @@ jobs:
           fi
           topdir="$PWD/rpmbuild"
           mkdir -p "$topdir"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
-          cat > "$topdir/SPECS/tinc.spec" <<EOF
+          cat > "$topdir/SPECS/tinc-app.spec" <<EOF
           %define debug_package %{nil}
           %define _build_id_links none
-          Name:           tinc
+          Name:           tinc-app
           Version:        ${rpm_ver}
           Release:        ${rpm_rel}
           Summary:        AI Agent Terminal
-          License:        Apache-2.0
-          URL:            https://github.com/nanling/Tinc
+          License:        GPL-3.0-or-later
+          URL:            https://github.com/neithern/Tinc
           AutoReqProv:    no
           Requires:       libxkbcommon
           Recommends:     xdg-utils
@@ -173,7 +173,7 @@ jobs:
           /usr/share/applications/tinc.desktop
           /usr/share/icons/hicolor/scalable/apps/tinc.svg
           EOF
-          rpmbuild -bb --define "_topdir $topdir" --target "$ARCH" "$topdir/SPECS/tinc.spec"
+          rpmbuild -bb --define "_topdir $topdir" --target "$ARCH" "$topdir/SPECS/tinc-app.spec"
           rpm_src="$(find "$topdir/RPMS" -name '*.rpm' -type f | head -n 1)"
           test -s "$rpm_src"
           cp "$rpm_src" "Tinc-$VERSION-linux-$ARCH.rpm"
@@ -193,7 +193,7 @@ jobs:
           install -m 644 "crates/tinc-app/assets/tinc.desktop" "$deb_root/usr/share/applications/tinc.desktop"
           install -m 644 "crates/tinc-app/assets/icon.svg" "$deb_root/usr/share/icons/hicolor/scalable/apps/tinc.svg"
           cat > "$deb_root/DEBIAN/control" <<EOF
-          Package: tinc
+          Package: tinc-app
           Version: ${VERSION}
           Section: utils
           Priority: optional
@@ -201,7 +201,7 @@ jobs:
           Maintainer: Tinc Contributors
           Depends: libc6, libxkbcommon0, libwayland-client0 | libx11-6
           Recommends: xdg-utils
-          Homepage: https://github.com/nanling/Tinc
+          Homepage: https://github.com/neithern/Tinc
           Description: AI Agent Terminal
            Tinc is an AI Agent terminal built in Rust.
           EOF
