@@ -71,11 +71,19 @@ pub(super) fn draw_integration_page(
     draw_setting_row(app, frame, r_path, SettingKey::HcPath, clip);
     let y = herdr_group.bottom();
 
-    // 3. MCP 与远程分组（内置 MCP Server、远程 SSH/tmux Hooks 与远程 Markdown 流式渲染）。
+    // 3. MCP 与远程分组（内置 MCP Server、远程 SSH/tmux Hooks、远程 Markdown 渲染与远端协作权限）。
     let y = y + SETTINGS_GROUP_GAP;
     let y = draw_heading(app, frame, x, y, w, tr("MCP 与 Hooks", "MCP & Hooks"), clip);
     let remote_md_h = setting_row_height(SettingKey::RemoteMdRender);
-    let mcp_group = Rect::new(x, y, w, SETTINGS_ROW * 2.0 + remote_md_h);
+    let remote_ipc_h = setting_row_height(SettingKey::RemoteIpcPolicy);
+    let has_trusted_hosts = !app.prefs_state.prefs.trusted_remote_hosts.is_empty();
+    let trusted_h = if has_trusted_hosts { SETTINGS_ROW } else { 0.0 };
+    let mcp_group = Rect::new(
+        x,
+        y,
+        w,
+        SETTINGS_ROW * 2.0 + remote_md_h + remote_ipc_h + trusted_h,
+    );
     frame.rect_clipped(mcp_group, RADIUS_CARD, p.group_bg, clip);
     let r_mcp = Rect::new(x, y, w, SETTINGS_ROW);
     draw_mcp_server_row(app, frame, r_mcp, clip);
@@ -85,6 +93,14 @@ pub(super) fn draw_integration_page(
     draw_separator(frame, p, x, r_remote.bottom(), w, clip);
     let r_remote_md = Rect::new(x, r_remote.bottom(), w, remote_md_h);
     draw_setting_row(app, frame, r_remote_md, SettingKey::RemoteMdRender, clip);
+    draw_separator(frame, p, x, r_remote_md.bottom(), w, clip);
+    let r_remote_ipc = Rect::new(x, r_remote_md.bottom(), w, remote_ipc_h);
+    draw_setting_row(app, frame, r_remote_ipc, SettingKey::RemoteIpcPolicy, clip);
+    if has_trusted_hosts {
+        draw_separator(frame, p, x, r_remote_ipc.bottom(), w, clip);
+        let r_trusted = Rect::new(x, r_remote_ipc.bottom(), w, SETTINGS_ROW);
+        draw_trusted_remote_hosts_row(app, frame, r_trusted, clip);
+    }
     let y = mcp_group.bottom();
 
     // 4. macOS 系统分组（设为默认终端与 `/usr/local/bin/tinc` 命令行入口）。
@@ -159,12 +175,17 @@ pub(super) fn draw_action_row_tail(
     }
 }
 
-/// 绘制「本地后台保活」三档分段选择行：标题与三档分段控件同一行（右侧对齐）+ 下方全宽动态说明（零逐帧堆分配）。
-pub(super) fn draw_local_keep_alive_row(
+/// 复用三档单行分段设置行渲染（标题与三档控件同行，下方全宽动态说明文案；零堆分配）。
+#[allow(clippy::too_many_arguments)]
+fn draw_three_segment_row<T: Copy + PartialEq>(
     app: &mut App,
     frame: &mut Frame<'_>,
     row: Rect,
     label: &str,
+    key: SettingKey,
+    current: T,
+    choices: [(T, &str); 3],
+    hit_for: impl Fn(T) -> Hit,
     clip: Rect,
 ) {
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
@@ -172,12 +193,6 @@ pub(super) fn draw_local_keep_alive_row(
     let x = row.x + SETTINGS_INSET;
     let content_w = (row.w - SETTINGS_INSET * 2.0).max(0.0);
 
-    // 三档分段控件与标题同一行（右侧对齐，使用固定栈数组避免每帧 Vec 堆分配）。
-    let choices = [
-        (LocalKeepAlive::Off, tr("关闭", "Off")),
-        (LocalKeepAlive::BusyOnly, tr("仅活跃", "Active Only")),
-        (LocalKeepAlive::All, tr("全部", "All")),
-    ];
     let font = Font::ui(app.theme_state.fonts.ui_small);
     let mut widths = [0.0f32; 3];
     let mut total_w = 0.0f32;
@@ -199,9 +214,9 @@ pub(super) fn draw_local_keep_alive_row(
         &app.config,
         &app.transport_state.hc_runtime.config,
         &app.prefs_state.prefs,
-        SettingKey::LocalKeepAlive,
+        key,
     )
-    .then_some(Hit::Reset(SettingKey::LocalKeepAlive));
+    .then_some(Hit::Reset(key));
     draw_row_label(
         app,
         frame,
@@ -228,7 +243,6 @@ pub(super) fn draw_local_keep_alive_row(
             track.h - SEGMENT_SPACING * 2.0,
         )
     };
-    let current = app.transport_state.hc_runtime.config.local_keep_alive;
     let active_idx = choices.iter().position(|(c, _)| *c == current);
     controls::segment_track(
         frame,
@@ -241,7 +255,7 @@ pub(super) fn draw_local_keep_alive_row(
     for (i, &(choice, text)) in choices.iter().enumerate() {
         let seg = seg_at(i);
         let selected = current == choice;
-        let hit = Hit::LocalKeepAlive(choice);
+        let hit = hit_for(choice);
         let hovered = app.settings.hover == Some(hit);
         if hovered && !selected {
             frame.rect_clipped(seg, RADIUS_ROW, p.hover, clip);
@@ -260,14 +274,113 @@ pub(super) fn draw_local_keep_alive_row(
         }
     }
 
-    // 下方全宽动态说明文案（随当前选中项切换，不与上方分段控件重叠）。
-    if let Some(desc) = setting_desc_for(app, SettingKey::LocalKeepAlive) {
+    if let Some(desc) = setting_desc_for(app, key) {
         let desc_rect = Rect::new(row.x, top_rect.bottom() + 1.0, row.w, 18.0);
         if content_w > 8.0 {
             let shown = truncate_end(frame, &desc, app.theme_state.fonts.ui_small, content_w);
             ui_text_small(frame, app, x, desc_rect, &shown, p.text_muted, clip);
         }
     }
+}
+
+/// 绘制「本地后台保活」三档单行分段设置行。
+pub(super) fn draw_local_keep_alive_row(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    label: &str,
+    clip: Rect,
+) {
+    let current = app.transport_state.hc_runtime.config.local_keep_alive;
+    draw_three_segment_row(
+        app,
+        frame,
+        row,
+        label,
+        SettingKey::LocalKeepAlive,
+        current,
+        [
+            (LocalKeepAlive::Off, tr("关闭", "Off")),
+            (LocalKeepAlive::BusyOnly, tr("仅活跃", "Active Only")),
+            (LocalKeepAlive::All, tr("全部", "All")),
+        ],
+        Hit::LocalKeepAlive,
+        clip,
+    );
+}
+
+/// 绘制「远端协作权限」三档单行分段设置行（关闭 / 只读与通知 / 完全）。
+pub(super) fn draw_remote_ipc_policy_row(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    label: &str,
+    clip: Rect,
+) {
+    use crate::app::settings::prefs::RemoteIpcPolicy;
+    let current = app.prefs_state.prefs.remote_ipc_policy;
+    draw_three_segment_row(
+        app,
+        frame,
+        row,
+        label,
+        SettingKey::RemoteIpcPolicy,
+        current,
+        [
+            (RemoteIpcPolicy::Off, tr("关闭", "Off")),
+            (RemoteIpcPolicy::ReadAndNotify, tr("只读与通知", "Read & Notify")),
+            (RemoteIpcPolicy::Full, tr("完全", "Full")),
+        ],
+        Hit::RemoteIpcPolicy,
+        clip,
+    );
+}
+
+/// 存在已显式信任的远端主机时，展示主机数量与一键「清空」按钮（复用 `scratch_text` 零堆分配）。
+fn draw_trusted_remote_hosts_row(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    clip: Rect,
+) {
+    use std::fmt::Write as _;
+
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
+    let p = &*palette;
+    let end = ui_text(
+        frame,
+        app,
+        row.x + SETTINGS_INSET,
+        row,
+        tr("已信任远端主机", "Trusted Remote Hosts"),
+        p.text,
+        clip,
+    );
+    let count = app.prefs_state.prefs.trusted_remote_hosts.len();
+    let mut hint_buf = std::mem::take(&mut *app.runtime_caches.render_cache.scratch.text.borrow_mut());
+    hint_buf.clear();
+    if crate::i18n::is_en() {
+        let noun = if count == 1 { "host" } else { "hosts" };
+        let _ = write!(hint_buf, "{count} trusted {noun}");
+    } else {
+        let _ = write!(hint_buf, "已信任 {count} 台主机");
+    }
+    draw_action_row_tail(
+        app,
+        frame,
+        row,
+        end,
+        ActionRowTail {
+            hint: &hint_buf,
+            hint_color: p.text_muted,
+            btn_label: tr("清空", "Clear"),
+            hit: Hit::ClearTrustedRemoteHosts,
+            primary: false,
+            clickable: true,
+        },
+        clip,
+    );
+    *app.runtime_caches.render_cache.scratch.text.borrow_mut() = hint_buf;
 }
 
 /// 绘制内置本地保活守护进程（`tinc pty-daemon`）实时状态与「清理后台会话」按钮（复用 `scratch_text` 零堆分配）。

@@ -13,9 +13,10 @@
   - 左侧可停靠/缩放 Agent 状态边栏（`⇧⌘A`，支持一键批准、写入锁定 `⇧⌘L`、发送选区/命令块 `⇧⌘E` 与远程 SSH/容器/Herdr 兜底识别）。
   - 内置零依赖 stdio MCP Server（`tinc mcp`，9 个带 `readOnlyHint`/`destructiveHint` 注解的工具）与本地 Unix Socket IPC/CLI（`$TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE`、`TERM_PROGRAM=tinc`）。
   - 语义协议：OSC 133（命令块/折叠/耗时）、OSC 7501（状态/进度/通知）、OSC 7502（远程行内 Agent 流式 Markdown 边界）、OSC 1337 / Kitty（内联图片）。
-- **独立零 GUI 辅助进程**：
-  - `crates/tinc-pty/`（`tinc-pty`）：直连 stdio 管道 + `--daemon` 单线程 `poll()` 本地后台保活守护进程（`LocalKeepAlive`: `Off` / `BusyOnly`（默认） / `All`）+ OSC 7502 流式 Markdown 过滤器。
-  - `crates/acp-tty/`（`acp-tty`）：通用 ACP 桥接 TUI（内置预设 + `servers.json` + `--cmd` + `list --probe` / `probe` 握手探活 + 自动注入 `tinc mcp`）与 `md-render` 流式 Markdown 渲染器；`tinc-app` 主程序零 `pulldown-cmark` / Markdown 依赖。
+  - 独立零 GUI 辅助进程与远端协作：
+    - `crates/tinc-pty/`（`tinc-pty`）：直连 stdio 管道 + `--daemon` 单线程 `poll()` 本地后台保活守护进程（`LocalKeepAlive`: `Off` / `BusyOnly`（默认） / `All`，v4 协议支持 `ReleaseClient` 单帧退出移交、`ReconcileDetached` 启动孤儿对账与内核 `flock` 存活锁）+ OSC 7502 流式 Markdown 过滤器。
+    - `crates/acp-tty/`（`acp-tty`）：通用 ACP 桥接 TUI（内置预设 + `servers.json` + `--cmd` + `list --probe` / `probe` 握手探活 + 自动注入 `tinc mcp`）与 `md-render` 流式 Markdown 渲染器；`tinc-app` 主程序零 `pulldown-cmark` / Markdown 依赖。
+    - 远端 Tinc 协作：复用 SSH `ControlMaster` 静默探测远端组件与 Agent、SSH 窗格远端路径按需本地预览（≤10 MiB）、权限隔离反向 `$TINC_SOCKET` 代理（`RemoteIpcPolicy`：`Off` / `ReadAndNotify` / `Full` + `trusted_remote_hosts` 实时生效）、SSH 正向转发远端 `tinc-pty --daemon` 保活，以及 `cargo xtask remote-pack` Headless 远端工具包打包。
 - **双终端后端与原生桌面体验（macOS & Linux）**：
   - 本地保活（`tinc-pty --daemon`）与 `herdr-core`（`hc`，严格直连 `Pipe` 不嵌套保活）正交配置、同窗混排；统一标签标题优先级（`tab.name` > 活跃 Agent > OSC 0/2 > `tab.label()`），克制语义微染色并收口后端归属至 Tooltip。
   - 统一多模式命令面板（`⇧⌘P` / `Ctrl+Shift+P`，拼音搜索 + `>`/`@`/`~`/`/`/`:`/无前缀与全角归一化）、精选 4 套深色 + 4 套浅色内置主题（兼容自定义与历史主题配置）、跨平台统一窗口透明度与不透明度控制。
@@ -71,11 +72,11 @@
   - `app/tabs.rs` / `app/layout.rs` / `app/geometry.rs`：多标签与跨窗口移动标签、嵌套分屏树、命中区域计算与统一滚动条自动隐藏/悬停加粗状态机（`ScrollbarUiState`）。
   - `app/terminal.rs` & `app/terminal/` / `app/find.rs`：终端状态、OSC 133/7501、链接定位、单窗格与全局查找。
   - `app/helper.rs` / `app/output.rs` / `app/hc.rs` / `app/hc_ops.rs`：`PtyTransport`（`Pipe` / `Daemon`）、`DaemonPool`、崩溃输出录制回放、`herdr-core` 集成与重连。
-  - `app/agent_panel.rs` / `app/inline_agent.rs` / `app/paste.rs` / `app/ssh_config.rs`：Agent 边栏、行内快捷指令、剪贴板与 SSH 上传。
+  - `app/agent_panel.rs` / `app/inline_agent.rs` / `app/paste.rs` / `app/remote_collab.rs` & `app/remote_collab/daemon_fwd.rs` / `app/ssh_config.rs`：Agent 边栏、行内快捷指令、剪贴板与 SSH 上传、远端能力静默探测/文件预览/远端 daemon 转发保活。
   - `app/settings.rs` & `app/settings/{actions,prefs}.rs` / `app/palette.rs`（统一多模式命令面板与拼音索引）/ `app/popup_menu.rs`（非 macOS 自绘弹出菜单）/ `app/shortcuts.rs` / `app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs` / `app/update.rs` & `app/update/{macos,linux,tests}.rs`。
 - **视图与平台桥接**：
   - `view.rs` & `view/{terminal,agent_panel,agent_icons,settings,confirm,tooltip,popup_menu}`。
-  - `ipc.rs`（含零中间分配 `JsonWriter`）、`mcp.rs`、`cli.rs`、`worker.rs`（进程级懒启动常驻 worker 封装）、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`linux.rs` & `linux/{chrome,dbus_instance,wayland_dnd,wayland_shadow,x11}.rs`、`paths.rs`、`i18n.rs`。
+  - `ipc.rs` & `ipc/remote_proxy.rs`（含零中间分配 `JsonWriter` 与 SSH 反向转发权限隔离代理）、`mcp.rs`、`cli.rs`、`worker.rs`（进程级懒启动常驻 worker 封装）、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`linux.rs` & `linux/{chrome,dbus_instance,wayland_dnd,wayland_shadow,x11}.rs`、`paths.rs`、`i18n.rs`。
 
 ### `crates/tinc-pty/src/`
 - `server.rs`：`ServerConfig`、`DaemonServer` 调度与 `run_server` / `run_stdio_pipe` 主循环。

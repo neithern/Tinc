@@ -77,6 +77,8 @@ pub(crate) mod output;
 pub(crate) mod palette;
 pub(crate) mod paste;
 pub(crate) mod popup_menu;
+/// 远端 Tinc 协作（静默能力探测、远端 Agent 联动与远端文件本地预览）。
+pub(crate) mod remote_collab;
 /// 设置浮层状态与动作（外观、终端、快捷键、关于）。
 pub mod settings;
 /// 自定义快捷键核心模型、零分配查表与冲突校验。
@@ -489,7 +491,7 @@ pub(crate) struct Click {
     count: u8,
 }
 
-/// 终端 `⌘+点击` 链接的打开目标（URL 或本地文件/目录路径）。
+/// 终端 `⌘+点击` 链接的打开目标（URL、本地文件/目录路径或 SSH 远端文件路径）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LinkTarget {
     /// OSC 8 或纯文本 URL。
@@ -497,6 +499,13 @@ pub(crate) enum LinkTarget {
     /// 本地文件或目录路径，可附带 `:行[:列]` 定位信息。
     LocalPath {
         path: PathBuf,
+        line: Option<u32>,
+        col: Option<u32>,
+    },
+    /// SSH 窗格内的远端文件路径（点击时按需复用 `ControlMaster` 拉取并本地预览）。
+    RemotePath {
+        pane_id: u16,
+        path: String,
         line: Option<u32>,
         col: Option<u32>,
     },

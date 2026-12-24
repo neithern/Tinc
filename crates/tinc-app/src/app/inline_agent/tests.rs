@@ -411,6 +411,27 @@ fn resolve_remote_target_agent_honors_preferred_even_when_local_differs() {
         next_installed_agent(REMOTE_AGENTS_MASK, Some(AgentKind::Claude)),
         Some(AgentKind::Codex)
     );
+    // 已完成远端探测时：严格只选择远端实际已安装的 Agent，绝不呼出远端未安装的默认/本地 Agent
+    let local_mask = AgentKind::Claude.bit();
+    let remote_mask = AgentKind::Codex.bit() | AgentKind::OpenCode.bit();
+    assert_eq!(
+        resolve_remote_target_agent_with_probe(Some(AgentKind::Claude), Some(remote_mask), local_mask),
+        Some(AgentKind::Codex)
+    );
+    assert_eq!(
+        resolve_remote_target_agent_with_probe(Some(AgentKind::OpenCode), Some(remote_mask), local_mask),
+        Some(AgentKind::OpenCode)
+    );
+    // 远端探测确认未安装任何 Agent 时返回 None，避免误呼出本机 Agent
+    assert_eq!(
+        resolve_remote_target_agent_with_probe(Some(AgentKind::Claude), Some(0), local_mask),
+        None
+    );
+    // 尚未探测时（None）回退既有兜底策略
+    assert_eq!(
+        resolve_remote_target_agent_with_probe(Some(AgentKind::Codex), None, local_mask),
+        Some(AgentKind::Codex)
+    );
 }
 
 #[test]

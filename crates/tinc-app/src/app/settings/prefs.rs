@@ -98,6 +98,55 @@ impl QuickTerminalPosition {
     }
 }
 
+/// SSH 反向 `$TINC_SOCKET` 代理权限策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RemoteIpcPolicy {
+    /// 完全禁用远端反向 IPC 代理。
+    Off,
+    /// 默认：仅允许远端只读查询与通知/状态上报，拦截写入、按键注入及窗格/配置变更。
+    ReadAndNotify,
+    /// 允许全部合法 IPC 命令（受信任远端主机完整协作）。
+    Full,
+}
+
+impl RemoteIpcPolicy {
+    /// 序列化键值。
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::ReadAndNotify => "read_and_notify",
+            Self::Full => "full",
+        }
+    }
+
+    /// 从字符串反序列化。
+    pub(crate) fn parse(s: &str) -> Self {
+        match s.trim() {
+            "off" => Self::Off,
+            "full" => Self::Full,
+            _ => Self::ReadAndNotify,
+        }
+    }
+}
+
+/// 计算指定远端主机的实际生效反向 IPC 策略：命中显式信任列表时提升为 `Full`，否则遵循默认策略。
+pub(crate) fn effective_remote_ipc_policy(
+    default_policy: RemoteIpcPolicy,
+    trusted_hosts: &[String],
+    host: &str,
+) -> RemoteIpcPolicy {
+    let clean = host.trim();
+    if !clean.is_empty()
+        && trusted_hosts
+            .iter()
+            .any(|h| h.trim().eq_ignore_ascii_case(clean))
+    {
+        RemoteIpcPolicy::Full
+    } else {
+        default_policy
+    }
+}
+
 /// Agent 任务完成或需要关注时的通知方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentNotifyMode {
@@ -296,6 +345,10 @@ pub(crate) struct TincPrefs {
     pub inline_agent_attach_error_context: bool,
     /// 同窗格同目录连续使用快捷指令追问时，是否自动附带续接参数（如 `--continue`，默认 `true`）。
     pub inline_agent_continue: bool,
+    /// 远端 SSH 反向 `$TINC_SOCKET` 代理默认权限策略（默认 `ReadAndNotify`）。
+    pub remote_ipc_policy: RemoteIpcPolicy,
+    /// 显式信任完整协作的远端 SSH 主机列表（命中后反向 IPC 提升为 `Full`）。
+    pub trusted_remote_hosts: Vec<String>,
     /// 相对默认值的稀疏快捷键覆盖表（`action_id -> canonical_chord`，显式禁绑为 `""`）。
     pub shortcuts: BTreeMap<String, String>,
 }
@@ -334,6 +387,8 @@ impl Default for TincPrefs {
             inline_agent_extra_args: String::new(),
             inline_agent_attach_error_context: true,
             inline_agent_continue: true,
+            remote_ipc_policy: RemoteIpcPolicy::ReadAndNotify,
+            trusted_remote_hosts: Vec::new(),
             shortcuts: BTreeMap::new(),
         }
     }
@@ -522,6 +577,26 @@ impl TincPrefs {
             .get("inlineAgentContinue")
             .and_then(winc_config::Json::as_bool)
             .unwrap_or(true);
+        let remote_ipc_policy = obj
+            .get("remoteIpcPolicy")
+            .and_then(winc_config::Json::as_str)
+            .map(RemoteIpcPolicy::parse)
+            .unwrap_or(RemoteIpcPolicy::ReadAndNotify);
+        let mut trusted_remote_hosts: Vec<String> = Vec::new();
+        if let Some(arr) = obj
+            .get("trustedRemoteHosts")
+            .and_then(winc_config::Json::as_array)
+        {
+            for item in arr {
+                if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty())
+                    && !trusted_remote_hosts
+                        .iter()
+                        .any(|h| h.eq_ignore_ascii_case(s))
+                {
+                    trusted_remote_hosts.push(s.to_owned());
+                }
+            }
+        }
         let mut shortcuts = BTreeMap::new();
         if let Some(map) = obj.get("shortcuts").and_then(winc_config::Json::as_object) {
             for (k, v) in map {
@@ -575,6 +650,8 @@ impl TincPrefs {
             inline_agent_extra_args,
             inline_agent_attach_error_context,
             inline_agent_continue,
+            remote_ipc_policy,
+            trusted_remote_hosts,
             shortcuts,
         }
     }
@@ -693,6 +770,16 @@ impl TincPrefs {
             }
             if self.inline_agent_continue != def.inline_agent_continue {
                 w.field_bool("inlineAgentContinue", self.inline_agent_continue);
+            }
+            if self.remote_ipc_policy != def.remote_ipc_policy {
+                w.field_str("remoteIpcPolicy", self.remote_ipc_policy.as_str());
+            }
+            if !self.trusted_remote_hosts.is_empty() {
+                w.field_array("trustedRemoteHosts", |w| {
+                    for host in &self.trusted_remote_hosts {
+                        w.val_str(host);
+                    }
+                });
             }
             if !self.shortcuts.is_empty() {
                 w.field_object("shortcuts", |w| {

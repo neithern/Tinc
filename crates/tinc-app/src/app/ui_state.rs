@@ -343,6 +343,8 @@ pub(crate) struct RuntimeCaches {
     pub(crate) request_state: Box<RequestState>,
     /// 文本/滚动条缓存、临时缓冲、窗口刷新缓存与性能采样等渲染辅助状态。
     pub(crate) render_cache: Box<RenderCache>,
+    /// 远端 SSH 主机能力探测缓存与远端文件预览通道。
+    pub(crate) remote_collab: Box<remote_collab::RemoteCollabState>,
 }
 
 

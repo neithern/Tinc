@@ -18,7 +18,8 @@ use super::*;
 
 mod ssh_control;
 pub(crate) use ssh_control::{
-    close_ssh_control_masters, ssh_args_with_control, sweep_stale_ssh_control_sockets,
+    close_ssh_control_masters, ssh_args_with_control, ssh_args_with_reverse_ipc,
+    sweep_stale_ssh_control_sockets,
 };
 use ssh_control::BatchControlGuard;
 

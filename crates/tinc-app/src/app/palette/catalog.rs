@@ -29,6 +29,10 @@ pub(crate) enum PaletteCmd {
     SubPicker(SubPickerKind),
     /// 直接切换命令面板前缀（例如进入 `@` 标签 / `:` 命令块 / `~` 连接模式）。
     SwitchPrefix(&'static str),
+    /// 切换当前 SSH 远端主机的完整协作信任状态。
+    ToggleTrustRemoteHost,
+    /// 使用远端 `tinc-pty --daemon` 正向转发保活新建标签。
+    NewRemoteKeepAliveTab,
 }
 
 /// 命令面板中的单条命令元数据。
@@ -64,7 +68,10 @@ impl PaletteItem {
         match self.cmd {
             PaletteCmd::Shortcut(action) => Some(action),
             PaletteCmd::Menu(menu) => ShortcutAction::from_menu_cmd(menu),
-            PaletteCmd::SubPicker(_) | PaletteCmd::SwitchPrefix(_) => None,
+            PaletteCmd::SubPicker(_)
+            | PaletteCmd::SwitchPrefix(_)
+            | PaletteCmd::ToggleTrustRemoteHost
+            | PaletteCmd::NewRemoteKeepAliveTab => None,
         }
     }
 
@@ -111,6 +118,24 @@ pub(crate) const PALETTE_ITEMS: &[PaletteItem] = &[
         group_zh: "连接",
         group_en: "Connect",
         pinyin: "kuaisulianjiezhuji ksljzj lianjiezhuji ljzj ssh yuancheng yc",
+        macos_only: false,
+    },
+    PaletteItem {
+        cmd: PaletteCmd::ToggleTrustRemoteHost,
+        zh: "信任 / 取消信任当前远端主机完整协作",
+        en: "Trust / Untrust Current Remote Host for Full Collaboration",
+        group_zh: "连接",
+        group_en: "Connect",
+        pinyin: "xinrenquxiaoxinrendangqianyuanchengzhuji xrqxxr yuanchengxiezuo ycxz trust ssh ipc",
+        macos_only: false,
+    },
+    PaletteItem {
+        cmd: PaletteCmd::NewRemoteKeepAliveTab,
+        zh: "使用远端 tinc-pty 保活新建标签",
+        en: "New Tab via Remote tinc-pty Keep-Alive",
+        group_zh: "连接",
+        group_en: "Connect",
+        pinyin: "shiyongyuanchengbaohuoxinjianbiaoqian syycbhxjbq yuanchengbaohuo ycbh tinc-pty daemon ssh",
         macos_only: false,
     },
     PaletteItem {

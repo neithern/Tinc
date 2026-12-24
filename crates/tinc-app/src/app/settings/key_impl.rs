@@ -337,6 +337,15 @@ impl SettingKey {
                 )),
                 "remote ssh markdown md-render acp-tty osc 7502 远程 渲染 表格 流式",
             ),
+            SettingKey::RemoteIpcPolicy => (
+                Page::Integration,
+                tr("远端协作权限", "Remote Collaboration"),
+                Some(tr(
+                    "仅允许远端只读查询与桌面通知，拦截本地写入与分屏操作",
+                    "Allow remote read-only queries & notifications; block local writes",
+                )),
+                "remote ssh ipc socket proxy trust permission policy 远端 远程 协作 权限 反向 转发 信任 安全",
+            ),
             SettingKey::DefaultAgent => (
                 Page::Agent,
                 tr("默认 Agent", "Default Agent"),

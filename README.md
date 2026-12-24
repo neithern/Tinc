@@ -32,7 +32,8 @@ GUI 启动时自动创建仅当前用户可读写的本地 Unix Domain Socket，
 - **内联图片与剪贴板协同**：支持 Kitty 图形协议与 iTerm2 内联图片（macOS 由 `shims/winc-preview` 直连系统 **ImageIO / CoreGraphics** 解码缩放，Linux 支持 `gdk-pixbuf` 解码回退）；本地粘贴截图/文件自动落盘插路径（Linux 支持 Wayland 剪贴板 PNG 直读、中键 Primary 粘贴与 Wayland 拖放），SSH / `herdr-core` 窗格自动复用 OpenSSH `ControlMaster` 后台分块上传。
 - **岛屿式分屏与标签栏**：岛屿卡片分屏（单标签上限 25 窗格，同向拆分自动均分并按窗口尺寸自适应最小宽高）、右上角悬停浮动工具栏、自适应分段胶囊标签栏与 **跨窗口移动标签页**，统一标题优先级并清晰区分本地、保活与 Herdr 远程会话。
 - **本地保活与 Herdr 跨端后端**（同窗混排、正交配置）：
-  - **本地会话保活**（独立零 GUI `tinc-pty --daemon`）：提供 `关闭`（直连管道 + 崩溃输出录制回放）/ `仅活跃`（默认，仅保活运行中命令或 Agent）/ `全部`（无损保活全部本地终端与画面状态）三档策略，支持跨版本共存与过期会话自动清理。
+  - **本地会话保活**（独立零 GUI `tinc-pty --daemon`）：提供 `关闭`（直连管道 + 崩溃输出录制回放）/ `仅活跃`（默认，仅保活运行中命令或 Agent）/ `全部`（无损保活全部本地终端与画面状态）三档策略，基于内核 `flock` 存活锁与 v4 单帧退出移交 / 启动孤儿对账机制，支持跨版本共存与零残留清理。
+  - **远端 Tinc 协作（SSH 原生增强）**：复用 OpenSSH `ControlMaster` 旁路静默探测远端 `tinc` / `tinc-pty` / `acp-tty` 与已安装 Agent（标签 Tooltip 轻提示 + SSH 行内 `?` 优先匹配远端 Agent）；支持 `⌘/Ctrl+点击` 远端文件路径流式拉取（≤10 MiB）并调起本地 Quick Look / 系统预览；内置权限隔离的反向 `$TINC_SOCKET` 代理（「设置 → 集成 → 远端协作权限」三档策略：`关闭` / `只读与通知`（默认） / `完全`，支持命令面板按主机一键信任并实时生效）；支持通过 SSH 正向转发远端 `tinc-pty --daemon` 建立原生可重连保活标签。
   - **跨端与远程**（`herdr-core` / `hc`）：支持远程机器托管、外部终端附加与跨端协同。
 
 ### 4. 原生 macOS 与 Linux 桌面体验
@@ -101,7 +102,7 @@ Tinc/
 │   ├── winc-syntax/            # 主题标记占位桩
 │   ├── winc-json/              # acp-tty 用 winc-config Json 零拷贝最小封装
 │   └── winc-core-min/          # acp-tty 用 winc-core fence 零拷贝最小封装
-├── xtask/                      # macOS 应用包/DMG 与 Linux 安装/卸载工具
+├── xtask/                      # macOS 应用包/DMG、Linux 安装/卸载与 Headless 远端工具包打包
 └── vendor/
     └── winc/                   # Git Submodule -> DEEIX-AI/Winc (dev)
 ```
@@ -156,6 +157,12 @@ cargo xtask linux-install
 cargo xtask linux-uninstall
 ```
 > GitHub Releases 同时提供 Linux `x86_64` / `aarch64` 的 `.tar.gz`、`.rpm` 与 `.deb` 预构建包。
+
+**Headless 远端协作工具包（无桌面服务器）**：
+```bash
+# 打包零 GUI 的 tinc-pty + acp-tty 为 dist/tinc-remote-<os>-<arch>.tar.gz
+cargo xtask remote-pack
+```
 
 ### 同步上游 Winc
 ```bash

@@ -65,6 +65,12 @@ impl TincApp {
         } else if parts.is_empty() && !label.is_empty() {
             parts.push(label.to_owned());
         }
+        if let Some(remote_tip) = self
+            .remote_capabilities_for_pane(tab.id)
+            .and_then(remote_collab::RemoteCapabilities::tooltip_summary)
+        {
+            parts.push(remote_tip);
+        }
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
 }

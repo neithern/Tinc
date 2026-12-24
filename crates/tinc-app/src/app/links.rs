@@ -292,8 +292,19 @@ impl TincApp {
             });
         }
 
-        // 3. 复用共享 `terminal::locate::locations` 识别本地文件/目录路径
-        // （仅查本地短 TTL 缓存，未命中时派发后台线程探测，避免主线程同步 `stat`/`canonicalize`）。
+        // 3. 识别文件路径：SSH 复用窗格识别远端路径供按需拉取预览；本地窗格查短 TTL 缓存并后台探测。
+        if self.pane_has_ssh_control(tab.id) {
+            if let Some(hit) = remote_collab::remote_path_at_col(line, col, &tab.cwd) {
+                let label = remote_collab::format_remote_label(&hit.path, hit.line, hit.col);
+                return Some(HoveredLink {
+                    tab: tab.id,
+                    spans: vec![(line_no, hit.start, hit.end)],
+                    label,
+                    target: Self::remote_link_target(tab.id, hit.path, hit.line, hit.col),
+                });
+            }
+            return None;
+        }
         if let Some((s, e, path, target_line, target_col)) =
             local_path_at_col_cached(line, col, &tab.cwd, Arc::clone(&self.window_host.wake))
         {
@@ -313,7 +324,7 @@ impl TincApp {
     }
 
     /// 打开 `⌘+点击` 或 Hint 模式命中的链接：URL 直接打开；本地路径按默认关联编辑器协议跳转行列号，
-    /// 对会被直接执行的可执行文件先弹出内置确认框，其余回退系统默认应用。
+    /// 对会被直接执行的可执行文件先弹出内置确认框，其余回退系统默认应用；SSH 远端路径后台拉取并预览。
     pub(super) fn open_hovered_link(&mut self, link: HoveredLink) {
         self.open_link_target(link.target);
     }
@@ -321,6 +332,9 @@ impl TincApp {
     pub(super) fn open_link_target(&mut self, target: LinkTarget) {
         match target {
             LinkTarget::Url(uri) => open_url(&uri),
+            LinkTarget::RemotePath { pane_id, path, .. } => {
+                self.preview_remote_file(pane_id, path);
+            }
             LinkTarget::LocalPath { path, line, col } => {
                 #[cfg(target_os = "macos")]
                 let bundle_id = crate::macos::default_app_bundle_id(&path);
@@ -446,7 +460,8 @@ impl TincApp {
                 }
             }
 
-            // 3. 本地文件/目录路径。
+            // 3. 本地文件/目录路径，或 SSH 复用窗格的远端文件路径。
+            let is_ssh_control = self.pane_has_ssh_control(tab.id);
             for loc in terminal::locate::locations(line, true) {
                 if raw_hints.len() >= MAX_LINK_HINTS {
                     break;
@@ -455,6 +470,23 @@ impl TincApp {
                     || loc.path.is_empty()
                     || matches!(loc.path.as_str(), "." | "..")
                 {
+                    continue;
+                }
+                if is_ssh_control {
+                    if let Some(resolved) = remote_collab::resolve_remote_path(&loc.path, &tab.cwd)
+                        && resolved != "/"
+                        && seen_pos.insert((line_no, loc.start))
+                    {
+                        let target_line = loc.line.and_then(|v| u32::try_from(v).ok());
+                        let target_col = loc.col.and_then(|v| u32::try_from(v).ok());
+                        let raw = remote_collab::format_remote_label(&resolved, target_line, target_col);
+                        raw_hints.push((
+                            line_no,
+                            loc.start,
+                            Self::remote_link_target(tab.id, resolved, target_line, target_col),
+                            raw,
+                        ));
+                    }
                     continue;
                 }
                 if let Some((resolved, is_file)) =

@@ -1,4 +1,4 @@
-//! Tinc 独立仓开发与打包自动化（`cargo xtask <tinc-app | tinc-dmg | linux-install | linux-uninstall | agent-icons | check-links>`）。
+//! Tinc 独立仓开发与打包自动化（`cargo xtask <tinc-app | tinc-dmg | linux-install | linux-uninstall | remote-pack | agent-icons | check-links>`）。
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -6,6 +6,7 @@ use std::process::{Command, ExitCode};
 mod agent_icons;
 mod dmg;
 mod linux;
+mod remote_pack;
 mod tinc_dmg;
 
 fn main() -> ExitCode {
@@ -20,9 +21,11 @@ fn main() -> ExitCode {
             .and_then(|(app, output)| tinc_dmg::dmg(app, output)),
         Some("linux-install") => linux_install_options(&args[1..]).and_then(linux::install),
         Some("linux-uninstall") => linux_uninstall_options(&args[1..]).and_then(linux::uninstall),
+        Some("remote-pack") => remote_pack::parse_options(&args[1..])
+            .and_then(|opts| remote_pack::pack(&root(), opts)),
         Some("agent-icons") => agent_icons::generate(&root()),
         Some("check-links") => check_links(),
-        _ => Err("用法: cargo xtask <tinc-app [--target <triple>] [--no-build] | tinc-dmg [--app <Tinc.app>] [--output <path>] | linux-install [--prefix <dir> | --system] [--target <triple>] [--no-build] | linux-uninstall [--prefix <dir> | --system] | agent-icons | check-links>".into()),
+        _ => Err("用法: cargo xtask <tinc-app [--target <triple>] [--no-build] | tinc-dmg [--app <Tinc.app>] [--output <path>] | linux-install [--prefix <dir> | --system] [--target <triple>] [--no-build] | linux-uninstall [--prefix <dir> | --system] | remote-pack [--target <triple>] [--no-build] [--output <path>] | agent-icons | check-links>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

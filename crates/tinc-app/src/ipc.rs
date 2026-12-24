@@ -5,6 +5,8 @@
 //! 注入到每个终端 PTY；外部脚本或 Coding Agent 通过 `tinc ls / split / send / capture / focus`
 //! 即可查询窗口状态、拆分窗格、注入命令或抓取终端输出。
 
+pub(crate) mod remote_proxy;
+
 #[cfg(unix)]
 use std::io::{BufRead, BufReader, Read as _, Write};
 #[cfg(unix)]

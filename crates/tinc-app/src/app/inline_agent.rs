@@ -37,7 +37,7 @@ pub(crate) struct InlineAgentPrompt {
 impl InlineAgentPrompt {
     /// 按最新的可切换与默认续接状态同步 `continue_available` / `continue_session`：
     /// 不可切换时一并关闭；由不可切换变为可切换时采用 `default_on`，已有状态保持用户手动选择不被覆盖。
-    fn sync_continue_state(&mut self, available: bool, default_on: bool) {
+    pub(super) fn sync_continue_state(&mut self, available: bool, default_on: bool) {
         if !available {
             self.continue_available = false;
             self.continue_session = false;
@@ -262,7 +262,33 @@ pub(crate) fn resolve_initial_target_agent(
     first_agent_in_mask(installed_mask)
 }
 
-/// 解析远端 SSH/容器窗格的初始目标 Agent：
+/// 结合远端探测结果解析 SSH/容器窗格的目标 Agent：
+/// - 若已探测到远端安装掩码（`Some(probed)`）：严格限制在远端实际已安装的 Agent 集合中
+///   （优先尊重 `preferred` 若其在远端已安装，否则选远端首个已安装 Agent，远端均未安装时返回 `None`）；
+/// - 若尚未完成探测（`None`，如非 `ControlMaster` 手动 SSH 或容器）：回退到 [`resolve_remote_target_agent`]。
+pub(crate) fn resolve_remote_target_agent_with_probe(
+    preferred: Option<AgentKind>,
+    probed_remote_mask: Option<u32>,
+    local_mask: u32,
+) -> Option<AgentKind> {
+    if let Some(probed) = probed_remote_mask {
+        let allowed = probed & REMOTE_AGENTS_MASK;
+        if let Some(pref) = preferred {
+            let mapped = if pref == AgentKind::DshTty {
+                AgentKind::Dsh
+            } else {
+                pref
+            };
+            if (allowed & mapped.bit()) != 0 {
+                return Some(mapped);
+            }
+        }
+        return first_agent_in_mask(allowed);
+    }
+    Some(resolve_remote_target_agent(preferred, local_mask))
+}
+
+/// 解析远端 SSH/容器窗格的初始目标 Agent（未探测到远端安装集合时的兜底解析）：
 /// 优先尊重用户配置的默认 Agent（若设为仅本机的 `DshTty` 则自动映射为远端标准 `Dsh`），
 /// 其次回退本机首个已安装 CLI Agent，最后兜底 `Claude`。
 pub(crate) fn resolve_remote_target_agent(
@@ -778,6 +804,47 @@ impl TincApp {
         self.request_redraw();
     }
 
+    /// 统一解析指定窗格的行内快捷指令目标 Agent（本地按已安装掩码，远端按已探测远端掩码优先）。
+    pub(super) fn resolve_inline_agent_target(
+        &self,
+        pane_id: u16,
+        is_remote: bool,
+        override_preferred: Option<AgentKind>,
+    ) -> Option<AgentKind> {
+        let preferred = override_preferred
+            .or_else(|| self.tabs_state.agent_panel.inline_agent.pane_agent(pane_id))
+            .or(self.prefs_state.prefs.default_agent);
+        if is_remote {
+            resolve_remote_target_agent_with_probe(
+                preferred,
+                self.remote_probed_agents_mask_for_pane(pane_id),
+                self.effective_installed_agents_mask(),
+            )
+        } else {
+            resolve_initial_target_agent(preferred, self.effective_installed_agents_mask())
+        }
+    }
+
+    /// 检查远端窗格当前草稿的 `target_agent` 是否与最新远端探测结果冲突（例如探测完成前误选了本机兜底 Agent）。
+    pub(super) fn target_agent_needs_remote_resync(
+        &self,
+        pane_id: u16,
+        is_remote: bool,
+        current: Option<AgentKind>,
+    ) -> bool {
+        if !is_remote {
+            return false;
+        }
+        let Some(probed) = self.remote_probed_agents_mask_for_pane(pane_id) else {
+            return false;
+        };
+        let allowed = probed & REMOTE_AGENTS_MASK;
+        match current {
+            Some(kind) => (allowed & kind.bit()) == 0,
+            None => allowed != 0,
+        }
+    }
+
     /// 在当前活动窗格的光标处打开行内 `?` / `？` Agent 快捷指令输入框；
     /// 若该窗格此前有未提交的非空草稿，则直接恢复该草稿。
     pub(crate) fn open_inline_agent(&mut self) {
@@ -799,7 +866,9 @@ impl TincApp {
                 .rev()
                 .find(|b| b.exit.is_some())
                 .is_some_and(|b| b.exit.is_some_and(|code| code != 0));
-        if !is_remote {
+        if is_remote {
+            self.maybe_probe_remote_capabilities(pane_id);
+        } else {
             self.ensure_installed_agents_probed();
         }
         // 只取绑定当前窗格的活动草稿；若活动草稿仍属于其他窗格（例如 IPC 新建标签/分屏
@@ -828,16 +897,7 @@ impl TincApp {
             restored.sync_continue_state(avail, default_on);
             restored
         } else {
-            let mask = self.effective_installed_agents_mask();
-            let preferred = self
-                .tabs_state.agent_panel.inline_agent
-                .pane_agent(pane_id)
-                .or(self.prefs_state.prefs.default_agent);
-            let target_agent = if is_remote {
-                Some(resolve_remote_target_agent(preferred, mask))
-            } else {
-                resolve_initial_target_agent(preferred, mask)
-            };
+            let target_agent = self.resolve_inline_agent_target(pane_id, is_remote, None);
             let continue_available = self.can_toggle_continue(target_agent);
             let continue_session = self.default_continue_session(pane_id, target_agent, &cwd);
             let mut field = TextField::default();
@@ -852,19 +912,13 @@ impl TincApp {
                 is_remote,
             }
         };
-        // 若草稿是在探测完成前打开/暂存的，恢复时用最新已安装位掩码补解析目标，
-        // 避免把“探测中”误当成“没有安装任何 Agent”。
-        if prompt.target_agent.is_none() {
-            let preferred = self
-                .tabs_state.agent_panel.inline_agent
-                .pane_agent(pane_id)
-                .or(self.prefs_state.prefs.default_agent);
-            let mask = self.effective_installed_agents_mask();
-            prompt.target_agent = if is_remote {
-                Some(resolve_remote_target_agent(preferred, mask))
-            } else {
-                resolve_initial_target_agent(preferred, mask)
-            };
+        // 若草稿是在探测完成前打开/暂存的，恢复时用最新本机/远端安装位掩码补解析或修正目标，
+        // 避免把“探测中”误当成“无可用 Agent”，也避免远端探测完成后继续保留远端未安装的旧目标。
+        if prompt.target_agent.is_none()
+            || self.target_agent_needs_remote_resync(pane_id, is_remote, prompt.target_agent)
+        {
+            prompt.target_agent =
+                self.resolve_inline_agent_target(pane_id, is_remote, prompt.target_agent);
             let avail = self.can_toggle_continue(prompt.target_agent);
             let default_on = self.default_continue_session(pane_id, prompt.target_agent, &cwd);
             prompt.sync_continue_state(avail, default_on);
@@ -1030,18 +1084,18 @@ impl TincApp {
         self.send_input(b"?".to_vec());
     }
 
-    /// 返回当前活动行内快捷指令可选的目标 Agent 位掩码（远端窗格为全部标准 CLI Agent，本地为已安装集合）。
+    /// 返回当前活动行内快捷指令可选的目标 Agent 位掩码：
+    /// 远端窗格若已探测到远端安装集合则严格限定为远端已安装集合，未探测时允许全部标准 CLI Agent；本地为本机已安装集合。
     pub(crate) fn inline_agent_target_mask(&self) -> u32 {
-        if self
-            .tabs_state.agent_panel.inline_agent
-            .active
-            .as_ref()
-            .is_some_and(|p| p.is_remote)
+        if let Some(prompt) = self.tabs_state.agent_panel.inline_agent.active.as_ref()
+            && prompt.is_remote
         {
-            REMOTE_AGENTS_MASK
-        } else {
-            self.effective_installed_agents_mask()
+            return match self.remote_probed_agents_mask_for_pane(prompt.pane_id) {
+                Some(probed) => probed & REMOTE_AGENTS_MASK,
+                None => REMOTE_AGENTS_MASK,
+            };
         }
+        self.effective_installed_agents_mask()
     }
 
     /// 将当前活动行内快捷指令的目标 Agent 切换为 `next`，并按新 Agent 重算续接切换状态。
@@ -1131,22 +1185,28 @@ impl TincApp {
             self.ensure_installed_agents_probed();
             return;
         }
-        // 提交时用最新安装位掩码兜底，覆盖“目标为空、但探测结果已经在本帧写入”的窗口。
-        let kind = target.or_else(|| {
-            let preferred = self
-                .tabs_state.agent_panel.inline_agent
-                .pane_agent(pane_id)
-                .or(self.prefs_state.prefs.default_agent);
-            let mask = self.effective_installed_agents_mask();
-            if is_remote {
-                Some(resolve_remote_target_agent(preferred, mask))
-            } else {
-                resolve_initial_target_agent(preferred, mask)
-            }
-        });
+        // 提交时用最新安装位掩码兜底/校验，覆盖“目标为空”或“远端探测后目标不在远端安装集合”窗口。
+        let kind = if target.is_none()
+            || self.target_agent_needs_remote_resync(pane_id, is_remote, target)
+        {
+            self.resolve_inline_agent_target(pane_id, is_remote, target)
+        } else {
+            target
+        };
         let Some(kind) = kind else {
             self.cancel_inline_agent();
-            self.notify_no_installed_agent();
+            if is_remote {
+                self.show_notice_level(
+                    super::NoticeLevel::Info,
+                    crate::i18n::tr(
+                        "远端主机未检测到已安装的 CLI Agent",
+                        "No installed CLI Agent detected on the remote host",
+                    )
+                    .to_owned(),
+                );
+            } else {
+                self.notify_no_installed_agent();
+            }
             return;
         };
         let failed_ctx = if attach_error_ctx && self.prefs_state.prefs.inline_agent_attach_error_context {

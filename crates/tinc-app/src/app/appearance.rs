@@ -8,7 +8,7 @@ use winc_config::{Config, ThemeChoice, resolve_font_list};
 use winit::window::Theme;
 
 use super::{
-    CONFIG_SAVE_DELAY, Focus, TincApp, apply_terminal_line_height, hc, inline_agent, links,
+    CONFIG_SAVE_DELAY, Focus, TincApp, apply_terminal_line_height, hc, links,
     settings, settings_window_min, shortcuts,
 };
 use crate::theme::{Palette, Themes, ViewFonts};
@@ -300,6 +300,7 @@ impl TincApp {
             || self.prefs_state.prefs.inline_agent_permission != prefs.inline_agent_permission
             || self.prefs_state.prefs.inline_agent_extra_args != prefs.inline_agent_extra_args;
         self.prefs_state.prefs = prefs;
+        self.sync_remote_ipc_proxy_policies();
         if preview_prefs_changed {
             self.settings.command_preview_copied = false;
         }
@@ -430,18 +431,7 @@ impl TincApp {
             if prompt.target_agent.is_some() {
                 continue;
             }
-            let preferred = self
-                .tabs_state.agent_panel.inline_agent
-                .pane_agent(prompt.pane_id)
-                .or(self.prefs_state.prefs.default_agent);
-            let target = if prompt.is_remote {
-                Some(inline_agent::resolve_remote_target_agent(
-                    preferred,
-                    self.runtime_caches.probes.installed_agents_mask,
-                ))
-            } else {
-                inline_agent::resolve_initial_target_agent(preferred, self.runtime_caches.probes.installed_agents_mask)
-            };
+            let target = self.resolve_inline_agent_target(prompt.pane_id, prompt.is_remote, None);
             let Some(target) = target else { continue };
             let cwd = self
                 .pane_by_id(prompt.pane_id)
@@ -541,6 +531,7 @@ impl TincApp {
     /// 统一应用 Tinc 独立偏好变更：重置命令预览复制态、防抖保存、按需刷新布局外观并跨窗口广播。
     pub(super) fn apply_prefs_change(&mut self, refresh_appearance: bool) {
         self.settings.command_preview_copied = false;
+        self.sync_remote_ipc_proxy_policies();
         self.schedule_prefs_save();
         if refresh_appearance {
             self.settings.invalidate_backdrop();

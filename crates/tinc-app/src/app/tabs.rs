@@ -182,6 +182,7 @@ impl TincApp {
             self.pointer.rect_select = None;
         }
         self.transport_state.paste_state.pane_ssh.remove(&id);
+        self.release_remote_pane_resources(id);
         self.tabs_state.pane_ui.pane_tags.remove(&id);
         self.tabs_state.pane_ui.pane_shell_titles.remove(&id);
         self.tabs_state.pane_ui.pane_command_titles.remove(&id);
@@ -419,9 +420,27 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 在新标签中启动 SSH 会话并注入 `OpenSSH` `ControlMaster` 复用参数，供后续拖入/粘贴文件免密上传。
+    /// 在新标签中启动 SSH 会话并注入 `OpenSSH` `ControlMaster` 复用参数（及受限反向 `$TINC_SOCKET` 代理），
+    /// 供后续拖入/粘贴文件免密上传与安全远端协作。
     pub(super) fn new_tab_with_ssh(&mut self, base_args: Vec<String>, display_host: String) {
-        let (launch_args, control_path) = paste::ssh_args_with_control(&base_args);
+        let (mut launch_args, control_path) = paste::ssh_args_with_control(&base_args);
+        let pane_id = self.alloc_pane_id();
+        let ipc_policy = settings::prefs::effective_remote_ipc_policy(
+            self.prefs_state.prefs.remote_ipc_policy,
+            &self.prefs_state.prefs.trusted_remote_hosts,
+            &display_host,
+        );
+        if let Some(proxy_guard) = crate::ipc::remote_proxy::RemoteIpcProxyGuard::start(ipc_policy) {
+            paste::ssh_args_with_reverse_ipc(
+                &mut launch_args,
+                proxy_guard.remote_socket_path(),
+                proxy_guard.local_socket_path(),
+            );
+            self.runtime_caches
+                .remote_collab
+                .pane_ipc_proxies
+                .insert(pane_id, proxy_guard);
+        }
         let session = paste::SshSession {
             ssh_args: base_args,
             display_host,
@@ -434,7 +453,7 @@ impl TincApp {
             self.set_focus(Focus::Terminal);
         }
         self.tabs_state.session_lifecycle.pending_spawns.push(PendingSpawn {
-            id: None,
+            id: Some(pane_id),
             cwd: Vec::new(),
             split_into: None,
             shell: Some(("ssh".to_owned(), launch_args)),
@@ -738,8 +757,9 @@ impl TincApp {
 
     pub(super) fn close_pane_by_id(&mut self, id: u16) {
         let Some(index) = self.tab_index_for_pane(id) else {
-            // `!self.window_host.flags.ready` 期间通过 IPC 预分配但尚未落地的窗格：直接取消待启动项。
+            // `!self.window_host.flags.ready` 期间通过 IPC 预分配但尚未落地的窗格：直接取消待启动项并回收代理。
             self.tabs_state.session_lifecycle.pending_spawns.retain(|req| req.id != Some(id));
+            self.release_remote_pane_resources(id);
             return;
         };
         let had_output = self.pane_by_id(id).is_some_and(|p| p.output.is_some());

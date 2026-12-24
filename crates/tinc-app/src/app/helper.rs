@@ -468,9 +468,15 @@ impl TincApp {
     }
 
     /// 判定优雅关窗/退出时指定窗格的 `pty-daemon` 会话是否应保留（Detach）；返回 `false` 时应回收（Kill）。
+    ///
+    /// 通过「新建远程终端」直接以 `ssh` 作为 PTY 领头进程启动的窗格不会触发 `pane.busy()`
+    /// （因 `tcgetpgrp == leader_pid`），但只要尚未退出仍属于活跃远程会话，在 `BusyOnly` 模式下同样应保活。
     pub(super) fn should_keep_daemon_pane_on_close(&self, pane: &TermTab) -> bool {
+        let is_active_ssh = self.transport_state.paste_state.pane_ssh.contains_key(&pane.id)
+            || pane.remote_target.is_some();
         let is_busy = self.busy_pane_confirm_title(pane).is_some()
-            || ipc_ops::detect_agent_name(pane).is_some();
+            || ipc_ops::detect_agent_name(pane).is_some()
+            || is_active_ssh;
         should_keep_daemon_session(
             self.transport_state.hc_runtime.config.local_keep_alive,
             is_busy,
@@ -573,6 +579,8 @@ impl TincApp {
             let keep = keep_by_sock.remove(&sock).unwrap_or_default();
             let _ = dc.release_client(keep, RELEASE_ACK_BUDGET);
         }
+        self.runtime_caches.remote_collab.daemon_forwards.clear();
+        self.runtime_caches.remote_collab.pane_ipc_proxies.clear();
     }
 
     /// 释放已不再持有任何保活会话或待创建路由的空闲 daemon 连接；连接断开后无会话的 `tinc-pty --daemon` 将自动退出。
@@ -970,6 +978,9 @@ impl TincApp {
         if self.poll_paste_events() {
             changed = true;
         }
+        if self.poll_remote_collab_events() {
+            changed = true;
+        }
         if self.poll_palette_dir_scan() {
             changed = true;
         }
@@ -1035,12 +1046,21 @@ impl TincApp {
                 if self.tabs_state.header_state.hover_state.hover_link_key.is_some_and(|(pane, _, _, _)| pane == id) {
                     self.tabs_state.header_state.hover_state.hover_link_key = None;
                 }
+                let check_remote_probe = self.pane_has_ssh_control(id);
+                let mut has_remote_signal = check_remote_probe
+                    && frame.lines.iter().any(|(_, l)| !l.text.trim().is_empty());
                 if let Some(tab) = self.pane_by_id_mut(id) {
                     tab.apply(frame);
                     if let Some(blocks) = tab.early_blocks.take() {
                         tab.set_blocks(blocks);
                     }
                     tab.credit_due = true;
+                    if check_remote_probe {
+                        has_remote_signal |= !tab.cwd.is_empty() || !tab.title.is_empty();
+                    }
+                }
+                if has_remote_signal {
+                    self.maybe_probe_remote_capabilities(id);
                 }
                 self.auto_fold_dsh_tool_blocks(id);
                 if let Some(find) = &mut self.tabs_state.search_state.find

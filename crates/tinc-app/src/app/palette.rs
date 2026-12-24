@@ -1318,6 +1318,14 @@ impl TincApp {
                         self.close_command_palette();
                         self.execute_menu_command(menu);
                     }
+                    PaletteCmd::ToggleTrustRemoteHost => {
+                        self.close_command_palette();
+                        self.toggle_trust_active_remote_host();
+                    }
+                    PaletteCmd::NewRemoteKeepAliveTab => {
+                        self.close_command_palette();
+                        self.open_remote_daemon_keep_alive_tab();
+                    }
                 }
             }
             PaletteRow::Tab {

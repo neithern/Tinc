@@ -261,7 +261,7 @@ impl Page {
             },
             SettingSection {
                 title: SectionTitle::Tr("MCP 与远程", "MCP & Remote"),
-                items: &[K::RemoteMdRender],
+                items: &[K::RemoteMdRender, K::RemoteIpcPolicy],
             },
         ];
 
@@ -420,6 +420,8 @@ pub(crate) enum SettingKey {
     /// 启用终端 `!` / `！` 行内 Agent 快捷指令。
     InlineAgentEnabled,
     RemoteMdRender,
+    /// SSH 远端主机通过反向 `$TINC_SOCKET` 协作时的默认权限策略。
+    RemoteIpcPolicy,
     /// 行内快捷指令默认使用的 AI Agent。
     DefaultAgent,
     /// 行内快捷指令权限模式（默认安全 / 允许修改工作区 / 全部允许）。
@@ -435,7 +437,7 @@ pub(crate) enum SettingKey {
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 52] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 53] = [
     SettingKey::Language,
     SettingKey::ThemeMode,
     SettingKey::Zoom,
@@ -482,6 +484,7 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 52] = [
     SettingKey::QuickTerminalHideOnBlur,
     SettingKey::InlineAgentEnabled,
     SettingKey::RemoteMdRender,
+    SettingKey::RemoteIpcPolicy,
     SettingKey::DefaultAgent,
     SettingKey::InlineAgentPermissionMode,
     SettingKey::InlineAgentExtraArgs,
@@ -591,6 +594,10 @@ pub(crate) enum Hit {
     /// 切换启用终端 `!` / `！` 快捷指令。
     InlineAgentEnabled,
     RemoteMdRender,
+    /// 切换 SSH 远端主机反向 `$TINC_SOCKET` 协作权限策略（关闭 / 只读与通知 / 完全）。
+    RemoteIpcPolicy(prefs::RemoteIpcPolicy),
+    /// 清空已显式信任的远端主机列表。
+    ClearTrustedRemoteHosts,
     /// 打开「默认 Agent」选择菜单。
     DefaultAgentMenu,
     /// 点击「附加 CLI 参数」输入框。
@@ -737,6 +744,7 @@ pub(crate) fn setting_key_for_hit(hit: Hit) -> Option<SettingKey> {
         Hit::QuickTerminalHideOnBlur => SettingKey::QuickTerminalHideOnBlur,
         Hit::InlineAgentEnabled => SettingKey::InlineAgentEnabled,
         Hit::RemoteMdRender => SettingKey::RemoteMdRender,
+        Hit::RemoteIpcPolicy(_) => SettingKey::RemoteIpcPolicy,
         Hit::DefaultAgentMenu => SettingKey::DefaultAgent,
         Hit::AgentExtraArgsInput => SettingKey::InlineAgentExtraArgs,
         Hit::InlineAgentContinue => SettingKey::InlineAgentContinue,

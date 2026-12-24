@@ -27,6 +27,26 @@ pub(crate) fn ssh_args_with_control(base_args: &[String]) -> (Vec<String>, Optio
     (base_args.to_vec(), None)
 }
 
+/// 在 `ssh` 启动参数前部注入反向 Unix Socket 转发选项（`-o StreamLocalBindUnlink=yes -R <remote>:<local>`）
+/// 并通过 `SetEnv` 透传 `TINC_SOCKET` / `TERM_PROGRAM=tinc`，供受限远端通过本地代理访问 `$TINC_SOCKET`。
+pub(crate) fn ssh_args_with_reverse_ipc(
+    launch_args: &mut Vec<String>,
+    remote_sock: &str,
+    local_proxy_sock: &Path,
+) {
+    let prefix = [
+        "-o".to_owned(),
+        "StreamLocalBindUnlink=yes".to_owned(),
+        "-o".to_owned(),
+        format!("SetEnv=TINC_SOCKET={remote_sock}"),
+        "-o".to_owned(),
+        "SetEnv=TERM_PROGRAM=tinc".to_owned(),
+        "-R".to_owned(),
+        format!("{remote_sock}:{}", local_proxy_sock.to_string_lossy()),
+    ];
+    launch_args.splice(0..0, prefix);
+}
+
 /// 关闭指定 OpenSSH `ControlPath` 复用主进程并清理残留套接字（套接字不存在时直接跳过）。
 #[cfg(unix)]
 fn close_ssh_control_socket(socket_path: &Path) {

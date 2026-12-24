@@ -89,6 +89,10 @@ pub(crate) fn is_changed(
         SettingKey::QuickTerminalHideOnBlur => !prefs.quick_terminal_hide_on_blur,
         SettingKey::InlineAgentEnabled => !prefs.inline_agent_enabled,
         SettingKey::RemoteMdRender => prefs.remote_md_render,
+        SettingKey::RemoteIpcPolicy => {
+            prefs.remote_ipc_policy != prefs::RemoteIpcPolicy::ReadAndNotify
+                || !prefs.trusted_remote_hosts.is_empty()
+        }
         SettingKey::DefaultAgent => prefs.default_agent.is_some(),
         SettingKey::InlineAgentPermissionMode => {
             prefs.inline_agent_permission != crate::agent::AgentPermissionMode::Safe
@@ -421,6 +425,20 @@ pub(crate) fn apply_hit(
             prefs.remote_md_render = !prefs.remote_md_render;
             HitEffect::PrefsChanged
         }
+        Hit::RemoteIpcPolicy(policy) => {
+            if prefs.remote_ipc_policy == policy {
+                return HitEffect::None;
+            }
+            prefs.remote_ipc_policy = policy;
+            HitEffect::PrefsChanged
+        }
+        Hit::ClearTrustedRemoteHosts => {
+            if prefs.trusted_remote_hosts.is_empty() {
+                return HitEffect::None;
+            }
+            prefs.trusted_remote_hosts.clear();
+            HitEffect::PrefsChanged
+        }
         Hit::DefaultAgentMenu => HitEffect::OpenDefaultAgentMenu,
         Hit::AgentExtraArgsInput => HitEffect::FocusAgentExtraArgs,
         Hit::InlineAgentAttachErrorContext => {
@@ -543,6 +561,11 @@ pub(crate) fn apply_hit(
                 }
                 SettingKey::RemoteMdRender => {
                     prefs.remote_md_render = false;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::RemoteIpcPolicy => {
+                    prefs.remote_ipc_policy = prefs::RemoteIpcPolicy::ReadAndNotify;
+                    prefs.trusted_remote_hosts.clear();
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::DefaultAgent => {

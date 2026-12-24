@@ -166,15 +166,16 @@ pub(super) fn draw_about_page(
     let feat_y = draw_heading(app, frame, x, feat_y, w, tr("终端特性", "Terminal Features"), clip);
     let feat_rows = [
         (tr("后台保活", "Background Keep-Alive"), tr("内置守护进程，支持关闭 / 仅活跃 / 全部三档保活", "Built-in daemon: Off / Active Only / All keep-alive")),
+        (tr("远端 Tinc 协作", "Remote Tinc Collab"), tr("静默探测远端组件、权限隔离反向 IPC 与 SSH 原生保活", "Silent remote probe, scoped reverse IPC & SSH keep-alive")),
         (tr("Herdr 集成", "Herdr Integration"), tr("跨端接管、外部终端附加与远程机器托管", "Cross-device sync, external attach & remote machines")),
         (tr("标签与会话", "Tabs & Sessions"), tr("固定标签、拖拽排序与多窗口恢复", "Pinned tabs, drag reorder & session restore")),
         (tr("图像与文件粘贴", "Image & File Paste"), tr("粘贴截图自动落盘，SSH 下自动上传", "Paste saves screenshots; auto-uploads over SSH")),
         (
             tr("文件与预览", "Files & Preview"),
             if cfg!(target_os = "macos") {
-                tr("⌘+点击跳行，tinc preview 速览", "⌘+Click jump; Quick Look preview")
+                tr("⌘+点击跳行/远端文件速览，tinc preview", "⌘+Click jump & remote Quick Look; tinc preview")
             } else {
-                tr("Ctrl+点击跳行，tinc preview 速览", "Ctrl+Click jump; tinc preview")
+                tr("Ctrl+点击跳行/远端文件预览，tinc preview", "Ctrl+Click jump & remote preview; tinc preview")
             },
         ),
         (

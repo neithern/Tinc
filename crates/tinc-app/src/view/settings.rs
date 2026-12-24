@@ -502,6 +502,20 @@ fn setting_desc_for(app: &App, key: SettingKey) -> Option<std::borrow::Cow<'stat
                 "Keep all local terminals alive across restarts",
             ))),
         },
+        SettingKey::RemoteIpcPolicy => match app.prefs_state.prefs.remote_ipc_policy {
+            crate::app::settings::prefs::RemoteIpcPolicy::Off => Some(Cow::Borrowed(tr(
+                "不为 SSH 会话建立反向 $TINC_SOCKET 协作通道",
+                "Do not expose reverse $TINC_SOCKET proxy to SSH hosts",
+            ))),
+            crate::app::settings::prefs::RemoteIpcPolicy::ReadAndNotify => Some(Cow::Borrowed(tr(
+                "仅允许远端只读查询与桌面通知，拦截本地写入与分屏操作",
+                "Allow remote read-only queries & notifications; block local writes",
+            ))),
+            crate::app::settings::prefs::RemoteIpcPolicy::Full => Some(Cow::Borrowed(tr(
+                "允许远端 Agent 完整调用本地 Tinc（仅建议在可信主机环境开启）",
+                "Allow full remote Agent IPC access (trusted hosts only)",
+            ))),
+        },
         _ => setting_desc(key).map(Cow::Borrowed),
     }
 }
@@ -1180,6 +1194,9 @@ fn draw_setting_row(
             app.prefs_state.prefs.remote_md_render,
             Hit::RemoteMdRender,
         ),
+        SettingKey::RemoteIpcPolicy => {
+            integration::draw_remote_ipc_policy_row(app, frame, row, label, clip);
+        }
         SettingKey::DefaultAgent => draw_default_agent_row(app, frame, row, clip),
         SettingKey::InlineAgentExtraArgs => draw_agent_extra_args_row(app, frame, row, clip),
         SettingKey::InlineAgentContinue => draw_switch_row(
