@@ -114,7 +114,10 @@ impl TincApp {
                 self.shortcut_tip(A::ToggleZoomPane),
             ),
             HeaderHit::PaneClose(_) => (tr("关闭窗格", "Close Pane"), self.shortcut_tip(A::ClosePane)),
-            HeaderHit::Find => (tr("查找", "Find"), self.shortcut_tip(A::Find)),
+            HeaderHit::ShowCommands => (
+                tr("显示命令面板", "Show Command Palette"),
+                self.shortcut_tip(A::ShowCommands),
+            ),
             HeaderHit::Close(_) => (tr("关闭标签", "Close Tab"), self.shortcut_tip(A::ClosePane)),
             HeaderHit::Unpin(_) => (tr("取消固定", "Unpin"), None),
             HeaderHit::FindHistory => (tr("搜索历史", "Search History"), None),
@@ -150,10 +153,9 @@ impl TincApp {
                 None,
             ),
             HeaderHit::CancelUpload => (tr("取消上传", "Cancel Upload"), None),
-            HeaderHit::GlobalFindClose => (tr("关闭", "Close"), Some(Cow::Borrowed("Esc"))),
-            HeaderHit::GlobalFindCase => (tr("区分大小写", "Match Case"), None),
-            HeaderHit::GlobalFindWord => (tr("全字匹配", "Whole Word"), None),
-            HeaderHit::GlobalFindRegex => (tr("使用正则表达式", "Use Regular Expression"), None),
+            HeaderHit::PaletteCase => (tr("区分大小写", "Match Case"), None),
+            HeaderHit::PaletteWord => (tr("全字匹配", "Whole Word"), None),
+            HeaderHit::PaletteRegex => (tr("使用正则表达式", "Use Regular Expression"), None),
             HeaderHit::InlineAgentCycle => (tr("切换 Agent", "Switch Agent"), Some(Cow::Borrowed("Tab"))),
             HeaderHit::InlineAgentContinue => {
                 let continuing = self
@@ -176,10 +178,6 @@ impl TincApp {
             | HeaderHit::Restart
             | HeaderHit::FindBar
             | HeaderHit::Toast
-            | HeaderHit::GlobalFindField
-            | HeaderHit::GlobalFindRow(_)
-            | HeaderHit::GlobalFindCard
-            | HeaderHit::GlobalFindBackdrop
             | HeaderHit::PaletteField
             | HeaderHit::PaletteRow(_)
             | HeaderHit::PaletteCard

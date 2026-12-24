@@ -840,8 +840,15 @@ unsafe fn build_main_menu(shortcuts: &ShortcutMap) {
             // 命令面板
             add_mapped_cmd_item(
                 &menu,
-                tr("显示所有命令…", "Show All Commands…"),
+                tr("显示命令面板…", "Show Command Palette…"),
                 MenuCommand::ShowCommands,
+                shortcuts,
+                delegate,
+            );
+            add_mapped_cmd_item(
+                &menu,
+                tr("快速切换目录…", "Quick Open Directory…"),
+                MenuCommand::QuickOpenDir,
                 shortcuts,
                 delegate,
             );

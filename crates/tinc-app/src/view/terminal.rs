@@ -28,8 +28,8 @@ use crate::app::{App, Focus, HEADER_HEIGHT, HeaderHit, TAB_PILL_HEIGHT, TermFind
 use crate::field::TextField;
 use crate::icons;
 use crate::theme::{
-    BUTTON, BUTTON_GAP, BUTTON_SMALL, ISLAND_MARGIN, Palette, RADIUS_BAR, RADIUS_CARD,
-    RADIUS_ROW, RADIUS_TAB, TOGGLE_W, TOP_BAR,
+    BUTTON, BUTTON_GAP, BUTTON_SMALL, ISLAND_MARGIN, Palette, RADIUS_BAR, RADIUS_ROW, RADIUS_TAB,
+    TOGGLE_W, TOP_BAR,
 };
 use grid::{Colors, draw_cursor, draw_images, draw_line, draw_preedit, preedit_x, width_at};
 
@@ -63,7 +63,6 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         draw_panes(app, frame, frame_bg, per_pixel_alpha);
         draw_find(app, frame);
     });
-    draw_global_find(app, frame);
     palette::draw_command_palette(app, frame);
     let upload_rect = draw_upload_toast(app, frame);
     draw_error_toast(app, frame, upload_rect);
@@ -85,7 +84,7 @@ mod overlays;
 mod palette;
 mod tab_bar;
 
-use overlays::{draw_error_toast, draw_find, draw_find_marks, draw_global_find, draw_upload_toast};
+use overlays::{draw_error_toast, draw_find, draw_find_marks, draw_upload_toast};
 #[cfg(test)]
 use overlays::FindMarkLayout;
 use tab_bar::draw_header;

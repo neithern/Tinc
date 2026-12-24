@@ -83,15 +83,12 @@ pub(in crate::view) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         level.content = content;
         level.scroll = level.scroll.clamp(0.0, (content - h).max(0.0));
         let mut top = y + POPUP_PAD - level.scroll.round();
-        level.row_rects = level
-            .rows
-            .iter()
-            .map(|row| {
-                let rect = Rect::new(x, top, w, row_height(row));
-                top += rect.h;
-                rect
-            })
-            .collect();
+        level.row_rects.clear();
+        level.row_rects.extend(level.rows.iter().map(|row| {
+            let rect = Rect::new(x, top, w, row_height(row));
+            top += rect.h;
+            rect
+        }));
     }
 
     for l in 0..popup.levels.len() {

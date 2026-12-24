@@ -942,7 +942,6 @@ impl TincApp {
         if self.settings.open
             || self.window_host.confirm.is_some()
             || self.tabs_state.search_state.find.is_some()
-            || self.tabs_state.search_state.global_find.is_some()
             || self.tabs_state.search_state.command_palette.is_some()
             || self.tabs_state.search_state.rename.is_some()
         {
@@ -1191,7 +1190,6 @@ impl TincApp {
 }
 
 #[cfg(test)]
-#[path = "inline_agent_tests.rs"]
 mod tests;
 
 #[cfg(test)]

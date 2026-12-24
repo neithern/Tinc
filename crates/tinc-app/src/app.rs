@@ -54,6 +54,7 @@ mod render_loop;
 mod init;
 pub(crate) mod ui_state;
 pub(crate) mod tabs;
+#[path = "app/hc/ops.rs"]
 mod hc_ops;
 pub(crate) mod helper;
 use helper::{integration_dir, local_env, os_bytes};
@@ -311,9 +312,7 @@ pub(crate) enum Focus {
     Terminal,
     /// 右上角查找条输入框。
     Find,
-    /// 全局查找浮层输入框（`⇧⌘F`）。
-    GlobalFind,
-    /// 命令面板浮层输入框（`⇧⌘P` / `Ctrl+Shift+P`）。
+    /// 命令面板浮层输入框（`⇧⌘P` / `⌘P` / `⇧⌘F`）。
     CommandPalette,
     /// 顶栏标签重命名输入框。
     Rename,
@@ -361,8 +360,8 @@ pub(crate) enum HeaderHit {
     PaneClose(u16),
     /// 顶栏广播输入状态胶囊按钮。
     BroadcastInput,
-    /// 查找按钮（放大镜）。
-    Find,
+    /// 顶栏右侧「显示所有命令」按钮（闪电图标）。
+    ShowCommands,
     /// 终端退出后的「重新启动」按钮。
     Restart,
     /// 查找条搜索历史下拉按钮。
@@ -389,22 +388,12 @@ pub(crate) enum HeaderHit {
     ErrorAction,
     /// 取消正在进行的 SSH 远端文件上传。
     CancelUpload,
-    /// 全局查找浮层：关闭按钮。
-    GlobalFindClose,
-    /// 全局查找浮层：区分大小写 `Aa`。
-    GlobalFindCase,
-    /// 全局查找浮层：全字匹配 `ab`。
-    GlobalFindWord,
-    /// 全局查找浮层：正则表达式 `.*`。
-    GlobalFindRegex,
-    /// 全局查找浮层：输入框。
-    GlobalFindField,
-    /// 全局查找浮层：第 `usize` 条命中结果行。
-    GlobalFindRow(usize),
-    /// 全局查找浮层：卡片主体（吞掉点击与悬停）。
-    GlobalFindCard,
-    /// 全局查找浮层：背景遮罩（点击关闭浮层）。
-    GlobalFindBackdrop,
+    /// 命令面板（`/` 全局查找模式）：区分大小写 `Aa`。
+    PaletteCase,
+    /// 命令面板（`/` 全局查找模式）：全字匹配 `ab`。
+    PaletteWord,
+    /// 命令面板（`/` 全局查找模式）：正则表达式 `.*`。
+    PaletteRegex,
     /// 命令面板：输入框。
     PaletteField,
     /// 命令面板：第 `usize` 条命中结果行。
@@ -560,7 +549,7 @@ pub(crate) struct TermFind {
     pub restore_match: Option<(Point, Point)>,
 }
 
-/// 全局查找单条命中记录（跨标签页 / 跨窗格）。
+/// 全局查找单条命中记录（跨标签页 / 跨窗格，供命令面板 `/` 模式复用）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct GlobalFindHit {
     pub tab_idx: usize,
@@ -570,20 +559,6 @@ pub(crate) struct GlobalFindHit {
     pub start_col: usize,
     pub end_col: usize,
     pub preview: String,
-}
-
-/// 全局查找浮层状态（`⇧⌘F`）。
-pub(crate) struct GlobalFindState {
-    pub field: TextField,
-    pub case_sensitive: bool,
-    pub whole_word: bool,
-    pub regex: bool,
-    pub invalid: bool,
-    pub hits: Vec<GlobalFindHit>,
-    pub selected: usize,
-    pub scroll: usize,
-    pub scroll_acc: f32,
-    pub motion: ui_state::CardMotion,
 }
 
 /// 轻量字体度量快照（避免依赖 `cpui_render::Metrics` 的 `#[non_exhaustive]` 构造限制，支持窗口挂载前零开销占位）。
@@ -952,7 +927,6 @@ impl TincApp {
             Focus::Terminal => false,
             Focus::Rename => self.tabs_state.search_state.rename.is_none(),
             Focus::Find => self.tabs_state.search_state.find.is_none(),
-            Focus::GlobalFind => self.tabs_state.search_state.global_find.is_none(),
             Focus::CommandPalette => self.tabs_state.search_state.command_palette.is_none(),
             Focus::SettingsSearch | Focus::SettingsHcPath | Focus::SettingsAgentArgs => {
                 !self.settings.open
@@ -988,7 +962,6 @@ impl TincApp {
         }
         match self.focus {
             Focus::Find => self.tabs_state.search_state.find.is_some(),
-            Focus::GlobalFind => self.tabs_state.search_state.global_find.is_some(),
             Focus::CommandPalette => self.tabs_state.search_state.command_palette.is_some(),
             Focus::Rename => self.tabs_state.search_state.rename.is_some(),
             Focus::InlineAgent => self.tabs_state.agent_panel.inline_agent.active.is_some(),
@@ -1008,7 +981,6 @@ impl TincApp {
     pub(super) fn focused_field_mut(&mut self) -> Option<&mut TextField> {
         match self.focus {
             Focus::Find => self.tabs_state.search_state.find.as_mut().map(|f| &mut f.field),
-            Focus::GlobalFind => self.tabs_state.search_state.global_find.as_mut().map(|g| &mut g.field),
             Focus::CommandPalette => self.tabs_state.search_state.command_palette.as_mut().map(|p| &mut p.field),
             Focus::Rename => self.tabs_state.search_state.rename.as_deref_mut().map(|(_, f)| f),
             Focus::InlineAgent => self.tabs_state.agent_panel.inline_agent.active.as_mut().map(|p| &mut p.field),
@@ -1206,7 +1178,6 @@ impl TincApp {
     fn active_text_field(&self) -> Option<&TextField> {
         match self.focus {
             Focus::Find => self.tabs_state.search_state.find.as_ref().map(|f| &f.field),
-            Focus::GlobalFind => self.tabs_state.search_state.global_find.as_ref().map(|g| &g.field),
             Focus::CommandPalette => self.tabs_state.search_state.command_palette.as_ref().map(|p| &p.field),
             Focus::Rename => self.tabs_state.search_state.rename.as_deref().map(|(_, f)| f),
             Focus::InlineAgent => self.tabs_state.agent_panel.inline_agent.active.as_ref().map(|p| &p.field),
@@ -1230,7 +1201,6 @@ impl TincApp {
                 }
             }
             Focus::Find
-            | Focus::GlobalFind
             | Focus::CommandPalette
             | Focus::Rename
             | Focus::InlineAgent
@@ -1281,4 +1251,4 @@ impl TincApp {
 }
 
 #[cfg(test)]
-mod palette_tests;
+mod tests;

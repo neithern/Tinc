@@ -22,8 +22,6 @@ pub(crate) enum ScrollbarTarget {
     AgentPanel,
     /// 确认/更新日志弹窗正文滚动条。
     Confirm,
-    /// 全局查找结果列表滚动条。
-    GlobalFind,
     /// 命令面板结果列表滚动条。
     CommandPalette,
 }

@@ -20,6 +20,8 @@ impl TincApp {
             && !matches!(
                 cmd,
                 MenuCommand::ShowCommands
+                    | MenuCommand::QuickOpenDir
+                    | MenuCommand::GlobalFind
                     | MenuCommand::Copy
                     | MenuCommand::Paste
                     | MenuCommand::Cut
@@ -98,7 +100,6 @@ impl TincApp {
                         Focus::SettingsSearch => self.settings.scroll = 0.0,
                         Focus::SettingsAgentArgs => self.settings.command_preview_copied = false,
                         Focus::Find => self.recompute_find(),
-                        Focus::GlobalFind => self.recompute_global_find(),
                         Focus::CommandPalette => self.recompute_command_palette(),
                         _ => {}
                     }
@@ -145,7 +146,6 @@ impl TincApp {
                                     self.settings.command_preview_copied = false;
                                 }
                                 Focus::Find => self.recompute_find(),
-                                Focus::GlobalFind => self.recompute_global_find(),
                                 Focus::CommandPalette => self.recompute_command_palette(),
                                 _ => {}
                             }
@@ -171,18 +171,13 @@ impl TincApp {
             },
             MenuCommand::Find => self.open_find(),
             MenuCommand::GlobalFind => {
-                if self.tabs_state.search_state.global_find.is_some() {
-                    self.close_global_find();
-                } else {
-                    self.open_global_find();
-                }
+                self.toggle_command_palette_mode(super::palette::PaletteMode::GlobalFind);
             }
             MenuCommand::ShowCommands => {
-                if self.tabs_state.search_state.command_palette.is_some() {
-                    self.close_command_palette();
-                } else {
-                    self.open_command_palette();
-                }
+                self.toggle_command_palette_mode(super::palette::PaletteMode::Commands);
+            }
+            MenuCommand::QuickOpenDir => {
+                self.toggle_command_palette_mode(super::palette::PaletteMode::Directory);
             }
             MenuCommand::Clear => {
                 if let Some(tab_id) = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id) {
@@ -744,8 +739,13 @@ impl TincApp {
             title: Cow::Borrowed(tr("视图", "View")),
             items: vec![
                 PopupEntry::item(
-                    tr("显示所有命令…", "Show All Commands…"),
+                    tr("显示命令面板…", "Show Command Palette…"),
                     MenuCommand::ShowCommands,
+                    in_terminal,
+                ),
+                PopupEntry::item(
+                    tr("快速切换目录…", "Quick Open Directory…"),
+                    MenuCommand::QuickOpenDir,
                     in_terminal,
                 ),
                 PopupEntry::Separator,
@@ -1124,9 +1124,7 @@ impl TincApp {
 
     pub(super) fn show_context_menu(&mut self, x: f32, y: f32) {
         use crate::menu::PopupEntry;
-        if self.tabs_state.search_state.global_find.is_some()
-            || self.tabs_state.search_state.command_palette.is_some()
-        {
+        if self.tabs_state.search_state.command_palette.is_some() {
             return;
         }
         if let Some(&(_, HeaderHit::Tab(i))) =

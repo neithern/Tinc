@@ -10,7 +10,7 @@ const TAB_TEXT_LEFT: f32 = 12.0;
 const TAB_DOT_EXTRA_W: f32 = 10.0;
 
 /// 顶栏：最左侧固定边栏开关按钮（对齐 Winc）、中间自适应胶囊标签栏（横向滚动、状态点、
-/// 圆底关闭按钮、内联重命名）紧跟「+」新建按钮，右侧依次排列「连接至…」与查找按钮。
+/// 圆底关闭按钮、内联重命名）紧跟「+」新建按钮，右侧依次排列「新建 Agent」「连接至…」与「显示所有命令」按钮。
 pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
@@ -42,15 +42,15 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
     #[cfg(target_os = "macos")]
     let right_controls_w = 0.0;
 
-    let find_right = header.right()
+    let commands_right = header.right()
         - BUTTONS_END
         - if right_controls_w > 0.0 {
             right_controls_w + bar_gap
         } else {
             0.0
         };
-    let find = Rect::new(find_right - BUTTON, button_y, BUTTON, BUTTON);
-    let connect = Rect::new(find.x - bar_gap - BUTTON, button_y, BUTTON, BUTTON);
+    let commands = Rect::new(commands_right - BUTTON, button_y, BUTTON, BUTTON);
+    let connect = Rect::new(commands.x - bar_gap - BUTTON, button_y, BUTTON, BUTTON);
     let new_agent = Rect::new(connect.x - bar_gap - BUTTON, button_y, BUTTON, BUTTON);
     let broadcast_pill = app.active_tab_broadcast().map(|total| {
         let text = crate::i18n::tr_fmt!("广播 {total}", "Broadcast {total}");
@@ -86,6 +86,7 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
             clip: header,
             hit: HeaderHit::New,
             loading: false,
+            active: false,
         },
         &mut hits,
         |f, c, col, clip| {
@@ -103,6 +104,7 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
             clip: header,
             hit: HeaderHit::NewAgentTab,
             loading: new_agent_loading,
+            active: false,
         },
         &mut hits,
         icons::sparkle,
@@ -116,21 +118,25 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
             clip: header,
             hit: HeaderHit::ConnectMenu,
             loading: app.runtime_caches.probes.pending_connect_menu.is_some(),
+            active: false,
         },
         &mut hits,
         icons::remote,
     );
 
-    draw_button(
+    draw_header_icon_button(
+        app,
         frame,
-        p,
-        find,
-        header,
-        app.tabs_state.header_state.hover_state.hover == Some(HeaderHit::Find),
-        app.find_bar_rect().is_some(),
+        HeaderIconBtn {
+            rect: commands,
+            clip: header,
+            hit: HeaderHit::ShowCommands,
+            loading: false,
+            active: app.tabs_state.search_state.command_palette.is_some(),
+        },
+        &mut hits,
+        |f, c, col, clip| icons::stroke(f, icons::Icon::Zap, c, col, clip),
     );
-    icons::search(frame, center(find), 1.0, p.text_muted, header);
-    hits.push((find, HeaderHit::Find));
 
     draw_header_icon_button(
         app,
@@ -140,6 +146,7 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
             clip: full_header,
             hit: HeaderHit::AgentPanel,
             loading: false,
+            active: false,
         },
         &mut hits,
         |f, c, col, clip| icons::sidebar(f, c, app.tabs_state.agent_panel.open, col, clip),
@@ -157,7 +164,7 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
             hits.push((rect, HeaderHit::WinControl(ctrl)));
             lx += BUTTON + bar_gap;
         }
-        let mut rx = find_right + bar_gap;
+        let mut rx = commands_right + bar_gap;
         for &ctrl in &controls.right {
             let rect = Rect::new(rx, button_y, BUTTON, BUTTON);
             let hovered = app.tabs_state.header_state.hover_state.hover
@@ -178,9 +185,10 @@ struct HeaderIconBtn {
     clip: Rect,
     hit: HeaderHit,
     loading: bool,
+    active: bool,
 }
 
-/// 绘制顶栏单个图标按钮（统一处理悬停态、异步探测转菊花与点击命中区域登记）。
+/// 绘制顶栏单个图标按钮（统一处理悬停态、激活态、异步探测转菊花与点击命中区域登记）。
 fn draw_header_icon_button(
     app: &App,
     frame: &mut Frame<'_>,
@@ -193,14 +201,15 @@ fn draw_header_icon_button(
         clip,
         hit,
         loading,
+        active,
     } = btn;
     let p = &app.theme_state.palette;
     let hovered = app.tabs_state.header_state.hover_state.hover == Some(hit);
-    draw_button(frame, p, rect, clip, hovered, false);
+    draw_button(frame, p, rect, clip, hovered, active);
     if loading {
         icons::spinner(frame, center(rect), 5.5, super::spinner_turn(app), p.accent, clip);
     } else {
-        let color = if hovered { p.text } else { p.text_muted };
+        let color = if hovered || active { p.text } else { p.text_muted };
         draw_icon(frame, center(rect), color, clip);
     }
     hits.push((rect, hit));

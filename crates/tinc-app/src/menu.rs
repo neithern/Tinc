@@ -59,8 +59,10 @@ pub enum MenuCommand {
     Find,
     /// 打开跨标签/跨窗格全局查找浮层（`⇧⌘F`）。
     GlobalFind,
-    /// 打开命令面板（「显示所有命令」，macOS `⇧⌘P` / Linux `Ctrl+Shift+P`）。
+    /// 打开命令面板（「显示命令面板」，macOS `⇧⌘P` / Linux `Ctrl+Shift+P`）。
     ShowCommands,
+    /// 打开快速切换目录面板（无前缀目录导航，macOS `⌘P` / Linux `Ctrl+Alt+P`）。
+    QuickOpenDir,
     /// 清屏与回滚（`⌘K`）。
     Clear,
     /// 放大窗口缩放（`⌘+`）。
@@ -245,6 +247,7 @@ impl MenuCommand {
             Self::Find => 12,
             Self::GlobalFind => 52,
             Self::ShowCommands => 60,
+            Self::QuickOpenDir => 61,
             Self::Clear => 13,
             Self::ZoomIn => 14,
             Self::ZoomOut => 15,
@@ -484,6 +487,7 @@ impl MenuCommand {
             58 => Self::ToggleMaximizeWindow,
             59 => Self::Quit,
             60 => Self::ShowCommands,
+            61 => Self::QuickOpenDir,
             _ => return None,
         })
     }

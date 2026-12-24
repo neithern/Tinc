@@ -157,6 +157,10 @@ impl ShellBridge {
         let _ = self.proxy.send_event(TincEvent::ProbeConnectMenu);
     }
 
+    pub(crate) fn request_shells_probe(&self) {
+        let _ = self.proxy.send_event(TincEvent::ProbeShells);
+    }
+
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn notify_start_folder_picked(&self, path: Option<PathBuf>) {
         let _ = self
@@ -229,6 +233,8 @@ pub(crate) enum TincEvent {
     RelaunchApp(PathBuf),
     /// 后台异步探测完成后的完整本地 Shell 列表。
     ShellsDetected(Vec<crate::app::terminal::ShellChoice>),
+    /// 按需请求后台异步探测完整本地 Shell 列表（例如命令面板进入「选择 Shell」子选择器）。
+    ProbeShells,
     /// 后台异步探测完成后的本机已安装 AI Agent 及其集成状态列表。
     InstalledAgentsDetected(Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>),
     /// 窗口首次使用 Agent 相关入口或设置页点击刷新时，按需请求后台异步探测本机已安装 AI Agent（`force = true` 强制重扫）。
@@ -612,6 +618,31 @@ impl TincShell {
     }
 
     /// 首次点击顶栏「连接到…」按钮时按需在后台异步扫描 `~/.ssh/config` 与（如尚未探测）`hc` 可用性。
+    /// 按需在后台线程异步探测本机可用 Shell 列表并广播给全部窗口。
+    pub(super) fn trigger_shells_probe(&mut self) {
+        if let Some(shells) = self.shells.clone() {
+            for slot in &mut self.windows {
+                if !slot.app.runtime_caches.probes.shells_probed {
+                    slot.app.runtime_caches.probes.shells = shells.clone();
+                    slot.app.runtime_caches.probes.shells_probed = true;
+                    slot.app.refresh_palette_after_shells_probed();
+                }
+            }
+            return;
+        }
+        if self.shells_probing {
+            return;
+        }
+        self.shells_probing = true;
+        let proxy = self.proxy.clone();
+        if !crate::worker::run_blocking(move || {
+            let shells = crate::app::terminal::detect_local_shells();
+            let _ = proxy.send_event(TincEvent::ShellsDetected(shells));
+        }) {
+            self.shells_probing = false;
+        }
+    }
+
     pub(super) fn trigger_connect_probe(&mut self) {
         if self.connect_probing {
             return;

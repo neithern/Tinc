@@ -5,7 +5,6 @@ use crate::app::terminal::TabMark;
 use crate::i18n::{is_en, locale, tr};
 use super::*;
 
-#[path = "agent_panel_cache.rs"]
 mod cache;
 use cache::{
     extract_pane_summary, refresh_tab_header_map_in_place, retain_live_snapshots,
@@ -1473,5 +1472,4 @@ pub(crate) fn aggregate_tab_header_from_panes(
 }
 
 #[cfg(test)]
-#[path = "agent_panel_tests.rs"]
 mod tests;

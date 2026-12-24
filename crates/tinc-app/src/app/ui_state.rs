@@ -264,11 +264,7 @@ pub(crate) struct SearchState {
     pub(crate) rename: Option<Box<(u16, TextField)>>,
     /// 查找条状态。
     pub(crate) find: Option<Box<TermFind>>,
-    /// 跨标签/跨窗格全局查找浮层状态（`⇧⌘F`）。
-    pub(crate) global_find: Option<Box<GlobalFindState>>,
-    /// 全局查找关闭后的淡出鬼影快照。
-    pub(crate) global_find_leaving: Option<CardGhost>,
-    /// 命令面板浮层状态（`⇧⌘P` / `Ctrl+Shift+P`）。
+    /// 统一命令面板浮层状态（`>` 命令 / 无前缀目录 / `@` 标签 / `/` 全局查找 / `:` 命令块 / `~` 连接）。
     pub(crate) command_palette: Option<Box<super::palette::CommandPaletteState>>,
     /// 命令面板关闭后的淡出鬼影快照（对齐 Winc `CardFx::closing`）。
     pub(crate) command_palette_leaving: Option<CardGhost>,

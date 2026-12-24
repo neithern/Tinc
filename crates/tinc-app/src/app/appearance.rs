@@ -479,6 +479,23 @@ impl TincApp {
         {
             self.show_new_agent_tab_menu(rect);
         }
+        if self
+            .tabs_state
+            .search_state
+            .command_palette
+            .as_ref()
+            .is_some_and(|p| {
+                matches!(
+                    p.mode,
+                    super::palette::PaletteMode::Connect
+                        | super::palette::PaletteMode::SubPicker(
+                            super::palette::SubPickerKind::NewAgentTab
+                        )
+                )
+            })
+        {
+            self.recompute_command_palette();
+        }
         if was_probing || self.window_host.flags.is_settings_window || self.settings.open {
             self.request_redraw();
         }
@@ -490,6 +507,7 @@ impl TincApp {
         if let Some(available) = hc_avail {
             self.transport_state.hc_runtime.available = available;
         }
+        self.refresh_palette_after_connect_updated();
         if let Some(saved_rect) = self.runtime_caches.probes.pending_connect_menu.take() {
             if let Some(rect) =
                 self.resolve_pending_header_menu(super::HeaderHit::ConnectMenu, saved_rect)

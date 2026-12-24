@@ -600,6 +600,7 @@ impl TincApp {
             ShortcutAction::Find => self.open_find(),
             ShortcutAction::GlobalFind => self.open_global_find(),
             ShortcutAction::ShowCommands => self.open_command_palette(),
+            ShortcutAction::QuickOpenDir => self.open_quick_dir(),
             ShortcutAction::UseSelectionForFind => self.open_find_with_selection(),
             ShortcutAction::PrevBlock => self.jump_block(true),
             ShortcutAction::NextBlock => self.jump_block(false),
@@ -1154,75 +1155,6 @@ impl TincApp {
         }
     }
 
-    pub(super) fn on_key_global_find(&mut self, event: &KeyEvent, cmd: bool) {
-        if !self.ime.field_preedit.is_empty()
-            && matches!(
-                event.logical_key,
-                Key::Named(
-                    NamedKey::Escape
-                        | NamedKey::Enter
-                        | NamedKey::ArrowUp
-                        | NamedKey::ArrowDown
-                )
-            )
-        {
-            return;
-        }
-        if KeyChord::from_winit(event, self.pointer.input_state.modifiers)
-            .is_some_and(|c| self.prefs_state.shortcuts.matches(ShortcutAction::GlobalFind, c))
-        {
-            self.close_global_find();
-            return;
-        }
-        match &event.logical_key {
-            Key::Named(NamedKey::Escape) => self.close_global_find(),
-            Key::Named(NamedKey::Enter) => {
-                if let Some(idx) = self
-                    .tabs_state.search_state.global_find
-                    .as_ref()
-                    .filter(|g| !g.hits.is_empty())
-                    .map(|g| g.selected.min(g.hits.len() - 1))
-                {
-                    self.jump_to_global_find_hit(idx);
-                }
-            }
-            Key::Named(NamedKey::ArrowUp) | Key::Named(NamedKey::ArrowDown) => {
-                if let Some(gf) = &mut self.tabs_state.search_state.global_find
-                    && !gf.hits.is_empty()
-                {
-                    let n = gf.hits.len();
-                    let up = event.logical_key == Key::Named(NamedKey::ArrowUp);
-                    gf.selected = if up {
-                        (gf.selected + n - 1) % n
-                    } else {
-                        (gf.selected + 1) % n
-                    };
-                    if gf.selected < gf.scroll {
-                        gf.scroll = gf.selected;
-                    } else if gf.selected >= gf.scroll + find::GLOBAL_FIND_VISIBLE_ROWS {
-                        gf.scroll = gf.selected + 1 - find::GLOBAL_FIND_VISIBLE_ROWS;
-                    }
-                    self.request_redraw();
-                }
-            }
-            _ => {
-                let mut changed = false;
-                let _ = self.clipboard_mut();
-                if let Some(gf) = &mut self.tabs_state.search_state.global_find {
-                    let before = gf.field.text().to_owned();
-                    let clip = self.window_host.clipboard.as_mut();
-                    handle_field_key(&mut gf.field, event, self.pointer.input_state.modifiers, cmd, clip);
-                    changed = gf.field.text() != before;
-                }
-                if changed {
-                    self.recompute_global_find();
-                }
-                self.reset_blink();
-                self.request_redraw();
-            }
-        }
-    }
-
     pub(super) fn paste_clipboard(&mut self) {
         let Some((pane, modes, ended)) = self
             .tabs_state.tabs
@@ -1337,7 +1269,6 @@ impl TincApp {
                 self.ime.preedit.push_str(text);
             }
             Focus::Find
-            | Focus::GlobalFind
             | Focus::CommandPalette
             | Focus::Rename
             | Focus::InlineAgent
@@ -1392,14 +1323,6 @@ impl TincApp {
                 if let Some(find) = &mut self.tabs_state.search_state.find {
                     find.field.insert(text);
                     self.recompute_find();
-                    self.reset_blink();
-                    self.request_redraw();
-                }
-            }
-            Focus::GlobalFind => {
-                if let Some(gf) = &mut self.tabs_state.search_state.global_find {
-                    gf.field.insert(text);
-                    self.recompute_global_find();
                     self.reset_blink();
                     self.request_redraw();
                 }

@@ -282,6 +282,32 @@ pub fn ssh_control_dir() -> Option<PathBuf> {
     tinc_pty::secure_private_dir(&ssh_control_dir_path())
 }
 
+/// 解码 `file://` URI 为本地文件系统路径（遵循 RFC 8089：仅允许空主机名或 `localhost`，拒绝远端主机名）。
+#[cfg(unix)]
+pub(crate) fn decode_file_uri(uri: &str) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let rest = uri.strip_prefix("file://")?;
+    let slash = rest.find('/')?;
+    let host = &rest[..slash];
+    if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+        return None;
+    }
+    let path_part = &rest[slash..];
+    let mut bytes = Vec::with_capacity(path_part.len());
+    let mut iter = path_part.bytes();
+    while let Some(b) = iter.next() {
+        if b == b'%' {
+            let hex = [iter.next()?, iter.next()?];
+            let hex = std::str::from_utf8(&hex).ok()?;
+            bytes.push(u8::from_str_radix(hex, 16).ok()?);
+        } else {
+            bytes.push(b);
+        }
+    }
+    Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
+}
+
 /// 将路径中的 `$HOME` 前缀缩短为 `~`，便于在标签、列表和设置项中紧凑展示。
 pub(crate) fn shorten_home(path: &str) -> String {
     if path.is_empty() {
@@ -418,5 +444,25 @@ mod tests {
         let victim_mode = std::fs::metadata(&victim).unwrap().permissions().mode() & 0o777;
         assert_eq!(victim_mode, 0o755);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn decode_file_uri_validates_local_host_and_percent_encoding() {
+        assert_eq!(
+            decode_file_uri("file:///tmp/my%20project/%E6%B5%8B%E8%AF%95.sh"),
+            Some(PathBuf::from("/tmp/my project/测试.sh"))
+        );
+        assert_eq!(
+            decode_file_uri("file://localhost/tmp/demo.txt"),
+            Some(PathBuf::from("/tmp/demo.txt"))
+        );
+        assert_eq!(
+            decode_file_uri("file://LOCALHOST/tmp/demo%202.txt"),
+            Some(PathBuf::from("/tmp/demo 2.txt"))
+        );
+        assert_eq!(decode_file_uri("file://remote-host/etc/passwd"), None);
+        assert_eq!(decode_file_uri("file://192.168.1.10/etc/passwd"), None);
+        assert_eq!(decode_file_uri("https://example.com/a"), None);
     }
 }

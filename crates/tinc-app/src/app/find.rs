@@ -495,133 +495,34 @@ impl TincApp {
         }
     }
 
-    /// 打开跨标签 / 跨窗格全局查找浮层（`⇧⌘F`）。
+    /// 打开跨标签 / 跨窗格全局查找（`⇧⌘F`）：直接以 `/` 前缀打开统一命令面板。
     pub(super) fn open_global_find(&mut self) {
-        self.stash_inline_agent_for_switch();
-        self.tabs_state.search_state.command_palette = None;
-        self.tabs_state.search_state.command_palette_leaving = None;
-        if self.tabs_state.agent_panel.pending_payload.is_some() {
-            self.cancel_agent_pick();
-        }
         let selected_query = self
             .tabs_state.tabs
             .get(self.tabs_state.active)
             .and_then(|tab| self.selected_text_for(tab, false).ok().flatten())
             .map(|s| s.trim_matches(['\r', '\n']).to_owned())
             .filter(|s| !s.is_empty() && !s.contains('\n'));
-
-        if self.tabs_state.search_state.global_find.is_none() {
-            let mut field = TextField::default();
-            field.set_history(self.tabs_state.search_state.shared_history.search_history.iter().rev().cloned());
-            if let Some(q) = &selected_query {
-                field.set_text(q);
-                field.select_all();
-                self.record_search_history(q);
-            }
-            let animations = self.animations_enabled();
-            self.tabs_state.search_state.global_find_leaving = None;
-            self.runtime_caches.render_cache.scrollbars
-                .reset_target(geometry::ScrollbarTarget::GlobalFind, false, animations);
-            self.tabs_state.search_state.global_find = Some(Box::new(GlobalFindState {
-                field,
-                case_sensitive: false,
-                whole_word: false,
-                regex: false,
-                invalid: false,
-                hits: Vec::new(),
-                selected: 0,
-                scroll: 0,
-                scroll_acc: 0.0,
-                motion: ui_state::CardMotion::new(),
-            }));
+        if let Some(q) = selected_query {
+            self.record_search_history(&q);
+            self.open_command_palette_with_text(&format!("/{q}"), Some(1));
         } else {
-            if let Some(gf) = &mut self.tabs_state.search_state.global_find {
-                if let Some(q) = &selected_query {
-                    gf.field.set_text(q);
-                }
-                gf.field.select_all();
-            }
-            if let Some(q) = &selected_query {
-                self.record_search_history(q);
-            }
+            self.open_command_palette_with_text("/", None);
         }
-        self.ime.preedit.clear();
-        self.ime.preedit_cursor = None;
-        self.ime.field_preedit.clear();
-        self.set_focus(Focus::GlobalFind);
-        self.reset_blink();
-        self.recompute_global_find();
-        self.request_redraw();
     }
 
-    /// 关闭跨标签 / 跨窗格全局查找浮层并记忆非空搜索词。
-    pub(super) fn close_global_find(&mut self) {
-        if let Some(mut gf) = self.tabs_state.search_state.global_find.take() {
-            gf.field.remember();
-            let query = gf.field.text().to_owned();
-            self.record_search_history(&query);
-            self.tabs_state.search_state.global_find_leaving =
-                gf.motion.into_ghost(self.animations_enabled());
+    /// 跳转到全局查找命中结果：激活标签、聚焦窗格、定位行并同步单窗格查找条。
+    pub(super) fn jump_to_global_find_result(
+        &mut self,
+        hit: GlobalFindHit,
+        query: &str,
+        case_sensitive: bool,
+        whole_word: bool,
+        regex: bool,
+    ) {
+        if !query.is_empty() {
+            self.record_search_history(query);
         }
-        self.ime.field_preedit.clear();
-        self.settle_focus();
-        self.restore_inline_agent_for_active_pane();
-        self.request_redraw();
-    }
-
-    /// 重新扫描当前窗口全部标签页与全部窗格的已缓存行，刷新全局查找命中列表。
-    pub(super) fn recompute_global_find(&mut self) {
-        let Some((query, case_sensitive, whole_word, regex)) = self
-            .tabs_state.search_state.global_find
-            .as_ref()
-            .map(|gf| (gf.field.text().to_owned(), gf.case_sensitive, gf.whole_word, gf.regex))
-        else {
-            return;
-        };
-        let result = collect_global_find_hits(
-            &self.tabs_state.tabs,
-            &query,
-            case_sensitive,
-            whole_word,
-            regex,
-            GLOBAL_FIND_MAX_PER_PANE,
-            GLOBAL_FIND_MAX_TOTAL,
-        );
-        if let Some(gf) = &mut self.tabs_state.search_state.global_find {
-            gf.selected = 0;
-            gf.scroll = 0;
-            gf.scroll_acc = 0.0;
-            match result {
-                Ok(hits) => {
-                    gf.invalid = false;
-                    gf.hits = hits;
-                }
-                Err(()) => {
-                    gf.invalid = true;
-                    gf.hits.clear();
-                }
-            }
-        }
-        self.request_redraw();
-    }
-
-    /// 跳转到第 `idx` 条全局查找命中结果：激活标签、聚焦窗格、定位行、同步单窗格查找条并关闭浮层。
-    pub(super) fn jump_to_global_find_hit(&mut self, idx: usize) {
-        let Some((hit, query, case_sensitive, whole_word, regex)) =
-            self.tabs_state.search_state.global_find.as_ref().and_then(|gf| {
-                let hit = gf.hits.get(idx)?.clone();
-                Some((
-                    hit,
-                    gf.field.text().to_owned(),
-                    gf.case_sensitive,
-                    gf.whole_word,
-                    gf.regex,
-                ))
-            })
-        else {
-            return;
-        };
-        self.close_global_find();
         let Some(tab_idx) = self.tab_index_for_pane(hit.pane_id) else {
             return;
         };
@@ -653,7 +554,7 @@ impl TincApp {
                 find.case_sensitive = case_sensitive;
                 find.whole_word = whole_word;
                 find.regex = regex;
-                find.field.set_text(&query);
+                find.field.set_text(query);
                 find.field.set_caret(query.len(), false);
                 find.field.remember();
             }
@@ -677,8 +578,6 @@ impl TincApp {
 pub(crate) const GLOBAL_FIND_MAX_PER_PANE: usize = 50;
 /// 全局查找汇总列表的最大命中条数。
 pub(crate) const GLOBAL_FIND_MAX_TOTAL: usize = 300;
-/// 全局查找浮层列表一次最多展示的结果行数。
-pub(crate) const GLOBAL_FIND_VISIBLE_ROWS: usize = 8;
 
 /// 扫描全部标签页与窗格的已缓存行（由新到旧），返回全局命中列表；正则非法时返回 `Err(())`。
 pub(crate) fn collect_global_find_hits(

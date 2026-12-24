@@ -326,10 +326,6 @@ impl TincApp {
             self.on_key_find(event, cmd);
             return;
         }
-        if self.focus == Focus::GlobalFind {
-            self.on_key_global_find(event, cmd);
-            return;
-        }
         if self.focus == Focus::CommandPalette {
             self.on_key_command_palette(event, cmd);
             return;

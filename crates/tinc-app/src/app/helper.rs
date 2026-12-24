@@ -4,9 +4,8 @@ use crate::i18n::tr;
 use tinc_pty::client::DaemonClient;
 use tinc_pty::protocol::{CtrlRequest, CtrlResponse};
 use super::*;
-#[path = "helper_tail.rs"]
-mod helper_tail;
-pub(crate) use helper_tail::{
+mod tail;
+pub(crate) use tail::{
     helper_path, integration_dir, local_env, os_bytes, pty_msg_meta, pty_theme,
 };
 
@@ -928,6 +927,9 @@ impl TincApp {
         if self.poll_paste_events() {
             changed = true;
         }
+        if self.poll_palette_dir_scan() {
+            changed = true;
+        }
         if self.settings.poll_probe() {
             self.transport_state.hc_runtime.available = self.settings.hc_bin_path.is_some();
             self.notify_settings_changed();
@@ -1567,8 +1569,7 @@ mod poll_budget_tests {
 }
 
 #[cfg(test)]
-#[path = "helper_tests.rs"]
-mod pty_daemon_routing_tests;
+mod tests;
 
 #[cfg(test)]
 mod attach_budget_tests {

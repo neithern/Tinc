@@ -354,31 +354,45 @@ impl TincApp {
                 }
                 hc::HcEvent::LiveListed { result } => {
                     self.transport_state.hc_runtime.live_in_flight = false;
+                    let palette_open = self.tabs_state.search_state.command_palette.is_some();
                     match result {
                         Ok(items) => {
                             self.transport_state.hc_runtime.live_cache = items;
-                            self.show_hc_attach_menu();
+                            if palette_open {
+                                self.refresh_palette_after_connect_updated();
+                            } else {
+                                self.show_hc_attach_menu();
+                            }
                         }
                         Err(msg) => {
-                            self.show_notice_level(
-                                NoticeLevel::Error,
-                                crate::i18n::tr_fmt!("获取 Herdr 终端列表失败：{msg}", "Failed to list Herdr terminals: {msg}"),
-                            );
+                            if !palette_open {
+                                self.show_notice_level(
+                                    NoticeLevel::Error,
+                                    crate::i18n::tr_fmt!("获取 Herdr 终端列表失败：{msg}", "Failed to list Herdr terminals: {msg}"),
+                                );
+                            }
                         }
                     }
                 }
                 hc::HcEvent::MachinesListed { result } => {
                     self.transport_state.hc_runtime.machines_in_flight = false;
+                    let palette_open = self.tabs_state.search_state.command_palette.is_some();
                     match result {
                         Ok(machines) => {
                             self.transport_state.hc_runtime.machines_cache = machines;
-                            self.show_hc_machines_menu();
+                            if palette_open {
+                                self.refresh_palette_after_connect_updated();
+                            } else {
+                                self.show_hc_machines_menu();
+                            }
                         }
                         Err(msg) => {
-                            self.show_notice_level(
-                                NoticeLevel::Error,
-                                crate::i18n::tr_fmt!("获取 Herdr 远程机器列表失败：{msg}", "Failed to list Herdr remote machines: {msg}"),
-                            );
+                            if !palette_open {
+                                self.show_notice_level(
+                                    NoticeLevel::Error,
+                                    crate::i18n::tr_fmt!("获取 Herdr 远程机器列表失败：{msg}", "Failed to list Herdr remote machines: {msg}"),
+                                );
+                            }
                         }
                     }
                 }

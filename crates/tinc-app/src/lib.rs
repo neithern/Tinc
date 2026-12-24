@@ -13,30 +13,14 @@ pub(crate) mod cli;
 pub(crate) mod i18n;
 /// 本地 Unix Socket IPC 通道。
 pub(crate) mod ipc;
-/// 非 macOS 无边框窗口控制按钮、GTK `button-layout` 解析与边缘缩放。
-pub(crate) mod linux_chrome;
-/// 直接零拷贝挂载 `winc-app` 的 Wayland 协议辅助（`xdg-activation-v1` 与 `xdg-foreign-unstable-v2`）。
-#[cfg(all(unix, not(target_os = "macos")))]
-#[allow(dead_code, missing_docs)]
-#[path = "../../../vendor/winc/crates/winc-app/src/wayland.rs"]
-pub(crate) mod wayland;
-/// 直接零拷贝挂载 `winc-app` 的 XDG 桌面门户文件/目录选择器（`org.freedesktop.portal.FileChooser` 与 `ParentWindow`）。
-#[cfg(all(unix, not(target_os = "macos")))]
-#[allow(dead_code, missing_docs)]
-#[path = "../../../vendor/winc/crates/winc-app/src/portal.rs"]
-pub(crate) mod portal;
-/// X11 窗口辅助（`XQueryPointer` 落点查询 + 零拷贝挂载 `winc-app` 的直接 XIM 输入法候选框定位）。
-#[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) mod x11;
-/// Linux D-Bus 单实例转发（`org.freedesktop.Application`：`Activate` / `Open`）。
+/// Linux / 非 macOS 平台集成（窗口控制、X11/XIM、Wayland 拖放与阴影、XDG 门户、D-Bus 单实例）。
+pub(crate) mod linux;
+#[cfg(not(target_os = "macos"))]
+pub(crate) use linux::chrome as linux_chrome;
 #[cfg(target_os = "linux")]
-pub(crate) mod dbus_instance;
-/// Wayland 客户端四边同步外阴影子表面（`wl_subsurface` + `wl_shm` `ARGB8888`）。
+pub(crate) use linux::dbus_instance;
 #[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) mod wayland_shadow;
-/// Wayland 原生文件/目录拖放接收（`wl_data_device` `text/uri-list`）。
-#[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) mod wayland_dnd;
+pub(crate) use linux::{portal, wayland, wayland_dnd, wayland_shadow, x11};
 /// 内置 stdio JSON-RPC 2.0 MCP Server。
 pub(crate) mod mcp;
 /// macOS 原生菜单栏与右键菜单。
@@ -116,8 +100,8 @@ fn parse_cli_open_targets(args: &[String]) -> Vec<app::OpenTarget> {
             targets.push(app::OpenTarget::SshUrl(raw.clone()));
             continue;
         }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        if let Some(path) = linux_chrome::decode_file_uri(raw) {
+        #[cfg(unix)]
+        if let Some(path) = paths::decode_file_uri(raw) {
             targets.push(app::OpenTarget::Path(path));
             continue;
         }

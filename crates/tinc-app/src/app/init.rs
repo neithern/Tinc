@@ -237,8 +237,6 @@ impl TincApp {
                 search_state: Box::new(SearchState {
                     rename: None,
                     find: None,
-                    global_find: None,
-                    global_find_leaving: None,
                     command_palette: None,
                     command_palette_leaving: None,
                     recent_palette_cmds: Vec::new(),

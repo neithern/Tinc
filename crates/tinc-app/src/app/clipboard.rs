@@ -61,39 +61,6 @@ impl Clipboard {
         }
     }
 
-    /// 读取系统剪贴板中的 PNG 截图原始字节流（零解码/零重编码：Wayland 优先直读 `wl_data_device`
-    /// Selection，回退 `wl-paste` / `xclip`）。
-    #[cfg(all(unix, not(target_os = "macos")))]
-    pub(crate) fn get_image_png(&mut self) -> Option<Vec<u8>> {
-        use std::process::{Command, Stdio};
-
-        if let Some(bytes) = crate::wayland_dnd::read_clipboard_png() {
-            return Some(bytes);
-        }
-
-        const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
-        let read_cmd = |program: &str, args: &[&str]| -> Option<Vec<u8>> {
-            let out = Command::new(program)
-                .args(args)
-                .stdin(Stdio::null())
-                .stderr(Stdio::null())
-                .output()
-                .ok()?;
-            if out.status.success() && out.stdout.starts_with(PNG_MAGIC) {
-                Some(out.stdout)
-            } else {
-                None
-            }
-        };
-
-        if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
-            && let Some(bytes) = read_cmd("wl-paste", &["--no-newline", "--type", "image/png"])
-        {
-            return Some(bytes);
-        }
-        read_cmd("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"])
-    }
-
     /// 读取系统剪贴板中的本地文件列表（Linux 经 `arboard` `text/uri-list` 解析）。
     #[cfg(all(unix, not(target_os = "macos")))]
     pub(crate) fn get_file_list(&mut self) -> Vec<std::path::PathBuf> {
@@ -121,4 +88,68 @@ impl Clipboard {
             .text(text.as_ref().to_owned())
             .map_err(|_| ())
     }
+}
+
+/// 后台线程专用：通过 `wl-paste` / `xclip` 读取系统剪贴板中的 PNG 原始字节流（带超时与子进程清理）。
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn read_cli_image_png_with_timeout(timeout: std::time::Duration) -> Option<Vec<u8>> {
+    use std::os::fd::AsRawFd;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
+    const MAX_PNG_BYTES: usize = 50 << 20;
+
+    let run_cmd = |program: &str, args: &[&str]| -> Option<Vec<u8>> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut stdout = child.stdout.take()?;
+        let fd = stdout.as_raw_fd();
+        let deadline = Instant::now() + timeout;
+        let bytes = crate::wayland_dnd::read_fd_with_timeout(&mut stdout, fd, MAX_PNG_BYTES, timeout);
+        drop(stdout);
+
+        let Some(bytes) = bytes else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        };
+
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Some(st),
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        break None;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        }?;
+
+        if status.success() && bytes.starts_with(PNG_MAGIC) {
+            Some(bytes)
+        } else {
+            None
+        }
+    };
+
+    if std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+        && let Some(bytes) = run_cmd("wl-paste", &["--no-newline", "--type", "image/png"])
+    {
+        return Some(bytes);
+    }
+    run_cmd("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"])
 }

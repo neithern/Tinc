@@ -226,12 +226,6 @@ impl TincApp {
             .as_ref()
             .is_some_and(|p| p.motion.is_entering(settle))
             || self
-                .tabs_state
-                .search_state
-                .global_find
-                .as_ref()
-                .is_some_and(|g| g.motion.is_entering(settle))
-            || self
                 .window_host
                 .confirm
                 .as_ref()
@@ -242,12 +236,6 @@ impl TincApp {
             .command_palette_leaving
             .as_ref()
             .is_some_and(|g| g.is_active(settle))
-            || self
-                .tabs_state
-                .search_state
-                .global_find_leaving
-                .as_ref()
-                .is_some_and(|g| g.is_active(settle))
             || self
                 .window_host
                 .confirm_leaving
@@ -914,7 +902,6 @@ impl TincApp {
                         })
                 }
                 Focus::Find
-                | Focus::GlobalFind
                 | Focus::CommandPalette
                 | Focus::Rename
                 | Focus::InlineAgent

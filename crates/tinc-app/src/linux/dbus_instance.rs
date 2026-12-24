@@ -180,13 +180,9 @@ pub(super) fn decode_open_target_uri(raw: &str) -> Option<OpenTarget> {
     {
         return Some(OpenTarget::SshUrl(raw.to_owned()));
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    if let Some(path) = crate::linux_chrome::decode_file_uri(raw) {
+    #[cfg(unix)]
+    if let Some(path) = crate::paths::decode_file_uri(raw) {
         return Some(OpenTarget::Path(path));
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(rest) = raw.strip_prefix("file://") {
-        return Some(OpenTarget::Path(std::path::PathBuf::from(rest)));
     }
     let path = std::path::PathBuf::from(raw);
     path.exists().then_some(OpenTarget::Path(path))
@@ -208,7 +204,6 @@ mod tests {
         let path = Path::new("/tmp/my project/测试.sh");
         let uri = encode_file_uri(path);
         assert_eq!(uri, "file:///tmp/my%20project/%E6%B5%8B%E8%AF%95.sh");
-        #[cfg(all(unix, not(target_os = "macos")))]
         assert_eq!(
             decode_open_target_uri(&uri),
             Some(OpenTarget::Path(path.to_path_buf()))

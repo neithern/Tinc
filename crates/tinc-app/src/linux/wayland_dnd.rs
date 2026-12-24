@@ -9,10 +9,11 @@
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd, RawFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
 
 use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
@@ -194,19 +195,23 @@ impl Dispatch<WlDataDevice, ()> for State {
                 let finish_tx = state.finish_tx.clone();
                 let proxy = state.proxy.clone();
 
-                let _ = std::thread::Builder::new()
-                    .name("tinc-wl-dnd".to_owned())
-                    .spawn(move || {
-                        let mut buf = String::new();
-                        let _ = (&mut reader).take(MAX_URI_LIST_BYTES).read_to_string(&mut buf);
-                        let paths = parse_uri_list(&buf);
-                        let _ = finish_tx.send(drop_id);
-                        let _ = proxy.send_event(TincEvent::WaylandDroppedFiles {
-                            surface_id,
-                            pos,
-                            paths,
-                        });
+                let _ = crate::worker::run_blocking(move || {
+                    let fd = reader.as_raw_fd();
+                    let paths = read_fd_with_timeout(
+                        &mut reader,
+                        fd,
+                        MAX_URI_LIST_BYTES as usize,
+                        CLIPBOARD_PNG_TIMEOUT,
+                    )
+                    .map(|bytes| parse_uri_list(&String::from_utf8_lossy(&bytes)))
+                    .unwrap_or_default();
+                    let _ = finish_tx.send(drop_id);
+                    let _ = proxy.send_event(TincEvent::WaylandDroppedFiles {
+                        surface_id,
+                        pos,
+                        paths,
                     });
+                });
             }
             wl_data_device::Event::Selection { id } => {
                 // 保留当前剪贴板 offer（替换前释放旧 offer 避免泄漏），供粘贴截图时直读 `image/png`。
@@ -238,32 +243,95 @@ fn offer_has_png(offer: &WlDataOffer) -> bool {
         .is_some_and(|m| m.has_png)
 }
 
-/// 从当前 Wayland `wl_data_device::Selection` 直接读取原始 `image/png` 字节流（零外部 CLI、零二次编解码）。
-pub(crate) fn read_clipboard_png() -> Option<Vec<u8>> {
-    const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
+/// 剪贴板 PNG 管道与子进程回退读取的统一超时上限。
+pub(crate) const CLIPBOARD_PNG_TIMEOUT: Duration = Duration::from_millis(1500);
 
-    let mutex = WAYLAND_DND.get()?.as_ref()?;
-    let mut reader = {
-        let mut dnd = mutex.lock().ok()?;
-        let WaylandDnd {
-            connection,
-            queue,
-            state,
-            ..
-        } = &mut *dnd;
-        let _ = queue.dispatch_pending(state);
-        let offer = state.selection_offer.as_ref()?;
-        if !offer_has_png(offer) {
+/// 使用 `libc::poll(POLLIN)` 在限定超时内从管道文件描述符读取最多 `max_bytes` 字节。
+/// 超时或发生底层错误时返回 `None`，避免主线程或后台线程被僵死发送方永久挂起。
+pub(crate) fn read_fd_with_timeout<R: Read>(
+    reader: &mut R,
+    fd: RawFd,
+    max_bytes: usize,
+    timeout: Duration,
+) -> Option<Vec<u8>> {
+    let deadline = Instant::now() + timeout;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+
+    loop {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return None;
+        };
+        let timeout_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as i32;
+        let mut pfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `pfd` 指向当前栈上的有效 `pollfd` 结构，长度为 1。
+        let rc = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
+        if rc < 0 {
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
             return None;
         }
-        let (reader, writer) = std::io::pipe().ok()?;
-        offer.receive(MIME_PNG.to_owned(), writer.as_fd());
-        let _ = connection.flush();
-        drop(writer);
-        reader
-    };
-    let mut buf = Vec::new();
-    let _ = (&mut reader).take(MAX_CLIPBOARD_PNG_BYTES).read_to_end(&mut buf);
+        if rc == 0 {
+            return None;
+        }
+        if buf.len() >= max_bytes {
+            // 已达上限：再探测 1 字节，仅当对端已 EOF 才确认未超限，否则拒绝截断载荷。
+            let mut probe = [0u8; 1];
+            match reader.read(&mut probe) {
+                Ok(0) => break,
+                Ok(_) => return None,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return None,
+            }
+        }
+        let room = max_bytes - buf.len();
+        let to_read = room.min(chunk.len());
+        match reader.read(&mut chunk[..to_read]) {
+            Ok(0) => break,
+            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    Some(buf)
+}
+
+/// 非阻塞发起 Wayland `wl_data_device::Selection` 的 `image/png` 接收请求并返回读端管道。
+/// 实际管道读取应交由后台线程配合 [`read_pipe_png_with_timeout`] 执行，主线程零阻塞。
+pub(crate) fn begin_clipboard_png_read() -> Option<std::io::PipeReader> {
+    let mutex = WAYLAND_DND.get()?.as_ref()?;
+    let mut dnd = mutex.lock().ok()?;
+    let WaylandDnd {
+        connection,
+        queue,
+        state,
+        ..
+    } = &mut *dnd;
+    let _ = queue.dispatch_pending(state);
+    let offer = state.selection_offer.as_ref()?;
+    if !offer_has_png(offer) {
+        return None;
+    }
+    let (reader, writer) = std::io::pipe().ok()?;
+    offer.receive(MIME_PNG.to_owned(), writer.as_fd());
+    let _ = connection.flush();
+    drop(writer);
+    Some(reader)
+}
+
+/// 在后台线程中按有界超时读取 [`begin_clipboard_png_read`] 返回的管道并校验 PNG 魔数。
+pub(crate) fn read_pipe_png_with_timeout(
+    mut reader: std::io::PipeReader,
+    timeout: Duration,
+) -> Option<Vec<u8>> {
+    const PNG_MAGIC: &[u8] = b"\x89PNG\r\n\x1a\n";
+    let fd = reader.as_raw_fd();
+    let buf = read_fd_with_timeout(&mut reader, fd, MAX_CLIPBOARD_PNG_BYTES as usize, timeout)?;
     buf.starts_with(PNG_MAGIC).then_some(buf)
 }
 
@@ -360,7 +428,7 @@ pub(crate) fn parse_uri_list(raw: &str) -> Vec<PathBuf> {
     raw.lines()
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .filter_map(crate::linux_chrome::decode_file_uri)
+        .filter_map(crate::paths::decode_file_uri)
         .collect()
 }
 

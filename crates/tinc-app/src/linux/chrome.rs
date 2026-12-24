@@ -340,7 +340,9 @@ pub(crate) fn watch_desktop_settings(
         extract_portal_theme(&val)
     }
 
-    std::thread::spawn(move || {
+    let _ = std::thread::Builder::new()
+        .name("tinc-xdg-settings".to_owned())
+        .spawn(move || {
         let (ini_controls, ini_ui_font) = read_gtk_ini_fallback();
 
         let portal_conn = zbus::blocking::Connection::session().ok().and_then(|conn| {
@@ -451,27 +453,6 @@ pub(crate) fn watch_desktop_settings(
     _on_fonts: impl Fn(SystemFonts) + Send + 'static,
     _on_theme: impl Fn(winit::window::Theme) + Send + 'static,
 ) {
-}
-
-/// 解码 `file://` URI 为本地文件系统路径（供 `.desktop` 启动参数解析使用）。
-#[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) fn decode_file_uri(uri: &str) -> Option<std::path::PathBuf> {
-    use std::os::unix::ffi::OsStringExt;
-
-    let rest = uri.strip_prefix("file://")?;
-    let rest = &rest[rest.find('/')?..];
-    let mut bytes = Vec::with_capacity(rest.len());
-    let mut iter = rest.bytes();
-    while let Some(b) = iter.next() {
-        if b == b'%' {
-            let hex = [iter.next()?, iter.next()?];
-            let hex = std::str::from_utf8(&hex).ok()?;
-            bytes.push(u8::from_str_radix(hex, 16).ok()?);
-        } else {
-            bytes.push(b);
-        }
-    }
-    Some(std::path::PathBuf::from(std::ffi::OsString::from_vec(bytes)))
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]

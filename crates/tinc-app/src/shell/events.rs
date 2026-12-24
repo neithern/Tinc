@@ -387,10 +387,14 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 for slot in &mut self.windows {
                     slot.app.runtime_caches.probes.shells = shells.clone();
                     slot.app.runtime_caches.probes.shells_probed = true;
+                    slot.app.refresh_palette_after_shells_probed();
                     if slot.app.window_host.flags.is_settings_window || slot.app.settings.open {
                         slot.app.request_redraw();
                     }
                 }
+            }
+            TincEvent::ProbeShells => {
+                self.trigger_shells_probe();
             }
             TincEvent::InstalledAgentsDetected(agents) => {
                 self.agents_probing = false;

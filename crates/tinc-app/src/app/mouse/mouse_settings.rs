@@ -432,9 +432,7 @@ impl TincApp {
             && !self.pointer.input_state.modifiers.super_key()
             && !self.pointer.input_state.modifiers.alt_key();
         if control_click {
-            if self.tabs_state.search_state.global_find.is_some()
-                || self.tabs_state.search_state.command_palette.is_some()
-            {
+            if self.tabs_state.search_state.command_palette.is_some() {
                 return;
             }
             self.pointer.deferred_header_hit = None;
@@ -450,13 +448,6 @@ impl TincApp {
 
         if button == MouseButton::Left {
             self.pointer.deferred_header_hit = None;
-            if self.tabs_state.search_state.global_find.is_some()
-                && self.try_begin_scrollbar_drag(x, y, |t| {
-                    t == geometry::ScrollbarTarget::GlobalFind
-                })
-            {
-                return;
-            }
             if self.tabs_state.search_state.command_palette.is_some()
                 && self.try_begin_scrollbar_drag(x, y, |t| {
                     t == geometry::ScrollbarTarget::CommandPalette
@@ -516,10 +507,6 @@ impl TincApp {
                     }
                     HeaderHit::FindBar => {
                         self.set_focus(Focus::Find);
-                        self.click_field(x, y, count);
-                    }
-                    HeaderHit::GlobalFindField => {
-                        self.set_focus(Focus::GlobalFind);
                         self.click_field(x, y, count);
                     }
                     HeaderHit::PaletteField => {

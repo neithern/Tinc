@@ -123,10 +123,18 @@ pub(crate) enum PasteEvent {
         host: String,
         outcome: UploadOutcome,
     },
+    /// Linux 后台剪贴板 PNG 读取完成后回传主线程再启动远端上传（避免空剪贴板误取消进行中的上传）。
+    #[cfg(all(unix, not(target_os = "macos")))]
+    RemoteImageReady {
+        pane: u16,
+        target: SshTarget,
+        png: Vec<u8>,
+    },
 }
 
 /// 待解析的 SSH 上传目标（耗时探测与 `hc` 解析延迟到后台线程执行，不阻塞 UI 主线程）。
-enum SshTarget {
+#[derive(Debug)]
+pub(crate) enum SshTarget {
     Session(SshSession),
     HcMachine {
         fallback: SshSession,
@@ -146,25 +154,41 @@ impl SshTarget {
     }
 }
 
-/// 剪贴板图片载荷：PNG 直接使用，TIFF 延迟到后台线程转码。
+/// 剪贴板图片载荷：PNG 直接使用，TIFF / Linux 剪贴板读取延迟到后台线程执行。
 enum ClipboardImagePayload {
     Png(Vec<u8>),
     #[cfg(target_os = "macos")]
     Tiff(Vec<u8>),
+    #[cfg(all(unix, not(target_os = "macos")))]
+    LinuxDeferred {
+        wayland_reader: Option<std::io::PipeReader>,
+    },
 }
 
 impl ClipboardImagePayload {
-    fn into_png(self) -> Result<Vec<u8>, String> {
+    /// 解码或后台读取剪贴板 PNG 字节流：`Ok(None)` 表示剪贴板实际无图片（静默忽略）。
+    fn into_png(self) -> Result<Option<Vec<u8>>, String> {
         match self {
-            Self::Png(png) => Ok(png),
+            Self::Png(png) => Ok(Some(png)),
             #[cfg(target_os = "macos")]
-            Self::Tiff(tiff) => crate::macos::tiff_to_png(&tiff).ok_or_else(|| {
+            Self::Tiff(tiff) => crate::macos::tiff_to_png(&tiff).map(Some).ok_or_else(|| {
                 crate::i18n::tr(
                     "剪贴板 TIFF 图片转换 PNG 失败",
                     "Failed to convert clipboard TIFF image to PNG",
                 )
                 .to_owned()
             }),
+            #[cfg(all(unix, not(target_os = "macos")))]
+            Self::LinuxDeferred { wayland_reader } => {
+                let timeout = crate::wayland_dnd::CLIPBOARD_PNG_TIMEOUT;
+                if let Some(reader) = wayland_reader
+                    && let Some(bytes) =
+                        crate::wayland_dnd::read_pipe_png_with_timeout(reader, timeout)
+                {
+                    return Ok(Some(bytes));
+                }
+                Ok(super::clipboard::read_cli_image_png_with_timeout(timeout))
+            }
         }
     }
 }
@@ -546,7 +570,9 @@ fn remove_old_local_pngs(dir: &Path, cutoff: SystemTime) {
 fn build_upload_items(payload: UploadPayload) -> Result<(Vec<UploadItem>, u64), String> {
     match payload {
         UploadPayload::Image(img) => {
-            let png = img.into_png()?;
+            let Some(png) = img.into_png()? else {
+                return Ok((Vec::new(), 0));
+            };
             let size = png.len() as u64;
             if size > MAX_UPLOAD {
                 return Err(crate::i18n::tr_fmt!("图片大小（{}）超过上传上限（{}）", "Image size ({}) exceeds upload limit ({})"; format_size(size),
@@ -742,15 +768,17 @@ fn upload_to_remote(
                     return ("SSH".to_owned(), Some(UploadOutcome::FallbackLocalFiles(files)));
                 }
                 UploadPayload::Image(img) => {
-                    let result = match local_png_dir.as_deref() {
-                        Some(dir) => img
-                            .into_png()
-                            .and_then(|png| save_local_png(dir, &png).map_err(|e| e.to_string())),
-                        None => Err(crate::i18n::tr(
-                            "无法创建私有的粘贴缓存目录",
-                            "Could not create a private paste cache directory",
-                        )
-                        .to_owned()),
+                    let result = match img.into_png() {
+                        Ok(None) => return ("SSH".to_owned(), Some(UploadOutcome::Cancelled)),
+                        Ok(Some(png)) => match local_png_dir.as_deref() {
+                            Some(dir) => save_local_png(dir, &png).map_err(|e| e.to_string()),
+                            None => Err(crate::i18n::tr(
+                                "无法创建私有的粘贴缓存目录",
+                                "Could not create a private paste cache directory",
+                            )
+                            .to_owned()),
+                        },
+                        Err(err) => Err(err),
                     };
                     let _ = ctx.tx.send(PasteEvent::LocalImageSaved {
                         upload_id: Some(ctx.id),
@@ -770,6 +798,7 @@ fn upload_to_remote(
     }
 
     let (items, total_bytes) = match build_upload_items(payload) {
+        Ok(v) if v.0.is_empty() => return (host, Some(UploadOutcome::Cancelled)),
         Ok(v) => v,
         Err(e) => return (host, Some(UploadOutcome::Failed(e))),
     };
@@ -1068,9 +1097,9 @@ impl TincApp {
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            self.clipboard_mut()
-                .and_then(Clipboard::get_image_png)
-                .map(ClipboardImagePayload::Png)
+            Some(ClipboardImagePayload::LinuxDeferred {
+                wayland_reader: crate::wayland_dnd::begin_clipboard_png_read(),
+            })
         }
         #[cfg(not(unix))]
         {
@@ -1197,6 +1226,10 @@ impl TincApp {
     /// 1. Tinc 发起的 SSH 标签（带 `OpenSSH` `ControlMaster` 复用）；
     /// 2. `herdr-core`（`hc`）远端机器窗格；
     /// 3. 本地 Shell 中手动运行的 `ssh`（优先 OSC 133 运行中命令块，否则标记由后台 `ps` 探测）。
+    pub(super) fn is_pane_ssh(&self, pane_id: u16) -> bool {
+        self.resolve_pane_ssh(pane_id).is_some()
+    }
+
     fn resolve_pane_ssh(&self, pane_id: u16) -> Option<SshTarget> {
         if let Some(session) = self.transport_state.paste_state.pane_ssh.get(&pane_id) {
             return Some(SshTarget::Session(session.clone()));
@@ -1260,6 +1293,31 @@ impl TincApp {
             if text_empty
                 && let Some(img) = self.read_clipboard_image()
             {
+                #[cfg(all(unix, not(target_os = "macos")))]
+                if matches!(img, ClipboardImagePayload::LinuxDeferred { .. }) {
+                    let tx = self.transport_state.paste_state.paste_tx.clone();
+                    let wake = Arc::clone(&self.window_host.wake);
+                    let _ = crate::worker::run_blocking(move || match img.into_png() {
+                        Ok(Some(png)) => {
+                            let _ = tx.send(PasteEvent::RemoteImageReady {
+                                pane: pane_id,
+                                target,
+                                png,
+                            });
+                            wake();
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            let _ = tx.send(PasteEvent::LocalImageSaved {
+                                upload_id: None,
+                                pane: pane_id,
+                                result: Err(err),
+                            });
+                            wake();
+                        }
+                    });
+                    return true;
+                }
                 self.start_remote_upload(pane_id, target, UploadPayload::Image(img));
                 return true;
             }
@@ -1282,15 +1340,17 @@ impl TincApp {
             let wake = Arc::clone(&self.window_host.wake);
             let dir = crate::paths::paste_cache_dir();
             let _ = crate::worker::run_blocking(move || {
-                let result = match dir {
-                    Some(dir) => img
-                        .into_png()
-                        .and_then(|png| save_local_png(&dir, &png).map_err(|e| e.to_string())),
-                    None => Err(crate::i18n::tr(
-                        "无法创建私有的粘贴缓存目录",
-                        "Could not create a private paste cache directory",
-                    )
-                    .to_owned()),
+                let result = match img.into_png() {
+                    Ok(None) => return,
+                    Ok(Some(png)) => match dir {
+                        Some(dir) => save_local_png(&dir, &png).map_err(|e| e.to_string()),
+                        None => Err(crate::i18n::tr(
+                            "无法创建私有的粘贴缓存目录",
+                            "Could not create a private paste cache directory",
+                        )
+                        .to_owned()),
+                    },
+                    Err(err) => Err(err),
                 };
                 let _ = tx.send(PasteEvent::LocalImageSaved {
                     upload_id: None,
@@ -1381,6 +1441,8 @@ impl TincApp {
                     }
                     #[cfg(target_os = "macos")]
                     ClipboardImagePayload::Tiff(_) => 0,
+                    #[cfg(all(unix, not(target_os = "macos")))]
+                    ClipboardImagePayload::LinuxDeferred { .. } => 0,
                 };
                 ("paste.png".to_owned(), 1, initial_size)
             }
@@ -1548,6 +1610,16 @@ impl TincApp {
                         }
                     }
                 }
+                #[cfg(all(unix, not(target_os = "macos")))]
+                PasteEvent::RemoteImageReady { pane, target, png } => {
+                    if self.pane_by_id(pane).is_some_and(|p| p.ended.is_none()) {
+                        self.start_remote_upload(
+                            pane,
+                            target,
+                            UploadPayload::Image(ClipboardImagePayload::Png(png)),
+                        );
+                    }
+                }
             }
         }
         changed
@@ -1556,7 +1628,6 @@ impl TincApp {
 
 
 #[cfg(test)]
-#[path = "paste_tests.rs"]
 mod tests;
 
 #[cfg(test)]

@@ -8,9 +8,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use crate::i18n::tr;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::i18n::{tr, tr_fmt};
 
 const BINARIES: &[&str] = &["tinc", "tinc-pty", "acp-tty"];
+static STAGE_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Linux 当前运行实例的安装方式。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -289,7 +292,8 @@ pub(super) fn install_from_tarball(
 ) -> Result<(), String> {
     let extract_dir = work_dir.join(format!("extract-{}", std::process::id()));
     let _ = fs::remove_dir_all(&extract_dir);
-    fs::create_dir_all(&extract_dir).map_err(|e| format!("创建解压目录失败：{e}"))?;
+    fs::create_dir_all(&extract_dir)
+        .map_err(|e| tr_fmt!("创建解压目录失败：{e}", "Failed to create extract directory: {e}"))?;
 
     let result = (|| -> Result<(), String> {
         let status = Command::new("tar")
@@ -301,10 +305,13 @@ pub(super) fn install_from_tarball(
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .output()
-            .map_err(|e| format!("解压更新包失败：{e}"))?;
+            .map_err(|e| tr_fmt!("解压更新包失败：{e}", "Failed to extract update archive: {e}"))?;
         if !status.status.success() {
             let err = String::from_utf8_lossy(&status.stderr).trim().to_owned();
-            return Err(format!("解压更新包失败：{err}"));
+            return Err(tr_fmt!(
+                "解压更新包失败：{err}",
+                "Failed to extract update archive: {err}"
+            ));
         }
 
         let stage_dir = find_extracted_stage_dir(&extract_dir).ok_or_else(|| {
@@ -338,10 +345,17 @@ pub(super) fn install_from_stage_dir(stage_dir: &Path, bin_dir: &Path) -> Result
     let src_bin_dir = stage_dir.join("bin");
     for name in BINARIES {
         let src = src_bin_dir.join(name);
-        let meta = fs::symlink_metadata(&src)
-            .map_err(|_| format!("更新包缺少必要文件 bin/{name}"))?;
+        let meta = fs::symlink_metadata(&src).map_err(|_| {
+            tr_fmt!(
+                "更新包缺少必要文件 bin/{name}",
+                "Update archive is missing required file bin/{name}"
+            )
+        })?;
         if !meta.file_type().is_file() {
-            return Err(format!("更新包中的 bin/{name} 不是普通文件，已拒绝安装"));
+            return Err(tr_fmt!(
+                "更新包中的 bin/{name} 不是普通文件，已拒绝安装",
+                "Refused to install: bin/{name} in update archive is not a regular file"
+            ));
         }
     }
     let mut staged: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(BINARIES.len());
@@ -363,7 +377,11 @@ pub(super) fn install_from_stage_dir(stage_dir: &Path, bin_dir: &Path) -> Result
             for (rem_tmp, _) in &staged[idx..] {
                 let _ = fs::remove_file(rem_tmp);
             }
-            return Err(format!("替换 {} 失败：{err}", dst.display()));
+            return Err(tr_fmt!(
+                "替换 {} 失败：{err}",
+                "Failed to replace {}: {err}";
+                dst.display()
+            ));
         }
     }
 
@@ -396,13 +414,23 @@ fn stage_temp_file(src: &Path, dst: &Path, mode: u32) -> Result<PathBuf, String>
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "tinc".to_owned());
-    let tmp = dst.with_file_name(format!(".{name}.new.{}", std::process::id()));
+    let seq = STAGE_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dst.with_file_name(format!(".{name}.new.{}.{seq}", std::process::id()));
     let res = (|| -> io::Result<()> {
-        fs::copy(src, &tmp)?;
+        let mut src_file = fs::File::open(src)?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(mode);
+        }
+        let mut dst_file = opts.open(&tmp)?;
+        io::copy(&mut src_file, &mut dst_file)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp, fs::Permissions::from_mode(mode))?;
+            dst_file.set_permissions(fs::Permissions::from_mode(mode))?;
         }
         #[cfg(not(unix))]
         let _ = mode;
@@ -410,7 +438,11 @@ fn stage_temp_file(src: &Path, dst: &Path, mode: u32) -> Result<PathBuf, String>
     })();
     if let Err(err) = res {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("暂存 {} 失败：{err}", dst.display()));
+        return Err(tr_fmt!(
+            "暂存 {} 失败：{err}",
+            "Failed to stage {}: {err}";
+            dst.display()
+        ));
     }
     Ok(tmp)
 }

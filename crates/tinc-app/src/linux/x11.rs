@@ -5,7 +5,7 @@
 
 /// 直接零拷贝挂载 `winc-app` 的 X11 XIM 输入法模块。
 #[allow(dead_code, missing_docs)]
-#[path = "../../../vendor/winc/crates/winc-app/src/x11/xim.rs"]
+#[path = "../../../../vendor/winc/crates/winc-app/src/x11/xim.rs"]
 pub(crate) mod xim;
 
 use std::os::raw::{c_int, c_uint, c_ulong};
