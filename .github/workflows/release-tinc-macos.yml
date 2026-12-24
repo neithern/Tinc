@@ -315,24 +315,11 @@ jobs:
             exit 1
           fi
 
-          install_notes=$(cat <<'NOTES'
-          ## Install on macOS 11 or later
-
-          Download the `arm64.dmg` for Apple silicon or the `x86_64.dmg` for Intel.
-          Open the image and drag **Tinc** into **Applications**.
-          The apps are signed with Developer ID and notarized by Apple.
-          To verify a download, compare its `shasum -a 256` result with `SHA256SUMS`.
-
-          Apple 芯片 Mac 下载 `arm64.dmg`，Intel Mac 下载 `x86_64.dmg`。
-          打开镜像后，将 **Tinc** 拖入 **Applications（应用程序）**。应用已使用 Developer ID 签名并通过 Apple 公证。
-          NOTES
-          )
           if [[ -n "${tag_message//[[:space:]]/}" ]]; then
-            printf '%s\n\n%s\n' "$tag_message" "$install_notes" > release-notes.md
+            printf '%s\n' "$tag_message" > release-notes.md
             gh release create "$tag" "$arm" "$intel" SHA256SUMS \
               --verify-tag --target "$COMMIT" --title "Tinc $tag" --notes-file release-notes.md
           else
-            printf '%s\n' "$install_notes" > release-notes.md
             gh release create "$tag" "$arm" "$intel" SHA256SUMS \
-              --verify-tag --target "$COMMIT" --title "Tinc $tag" --notes-file release-notes.md --generate-notes
+              --verify-tag --target "$COMMIT" --title "Tinc $tag" --generate-notes
           fi

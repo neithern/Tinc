@@ -908,6 +908,10 @@ impl TincApp {
 }
 
 /// 在后台线程中通过 GitHub Releases 获取最新发布版本并与当前版本比较。
+///
+/// 当最新版 Release 尚未上传当前平台/架构对应的安装包或校验和（例如 macOS 已发版、
+/// Linux CI 仍在构建 `.rpm`/`.deb`/`.tar.gz`）时，不会误报可更新；而是继续查找最近
+/// 已包含当前平台产物的正式版本，若无则按已是最新版本处理。
 fn check_for_updates_blocking() -> UpdateCheckOutcome {
     let current = normalized_version(winc_version::VERSION);
     let Some((remote_raw, url, fallback_notes)) = fetch_latest_release() else {
@@ -916,6 +920,25 @@ fn check_for_updates_blocking() -> UpdateCheckOutcome {
     let latest = normalized_version(&remote_raw);
     match is_newer(&latest, &current) {
         Some(true) => {
+            let spec = ReleaseAssetSpec::detect();
+            if let Some((asset_name, sums_name)) = spec.assets_for(&latest) {
+                match probe_release_assets_ready(&latest, &asset_name, sums_name) {
+                    AssetProbe::Ready => {}
+                    AssetProbe::NotReady => {
+                        return match find_latest_ready_release(&current, &spec) {
+                            Some((ready_ver, ready_url, ready_notes)) => {
+                                UpdateCheckOutcome::Available {
+                                    latest: ready_ver,
+                                    url: ready_url,
+                                    notes: ready_notes,
+                                }
+                            }
+                            None => UpdateCheckOutcome::UpToDate { current },
+                        };
+                    }
+                    AssetProbe::NetworkError => return UpdateCheckOutcome::Failed,
+                }
+            }
             let notes = fetch_recent_release_notes(Some(&current), RECENT_RELEASES_LIMIT)
                 .map(|(_, body)| body)
                 .or(fallback_notes)
@@ -925,6 +948,174 @@ fn check_for_updates_blocking() -> UpdateCheckOutcome {
         Some(false) => UpdateCheckOutcome::UpToDate { current },
         None => UpdateCheckOutcome::Failed,
     }
+}
+
+/// 远端 Release 产物就绪探测状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AssetProbe {
+    /// 产物与校验和均已可下载。
+    Ready,
+    /// Release 存在，但当前平台产物尚未上传（HTTP 404/410）。
+    NotReady,
+    /// 网络超时、DNS 失败或服务端 5xx 等瞬态错误。
+    NetworkError,
+}
+
+/// 当前平台/架构的 Release 产物命名规格（单次探测缓存，供检查更新与下载安装共用，避免重复调用 `rpm`/`dpkg`）。
+struct ReleaseAssetSpec {
+    #[cfg(target_os = "linux")]
+    linux_mode: linux::LinuxInstallMode,
+}
+
+impl ReleaseAssetSpec {
+    fn detect() -> Self {
+        #[cfg(target_os = "linux")]
+        {
+            Self {
+                linux_mode: linux::detect_install_mode(),
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Self {}
+        }
+    }
+
+    fn assets_for(&self, version: &str) -> Option<(String, &'static str)> {
+        #[cfg(target_os = "linux")]
+        {
+            let asset = linux::linux_asset_name(
+                version,
+                std::env::consts::ARCH,
+                self.linux_mode.asset_ext(),
+            )?;
+            Some((asset, "SHA256SUMS-linux"))
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let asset = dmg_asset_name(version, std::env::consts::ARCH)?;
+            Some((asset, "SHA256SUMS"))
+        }
+    }
+}
+
+/// 通过轻量 HTTP HEAD 探测 GitHub Release 附件是否已就绪（不消耗 GitHub API 限额）。
+///
+/// 刻意不跟随 `302` 重定向到对象存储预签名 URL：GitHub 本身对已上传附件直接返回 `302`，
+/// 未上传返回 `404`，既省去二次 RTT，又避免 CDN/Blob 预签名链接拒绝 `HEAD` 返回 `403`/`405`。
+fn probe_http_asset_exists(url: &str) -> AssetProbe {
+    let Ok(output) = Command::new(http_client_bin())
+        .args([
+            "--silent",
+            "--head",
+            "--output",
+            "/dev/null",
+            "--write-out",
+            "%{http_code}",
+            "--connect-timeout",
+            "3",
+            "--max-time",
+            "6",
+            url,
+        ])
+        .output()
+    else {
+        return AssetProbe::NetworkError;
+    };
+    let code = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse::<u16>()
+        .unwrap_or(0);
+    match code {
+        200..=399 => AssetProbe::Ready,
+        404 | 410 => AssetProbe::NotReady,
+        _ => AssetProbe::NetworkError,
+    }
+}
+
+/// 探测指定版本 Release 是否已上传当前平台所需的校验和文件与安装包。
+fn probe_release_assets_ready(version: &str, asset_name: &str, sums_name: &str) -> AssetProbe {
+    let (Some(sums_url), Some(asset_url)) = (
+        release_asset_url(version, sums_name),
+        release_asset_url(version, asset_name),
+    ) else {
+        return AssetProbe::NotReady;
+    };
+    // 校验和文件在发布工作流中最后上传；先探测它可在未就绪时单次请求短路返回。
+    match probe_http_asset_exists(&sums_url) {
+        AssetProbe::Ready => probe_http_asset_exists(&asset_url),
+        other => other,
+    }
+}
+
+/// 当最新 Release 尚未上传当前平台产物时，从最近正式 Release 列表中查找最新且产物齐全的版本。
+fn find_latest_ready_release(
+    current: &str,
+    spec: &ReleaseAssetSpec,
+) -> Option<(String, String, Option<String>)> {
+    let body = fetch_github_release_api(&releases_list_api_url(10))?;
+    parse_latest_ready_release_from_json(&body, current, |ver| spec.assets_for(ver))
+}
+
+/// 从 GitHub Releases 列表 API JSON 中查找高于 `current` 且包含所需产物与校验和的最新正式版本，
+/// 同时合并截断至该版本的更新日志。
+fn parse_latest_ready_release_from_json(
+    body: &str,
+    current: &str,
+    resolve_assets: impl Fn(&str) -> Option<(String, &'static str)>,
+) -> Option<(String, String, Option<String>)> {
+    let Json::Array(items) = Json::parse(body)? else {
+        return None;
+    };
+    let mut best: Option<(String, String, Option<String>)> = None;
+    for item in &items {
+        let Some((version, url, fallback_notes)) = parse_github_release_value(item) else {
+            continue;
+        };
+        if is_newer(&version, current) != Some(true) {
+            continue;
+        }
+        if let Some((best_ver, _, _)) = &best
+            && is_newer(&version, best_ver) != Some(true)
+        {
+            continue;
+        }
+        let Some((asset_name, sums_name)) = resolve_assets(&version) else {
+            continue;
+        };
+        if !release_value_has_assets(item, &[asset_name.as_str(), sums_name]) {
+            continue;
+        }
+        best = Some((version, url, fallback_notes));
+    }
+    let (version, url, fallback_notes) = best?;
+    let notes = parse_github_releases_items_bounded(
+        &items,
+        Some(current),
+        Some(&version),
+        RECENT_RELEASES_LIMIT,
+    )
+    .map(|(_, merged)| merged)
+    .or(fallback_notes);
+    Some((version, url, notes))
+}
+
+/// 检查单条 GitHub Release JSON 的 `assets` 数组中是否同时包含 `required` 全部文件名。
+fn release_value_has_assets(val: &Json, required: &[&str]) -> bool {
+    let Json::Object(obj) = val else {
+        return false;
+    };
+    let Some(Json::Array(assets)) = obj.get("assets") else {
+        return false;
+    };
+    required.iter().all(|need| {
+        assets.iter().any(|asset| {
+            let Json::Object(a) = asset else {
+                return false;
+            };
+            a.get("name").and_then(Json::as_str) == Some(*need)
+        })
+    })
 }
 
 /// 请求 GitHub Releases API JSON 响应（供最新版本回退与按需拉取更新日志共用）。
@@ -976,14 +1167,29 @@ fn parse_github_releases_json(
     let Json::Array(items) = Json::parse(body)? else {
         return None;
     };
+    parse_github_releases_items_bounded(&items, newer_than, None, limit)
+}
+
+/// 从已解析的 GitHub Releases 列表 JSON 元素中提取并合并 `(newer_than, max_version]` 区间内最近 `limit` 个正式版本的更新日志。
+fn parse_github_releases_items_bounded(
+    items: &[Json],
+    newer_than: Option<&str>,
+    max_version: Option<&str>,
+    limit: usize,
+) -> Option<(String, String)> {
     let mut sections: Vec<(String, String)> = Vec::new();
     let mut first_url: Option<String> = None;
     for item in items {
-        let Some((version, url, Some(notes))) = parse_github_release_value(&item) else {
+        let Some((version, url, Some(notes))) = parse_github_release_value(item) else {
             continue;
         };
         if let Some(base) = newer_than
             && is_newer(&version, base) != Some(true)
+        {
+            continue;
+        }
+        if let Some(cap) = max_version
+            && is_newer(&version, cap) == Some(true)
         {
             continue;
         }
@@ -1201,19 +1407,8 @@ fn download_and_install_update(
         )
         .to_owned());
     };
-    #[cfg(target_os = "linux")]
-    let linux_mode = linux::detect_install_mode();
-    #[cfg(target_os = "linux")]
-    let (asset_name, sums_asset_name) = (
-        linux::linux_asset_name(&clean_ver, std::env::consts::ARCH, linux_mode.asset_ext()),
-        "SHA256SUMS-linux",
-    );
-    #[cfg(not(target_os = "linux"))]
-    let (asset_name, sums_asset_name) = (
-        dmg_asset_name(&clean_ver, std::env::consts::ARCH),
-        "SHA256SUMS",
-    );
-    let Some(dmg_name) = asset_name else {
+    let spec = ReleaseAssetSpec::detect();
+    let Some((dmg_name, sums_asset_name)) = spec.assets_for(&clean_ver) else {
         return fail(
             tr("当前系统架构暂不支持自动更新", "Automatic update is unsupported on this architecture")
                 .to_owned(),
@@ -1393,7 +1588,7 @@ fn download_and_install_update(
 
     #[cfg(target_os = "linux")]
     {
-        return match linux::install_verified_package(&linux_mode, &dmg_path, &dir) {
+        return match linux::install_verified_package(&spec.linux_mode, &dmg_path, &dir) {
             linux::LinuxInstallOutcome::InstalledAndReady { exe_path } => {
                 UpdateDownloadResult::InstalledAndReady {
                     version: clean_ver,

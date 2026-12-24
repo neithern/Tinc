@@ -512,3 +512,83 @@ fn bundle_symlink_boundary_rejects_escape_dangling_and_root_links() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn latest_ready_release_skips_unbuilt_platform_assets_and_bounds_notes() {
+    let list = r#"[
+        {
+            "tag_name": "v0.4.56",
+            "html_url": "https://github.com/neithern/Tinc/releases/tag/v0.4.56",
+            "body": "- Linux support still building",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {"name": "Tinc-0.4.56-macos-arm64.dmg"},
+                {"name": "SHA256SUMS"}
+            ]
+        },
+        {
+            "tag_name": "v0.4.50",
+            "html_url": "https://github.com/neithern/Tinc/releases/tag/v0.4.50",
+            "body": "- Ready RPM release",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {"name": "Tinc-0.4.50-linux-aarch64.rpm"},
+                {"name": "SHA256SUMS-linux"}
+            ]
+        },
+        {
+            "tag_name": "v0.4.41",
+            "html_url": "https://github.com/neithern/Tinc/releases/tag/v0.4.41",
+            "body": "- Older release",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {"name": "Tinc-0.4.41-linux-aarch64.rpm"},
+                {"name": "SHA256SUMS-linux"}
+            ]
+        }
+    ]"#;
+    let resolve = |ver: &str| {
+        Some((
+            format!("Tinc-{ver}-linux-aarch64.rpm"),
+            "SHA256SUMS-linux",
+        ))
+    };
+
+    // v0.4.56 尚无 Linux RPM，应跳过并命中 v0.4.50，且更新日志不包含未就绪的 v0.4.56。
+    let (ver, url, notes) =
+        super::parse_latest_ready_release_from_json(list, "0.4.41", resolve).unwrap();
+    assert_eq!(ver, "0.4.50");
+    assert!(url.ends_with("/v0.4.50"));
+    let notes = notes.unwrap();
+    assert!(notes.contains("Ready RPM release"));
+    assert!(!notes.contains("still building"));
+
+    // 若当前已是 0.4.50 且 0.4.56 缺少 Linux RPM，应返回 None（按已是最新处理）。
+    assert!(super::parse_latest_ready_release_from_json(list, "0.4.50", resolve).is_none());
+}
+
+#[test]
+fn latest_ready_release_requires_both_package_and_checksum_asset() {
+    let missing_sums = r#"[
+        {
+            "tag_name": "v0.4.56",
+            "html_url": "https://github.com/neithern/Tinc/releases/tag/v0.4.56",
+            "body": "- Partial upload",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {"name": "Tinc-0.4.56-linux-aarch64.rpm"}
+            ]
+        }
+    ]"#;
+    let resolve = |ver: &str| {
+        Some((
+            format!("Tinc-{ver}-linux-aarch64.rpm"),
+            "SHA256SUMS-linux",
+        ))
+    };
+    assert!(super::parse_latest_ready_release_from_json(missing_sums, "0.4.41", resolve).is_none());
+}
