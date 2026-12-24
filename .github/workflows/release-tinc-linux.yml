@@ -262,26 +262,57 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
       TAG: ${{ needs.version.outputs.tag }}
+      COMMIT: ${{ needs.version.outputs.commit }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Tinc-${{ env.VERSION }}-linux
           path: dist
-      - name: Upload verified Linux assets to GitHub Release
+      - name: Publish verified Linux assets to GitHub Release
         working-directory: dist
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+          tag="$TAG"
           sha256sum --check --strict SHA256SUMS-linux
-          # 等待 macOS release 工作流完成创建 Release，避免并发创建冲突。
-          for _ in $(seq 1 60); do
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              gh release upload "$TAG" --clobber -- *.tar.gz *.rpm *.deb SHA256SUMS-linux
-              exit 0
+
+          tag_message=""
+          object_query='.object | [.type, .sha] | join(" ")'
+          object=$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq "$object_query")
+          while [[ $object == "tag "* ]]; do
+            tag_json=$(gh api "repos/$GH_REPO/git/tags/${object#tag }")
+            if [[ -z $tag_message ]]; then
+              tag_message=$(jq -r '.message // ""' <<< "$tag_json")
             fi
-            sleep 15
+            object=$(jq -r "$object_query" <<< "$tag_json")
           done
-          echo "::error::Release $TAG was not found after waiting 15 minutes."
-          exit 1
+          if [[ $object != "commit $COMMIT" ]]; then
+            echo "::error::Expected $tag at commit $COMMIT, found $object."
+            exit 1
+          fi
+
+          assets=(*.tar.gz *.rpm *.deb SHA256SUMS-linux)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" --clobber -- "${assets[@]}"
+          else
+            created=0
+            if [[ -n "${tag_message//[[:space:]]/}" ]]; then
+              printf '%s\n' "$tag_message" > release-notes.md
+              if gh release create "$tag" "${assets[@]}" \
+                --verify-tag --target "$COMMIT" --title "Tinc $tag" --notes-file release-notes.md; then
+                created=1
+              fi
+            else
+              if gh release create "$tag" "${assets[@]}" \
+                --verify-tag --target "$COMMIT" --title "Tinc $tag" --generate-notes; then
+                created=1
+              fi
+            fi
+            if [[ $created -eq 0 ]]; then
+              # 并发窗口内若另一平台工作流刚创建了 Release，回退为幂等追加上传。
+              gh release view "$tag" >/dev/null 2>&1
+              gh release upload "$tag" --clobber -- "${assets[@]}"
+            fi
+          fi

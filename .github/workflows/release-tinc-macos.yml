@@ -309,17 +309,26 @@ jobs:
             exit 1
           fi
 
-          tags=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '.[].tag_name')
-          if grep -Fxq -- "$tag" <<< "$tags"; then
-            echo "::error::A release or draft already exists for $tag. Its assets were preserved."
-            exit 1
-          fi
-
-          if [[ -n "${tag_message//[[:space:]]/}" ]]; then
-            printf '%s\n' "$tag_message" > release-notes.md
-            gh release create "$tag" "$arm" "$intel" SHA256SUMS \
-              --verify-tag --target "$COMMIT" --title "Tinc $tag" --notes-file release-notes.md
+          assets=("$arm" "$intel" SHA256SUMS)
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" --clobber -- "${assets[@]}"
           else
-            gh release create "$tag" "$arm" "$intel" SHA256SUMS \
-              --verify-tag --target "$COMMIT" --title "Tinc $tag" --generate-notes
+            created=0
+            if [[ -n "${tag_message//[[:space:]]/}" ]]; then
+              printf '%s\n' "$tag_message" > release-notes.md
+              if gh release create "$tag" "${assets[@]}" \
+                --verify-tag --target "$COMMIT" --title "Tinc $tag" --notes-file release-notes.md; then
+                created=1
+              fi
+            else
+              if gh release create "$tag" "${assets[@]}" \
+                --verify-tag --target "$COMMIT" --title "Tinc $tag" --generate-notes; then
+                created=1
+              fi
+            fi
+            if [[ $created -eq 0 ]]; then
+              # 并发窗口内若另一平台工作流刚创建了 Release，回退为幂等追加上传。
+              gh release view "$tag" >/dev/null 2>&1
+              gh release upload "$tag" --clobber -- "${assets[@]}"
+            fi
           fi
