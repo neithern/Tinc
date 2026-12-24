@@ -196,6 +196,19 @@ pub(crate) enum TincEvent {
     NativeText(u32, String),
     /// 访达/桌面文件管理器「打开方式」、拖到程序坞、`ssh://` 链接或命令行位置参数交来的打开目标。
     OpenTargets(Vec<OpenTarget>),
+    /// Linux D-Bus 单实例（`org.freedesktop.Application`）转发来的激活请求、打开目标与 Wayland 激活令牌。
+    #[cfg(target_os = "linux")]
+    ActivateInstance {
+        targets: Vec<OpenTarget>,
+        activation_token: Option<String>,
+    },
+    /// Wayland 原生 `wl_data_device` 拖放落入的文件/目录路径及表面内坐标。
+    #[cfg(all(unix, not(target_os = "macos")))]
+    WaylandDroppedFiles {
+        surface_id: Option<u32>,
+        pos: (f32, f32),
+        paths: Vec<PathBuf>,
+    },
     /// 后台 macOS 管理员授权安装/卸载 `/usr/local/bin/tinc` 完成。
     #[cfg(target_os = "macos")]
     ShellCommandDone(u32, crate::shell_command::Done),
@@ -817,6 +830,8 @@ pub fn run(initial_open_targets: Vec<OpenTarget>) {
             let _ = proxy.send_event(TincEvent::OpenTargets(targets));
         });
     }
+    #[cfg(target_os = "linux")]
+    crate::dbus_instance::start_service(event_loop.create_proxy());
     let _ipc_guard = crate::ipc::start_server({
         let proxy = event_loop.create_proxy();
         move |req, reply| {

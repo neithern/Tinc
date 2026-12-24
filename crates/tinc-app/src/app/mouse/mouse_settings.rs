@@ -318,6 +318,8 @@ impl TincApp {
                 if self.config.terminal_copy_on_select == Some(true) {
                     self.copy_selection(false);
                 }
+                #[cfg(target_os = "linux")]
+                self.sync_primary_selection();
             }
             Drag::TermMouse(btn) => {
                 if let Some(cell) = self.screen_cell_at(x, y) {
@@ -740,6 +742,17 @@ impl TincApp {
                     return;
                 }
                 self.show_context_menu(x, y);
+            } else if button == MouseButton::Middle && y >= HEADER_HEIGHT {
+                #[cfg(target_os = "linux")]
+                {
+                    if !self.in_agent_sidebar(x, y) {
+                        self.finish_rename(true);
+                        if self.focus == Focus::Find {
+                            self.set_focus(Focus::Terminal);
+                        }
+                        self.paste_primary_selection();
+                    }
+                }
             }
         }
     }

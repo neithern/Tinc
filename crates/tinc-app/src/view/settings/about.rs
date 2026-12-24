@@ -177,7 +177,14 @@ pub(super) fn draw_about_page(
                 tr("Ctrl+点击跳行，tinc preview 速览", "Ctrl+Click jump; tinc preview")
             },
         ),
-        (tr("交互体验", "Ergonomics"), tr("单击移光标、滚轮/捏合缩放、下拉终端", "Click cursor, zoom & global Quick Terminal")),
+        (
+            tr("交互体验", "Ergonomics"),
+            if cfg!(target_os = "macos") {
+                tr("单击移光标、滚轮/捏合缩放、下拉终端", "Click cursor, zoom & global Quick Terminal")
+            } else {
+                tr("单击移光标、滚轮缩放、中键粘贴", "Click cursor, wheel zoom & middle-click paste")
+            },
+        ),
     ];
     let feat_group = Rect::new(x, feat_y, w, SETTINGS_ROW * feat_rows.len() as f32);
     frame.rect_clipped(feat_group, RADIUS_CARD, p.group_bg, clip);

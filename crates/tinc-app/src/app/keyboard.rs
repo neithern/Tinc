@@ -1295,6 +1295,35 @@ impl TincApp {
         }
     }
 
+    /// 将当前终端选区同步写入 Linux Primary Selection（供鼠标中键粘贴）。
+    #[cfg(target_os = "linux")]
+    pub(super) fn sync_primary_selection(&mut self) {
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
+            return;
+        };
+        if let Ok(Some(text)) = self.selected_text_for(tab, false)
+            && !text.is_empty()
+            && let Some(cb) = self.clipboard_mut()
+        {
+            let _ = cb.set_primary_text(text);
+        }
+    }
+
+    /// 从 Linux Primary Selection 粘贴文本到当前终端（鼠标中键）。
+    #[cfg(target_os = "linux")]
+    pub(super) fn paste_primary_selection(&mut self) {
+        if self.settings.open || self.window_host.confirm.is_some() {
+            return;
+        }
+        let text = self
+            .clipboard_mut()
+            .and_then(|cb| cb.get_primary_text().ok())
+            .unwrap_or_default();
+        if !text.is_empty() {
+            self.paste_text_to_active(&text);
+        }
+    }
+
     /// 处理输入法组字更新（`Ime::Preedit`）。
     pub fn on_ime_preedit(&mut self, text: &str, cursor: Option<(usize, usize)>) {
         if self.window_host.confirm.is_some() {

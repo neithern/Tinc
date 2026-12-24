@@ -2586,12 +2586,10 @@ dependencies = [
 name = "tinc-stub-preview"
 version = "0.0.0"
 dependencies = [
- "image-webp",
+ "libc",
  "miniz_oxide 0.9.1",
  "objc2-core-foundation",
  "objc2-core-graphics",
- "png",
- "zune-jpeg",
 ]
 
 [[package]]

@@ -75,4 +75,26 @@ impl Clipboard {
     pub(crate) fn get_file_list(&mut self) -> Vec<std::path::PathBuf> {
         self.inner.get().file_list().unwrap_or_default()
     }
+
+    /// 读取 Linux Primary Selection 文本（鼠标中键粘贴）。
+    #[cfg(target_os = "linux")]
+    pub(crate) fn get_primary_text(&mut self) -> Result<String, ()> {
+        use arboard::{GetExtLinux, LinuxClipboardKind};
+        self.inner
+            .get()
+            .clipboard(LinuxClipboardKind::Primary)
+            .text()
+            .map_err(|_| ())
+    }
+
+    /// 写入 Linux Primary Selection 文本（终端划词选中自动同步）。
+    #[cfg(target_os = "linux")]
+    pub(crate) fn set_primary_text(&mut self, text: impl AsRef<str>) -> Result<(), ()> {
+        use arboard::{LinuxClipboardKind, SetExtLinux};
+        self.inner
+            .set()
+            .clipboard(LinuxClipboardKind::Primary)
+            .text(text.as_ref().to_owned())
+            .map_err(|_| ())
+    }
 }

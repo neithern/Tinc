@@ -28,9 +28,15 @@ pub(crate) mod portal;
 /// X11 窗口辅助（`XQueryPointer` 落点查询 + 零拷贝挂载 `winc-app` 的直接 XIM 输入法候选框定位）。
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) mod x11;
+/// Linux D-Bus 单实例转发（`org.freedesktop.Application`：`Activate` / `Open`）。
+#[cfg(target_os = "linux")]
+pub(crate) mod dbus_instance;
 /// Wayland 客户端四边同步外阴影子表面（`wl_subsurface` + `wl_shm` `ARGB8888`）。
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) mod wayland_shadow;
+/// Wayland 原生文件/目录拖放接收（`wl_data_device` `text/uri-list`）。
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) mod wayland_dnd;
 /// 内置 stdio JSON-RPC 2.0 MCP Server。
 pub(crate) mod mcp;
 /// macOS 原生菜单栏与右键菜单。
@@ -122,6 +128,10 @@ pub fn run() {
         });
     }
     let initial_targets = parse_cli_open_targets(&args);
+    #[cfg(target_os = "linux")]
+    if dbus_instance::try_forward_to_running(&initial_targets) {
+        return;
+    }
     shell::run(initial_targets);
 }
 

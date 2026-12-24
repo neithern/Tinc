@@ -310,6 +310,8 @@ impl TincShell {
                 let _ = text_proxy.send_event(TincEvent::NativeText(key, text));
             })
         };
+        #[cfg(all(unix, not(target_os = "macos")))]
+        crate::wayland_dnd::ensure_init(&window, &self.proxy);
         app.attach_window(window, background);
         if !quick && !app.window_host.flags.is_settings_window {
             let mode = if app.has_any_transport() {
@@ -844,6 +846,17 @@ impl TincShell {
         }
     }
 
+    pub(super) fn active_normal_window_key(&self) -> Option<u32> {
+        self.focused_key
+            .filter(|&k| self.slot(k).is_some_and(super::WindowSlot::is_open_normal))
+            .or_else(|| {
+                self.windows
+                    .iter()
+                    .find(|s| s.is_open_normal())
+                    .map(|s| s.key)
+            })
+    }
+
     /// 统一应用退出收尾（`exiting`、更新重启 `RelaunchApp` 与关闭末窗共用，严格只执行一次）：
     /// 刷盘配置并取消崩溃输出录制 → 排空 `SessionCreated` 并保存全部窗口/标签/窗格状态 → 清理非保活 daemon 会话并释放连接 → 排空异步写队列 → 标记正常退出。
     pub(super) fn prepare_app_exit(&mut self) {
@@ -851,6 +864,8 @@ impl TincShell {
             return;
         }
         self.exit_prepared = true;
+        #[cfg(target_os = "linux")]
+        crate::dbus_instance::stop_service();
         for slot in &mut self.windows {
             slot.app.flush_pending_config_saves();
             slot.app.discard_terminal_outputs();

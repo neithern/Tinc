@@ -43,11 +43,11 @@ pub mod image {
         macos::decode_bytes(bytes)
     }
 
-    /// 非 macOS 平台使用 `png` crate 解码 PNG 并按需等比缩放到 `KEEP_MAX` 以内。
+    /// 非 macOS 平台使用系统 `libgdk_pixbuf-2.0`（`dlopen` 按需加载）解码图片并按需缩放到 `KEEP_MAX` 以内。
     ///
     /// # Errors
     ///
-    /// 数据不是有效 PNG、图片尺寸超限或解码失败时返回错误。
+    /// 缺少系统图片解码库、无法识别格式、图片尺寸超限或解码失败时返回错误。
     #[cfg(not(target_os = "macos"))]
     pub fn decode_bytes(bytes: &[u8]) -> Result<Pixels, String> {
         non_macos::decode_bytes(bytes)
@@ -66,149 +66,345 @@ pub mod image {
     }
 
     #[cfg(not(target_os = "macos"))]
+    #[allow(unsafe_code)]
     mod non_macos {
-        use std::io::Cursor;
-
         use super::{KEEP_MAX, PIXELS_MAX, Pixels};
 
+        #[cfg(unix)]
+        mod gdk_pixbuf {
+            use std::ffi::{CStr, c_char, c_int, c_void};
+            use std::sync::OnceLock;
+
+            use super::{KEEP_MAX, PIXELS_MAX, Pixels};
+
+            const GDK_INTERP_BILINEAR: c_int = 2;
+            const MAX_INPUT_BYTES: usize = 64 * 1024 * 1024;
+
+            #[repr(C)]
+            struct GError {
+                _domain: u32,
+                _code: c_int,
+                message: *const c_char,
+            }
+
+            struct GdkPixbufApi {
+                loader_new: unsafe extern "C" fn() -> *mut c_void,
+                loader_write: unsafe extern "C" fn(
+                    *mut c_void,
+                    *const u8,
+                    usize,
+                    *mut *mut GError,
+                ) -> c_int,
+                loader_close: unsafe extern "C" fn(*mut c_void, *mut *mut GError) -> c_int,
+                loader_get_pixbuf: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+                apply_orientation: Option<unsafe extern "C" fn(*mut c_void) -> *mut c_void>,
+                scale_simple:
+                    Option<unsafe extern "C" fn(*mut c_void, c_int, c_int, c_int) -> *mut c_void>,
+                get_width: unsafe extern "C" fn(*mut c_void) -> c_int,
+                get_height: unsafe extern "C" fn(*mut c_void) -> c_int,
+                get_rowstride: unsafe extern "C" fn(*mut c_void) -> c_int,
+                get_n_channels: unsafe extern "C" fn(*mut c_void) -> c_int,
+                get_has_alpha: unsafe extern "C" fn(*mut c_void) -> c_int,
+                get_bits_per_sample: unsafe extern "C" fn(*mut c_void) -> c_int,
+                read_pixels: unsafe extern "C" fn(*mut c_void) -> *const u8,
+                object_unref: unsafe extern "C" fn(*mut c_void),
+                error_free: unsafe extern "C" fn(*mut GError),
+            }
+
+            // SAFETY: 所有成员均为只读 C 函数指针，初始化后永不修改也不卸载 `.so`。
+            unsafe impl Send for GdkPixbufApi {}
+            unsafe impl Sync for GdkPixbufApi {}
+
+            static API: OnceLock<Option<GdkPixbufApi>> = OnceLock::new();
+
+            unsafe fn load_sym<T>(handle: *mut c_void, name: &CStr) -> Option<T> {
+                // SAFETY: 调用方保证 `handle` 为有效 `dlopen` 句柄，`name` 为 NUL 结尾 ASCII 符号名。
+                let ptr = unsafe { libc::dlsym(handle, name.as_ptr()) };
+                if ptr.is_null() {
+                    return None;
+                }
+                // SAFETY: `T` 为函数指针类型，与 `dlsym` 返回的符号签名匹配。
+                Some(unsafe { std::mem::transmute_copy(&ptr) })
+            }
+
+            fn api() -> Option<&'static GdkPixbufApi> {
+                API.get_or_init(|| {
+                    // SAFETY: `RTLD_NOW | RTLD_LOCAL` 加载系统已安装的 `libgdk_pixbuf-2.0.so.0`，
+                    // 永不 `dlclose`，避免 GLib/GObject 静态类型注册卸载崩溃。
+                    let handle = unsafe {
+                        libc::dlopen(
+                            c"libgdk_pixbuf-2.0.so.0".as_ptr(),
+                            libc::RTLD_NOW | libc::RTLD_LOCAL,
+                        )
+                    };
+                    if handle.is_null() {
+                        return None;
+                    }
+                    // SAFETY: 从已加载的 `libgdk_pixbuf-2.0.so.0`（及其链接的 `libgobject`/`libglib`）解析标准公开 C API。
+                    unsafe {
+                        Some(GdkPixbufApi {
+                            loader_new: load_sym(handle, c"gdk_pixbuf_loader_new")?,
+                            loader_write: load_sym(handle, c"gdk_pixbuf_loader_write")?,
+                            loader_close: load_sym(handle, c"gdk_pixbuf_loader_close")?,
+                            loader_get_pixbuf: load_sym(handle, c"gdk_pixbuf_loader_get_pixbuf")?,
+                            apply_orientation: load_sym(
+                                handle,
+                                c"gdk_pixbuf_apply_embedded_orientation",
+                            ),
+                            scale_simple: load_sym(handle, c"gdk_pixbuf_scale_simple"),
+                            get_width: load_sym(handle, c"gdk_pixbuf_get_width")?,
+                            get_height: load_sym(handle, c"gdk_pixbuf_get_height")?,
+                            get_rowstride: load_sym(handle, c"gdk_pixbuf_get_rowstride")?,
+                            get_n_channels: load_sym(handle, c"gdk_pixbuf_get_n_channels")?,
+                            get_has_alpha: load_sym(handle, c"gdk_pixbuf_get_has_alpha")?,
+                            get_bits_per_sample: load_sym(
+                                handle,
+                                c"gdk_pixbuf_get_bits_per_sample",
+                            )?,
+                            read_pixels: load_sym(handle, c"gdk_pixbuf_read_pixels")
+                                .or_else(|| load_sym(handle, c"gdk_pixbuf_get_pixels"))?,
+                            object_unref: load_sym(handle, c"g_object_unref")?,
+                            error_free: load_sym(handle, c"g_error_free")?,
+                        })
+                    }
+                })
+                .as_ref()
+            }
+
+            struct GObjGuard {
+                ptr: *mut c_void,
+                unref: unsafe extern "C" fn(*mut c_void),
+            }
+
+            impl Drop for GObjGuard {
+                fn drop(&mut self) {
+                    if !self.ptr.is_null() {
+                        // SAFETY: `ptr` 是由本模块持有的有效 GObject 引用。
+                        unsafe { (self.unref)(self.ptr) };
+                    }
+                }
+            }
+
+            fn take_gerror(api: &GdkPixbufApi, err: *mut GError) -> String {
+                if err.is_null() {
+                    return "unknown error".to_owned();
+                }
+                // SAFETY: `err` 是 GLib 分配的 `GError`，读取后立即通过 `g_error_free` 释放。
+                let msg = unsafe {
+                    let msg_ptr = (*err).message;
+                    let text = if msg_ptr.is_null() {
+                        "unknown error".to_owned()
+                    } else {
+                        CStr::from_ptr(msg_ptr).to_string_lossy().into_owned()
+                    };
+                    (api.error_free)(err);
+                    text
+                };
+                msg
+            }
+
+            pub(super) fn decode_bytes(bytes: &[u8]) -> Result<Pixels, String> {
+                if bytes.is_empty() {
+                    return Err("gdk-pixbuf: empty image data".to_owned());
+                }
+                if bytes.len() > MAX_INPUT_BYTES {
+                    return Err("gdk-pixbuf: image exceeds input size limit".to_owned());
+                }
+                let api = api().ok_or_else(|| {
+                    "gdk-pixbuf: libgdk_pixbuf-2.0.so.0 not available on this system".to_owned()
+                })?;
+
+                // SAFETY: `loader_new` 返回新引用，由 `GObjGuard` 保证释放。
+                let loader = unsafe { (api.loader_new)() };
+                if loader.is_null() {
+                    return Err("gdk-pixbuf: failed to create loader".to_owned());
+                }
+                let _loader_guard = GObjGuard {
+                    ptr: loader,
+                    unref: api.object_unref,
+                };
+
+                let mut err: *mut GError = std::ptr::null_mut();
+                // SAFETY: `loader` 与 `bytes` 均有效，`err` 为可写输出指针。
+                let ok_write =
+                    unsafe { (api.loader_write)(loader, bytes.as_ptr(), bytes.len(), &mut err) };
+                if ok_write == 0 {
+                    let msg = take_gerror(api, err);
+                    let mut close_err: *mut GError = std::ptr::null_mut();
+                    // SAFETY: 写入失败后仍需关闭 loader 释放内部状态。
+                    unsafe { (api.loader_close)(loader, &mut close_err) };
+                    if !close_err.is_null() {
+                        let _ = take_gerror(api, close_err);
+                    }
+                    return Err(format!("gdk-pixbuf: {msg}"));
+                }
+
+                // SAFETY: 结束写入流并触发最终帧解码。
+                let ok_close = unsafe { (api.loader_close)(loader, &mut err) };
+                if ok_close == 0 {
+                    let msg = take_gerror(api, err);
+                    return Err(format!("gdk-pixbuf: {msg}"));
+                }
+
+                // SAFETY: 返回借用自 `loader` 的 `GdkPixbuf*`，在 `_loader_guard` 存活期间有效。
+                let mut pixbuf = unsafe { (api.loader_get_pixbuf)(loader) };
+                if pixbuf.is_null() {
+                    return Err("gdk-pixbuf: loader produced no image".to_owned());
+                }
+
+                // 自动应用 EXIF 旋转方向（如手机竖拍照片）。
+                let _oriented_guard = if let Some(apply) = api.apply_orientation {
+                    // SAFETY: `apply_embedded_orientation` 返回新引用（或空指针）。
+                    let oriented = unsafe { apply(pixbuf) };
+                    if !oriented.is_null() {
+                        pixbuf = oriented;
+                        Some(GObjGuard {
+                            ptr: oriented,
+                            unref: api.object_unref,
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                // SAFETY: `pixbuf` 有效。
+                let (w_i, h_i) = unsafe { ((api.get_width)(pixbuf), (api.get_height)(pixbuf)) };
+                if w_i <= 0 || h_i <= 0 {
+                    return Err("gdk-pixbuf: empty image dimensions".to_owned());
+                }
+                let (mut w, mut h) = (w_i as u32, h_i as u32);
+                if u64::from(w).saturating_mul(u64::from(h)) > PIXELS_MAX {
+                    return Err("gdk-pixbuf: image exceeds pixel limit".to_owned());
+                }
+
+                // 超大图片在复制像素前直接由 `gdk_pixbuf_scale_simple` 缩放到 `KEEP_MAX` 以内。
+                let long = w.max(h);
+                let _scaled_guard = if long > KEEP_MAX
+                    && let Some(scale_fn) = api.scale_simple
+                {
+                    let scale = f64::from(KEEP_MAX) / f64::from(long);
+                    let dst_w = (f64::from(w) * scale).round().max(1.0) as u32;
+                    let dst_h = (f64::from(h) * scale).round().max(1.0) as u32;
+                    // SAFETY: `scale_simple` 返回新的 `GdkPixbuf*` 引用。
+                    let scaled = unsafe {
+                        scale_fn(pixbuf, dst_w as c_int, dst_h as c_int, GDK_INTERP_BILINEAR)
+                    };
+                    if !scaled.is_null() {
+                        pixbuf = scaled;
+                        w = dst_w;
+                        h = dst_h;
+                        Some(GObjGuard {
+                            ptr: scaled,
+                            unref: api.object_unref,
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                // SAFETY: 查询最终 `pixbuf` 的像素布局。
+                let (rowstride_i, channels_i, has_alpha, bps) = unsafe {
+                    (
+                        (api.get_rowstride)(pixbuf),
+                        (api.get_n_channels)(pixbuf),
+                        (api.get_has_alpha)(pixbuf) != 0,
+                        (api.get_bits_per_sample)(pixbuf),
+                    )
+                };
+                if bps != 8 || rowstride_i <= 0 || !(channels_i == 3 || channels_i == 4) {
+                    return Err(format!(
+                        "gdk-pixbuf: unsupported pixel format (bps={bps}, channels={channels_i})"
+                    ));
+                }
+                let rowstride = rowstride_i as usize;
+                let channels = channels_i as usize;
+                let width = w as usize;
+                let height = h as usize;
+                let min_row_bytes = width
+                    .checked_mul(channels)
+                    .ok_or_else(|| "gdk-pixbuf: row size overflow".to_owned())?;
+                if rowstride < min_row_bytes {
+                    return Err("gdk-pixbuf: invalid rowstride".to_owned());
+                }
+
+                // SAFETY: `read_pixels` 返回长度为 `(height - 1) * rowstride + width * channels` 的只读缓冲区。
+                let pixels_ptr = unsafe { (api.read_pixels)(pixbuf) };
+                if pixels_ptr.is_null() {
+                    return Err("gdk-pixbuf: null pixel buffer".to_owned());
+                }
+                let total_src = (height - 1)
+                    .checked_mul(rowstride)
+                    .and_then(|v| v.checked_add(min_row_bytes))
+                    .ok_or_else(|| "gdk-pixbuf: buffer size overflow".to_owned())?;
+                // SAFETY: 缓冲区由 `pixbuf` 持有，在所有 guard 释放前有效。
+                let src = unsafe { std::slice::from_raw_parts(pixels_ptr, total_src) };
+
+                let mut rgba = Vec::with_capacity(
+                    width
+                        .checked_mul(height)
+                        .and_then(|v| v.checked_mul(4))
+                        .ok_or_else(|| "gdk-pixbuf: output size overflow".to_owned())?,
+                );
+                for y in 0..height {
+                    let row = &src[y * rowstride..y * rowstride + min_row_bytes];
+                    if channels == 4 && has_alpha {
+                        rgba.extend_from_slice(row);
+                    } else if channels == 4 {
+                        for px in row.chunks_exact(4) {
+                            rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                        }
+                    } else {
+                        for px in row.chunks_exact(3) {
+                            rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                        }
+                    }
+                }
+
+                let decoded = Pixels {
+                    width: w,
+                    height: h,
+                    rgba,
+                };
+                if decoded.width.max(decoded.height) > KEEP_MAX {
+                    let scale = f64::from(KEEP_MAX) / f64::from(decoded.width.max(decoded.height));
+                    let dst_w = (f64::from(decoded.width) * scale).round().max(1.0) as u32;
+                    let dst_h = (f64::from(decoded.height) * scale).round().max(1.0) as u32;
+                    Ok(super::resize(&decoded, dst_w, dst_h))
+                } else {
+                    Ok(decoded)
+                }
+            }
+        }
+
         pub(super) fn decode_bytes(bytes: &[u8]) -> Result<Pixels, String> {
-            let pixels = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-                decode_png(bytes)?
-            } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-                decode_jpeg(bytes)?
-            } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-                decode_webp(bytes)?
-            } else {
-                return Err("image: unsupported format (expected PNG, JPEG or WebP)".to_owned());
-            };
-            let long = pixels.width.max(pixels.height);
-            if long > KEEP_MAX {
-                let scale = f64::from(KEEP_MAX) / f64::from(long);
-                let dst_w = (f64::from(pixels.width) * scale).round().max(1.0) as u32;
-                let dst_h = (f64::from(pixels.height) * scale).round().max(1.0) as u32;
-                Ok(resize(&pixels, dst_w, dst_h))
-            } else {
-                Ok(pixels)
+            #[cfg(unix)]
+            {
+                gdk_pixbuf::decode_bytes(bytes)
             }
-        }
-
-        fn validate_dimensions(tag: &str, w: u32, h: u32) -> Result<(), String> {
-            if w == 0 || h == 0 {
-                return Err(format!("{tag}: empty image dimensions"));
+            #[cfg(not(unix))]
+            {
+                let _ = bytes;
+                Err("image: decoding unsupported on this platform".to_owned())
             }
-            if u64::from(w).saturating_mul(u64::from(h)) > PIXELS_MAX {
-                return Err(format!("{tag}: image exceeds pixel limit"));
-            }
-            Ok(())
-        }
-
-        fn rgb_to_rgba(raw: &[u8], w: u32, h: u32) -> Vec<u8> {
-            let mut out = Vec::with_capacity((w as usize).saturating_mul(h as usize).saturating_mul(4));
-            for chunk in raw.chunks_exact(3) {
-                out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
-            }
-            out
-        }
-
-        fn decode_png(bytes: &[u8]) -> Result<Pixels, String> {
-            let mut decoder = png::Decoder::new(Cursor::new(bytes));
-            decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
-            let mut reader = decoder
-                .read_info()
-                .map_err(|e| format!("png: failed to read header: {e}"))?;
-            let info = reader.info();
-            validate_dimensions("png", info.width, info.height)?;
-            let buf_size = reader
-                .output_buffer_size()
-                .ok_or_else(|| "png: output buffer size overflow".to_owned())?;
-            let mut buf = vec![0u8; buf_size];
-            let frame = reader
-                .next_frame(&mut buf)
-                .map_err(|e| format!("png: failed to decode frame: {e}"))?;
-            let raw = &buf[..frame.buffer_size()];
-            let rgba = match frame.color_type {
-                png::ColorType::Rgba => raw.to_vec(),
-                png::ColorType::Rgb => rgb_to_rgba(raw, frame.width, frame.height),
-                png::ColorType::GrayscaleAlpha => {
-                    let mut out = Vec::with_capacity((frame.width as usize).saturating_mul(frame.height as usize).saturating_mul(4));
-                    for chunk in raw.chunks_exact(2) {
-                        out.extend_from_slice(&[chunk[0], chunk[0], chunk[0], chunk[1]]);
-                    }
-                    out
-                }
-                png::ColorType::Grayscale => {
-                    let mut out = Vec::with_capacity((frame.width as usize).saturating_mul(frame.height as usize).saturating_mul(4));
-                    for &g in raw {
-                        out.extend_from_slice(&[g, g, g, 255]);
-                    }
-                    out
-                }
-                other => return Err(format!("png: unsupported color type {other:?}")),
-            };
-            Ok(Pixels {
-                width: frame.width,
-                height: frame.height,
-                rgba,
-            })
-        }
-
-        fn decode_jpeg(bytes: &[u8]) -> Result<Pixels, String> {
-            use zune_jpeg::zune_core::colorspace::ColorSpace;
-            use zune_jpeg::zune_core::options::DecoderOptions;
-
-            let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGBA);
-            let mut decoder = zune_jpeg::JpegDecoder::new_with_options(Cursor::new(bytes), opts);
-            decoder
-                .decode_headers()
-                .map_err(|e| format!("jpeg: failed to read header: {e:?}"))?;
-            let info = decoder
-                .info()
-                .ok_or_else(|| "jpeg: missing header info".to_owned())?;
-            let w = u32::from(info.width);
-            let h = u32::from(info.height);
-            validate_dimensions("jpeg", w, h)?;
-            let rgba = decoder
-                .decode()
-                .map_err(|e| format!("jpeg: failed to decode frame: {e:?}"))?;
-            Ok(Pixels {
-                width: w,
-                height: h,
-                rgba,
-            })
-        }
-
-        fn decode_webp(bytes: &[u8]) -> Result<Pixels, String> {
-            let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes))
-                .map_err(|e| format!("webp: failed to read header: {e:?}"))?;
-            let (w, h) = decoder.dimensions();
-            validate_dimensions("webp", w, h)?;
-            let buf_size = decoder
-                .output_buffer_size()
-                .ok_or_else(|| "webp: output buffer size overflow".to_owned())?;
-            let mut raw = vec![0u8; buf_size];
-            decoder
-                .read_image(&mut raw)
-                .map_err(|e| format!("webp: failed to decode frame: {e:?}"))?;
-            let rgba = if decoder.has_alpha() {
-                raw
-            } else {
-                rgb_to_rgba(&raw, w, h)
-            };
-            Ok(Pixels {
-                width: w,
-                height: h,
-                rgba,
-            })
         }
 
         pub(super) fn resize(src: &Pixels, dst_w: u32, dst_h: u32) -> Pixels {
             let dst_w = dst_w.max(1);
             let dst_h = dst_h.max(1);
-            if src.width == 0 || src.height == 0 || (src.width == dst_w && src.height == dst_h) {
-                return src.clone();
-            }
             let sw = src.width as usize;
             let sh = src.height as usize;
+            let expected = sw.saturating_mul(sh).saturating_mul(4);
+            if src.width == 0
+                || src.height == 0
+                || (src.width == dst_w && src.height == dst_h)
+                || src.rgba.len() < expected
+            {
+                return src.clone();
+            }
             let dw = dst_w as usize;
             let dh = dst_h as usize;
             let mut out = vec![0u8; dw.saturating_mul(dh).saturating_mul(4)];
@@ -488,6 +684,25 @@ pub mod image {
             assert_eq!((scaled.width, scaled.height), (4, 2));
             assert_eq!(scaled.rgba.len(), 4 * 2 * 4);
             assert_eq!(&scaled.rgba[..4], &[255, 0, 0, 255]);
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn gdk_pixbuf_decodes_gif_and_svg() {
+            // 1x1 红色 GIF89a
+            const RED_1X1_GIF: &[u8] = &[
+                0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80, 0x00, 0x00, 0xFF,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+                0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3B,
+            ];
+            let gif = decode_bytes(RED_1X1_GIF).expect("gdk-pixbuf should decode GIF");
+            assert_eq!((gif.width, gif.height), (1, 1));
+            assert_eq!(gif.rgba, vec![255, 0, 0, 255]);
+
+            let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="#00ff00"/></svg>"##;
+            let svg_px = decode_bytes(svg).expect("gdk-pixbuf should decode SVG");
+            assert_eq!((svg_px.width, svg_px.height), (8, 8));
+            assert_eq!(&svg_px.rgba[..4], &[0, 255, 0, 255]);
         }
     }
 }

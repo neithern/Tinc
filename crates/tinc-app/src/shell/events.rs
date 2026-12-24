@@ -253,20 +253,67 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 if !self.windows.iter().any(super::WindowSlot::is_open_normal) {
                     self.spawn_window(event_loop);
                 }
-                let target_key = self
-                    .focused_key
-                    .filter(|&k| self.slot(k).is_some_and(super::WindowSlot::is_open_normal))
-                    .or_else(|| {
-                        self.windows
-                            .iter()
-                            .find(|s| s.is_open_normal())
-                            .map(|s| s.key)
-                    });
-                if let Some(key) = target_key {
+                if let Some(key) = self.active_normal_window_key() {
                     if let Some(slot) = self.slot_mut(key) {
                         slot.app.open_targets(&targets);
                     }
                     self.raise_window(key);
+                }
+            }
+            #[cfg(target_os = "linux")]
+            TincEvent::ActivateInstance {
+                targets,
+                activation_token,
+            } => {
+                if !self.windows.iter().any(super::WindowSlot::is_open_normal) {
+                    self.spawn_window(event_loop);
+                }
+                if let Some(key) = self.active_normal_window_key() {
+                    if !targets.is_empty()
+                        && let Some(slot) = self.slot_mut(key)
+                    {
+                        slot.app.open_targets(&targets);
+                    }
+                    if let Some(token) = activation_token
+                        && let Some(slot) = self.slot(key)
+                        && let Some(win) = slot.app.window_host.window.as_ref()
+                        && crate::wayland::is_wayland(win)
+                    {
+                        let _ = crate::wayland::activate(
+                            win,
+                            winit::window::ActivationToken::from_raw(token),
+                        );
+                    }
+                    self.raise_window(key);
+                }
+            }
+            #[cfg(all(unix, not(target_os = "macos")))]
+            TincEvent::WaylandDroppedFiles {
+                surface_id,
+                pos,
+                paths,
+            } => {
+                if paths.is_empty() {
+                    return;
+                }
+                let target_key = surface_id
+                    .and_then(|sid| {
+                        self.windows.iter().find_map(|s| {
+                            let win = s.app.window_host.window.as_ref()?;
+                            (s.is_open_normal()
+                                && crate::wayland_dnd::window_surface_id(win) == Some(sid))
+                            .then_some(s.key)
+                        })
+                    })
+                    .or_else(|| self.active_normal_window_key());
+                if let Some(key) = target_key
+                    && let Some(slot) = self.slot_mut(key)
+                {
+                    let zoom = slot.app.ui_zoom_factor();
+                    slot.app.pointer.input_state.mouse = (pos.0 / zoom, pos.1 / zoom);
+                    for path in &paths {
+                        slot.app.on_dropped_file(path);
+                    }
                 }
             }
             #[cfg(target_os = "macos")]
@@ -627,6 +674,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         let xim_wake = {
+            crate::wayland_dnd::poll();
             if crate::x11::xim::poll() {
                 for slot in &mut self.windows {
                     if !slot.app.window_host.flags.should_close {

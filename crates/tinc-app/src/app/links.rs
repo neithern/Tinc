@@ -324,7 +324,9 @@ impl TincApp {
             LinkTarget::LocalPath { path, line, col } => {
                 #[cfg(target_os = "macos")]
                 let bundle_id = crate::macos::default_app_bundle_id(&path);
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(target_os = "linux")]
+                let bundle_id = linux_default_app_desktop_id(&path);
+                #[cfg(not(any(target_os = "macos", target_os = "linux")))]
                 let bundle_id: Option<String> = None;
 
                 if let (Some(line), Some(id)) = (line, bundle_id.as_deref())
@@ -685,22 +687,73 @@ fn format_local_label(path: &Path, line: Option<u32>, col: Option<u32>) -> Strin
     }
 }
 
-/// 若 `bundle_id` 对应的编辑器支持 `<scheme>://file/<绝对路径>:<行>[:<列>]` 协议，返回跳转 URL。
+/// 通过 `xdg-mime` 查询 Linux 下文件默认关联应用的 `.desktop` 标识（不含 `.desktop` 后缀）。
+#[cfg(target_os = "linux")]
+fn linux_default_app_desktop_id(path: &Path) -> Option<String> {
+    use std::process::{Command, Stdio};
+
+    let query_default = |mime: &str| -> Option<String> {
+        let out = Command::new("xdg-mime")
+            .args(["query", "default", mime])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let raw = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+        if raw.is_empty() {
+            return None;
+        }
+        Some(raw.strip_suffix(".desktop").unwrap_or(&raw).to_owned())
+    };
+
+    let mime = Command::new("xdg-mime")
+        .args(["query", "filetype"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    if let Some(m) = mime.as_deref()
+        && let Some(id) = query_default(m)
+    {
+        return Some(id);
+    }
+    if mime.as_deref() != Some("text/plain") {
+        return query_default("text/plain");
+    }
+    None
+}
+
+/// 若 `bundle_id`（macOS Bundle ID 或 Linux `.desktop` 标识）对应的编辑器支持
+/// `<scheme>://file/<绝对路径>:<行>[:<列>]` 协议，返回跳转 URL。
 fn editor_url_for_bundle_id(
     bundle_id: &str,
     path: &Path,
     line: u32,
     col: Option<u32>,
 ) -> Option<String> {
-    let scheme = match bundle_id.to_ascii_lowercase().as_str() {
-        "com.deeix.winc" => "winc",
-        "com.microsoft.vscode" => "vscode",
-        "com.microsoft.vscodeinsiders" => "vscode-insiders",
-        "com.vscodium" | "com.visualstudio.code.oss" => "vscodium",
-        "com.todesktop.230313mzl4w4u92" => "cursor",
-        "com.exafunction.windsurf" => "windsurf",
-        "com.trae.app" => "trae",
-        "dev.zed.zed" | "dev.zed.zed-preview" => "zed",
+    let lower = bundle_id.to_ascii_lowercase();
+    let normalized = lower.strip_suffix(".desktop").unwrap_or(&lower);
+    let scheme = match normalized {
+        "com.deeix.winc" | "winc" => "winc",
+        "com.microsoft.vscode" | "code" | "code-url-handler" => "vscode",
+        "com.microsoft.vscodeinsiders" | "code-insiders" | "code-insiders-url-handler" => {
+            "vscode-insiders"
+        }
+        "com.vscodium" | "com.visualstudio.code.oss" | "codium" | "vscodium" | "code-oss" => {
+            "vscodium"
+        }
+        "com.todesktop.230313mzl4w4u92" | "cursor" | "cursor-url-handler" => "cursor",
+        "com.exafunction.windsurf" | "windsurf" | "windsurf-url-handler" => "windsurf",
+        "com.trae.app" | "trae" => "trae",
+        "dev.zed.zed" | "dev.zed.zed-preview" | "zed" | "zed-preview" => "zed",
         _ => return None,
     };
     let encoded = percent_encode_url_path(path);
@@ -712,7 +765,7 @@ fn editor_url_for_bundle_id(
 }
 
 /// 对绝对文件路径做 URL 路径百分号编码（保留 ASCII 字母数字与 `/-._~`，冒号编码为 `%3A`）。
-fn percent_encode_url_path(path: &Path) -> String {
+pub(crate) fn percent_encode_url_path(path: &Path) -> String {
     let bytes = os_bytes(path.as_os_str());
     let mut out = String::with_capacity(bytes.len());
     for byte in bytes {
@@ -749,16 +802,25 @@ fn should_confirm_executable(path: &Path, bundle_id: Option<&str>) -> bool {
             return true;
         }
         if let Some(id) = bundle_id {
+            let lower = id.to_ascii_lowercase();
+            let normalized = lower.strip_suffix(".desktop").unwrap_or(&lower);
             return matches!(
-                id.to_ascii_lowercase().as_str(),
+                normalized,
                 "com.apple.terminal"
                     | "com.deeix.tinc"
+                    | "tinc"
                     | "com.googlecode.iterm2"
                     | "dev.warp.warp-stable"
                     | "com.mitchellh.ghostty"
                     | "net.kovidgoyal.kitty"
+                    | "kitty"
                     | "org.alacritty"
+                    | "alacritty"
                     | "com.github.wez.wezterm"
+                    | "org.wezfurlong.wezterm"
+                    | "org.gnome.terminal"
+                    | "org.gnome.console"
+                    | "org.kde.konsole"
             );
         }
     }
@@ -954,5 +1016,26 @@ mod tests {
         ] {
             assert!(!is_allowed_external_url(rejected), "{rejected}");
         }
+    }
+
+    #[test]
+    fn editor_url_supports_linux_desktop_ids_including_winc() {
+        let p = Path::new("/home/user/src/main.rs");
+        assert_eq!(
+            editor_url_for_bundle_id("winc.desktop", p, 42, Some(8)).as_deref(),
+            Some("winc://file/home/user/src/main.rs:42:8")
+        );
+        assert_eq!(
+            editor_url_for_bundle_id("com.deeix.winc.desktop", p, 10, None).as_deref(),
+            Some("winc://file/home/user/src/main.rs:10")
+        );
+        assert_eq!(
+            editor_url_for_bundle_id("code.desktop", p, 7, Some(3)).as_deref(),
+            Some("vscode://file/home/user/src/main.rs:7:3")
+        );
+        assert_eq!(
+            editor_url_for_bundle_id("dev.zed.Zed.desktop", p, 12, None).as_deref(),
+            Some("zed://file/home/user/src/main.rs:12")
+        );
     }
 }

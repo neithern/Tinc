@@ -58,7 +58,7 @@ mod hc_ops;
 pub(crate) mod helper;
 use helper::{integration_dir, local_env, os_bytes};
 mod keyboard;
-mod links;
+pub(crate) mod links;
 pub(crate) use links::{open_paths_with_system, open_url};
 pub(crate) mod ssh_config;
 use ssh_config::local_ssh_hosts_cached;
