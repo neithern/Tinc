@@ -704,11 +704,7 @@ impl TincApp {
         };
         match backup {
             ThemePreviewBackup::Ui { dark, prev } => {
-                if dark {
-                    self.config.dark_theme = prev;
-                } else {
-                    self.config.light_theme = prev;
-                }
+                super::appearance::set_configured_theme_id(&mut self.config, dark, prev);
             }
             ThemePreviewBackup::Terminal(prev) => {
                 self.config.terminal_theme = prev;
@@ -755,11 +751,8 @@ impl TincApp {
         let backup = match kind {
             SubPickerKind::UiTheme => {
                 let dark = self.theme_state.palette.dark;
-                let prev = if dark {
-                    self.config.dark_theme.clone()
-                } else {
-                    self.config.light_theme.clone()
-                };
+                let prev = super::appearance::configured_theme_id(&self.config, dark)
+                    .map(str::to_owned);
                 Some(ThemePreviewBackup::Ui { dark, prev })
             }
             SubPickerKind::TerminalTheme => {
@@ -1079,13 +1072,13 @@ impl TincApp {
                         }
                         _ => None,
                     })
-                    .unwrap_or(if dark {
-                        self.config.dark_theme.as_deref()
-                    } else {
-                        self.config.light_theme.as_deref()
-                    });
+                    .unwrap_or_else(|| super::appearance::configured_theme_id(&self.config, dark));
                 let active_idx = self.theme_state.themes.index(dark, saved_id);
-                for (i, entry) in self.theme_state.themes.list(dark).iter().enumerate() {
+                for (i, entry) in super::appearance::visible_theme_entries(
+                    &self.theme_state.themes,
+                    dark,
+                    saved_id,
+                ) {
                     items.push((
                         entry.name().to_owned(),
                         entry.id.to_string(),
@@ -1198,11 +1191,7 @@ impl TincApp {
             });
         match action {
             Some(SubPickerAction::UiTheme { dark, id }) => {
-                if dark {
-                    self.config.dark_theme = Some(id);
-                } else {
-                    self.config.light_theme = Some(id);
-                }
+                super::appearance::set_configured_theme_id(&mut self.config, dark, Some(id));
                 self.refresh_palette();
             }
             Some(SubPickerAction::TerminalTheme(choice)) => {
@@ -1385,11 +1374,11 @@ impl TincApp {
                 }
                 match action {
                     SubPickerAction::UiTheme { dark, id } => {
-                        if dark {
-                            self.config.dark_theme = Some(id);
-                        } else {
-                            self.config.light_theme = Some(id);
-                        }
+                        super::appearance::set_configured_theme_id(
+                            &mut self.config,
+                            dark,
+                            Some(id),
+                        );
                         self.refresh_palette();
                         self.save_config();
                         self.close_command_palette();

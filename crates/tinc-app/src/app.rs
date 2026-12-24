@@ -1,6 +1,6 @@
 //! Tinc 单窗口应用状态与完整终端交互逻辑（渲染已拆分至 `crate::view`）。
 
-mod appearance;
+pub(crate) mod appearance;
 pub use appearance::build_font_set;
 pub(crate) use appearance::terminal_palette_for;
 use appearance::{configured_fonts, palette_for};

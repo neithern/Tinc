@@ -162,11 +162,11 @@ pub(crate) fn apply_hit(
         }
         Hit::NamedTheme(dark, idx) => {
             if let Some(entry) = themes.list(dark).get(idx) {
-                if dark {
-                    config.dark_theme = Some(entry.id.to_string());
-                } else {
-                    config.light_theme = Some(entry.id.to_string());
-                }
+                super::super::appearance::set_configured_theme_id(
+                    config,
+                    dark,
+                    Some(entry.id.to_string()),
+                );
                 HitEffect::ConfigChanged
             } else {
                 HitEffect::None

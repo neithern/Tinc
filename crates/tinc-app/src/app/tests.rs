@@ -39,3 +39,30 @@ fn tinc_app_size_stays_compact() {
         "TincApp inline size bloated to {size} B (budget <= 4096 B); box cold/heavy fields"
     );
 }
+
+#[test]
+fn visible_theme_entries_curates_four_per_mode_and_keeps_legacy_active() {
+    let themes = Themes::built_in();
+    let dark_ids: Vec<&str> = appearance::visible_theme_entries(&themes, true, None)
+        .map(|(_, e)| e.id.as_ref())
+        .collect();
+    assert_eq!(
+        dark_ids,
+        vec!["winc-night", "ember", "veil-night", "veil-umber"]
+    );
+
+    let light_ids: Vec<&str> = appearance::visible_theme_entries(&themes, false, None)
+        .map(|(_, e)| e.id.as_ref())
+        .collect();
+    assert_eq!(
+        light_ids,
+        vec!["winc-day", "winc-paper", "vermilion", "veil-snow"]
+    );
+
+    // 旧配置仍选中未入选内置主题时，保留当前选中项不丢失高亮
+    let legacy_dark: Vec<&str> = appearance::visible_theme_entries(&themes, true, Some("dusk"))
+        .map(|(_, e)| e.id.as_ref())
+        .collect();
+    assert!(legacy_dark.contains(&"dusk"));
+    assert_eq!(legacy_dark.len(), 5);
+}

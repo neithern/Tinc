@@ -794,12 +794,73 @@ pub(super) fn configured_fonts(configured: &Option<String>) -> Vec<FontSpec> {
         .collect()
 }
 
-pub(super) fn palette_for(config: &Config, themes: &Themes, dark: bool) -> Arc<Palette> {
-    let id = if dark {
+/// Tinc 精选的 4 深 + 4 浅内置主题（风格差异最大化：现代默认冷灰、经典开发、高对比极简、暖调纸感）。
+pub(crate) const CURATED_DARK_THEMES: &[&str] = &[
+    "winc-night",
+    "ember",
+    "veil-night",
+    "veil-umber",
+];
+pub(crate) const CURATED_LIGHT_THEMES: &[&str] = &[
+    "winc-day",
+    "winc-paper",
+    "vermilion",
+    "veil-snow",
+];
+
+/// 按明暗模式读取当前配置的主题 ID。
+pub(crate) fn configured_theme_id(config: &Config, dark: bool) -> Option<&str> {
+    if dark {
         config.dark_theme.as_deref()
     } else {
         config.light_theme.as_deref()
+    }
+}
+
+/// 按明暗模式写入当前配置的主题 ID。
+pub(crate) fn set_configured_theme_id(config: &mut Config, dark: bool, id: Option<String>) {
+    if dark {
+        config.dark_theme = id;
+    } else {
+        config.light_theme = id;
+    }
+}
+
+/// 判断主题条目是否应在 Tinc 的主题选择器（设置页 / 命令面板）中展示：
+/// - 精选的 4 深 + 4 浅内置主题始终展示；
+/// - 用户自定义主题（`path().is_some()`）始终展示；
+/// - 若用户现有配置正使用未入选的旧内置主题，临时保留当前项以维持选中态兼容。
+pub(crate) fn is_visible_theme_entry(
+    entry: &crate::theme::ThemeEntry,
+    dark: bool,
+    active_id: Option<&str>,
+) -> bool {
+    if entry.path().is_some() {
+        return true;
+    }
+    let curated = if dark {
+        CURATED_DARK_THEMES
+    } else {
+        CURATED_LIGHT_THEMES
     };
+    curated.contains(&entry.id.as_ref()) || active_id == Some(entry.id.as_ref())
+}
+
+/// 零堆分配迭代 Tinc 可见主题列表，返回 `(Themes 原始索引, &ThemeEntry)`。
+pub(crate) fn visible_theme_entries<'a>(
+    themes: &'a Themes,
+    dark: bool,
+    active_id: Option<&'a str>,
+) -> impl Iterator<Item = (usize, &'a crate::theme::ThemeEntry)> + 'a {
+    themes
+        .list(dark)
+        .iter()
+        .enumerate()
+        .filter(move |(_, entry)| is_visible_theme_entry(entry, dark, active_id))
+}
+
+pub(super) fn palette_for(config: &Config, themes: &Themes, dark: bool) -> Arc<Palette> {
+    let id = configured_theme_id(config, dark);
     let idx = themes.index(dark, id);
     Arc::clone(&themes.list(dark)[idx].palette)
 }

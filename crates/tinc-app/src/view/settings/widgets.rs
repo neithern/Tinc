@@ -94,13 +94,14 @@ pub(super) fn draw_theme_section(
     let GroupLayout { x, mut y, w, clip } = layout;
     y = draw_heading(app, frame, x, y, w, title, clip);
 
-    let selected_id = if dark {
-        app.config.dark_theme.as_deref()
-    } else {
-        app.config.light_theme.as_deref()
-    };
+    let selected_id = crate::app::appearance::configured_theme_id(&app.config, dark);
     let chosen = app.theme_state.themes.index(dark, selected_id);
-    let count = app.theme_state.themes.list(dark).len();
+    let count = crate::app::appearance::visible_theme_entries(
+        &app.theme_state.themes,
+        dark,
+        selected_id,
+    )
+    .count();
     let rows = count.div_ceil(THEME_COLUMNS).max(1);
 
     let inner_w = (w - THEME_GRID_PAD * 2.0).max(120.0);
@@ -114,9 +115,11 @@ pub(super) fn draw_theme_section(
     frame.rect_clipped(group, RADIUS_CARD, p.group_bg, clip);
 
     let themes = std::sync::Arc::clone(&app.theme_state.themes);
-    for (i, theme) in themes.list(dark).iter().enumerate() {
-        let col = i % THEME_COLUMNS;
-        let row = i / THEME_COLUMNS;
+    for (visual_idx, (orig_idx, theme)) in
+        crate::app::appearance::visible_theme_entries(&themes, dark, selected_id).enumerate()
+    {
+        let col = visual_idx % THEME_COLUMNS;
+        let row = visual_idx / THEME_COLUMNS;
         let tx = x + THEME_GRID_PAD + col as f32 * (tile_w + THEME_GRID_GAP);
         let ty = y + THEME_GRID_PAD + row as f32 * (tile_h + THEME_GRID_GAP);
         let tile = Rect::new(tx, ty, tile_w, tile_h);
@@ -124,8 +127,8 @@ pub(super) fn draw_theme_section(
             continue;
         }
         let thumb = Rect::new(tile.x, tile.y, tile.w, thumb_h);
-        let selected = i == chosen;
-        let hit = Hit::NamedTheme(dark, i);
+        let selected = orig_idx == chosen;
+        let hit = Hit::NamedTheme(dark, orig_idx);
         let hovered = app.settings.hover == Some(hit);
         let ring = if selected {
             Some(p.accent)
