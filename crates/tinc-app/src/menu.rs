@@ -163,8 +163,12 @@ pub enum MenuCommand {
     DefaultAgent(usize),
     /// 切换行内快捷指令的目标 Agent 为 [`crate::agent::AgentKind::ALL`] 中指定下标的 Agent。
     InlineAgentTarget(usize),
+    /// 切换行内快捷指令的目标 Agent 为 `custom_agents` 中指定下标的自定义 Agent。
+    InlineCustomAgentTarget(usize),
     /// 新建一个直接运行指定 Agent 交互式 TUI 的终端标签。
     NewAgentTab(usize),
+    /// 新建一个直接运行指定自定义 Agent 的终端标签。
+    NewCustomAgentTab(usize),
     /// 将指定下标的标签页移动到新建的独立终端窗口。
     MoveTabToNewWindow(usize),
     /// 将当前窗口的活动标签页移动到指定窗口键对应的已打开窗口。
@@ -204,7 +208,9 @@ mod nsmenu_tags {
     pub(super) const DUPLICATE_TAB_BASE: isize = 1_700_000;
     pub(super) const DEFAULT_AGENT_BASE: isize = 1_800_000;
     pub(super) const INLINE_AGENT_BASE: isize = 1_900_000;
+    pub(super) const INLINE_CUSTOM_AGENT_BASE: isize = 1_950_000;
     pub(super) const NEW_AGENT_TAB_BASE: isize = 2_000_000;
+    pub(super) const NEW_CUSTOM_AGENT_TAB_BASE: isize = 2_050_000;
     pub(super) const MOVE_TAB_NEW_WIN_BASE: isize = 2_100_000;
     pub(super) const MOVE_TAB_WIN_BASE: isize = 2_200_000;
 }
@@ -297,7 +303,9 @@ impl MenuCommand {
             Self::DuplicateTab(i) => DUPLICATE_TAB_BASE + i as isize,
             Self::DefaultAgent(i) => DEFAULT_AGENT_BASE + i as isize,
             Self::InlineAgentTarget(i) => INLINE_AGENT_BASE + i as isize,
+            Self::InlineCustomAgentTarget(i) => INLINE_CUSTOM_AGENT_BASE + i as isize,
             Self::NewAgentTab(i) => NEW_AGENT_TAB_BASE + i as isize,
+            Self::NewCustomAgentTab(i) => NEW_CUSTOM_AGENT_TAB_BASE + i as isize,
             Self::MoveTabToNewWindow(i) => MOVE_TAB_NEW_WIN_BASE + i as isize,
             Self::MoveTabToWindow(key) => MOVE_TAB_WIN_BASE + key as isize,
             Self::ToggleFullScreen => 56,
@@ -350,8 +358,18 @@ impl MenuCommand {
                 (tag - MOVE_TAB_NEW_WIN_BASE) as usize,
             ));
         }
+        if tag >= NEW_CUSTOM_AGENT_TAB_BASE {
+            return Some(Self::NewCustomAgentTab(
+                (tag - NEW_CUSTOM_AGENT_TAB_BASE) as usize,
+            ));
+        }
         if tag >= NEW_AGENT_TAB_BASE {
             return Some(Self::NewAgentTab((tag - NEW_AGENT_TAB_BASE) as usize));
+        }
+        if tag >= INLINE_CUSTOM_AGENT_BASE {
+            return Some(Self::InlineCustomAgentTarget(
+                (tag - INLINE_CUSTOM_AGENT_BASE) as usize,
+            ));
         }
         if tag >= INLINE_AGENT_BASE {
             return Some(Self::InlineAgentTarget((tag - INLINE_AGENT_BASE) as usize));
@@ -493,6 +511,15 @@ impl MenuCommand {
     }
 }
 
+/// 弹出菜单项左侧图标：内置 Agent 官方图标或自定义 Agent 双字母徽标。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuIcon {
+    /// 内置 AI Agent 官方图标。
+    Agent(crate::agent::AgentKind),
+    /// 用户自定义 Agent 展示名（用于渲染双字母/中文单字圆角徽标）。
+    CustomAgent(String),
+}
+
 /// 原生弹出菜单条目（统一支持右键菜单、副标题、勾选状态与子菜单）。
 #[derive(Debug, Clone)]
 pub enum PopupEntry {
@@ -509,7 +536,7 @@ pub enum PopupEntry {
         /// 是否显示勾选标记。
         checked: bool,
         /// 可选的左侧 AI Agent 徽标图标。
-        icon: Option<crate::agent::AgentKind>,
+        icon: Option<MenuIcon>,
     },
     /// 分隔线。
     Separator,
@@ -564,10 +591,18 @@ impl PopupEntry {
         self
     }
 
-    /// 为菜单项附加左侧 AI Agent 徽标图标。
+    /// 为菜单项附加左侧内置 AI Agent 官方图标。
     pub fn with_agent_icon(mut self, kind: crate::agent::AgentKind) -> Self {
         if let Self::Item { icon, .. } = &mut self {
-            *icon = Some(kind);
+            *icon = Some(MenuIcon::Agent(kind));
+        }
+        self
+    }
+
+    /// 为菜单项附加左侧自定义 Agent 双字母徽标图标。
+    pub fn with_custom_agent_icon(mut self, name: impl Into<String>) -> Self {
+        if let Self::Item { icon, .. } = &mut self {
+            *icon = Some(MenuIcon::CustomAgent(name.into()));
         }
         self
     }

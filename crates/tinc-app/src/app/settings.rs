@@ -626,6 +626,22 @@ pub(crate) enum Hit {
     CopyRemoteHooks,
     /// 复制「Agent」页无交互命令模板预览到剪贴板。
     CopyCommandPreview,
+    /// 展开「自定义 Agent」新增内联表单。
+    AddCustomAgent,
+    /// 删除指定下标的用户自定义 Agent。
+    DeleteCustomAgent(usize),
+    /// 点击「自定义 Agent」表单的名称输入框。
+    CustomAgentNameInput,
+    /// 点击「自定义 Agent」表单的启动命令输入框。
+    CustomAgentCommandInput,
+    /// 点击「自定义 Agent」表单的行内模板输入框。
+    CustomAgentTemplateInput,
+    /// 切换「自定义 Agent」表单的「ACP 协议」开关。
+    CustomAgentAcpToggle,
+    /// 提交保存「自定义 Agent」表单。
+    CustomAgentSave,
+    /// 取消关闭「自定义 Agent」表单。
+    CustomAgentCancel,
     /// 切换在普通模式下 `Shift+Enter` 发送 `CSI 13;2u`。
     ShiftEnterNewline,
     /// 打开全局配置文件（`config.json`）。
@@ -780,6 +796,12 @@ pub(crate) enum HitEffect {
     OpenDefaultAgentMenu,
     /// 点击了「附加 CLI 参数」输入框，需要将焦点切到 `Focus::SettingsAgentArgs`。
     FocusAgentExtraArgs,
+    /// 点击了「自定义 Agent」表单名称输入框。
+    FocusCustomAgentName,
+    /// 点击了「自定义 Agent」表单启动命令输入框。
+    FocusCustomAgentCommand,
+    /// 点击了「自定义 Agent」表单行内模板输入框。
+    FocusCustomAgentTemplate,
     /// 点击了多选设置下拉框，需要弹出对应原生菜单。
     OpenSettingMenu(SettingKey),
     /// 点击了「设为默认终端 / 恢复系统终端」。
@@ -890,6 +912,34 @@ pub(crate) fn about_logo_next_delay_for(ms: f32) -> Duration {
 /// 设置「集成」页后台探测结果的缓存有效期（TTL），避免反复切页重复扫描。
 const INTEGRATION_PROBE_TTL: Duration = Duration::from_secs(30);
 
+/// 设置页「自定义 Agent」内联新增表单状态（位于 `Box<SettingsUi>` 内，不增加 `TincApp` 体积）。
+#[derive(Default)]
+pub(crate) struct CustomAgentForm {
+    /// 表单是否展开。
+    pub open: bool,
+    /// 展示名称输入框（最多 32 字符）。
+    pub name: TextField,
+    /// 交互式启动命令输入框。
+    pub command: TextField,
+    /// 可选 `?` 行内无交互执行模板输入框（支持 `{prompt}`）。
+    pub inline_template: TextField,
+    /// 是否通过内置 `acp-tty --cmd <command>` 桥接运行。
+    pub acp: bool,
+    /// 表单校验错误提示（双语）。
+    pub error: Option<String>,
+}
+
+impl CustomAgentForm {
+    pub(crate) fn reset(&mut self) {
+        self.open = false;
+        self.name.set_text("");
+        self.command.set_text("");
+        self.inline_template.set_text("");
+        self.acp = false;
+        self.error = None;
+    }
+}
+
 /// 设置浮层状态。
 pub(crate) struct SettingsUi {
     /// 是否打开。
@@ -902,6 +952,8 @@ pub(crate) struct SettingsUi {
     pub hc_path: TextField,
     /// 「Agent」页的附加 CLI 参数输入框（位于 `Box<SettingsUi>` 内，不增加 `TincApp` 内联体积）。
     pub agent_extra_args: TextField,
+    /// 「Agent」页自定义 Agent 内联表单状态。
+    pub custom_agent_form: CustomAgentForm,
     /// 右侧内容滚动偏移（逻辑像素）。
     pub scroll: f32,
     /// 上次绘制计算出的最大滚动量。
@@ -984,6 +1036,7 @@ impl Default for SettingsUi {
             search: TextField::default(),
             hc_path: TextField::default(),
             agent_extra_args: TextField::default(),
+            custom_agent_form: CustomAgentForm::default(),
             scroll: 0.0,
             max_scroll: 0.0,
             hover: None,

@@ -299,7 +299,12 @@ impl TincApp {
         let preview_prefs_changed = self.prefs_state.prefs.default_agent != prefs.default_agent
             || self.prefs_state.prefs.inline_agent_permission != prefs.inline_agent_permission
             || self.prefs_state.prefs.inline_agent_extra_args != prefs.inline_agent_extra_args;
+        let custom_agents_changed = self.prefs_state.prefs.custom_agents != prefs.custom_agents;
         self.prefs_state.prefs = prefs;
+        if custom_agents_changed {
+            self.runtime_caches.remote_collab.cache.clear();
+            self.resync_stale_custom_inline_targets();
+        }
         self.sync_remote_ipc_proxy_policies();
         if preview_prefs_changed {
             self.settings.command_preview_copied = false;
@@ -421,7 +426,8 @@ impl TincApp {
         self.settings.installed_agents = agents;
         // 探测完成后，活动草稿和切换标签时暂存的草稿都可能从“无目标”变为有目标。
         // 用同一次快照解析并更新两者，避免 stashed 在恢复时还停在旧空态。
-        let mut resolved: Vec<(u16, crate::agent::AgentKind, bool, bool)> = Vec::new();
+        let mut resolved: Vec<(u16, super::inline_agent::InlineAgentTarget, bool, bool)> =
+            Vec::new();
         for prompt in self
             .tabs_state.agent_panel.inline_agent
             .active
@@ -437,8 +443,8 @@ impl TincApp {
                 .pane_by_id(prompt.pane_id)
                 .map(|t| t.cwd.clone())
                 .unwrap_or_default();
-            let avail = self.can_toggle_continue(Some(target));
-            let default_on = self.default_continue_session(prompt.pane_id, Some(target), &cwd);
+            let avail = self.can_toggle_continue(Some(&target));
+            let default_on = self.default_continue_session(prompt.pane_id, Some(&target), &cwd);
             resolved.push((prompt.pane_id, target, avail, default_on));
         }
         let mut target_changed = false;
@@ -531,6 +537,10 @@ impl TincApp {
     /// 统一应用 Tinc 独立偏好变更：重置命令预览复制态、防抖保存、按需刷新布局外观并跨窗口广播。
     pub(super) fn apply_prefs_change(&mut self, refresh_appearance: bool) {
         self.settings.command_preview_copied = false;
+        if self.prefs_state.prefs.custom_agents != self.prefs_state.settings_sync.base_prefs.custom_agents {
+            self.runtime_caches.remote_collab.cache.clear();
+            self.resync_stale_custom_inline_targets();
+        }
         self.sync_remote_ipc_proxy_policies();
         self.schedule_prefs_save();
         if refresh_appearance {

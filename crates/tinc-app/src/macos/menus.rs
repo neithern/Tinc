@@ -581,6 +581,128 @@ unsafe fn make_agent_menu_image(
     Some(img)
 }
 
+/// 将自定义 Agent 的双字母（中文单字）圆角徽标绘制为 16×16 pt（32×32 px `@2x`）原生 `NSImage`，
+/// 按 `(monogram, dark)` 在主线程缓存（上限 64 项）。
+unsafe fn make_custom_agent_menu_image(name: &str, dark: bool) -> Option<Retained<AnyObject>> {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        static CUSTOM_MENU_ICON_CACHE: RefCell<HashMap<(String, bool), Retained<AnyObject>>> =
+            RefCell::new(HashMap::new());
+    }
+
+    let mut buf = [0u8; 8];
+    let monogram = crate::view::agent_icons::custom_agent_monogram(name, &mut buf);
+    let key = (monogram.to_owned(), dark);
+    if let Some(cached) = CUSTOM_MENU_ICON_CACHE.with(|c| c.borrow().get(&key).cloned()) {
+        return Some(cached);
+    }
+
+    const PX: isize = 32;
+    const PT: f64 = 16.0;
+    unsafe extern "C" {
+        static NSFontAttributeName: &'static AnyObject;
+        static NSForegroundColorAttributeName: &'static AnyObject;
+    }
+
+    // SAFETY: 主线程通过离屏 `NSBitmapImageRep` + `NSGraphicsContext` 绘制 2x 圆角字母徽标。
+    let img = unsafe {
+        let color_space = ns_string("NSDeviceRGBColorSpace")?;
+        let rep_alloc: *mut AnyObject = msg_send![class!(NSBitmapImageRep), alloc];
+        if rep_alloc.is_null() {
+            return None;
+        }
+        let null_planes: *mut *mut u8 = std::ptr::null_mut();
+        let rep: *mut AnyObject = msg_send![
+            rep_alloc,
+            initWithBitmapDataPlanes: null_planes,
+            pixelsWide: PX,
+            pixelsHigh: PX,
+            bitsPerSample: 8isize,
+            samplesPerPixel: 4isize,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: &*color_space,
+            bytesPerRow: PX * 4,
+            bitsPerPixel: 32isize
+        ];
+        let rep = Retained::from_raw(rep)?;
+        let () = msg_send![&*rep, setSize: CGSize::new(PT, PT)];
+
+        let ctx: *mut AnyObject = msg_send![
+            class!(NSGraphicsContext),
+            graphicsContextWithBitmapImageRep: &*rep
+        ];
+        if ctx.is_null() {
+            return None;
+        }
+        let () = msg_send![class!(NSGraphicsContext), saveGraphicsState];
+        let () = msg_send![class!(NSGraphicsContext), setCurrentContext: ctx];
+
+        let accent: *mut AnyObject = msg_send![class!(NSColor), controlAccentColor];
+        let bg: *mut AnyObject = if !accent.is_null() {
+            msg_send![accent, colorWithAlphaComponent: 0.22f64]
+        } else {
+            msg_send![class!(NSColor), colorWithWhite: if dark { 1.0f64 } else { 0.0f64 }, alpha: 0.16f64]
+        };
+        if !bg.is_null() {
+            let () = msg_send![bg, setFill];
+            let rect = CGRect::new(CGPoint::new(0.5, 0.5), CGSize::new(15.0, 15.0));
+            let path: *mut AnyObject = msg_send![
+                class!(NSBezierPath),
+                bezierPathWithRoundedRect: rect,
+                xRadius: 3.5f64,
+                yRadius: 3.5f64
+            ];
+            if !path.is_null() {
+                let () = msg_send![path, fill];
+            }
+        }
+
+        if let Some(ns_text) = ns_string(monogram) {
+            let font: *mut AnyObject =
+                msg_send![class!(NSFont), systemFontOfSize: 8.5f64, weight: 0.23f64];
+            let fg: *mut AnyObject = if dark {
+                msg_send![class!(NSColor), colorWithWhite: 0.94f64, alpha: 1.0f64]
+            } else {
+                msg_send![class!(NSColor), colorWithWhite: 0.12f64, alpha: 1.0f64]
+            };
+            let attrs: *mut AnyObject =
+                msg_send![class!(NSMutableDictionary), dictionaryWithCapacity: 2usize];
+            if !attrs.is_null() && !font.is_null() && !fg.is_null() {
+                let () = msg_send![attrs, setObject: font, forKey: NSFontAttributeName];
+                let () = msg_send![attrs, setObject: fg, forKey: NSForegroundColorAttributeName];
+                let text_size: CGSize = msg_send![&*ns_text, sizeWithAttributes: attrs];
+                let tx = ((PT - text_size.width) * 0.5).max(0.0);
+                let ty = ((PT - text_size.height) * 0.5).max(0.0);
+                let () = msg_send![&*ns_text, drawAtPoint: CGPoint::new(tx, ty), withAttributes: attrs];
+            }
+        }
+
+        let () = msg_send![class!(NSGraphicsContext), restoreGraphicsState];
+
+        let img_alloc: *mut AnyObject = msg_send![class!(NSImage), alloc];
+        if img_alloc.is_null() {
+            return None;
+        }
+        let img: *mut AnyObject = msg_send![img_alloc, initWithSize: CGSize::new(PT, PT)];
+        let img = Retained::from_raw(img)?;
+        let () = msg_send![&*img, addRepresentation: &*rep];
+        let () = msg_send![&*img, setTemplate: false];
+        img
+    };
+
+    CUSTOM_MENU_ICON_CACHE.with(|c| {
+        let mut cache = c.borrow_mut();
+        if cache.len() >= 64 {
+            cache.clear();
+        }
+        cache.insert(key, img.clone());
+    });
+    Some(img)
+}
+
 unsafe fn populate_popup_menu(
     menu: &AnyObject,
     entries: &[PopupEntry],
@@ -608,9 +730,16 @@ unsafe fn populate_popup_menu(
                         if *checked {
                             let () = msg_send![&*mi, setState: 1isize];
                         }
-                        if let Some(kind) = *icon
-                            && let Some(img) = make_agent_menu_image(kind, dark)
-                        {
+                        let menu_img = match icon {
+                            Some(crate::menu::MenuIcon::Agent(kind)) => {
+                                make_agent_menu_image(*kind, dark)
+                            }
+                            Some(crate::menu::MenuIcon::CustomAgent(name)) => {
+                                make_custom_agent_menu_image(name, dark)
+                            }
+                            None => None,
+                        };
+                        if let Some(img) = menu_img {
                             let () = msg_send![&*mi, setImage: &*img];
                             let vis_sel = sel!(setPreferredImageVisibility:);
                             let responds: Bool = msg_send![&*mi, respondsToSelector: vis_sel];

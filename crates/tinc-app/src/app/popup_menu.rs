@@ -13,7 +13,6 @@ use cpui_render::Rect;
 use winit::event::{KeyEvent, MouseButton};
 use winit::keyboard::{Key, NamedKey};
 
-use crate::agent::AgentKind;
 use crate::app::shortcuts::{ShortcutAction, ShortcutMap};
 use crate::i18n::tr;
 use crate::menu::{MenuCommand, PopupEntry};
@@ -41,7 +40,7 @@ pub(crate) enum PopupRow {
         enabled: bool,
         checked: bool,
         checkable: bool,
-        icon: Option<AgentKind>,
+        icon: Option<crate::menu::MenuIcon>,
     },
     /// 子菜单项。
     Submenu {
@@ -297,7 +296,7 @@ fn build_rows(entries: &[PopupEntry], shortcuts: &ShortcutMap) -> Vec<PopupRow> 
                     enabled: *enabled,
                     checked: *checked,
                     checkable: *checked || any_checked,
-                    icon: *icon,
+                    icon: icon.clone(),
                 });
             }
             PopupEntry::Submenu { title, items } => {

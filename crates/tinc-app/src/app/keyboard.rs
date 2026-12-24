@@ -14,7 +14,12 @@ mod on_key;
 fn settings_keyboard_nav_yields_to_ime(focus: Focus, field_preedit: &str) -> bool {
     matches!(
         focus,
-        Focus::SettingsSearch | Focus::SettingsHcPath | Focus::SettingsAgentArgs
+        Focus::SettingsSearch
+            | Focus::SettingsHcPath
+            | Focus::SettingsAgentArgs
+            | Focus::SettingsCustomAgentName
+            | Focus::SettingsCustomAgentCommand
+            | Focus::SettingsCustomAgentTemplate
     ) && !field_preedit.is_empty()
 }
 
@@ -356,6 +361,9 @@ impl TincApp {
                 Focus::SettingsSearch
                     | Focus::SettingsHcPath
                     | Focus::SettingsAgentArgs
+                    | Focus::SettingsCustomAgentName
+                    | Focus::SettingsCustomAgentCommand
+                    | Focus::SettingsCustomAgentTemplate
                     | Focus::ShortcutRecord
             )
     }
@@ -366,6 +374,9 @@ impl TincApp {
             Focus::SettingsSearch => Some(settings::Hit::Search),
             Focus::SettingsHcPath => Some(settings::Hit::HcPathInput),
             Focus::SettingsAgentArgs => Some(settings::Hit::AgentExtraArgsInput),
+            Focus::SettingsCustomAgentName => Some(settings::Hit::CustomAgentNameInput),
+            Focus::SettingsCustomAgentCommand => Some(settings::Hit::CustomAgentCommandInput),
+            Focus::SettingsCustomAgentTemplate => Some(settings::Hit::CustomAgentTemplateInput),
             _ => None,
         }
     }
@@ -1274,7 +1285,10 @@ impl TincApp {
             | Focus::InlineAgent
             | Focus::SettingsSearch
             | Focus::SettingsHcPath
-            | Focus::SettingsAgentArgs => {
+            | Focus::SettingsAgentArgs
+            | Focus::SettingsCustomAgentName
+            | Focus::SettingsCustomAgentCommand
+            | Focus::SettingsCustomAgentTemplate => {
                 self.ime.field_preedit.clear();
                 self.ime.field_preedit.push_str(text);
             }
@@ -1309,6 +1323,24 @@ impl TincApp {
                 if !text.is_empty() {
                     self.settings.command_preview_copied = false;
                 }
+                self.reset_blink();
+                self.request_redraw();
+            }
+            Focus::SettingsCustomAgentName => {
+                self.settings.custom_agent_form.name.insert(text);
+                self.settings.custom_agent_form.error = None;
+                self.reset_blink();
+                self.request_redraw();
+            }
+            Focus::SettingsCustomAgentCommand => {
+                self.settings.custom_agent_form.command.insert(text);
+                self.settings.custom_agent_form.error = None;
+                self.reset_blink();
+                self.request_redraw();
+            }
+            Focus::SettingsCustomAgentTemplate => {
+                self.settings.custom_agent_form.inline_template.insert(text);
+                self.settings.custom_agent_form.error = None;
                 self.reset_blink();
                 self.request_redraw();
             }

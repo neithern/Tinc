@@ -433,6 +433,12 @@ fn draw_card_contents(
                         let icon_rect = Rect::new(text_x, row.y + (row.h - 15.0) * 0.5, 15.0, 15.0);
                         agent_icons::draw(frame, *kind, icon_rect, p.text, list_clip);
                     }
+                    ConnectTarget::CustomAgent(_) => {
+                        let icon_rect = Rect::new(text_x, row.y + (row.h - 15.0) * 0.5, 15.0, 15.0);
+                        agent_icons::draw_custom_badge(
+                            frame, app, label, icon_rect, p.accent, p.text, list_clip,
+                        );
+                    }
                     ConnectTarget::SshHost(_)
                     | ConnectTarget::HcLive { .. }
                     | ConnectTarget::HcMachine(_) => {

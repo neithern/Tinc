@@ -56,6 +56,86 @@ pub(crate) fn rasterize_menu_icon(kind: AgentKind, size: u32, dark: bool) -> (Ve
     (rgba, is_template)
 }
 
+/// 在零堆分配栈缓冲中提取自定义 Agent 名称的缩略徽标文字：
+/// - 中文/非 ASCII 名称取首个字符（如 `代码助手` → `代`）；
+/// - 多词 / 连字符 / 下划线 / 驼峰名称取前两段首字母大写（如 `My Agent` / `my-agent` / `MyAgent` → `MA`）；
+/// - 单词英文取前两个字母（首大写次小写，如 `Forge` → `Fo`）；空或无字母数字时兜底 `AG`。
+pub(crate) fn custom_agent_monogram<'a>(name: &str, buf: &'a mut [u8; 8]) -> &'a str {
+    let mut chars = name
+        .trim()
+        .chars()
+        .skip_while(|c| !c.is_alphanumeric());
+    let Some(first) = chars.next() else {
+        buf[..2].copy_from_slice(b"AG");
+        return std::str::from_utf8(&buf[..2]).unwrap_or("AG");
+    };
+    if !first.is_ascii() {
+        let len = first.encode_utf8(buf).len();
+        return std::str::from_utf8(&buf[..len]).unwrap_or("AG");
+    }
+
+    let c0 = first.to_ascii_uppercase() as u8;
+    let mut second_in_word: Option<u8> = None;
+    let mut second_segment: Option<u8> = None;
+    let mut saw_sep = false;
+    let mut prev_lower = first.is_ascii_lowercase();
+
+    for ch in chars {
+        if !ch.is_ascii_alphanumeric() {
+            saw_sep = true;
+            prev_lower = false;
+            continue;
+        }
+        if saw_sep {
+            second_segment = Some(ch.to_ascii_uppercase() as u8);
+            break;
+        }
+        if prev_lower && ch.is_ascii_uppercase() {
+            second_segment = Some(ch as u8);
+            break;
+        }
+        if second_in_word.is_none() {
+            second_in_word = Some(ch.to_ascii_lowercase() as u8);
+        }
+        prev_lower = ch.is_ascii_lowercase();
+    }
+
+    buf[0] = c0;
+    if let Some(c1) = second_segment.or(second_in_word) {
+        buf[1] = c1;
+        std::str::from_utf8(&buf[..2]).unwrap_or("AG")
+    } else {
+        std::str::from_utf8(&buf[..1]).unwrap_or("A")
+    }
+}
+
+/// 在 `rect` 内绘制自定义 Agent 的双字母（中文单字）圆角微底徽标（零堆分配）。
+pub(in crate::view) fn draw_custom_badge(
+    frame: &mut Frame<'_>,
+    app: &crate::app::TincApp,
+    name: &str,
+    rect: Rect,
+    accent: Color,
+    text_color: Color,
+    clip: Rect,
+) {
+    let radius = (rect.w.min(rect.h) * 0.25).clamp(3.0, 4.5);
+    let bg = Color {
+        r: accent.r,
+        g: accent.g,
+        b: accent.b,
+        a: 0.18,
+    };
+    frame.rect_clipped(rect, radius, bg, clip);
+
+    let mut buf = [0u8; 8];
+    let monogram = custom_agent_monogram(name, &mut buf);
+    let font_size = (rect.h * 0.56).clamp(8.5, 10.5);
+    let tw = frame.measure(cpui_render::Font::ui(font_size), monogram);
+    let tx = (rect.x + (rect.w - tw) * 0.5).round();
+    super::label(frame, app, font_size, (tx, rect), monogram, text_color, clip);
+}
+
 /// 在 `rect` 内绘制指定 `AgentKind` 的图标（带像素尺寸与主题色级线程局部缓存）。
 ///
 /// 对于包含 `currentColor` 的单色/混合图标，使用 `color` 的 RGB 动态着色；
@@ -415,5 +495,17 @@ mod tests {
                 buf.as_ptr()
             });
         assert_eq!(first_ptr, second_ptr);
+    }
+
+    #[test]
+    fn custom_agent_monogram_extracts_two_letters_or_single_cjk() {
+        let mut buf = [0u8; 8];
+        assert_eq!(custom_agent_monogram("Forge", &mut buf), "Fo");
+        assert_eq!(custom_agent_monogram("My Agent", &mut buf), "MA");
+        assert_eq!(custom_agent_monogram("my-agent", &mut buf), "MA");
+        assert_eq!(custom_agent_monogram("MyAgent", &mut buf), "MA");
+        assert_eq!(custom_agent_monogram("x", &mut buf), "X");
+        assert_eq!(custom_agent_monogram("代码助手", &mut buf), "代");
+        assert_eq!(custom_agent_monogram("   ", &mut buf), "AG");
     }
 }

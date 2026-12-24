@@ -223,6 +223,18 @@ impl TincApp {
         Some(match hit {
             settings::Hit::Close => (tr("关闭", "Close"), Some(Cow::Borrowed("Esc"))),
             settings::Hit::RefreshAgents => (tr("重新检测", "Refresh"), None),
+            settings::Hit::AddCustomAgent => (
+                if !self.settings.custom_agent_form.open
+                    && self.prefs_state.prefs.custom_agents.len()
+                        >= settings::prefs::MAX_CUSTOM_AGENTS
+                {
+                    tr("已达上限（16）", "Limit reached (16)")
+                } else {
+                    tr("添加 Agent", "Add Agent")
+                },
+                None,
+            ),
+            settings::Hit::DeleteCustomAgent(_) => (tr("删除", "Delete"), None),
             #[cfg(not(target_os = "macos"))]
             settings::Hit::WinControl(ctrl) => (self.window_control_tooltip(ctrl), None),
             _ => return None,

@@ -16,6 +16,31 @@ const FAILED_CTX_MAX_LINES: usize = 20;
 /// OSC 133 失败命令输出尾部的最大字节数（~1.5 KiB，防止长日志撑爆单次命令行）。
 const FAILED_CTX_MAX_BYTES: usize = 1536;
 
+/// 行内 `?` 快捷指令的目标 Agent：内置 `AgentKind` 或用户自定义 Agent 名称。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InlineAgentTarget {
+    Builtin(AgentKind),
+    Custom(String),
+}
+
+impl InlineAgentTarget {
+    #[inline]
+    pub(crate) fn builtin(&self) -> Option<AgentKind> {
+        match self {
+            Self::Builtin(kind) => Some(*kind),
+            Self::Custom(_) => None,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn display_name(&self) -> &str {
+        match self {
+            Self::Builtin(kind) => kind.display_name(),
+            Self::Custom(name) => name.as_str(),
+        }
+    }
+}
+
 /// 终端命令行内浮动的 `?` / `？` 无交互 Agent 指令编辑态。
 pub(crate) struct InlineAgentPrompt {
     /// 绑定的终端窗格 ID。
@@ -23,7 +48,7 @@ pub(crate) struct InlineAgentPrompt {
     /// 行内指令输入框（支持单行/多行文本、选区、IME 与 `↑`/`↓` 历史翻阅）。
     pub field: TextField,
     /// 当前选中的目标 Agent（`None` 表示本机未检测到任何已安装 Agent）。
-    pub target_agent: Option<AgentKind>,
+    pub target_agent: Option<InlineAgentTarget>,
     /// 本次提交是否附带上一条失败命令（OSC 133 非零退出）上下文。
     pub attach_error_ctx: bool,
     /// 当前目标 Agent 是否支持无交互续接且无附加参数冲突（决定行内是否展示「🔗 / ✨」切换胶囊）。
@@ -57,8 +82,8 @@ pub(crate) struct InlineAgentState {
     pub stashed: Vec<InlineAgentPrompt>,
     /// 窗口内共享的 `?` 快捷指令历史记录（最多 20 条，供跨次呼出 `↑`/`↓` 翻阅）。
     pub history: Vec<String>,
-    /// 每个窗格最近一次显式选择或提交的 `(pane_id, agent_kind)`，后续在同一窗格呼出快捷指令时优先沿用。
-    pub pane_agents: Vec<(u16, AgentKind)>,
+    /// 每个窗格最近一次显式选择或提交的 `(pane_id, target)`，后续在同一窗格呼出快捷指令时优先沿用。
+    pub pane_agents: Vec<(u16, InlineAgentTarget)>,
     /// 每个窗格最近一次通过快捷指令提交的 `(pane_id, agent_kind, cwd)`，用于同窗格同目录自动续接对话。
     pub pane_sessions: Vec<(u16, AgentKind, Vec<u8>)>,
     /// 当前处于 Shell Vi 模式 `Esc` 后抑制态的 `pane_id` 集合（空提示符按 `Esc` 后屏蔽单字符 `?`，
@@ -108,18 +133,18 @@ impl InlineAgentState {
     }
 
     /// 返回指定窗格上一次选择过的目标 Agent（若有）。
-    pub(crate) fn pane_agent(&self, pane_id: u16) -> Option<AgentKind> {
+    pub(crate) fn pane_agent(&self, pane_id: u16) -> Option<InlineAgentTarget> {
         self.pane_agents
             .iter()
-            .find_map(|&(id, kind)| (id == pane_id).then_some(kind))
+            .find_map(|(id, target)| (*id == pane_id).then(|| target.clone()))
     }
 
     /// 记录指定窗格最近一次选择的目标 Agent（同一窗格仅保留最新一条）。
-    pub(crate) fn record_pane_agent(&mut self, pane_id: u16, kind: AgentKind) {
+    pub(crate) fn record_pane_agent(&mut self, pane_id: u16, target: InlineAgentTarget) {
         if let Some(entry) = self.pane_agents.iter_mut().find(|(id, _)| *id == pane_id) {
-            entry.1 = kind;
+            entry.1 = target;
         } else {
-            self.pane_agents.push((pane_id, kind));
+            self.pane_agents.push((pane_id, target));
         }
     }
 
@@ -302,6 +327,7 @@ pub(crate) fn resolve_remote_target_agent(
 }
 
 /// 按 [`AgentKind::ALL`] 顺序在已安装 Agent 集合中循环切换至下一项。
+#[cfg(test)]
 pub(crate) fn next_installed_agent(
     installed_mask: u32,
     current: Option<AgentKind>,
@@ -777,21 +803,25 @@ impl TincApp {
     }
 
     /// 判断指定目标 Agent 当前是否允许展示并切换「续接 / 新对话」按钮（支持无交互续接且 `extra_args` 无冲突参数）。
-    pub(super) fn can_toggle_continue(&self, target: Option<AgentKind>) -> bool {
+    pub(super) fn can_toggle_continue(&self, target: Option<&InlineAgentTarget>) -> bool {
         !extra_args_has_session_flag(&self.prefs_state.prefs.inline_agent_extra_args)
-            && target.is_some_and(AgentKind::supports_headless_continue)
+            && target
+                .and_then(InlineAgentTarget::builtin)
+                .is_some_and(AgentKind::supports_headless_continue)
     }
 
-    /// 判断指定窗格在当前偏好、附加参数与 `(agent_kind, cwd)` 下是否应默认开启续接对话。
+    /// 判断指定窗格在当前偏好、附加参数与 `(target, cwd)` 下是否应默认开启续接对话。
     pub(super) fn default_continue_session(
         &self,
         pane_id: u16,
-        target: Option<AgentKind>,
+        target: Option<&InlineAgentTarget>,
         cwd: &[u8],
     ) -> bool {
         self.prefs_state.prefs.inline_agent_continue
             && self.can_toggle_continue(target)
-            && target.is_some_and(|k| self.tabs_state.agent_panel.inline_agent.can_continue_pane(pane_id, k, cwd))
+            && target
+                .and_then(InlineAgentTarget::builtin)
+                .is_some_and(|k| self.tabs_state.agent_panel.inline_agent.can_continue_pane(pane_id, k, cwd))
     }
 
     /// 清理残余组合输入状态并将焦点切换至行内 Agent 输入框。
@@ -804,25 +834,83 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 统一解析指定窗格的行内快捷指令目标 Agent（本地按已安装掩码，远端按已探测远端掩码优先）。
+    /// 返回指定窗格在行内 `?` 中可用的用户自定义 Agent 下标列表：
+    /// 远端 SSH 窗格已完成探测时严格限定为 `remote_custom_agents` 中实际命中的条目。
+    pub(crate) fn available_inline_custom_agent_indices(
+        &self,
+        pane_id: u16,
+        is_remote: bool,
+    ) -> Vec<usize> {
+        let probed = if is_remote {
+            self.remote_probed_custom_agents_for_pane(pane_id)
+        } else {
+            None
+        };
+        self.prefs_state
+            .prefs
+            .custom_agents
+            .iter()
+            .enumerate()
+            .filter(|(_, agent)| {
+                if !agent.supports_inline() {
+                    return false;
+                }
+                if let Some(probed_names) = probed {
+                    probed_names
+                        .iter()
+                        .any(|n| n.eq_ignore_ascii_case(&agent.name))
+                } else {
+                    true
+                }
+            })
+            .map(|(idx, _)| idx)
+            .collect()
+    }
+
+    /// 统一解析指定窗格的行内快捷指令目标 Agent（本地按已安装掩码，远端按已探测远端掩码与远端自定义 Agent 优先）。
     pub(super) fn resolve_inline_agent_target(
         &self,
         pane_id: u16,
         is_remote: bool,
-        override_preferred: Option<AgentKind>,
-    ) -> Option<AgentKind> {
+        override_preferred: Option<&InlineAgentTarget>,
+    ) -> Option<InlineAgentTarget> {
+        let available_custom = self.available_inline_custom_agent_indices(pane_id, is_remote);
         let preferred = override_preferred
+            .cloned()
             .or_else(|| self.tabs_state.agent_panel.inline_agent.pane_agent(pane_id))
-            .or(self.prefs_state.prefs.default_agent);
-        if is_remote {
+            .or_else(|| {
+                self.prefs_state
+                    .prefs
+                    .default_agent
+                    .map(InlineAgentTarget::Builtin)
+            });
+        if let Some(InlineAgentTarget::Custom(name)) = &preferred
+            && let Some(&idx) = available_custom.iter().find(|&&i| {
+                self.prefs_state.prefs.custom_agents[i]
+                    .name
+                    .eq_ignore_ascii_case(name)
+            })
+        {
+            return Some(InlineAgentTarget::Custom(
+                self.prefs_state.prefs.custom_agents[idx].name.clone(),
+            ));
+        }
+        let preferred_builtin = preferred.as_ref().and_then(InlineAgentTarget::builtin);
+        let builtin = if is_remote {
             resolve_remote_target_agent_with_probe(
-                preferred,
+                preferred_builtin,
                 self.remote_probed_agents_mask_for_pane(pane_id),
                 self.effective_installed_agents_mask(),
             )
         } else {
-            resolve_initial_target_agent(preferred, self.effective_installed_agents_mask())
+            resolve_initial_target_agent(preferred_builtin, self.effective_installed_agents_mask())
+        };
+        if let Some(kind) = builtin {
+            return Some(InlineAgentTarget::Builtin(kind));
         }
+        available_custom.first().map(|&idx| {
+            InlineAgentTarget::Custom(self.prefs_state.prefs.custom_agents[idx].name.clone())
+        })
     }
 
     /// 检查远端窗格当前草稿的 `target_agent` 是否与最新远端探测结果冲突（例如探测完成前误选了本机兜底 Agent）。
@@ -830,18 +918,81 @@ impl TincApp {
         &self,
         pane_id: u16,
         is_remote: bool,
-        current: Option<AgentKind>,
+        current: Option<&InlineAgentTarget>,
     ) -> bool {
         if !is_remote {
             return false;
         }
-        let Some(probed) = self.remote_probed_agents_mask_for_pane(pane_id) else {
+        let Some(probed_mask) = self.remote_probed_agents_mask_for_pane(pane_id) else {
             return false;
         };
-        let allowed = probed & REMOTE_AGENTS_MASK;
+        let allowed_builtin = probed_mask & REMOTE_AGENTS_MASK;
+        let allowed_custom = self.available_inline_custom_agent_indices(pane_id, true);
         match current {
-            Some(kind) => (allowed & kind.bit()) == 0,
-            None => allowed != 0,
+            Some(InlineAgentTarget::Builtin(kind)) => (allowed_builtin & kind.bit()) == 0,
+            Some(InlineAgentTarget::Custom(name)) => !allowed_custom.iter().any(|&i| {
+                self.prefs_state.prefs.custom_agents[i]
+                    .name
+                    .eq_ignore_ascii_case(name)
+            }),
+            None => allowed_builtin != 0 || !allowed_custom.is_empty(),
+        }
+    }
+
+    /// 检查行内草稿当前选中的自定义 Agent 是否仍有效（未在设置页被删除且仍支持行内执行）。
+    pub(super) fn custom_target_agent_stale(
+        &self,
+        pane_id: u16,
+        is_remote: bool,
+        current: Option<&InlineAgentTarget>,
+    ) -> bool {
+        let Some(InlineAgentTarget::Custom(name)) = current else {
+            return false;
+        };
+        let available = self.available_inline_custom_agent_indices(pane_id, is_remote);
+        !available.iter().any(|&i| {
+            self.prefs_state.prefs.custom_agents[i]
+                .name
+                .eq_ignore_ascii_case(name)
+        })
+    }
+
+    /// 当自定义 Agent 列表发生变更（如删除某项）时，即时刷新活动/暂存行内草稿中失效的自定义目标。
+    pub(super) fn resync_stale_custom_inline_targets(&mut self) {
+        let updates: Vec<(u16, Option<InlineAgentTarget>, bool, bool)> = self
+            .tabs_state
+            .agent_panel
+            .inline_agent
+            .active
+            .iter()
+            .chain(self.tabs_state.agent_panel.inline_agent.stashed.iter())
+            .filter(|p| {
+                self.custom_target_agent_stale(p.pane_id, p.is_remote, p.target_agent.as_ref())
+            })
+            .map(|p| {
+                let resolved = self.resolve_inline_agent_target(p.pane_id, p.is_remote, None);
+                let cwd = self
+                    .pane_by_id(p.pane_id)
+                    .map(|t| t.cwd.clone())
+                    .unwrap_or_default();
+                let avail = self.can_toggle_continue(resolved.as_ref());
+                let default_on = self.default_continue_session(p.pane_id, resolved.as_ref(), &cwd);
+                (p.pane_id, resolved, avail, default_on)
+            })
+            .collect();
+        for (pane_id, resolved, avail, default_on) in updates {
+            for prompt in self
+                .tabs_state
+                .agent_panel
+                .inline_agent
+                .active
+                .iter_mut()
+                .chain(self.tabs_state.agent_panel.inline_agent.stashed.iter_mut())
+                .filter(|p| p.pane_id == pane_id)
+            {
+                prompt.target_agent = resolved.clone();
+                prompt.sync_continue_state(avail, default_on);
+            }
         }
     }
 
@@ -877,8 +1028,8 @@ impl TincApp {
             .tabs_state.agent_panel.inline_agent
             .take_active_for_pane(pane_id)
         {
-            let avail = self.can_toggle_continue(active.target_agent);
-            let default_on = self.default_continue_session(pane_id, active.target_agent, &cwd);
+            let avail = self.can_toggle_continue(active.target_agent.as_ref());
+            let default_on = self.default_continue_session(pane_id, active.target_agent.as_ref(), &cwd);
             active.is_remote = is_remote;
             active.attach_error_ctx = has_recent_failed_block;
             active.sync_continue_state(avail, default_on);
@@ -890,16 +1041,16 @@ impl TincApp {
             .position(|p| p.pane_id == pane_id)
         {
             let mut restored = self.tabs_state.agent_panel.inline_agent.stashed.remove(idx);
-            let avail = self.can_toggle_continue(restored.target_agent);
-            let default_on = self.default_continue_session(pane_id, restored.target_agent, &cwd);
+            let avail = self.can_toggle_continue(restored.target_agent.as_ref());
+            let default_on = self.default_continue_session(pane_id, restored.target_agent.as_ref(), &cwd);
             restored.is_remote = is_remote;
             restored.attach_error_ctx = has_recent_failed_block;
             restored.sync_continue_state(avail, default_on);
             restored
         } else {
             let target_agent = self.resolve_inline_agent_target(pane_id, is_remote, None);
-            let continue_available = self.can_toggle_continue(target_agent);
-            let continue_session = self.default_continue_session(pane_id, target_agent, &cwd);
+            let continue_available = self.can_toggle_continue(target_agent.as_ref());
+            let continue_session = self.default_continue_session(pane_id, target_agent.as_ref(), &cwd);
             let mut field = TextField::default();
             field.set_history(self.tabs_state.agent_panel.inline_agent.history.iter().cloned());
             InlineAgentPrompt {
@@ -915,12 +1066,13 @@ impl TincApp {
         // 若草稿是在探测完成前打开/暂存的，恢复时用最新本机/远端安装位掩码补解析或修正目标，
         // 避免把“探测中”误当成“无可用 Agent”，也避免远端探测完成后继续保留远端未安装的旧目标。
         if prompt.target_agent.is_none()
-            || self.target_agent_needs_remote_resync(pane_id, is_remote, prompt.target_agent)
+            || self.target_agent_needs_remote_resync(pane_id, is_remote, prompt.target_agent.as_ref())
+            || self.custom_target_agent_stale(pane_id, is_remote, prompt.target_agent.as_ref())
         {
             prompt.target_agent =
-                self.resolve_inline_agent_target(pane_id, is_remote, prompt.target_agent);
-            let avail = self.can_toggle_continue(prompt.target_agent);
-            let default_on = self.default_continue_session(pane_id, prompt.target_agent, &cwd);
+                self.resolve_inline_agent_target(pane_id, is_remote, prompt.target_agent.as_ref());
+            let avail = self.can_toggle_continue(prompt.target_agent.as_ref());
+            let default_on = self.default_continue_session(pane_id, prompt.target_agent.as_ref(), &cwd);
             prompt.sync_continue_state(avail, default_on);
         }
         self.tabs_state.agent_panel.inline_agent.clear_vi_esc(pane_id);
@@ -1014,10 +1166,10 @@ impl TincApp {
             .active
             .as_ref()
             .filter(|p| p.pane_id == pane_id)
-            .map(|p| p.target_agent)
+            .map(|p| p.target_agent.clone())
         {
-            let avail = self.can_toggle_continue(target);
-            let default_on = self.default_continue_session(pane_id, target, &cwd);
+            let avail = self.can_toggle_continue(target.as_ref());
+            let default_on = self.default_continue_session(pane_id, target.as_ref(), &cwd);
             if let Some(active) = self.tabs_state.agent_panel.inline_agent.active.as_mut() {
                 active.sync_continue_state(avail, default_on);
             }
@@ -1035,8 +1187,8 @@ impl TincApp {
             return;
         };
         let mut prompt = self.tabs_state.agent_panel.inline_agent.stashed.remove(idx);
-        let avail = self.can_toggle_continue(prompt.target_agent);
-        let default_on = self.default_continue_session(pane_id, prompt.target_agent, &cwd);
+        let avail = self.can_toggle_continue(prompt.target_agent.as_ref());
+        let default_on = self.default_continue_session(pane_id, prompt.target_agent.as_ref(), &cwd);
         prompt.sync_continue_state(avail, default_on);
         self.tabs_state.agent_panel.inline_agent.active = Some(prompt);
         self.focus_inline_agent();
@@ -1099,7 +1251,7 @@ impl TincApp {
     }
 
     /// 将当前活动行内快捷指令的目标 Agent 切换为 `next`，并按新 Agent 重算续接切换状态。
-    pub(crate) fn set_inline_agent_target(&mut self, next: AgentKind) {
+    pub(crate) fn set_inline_agent_target(&mut self, next: InlineAgentTarget) {
         let Some(pane_id) = self.tabs_state.agent_panel.inline_agent.active.as_ref().map(|p| p.pane_id) else {
             return;
         };
@@ -1107,9 +1259,12 @@ impl TincApp {
             .pane_by_id(pane_id)
             .map(|t| t.cwd.clone())
             .unwrap_or_default();
-        let avail = self.can_toggle_continue(Some(next));
-        let default_on = self.default_continue_session(pane_id, Some(next), &cwd);
-        self.tabs_state.agent_panel.inline_agent.record_pane_agent(pane_id, next);
+        let avail = self.can_toggle_continue(Some(&next));
+        let default_on = self.default_continue_session(pane_id, Some(&next), &cwd);
+        self.tabs_state
+            .agent_panel
+            .inline_agent
+            .record_pane_agent(pane_id, next.clone());
         if let Some(prompt) = self.tabs_state.agent_panel.inline_agent.active.as_mut() {
             prompt.target_agent = Some(next);
             prompt.continue_available = avail;
@@ -1122,16 +1277,47 @@ impl TincApp {
         }
     }
 
-    /// 在目标 Agent 列表中循环切换本次行内指令的 Agent（`Tab`）。
-    /// 远端窗格允许在全部标准 CLI Agent 间自由切换；本地窗格仅在已安装 Agent 间切换。
+    /// 在目标 Agent 列表中循环切换本次行内指令的 Agent（`Tab`），包含内置与可用自定义 Agent。
     pub(crate) fn cycle_inline_agent_target(&mut self) {
-        let mask = self.inline_agent_target_mask();
-        let current_target = match self.tabs_state.agent_panel.inline_agent.active.as_ref() {
-            Some(p) => p.target_agent,
-            None => return,
-        };
-        let Some(next) = next_installed_agent(mask, current_target) else {
+        let Some((pane_id, is_remote, current_target)) = self
+            .tabs_state
+            .agent_panel
+            .inline_agent
+            .active
+            .as_ref()
+            .map(|p| (p.pane_id, p.is_remote, p.target_agent.clone()))
+        else {
             return;
+        };
+        let mask = self.inline_agent_target_mask();
+        let mut candidates: Vec<InlineAgentTarget> = AgentKind::ALL
+            .into_iter()
+            .filter(|k| (mask & k.bit()) != 0)
+            .map(InlineAgentTarget::Builtin)
+            .collect();
+        for idx in self.available_inline_custom_agent_indices(pane_id, is_remote) {
+            if let Some(agent) = self.prefs_state.prefs.custom_agents.get(idx) {
+                candidates.push(InlineAgentTarget::Custom(agent.name.clone()));
+            }
+        }
+        if candidates.is_empty() {
+            return;
+        }
+        let next = match current_target {
+            Some(ref cur) => {
+                if let Some(pos) = candidates.iter().position(|c| match (c, cur) {
+                    (InlineAgentTarget::Builtin(a), InlineAgentTarget::Builtin(b)) => a == b,
+                    (InlineAgentTarget::Custom(a), InlineAgentTarget::Custom(b)) => {
+                        a.eq_ignore_ascii_case(b)
+                    }
+                    _ => false,
+                }) {
+                    candidates[(pos + 1) % candidates.len()].clone()
+                } else {
+                    candidates[0].clone()
+                }
+            }
+            None => candidates[0].clone(),
         };
         self.set_inline_agent_target(next);
     }
@@ -1177,7 +1363,7 @@ impl TincApp {
             return;
         }
         let pane_id = prompt.pane_id;
-        let target = prompt.target_agent;
+        let target = prompt.target_agent.clone();
         let attach_error_ctx = prompt.attach_error_ctx;
         let continue_session = prompt.continue_session;
         let is_remote = prompt.is_remote;
@@ -1186,14 +1372,14 @@ impl TincApp {
             return;
         }
         // 提交时用最新安装位掩码兜底/校验，覆盖“目标为空”或“远端探测后目标不在远端安装集合”窗口。
-        let kind = if target.is_none()
-            || self.target_agent_needs_remote_resync(pane_id, is_remote, target)
+        let resolved_target = if target.is_none()
+            || self.target_agent_needs_remote_resync(pane_id, is_remote, target.as_ref())
         {
-            self.resolve_inline_agent_target(pane_id, is_remote, target)
+            self.resolve_inline_agent_target(pane_id, is_remote, target.as_ref())
         } else {
             target
         };
-        let Some(kind) = kind else {
+        let Some(resolved_target) = resolved_target else {
             self.cancel_inline_agent();
             if is_remote {
                 self.show_notice_level(
@@ -1220,29 +1406,67 @@ impl TincApp {
         let pane_ctx = self
             .pane_by_id(pane_id)
             .map(|t| (t.cwd.clone(), t.modes.has(Modes::BRACKETED_PASTE)));
-        let base_cmd = resolve_headless_command(
-            kind,
-            is_remote,
-            &final_prompt,
-            self.prefs_state.prefs.inline_agent_permission,
-            &self.prefs_state.prefs.inline_agent_extra_args,
-            continue_session,
-        );
         let acp_tty_exe = crate::agent::resolve_acp_tty_binary();
-        let (cmd, _piped_md_render) = wrap_inline_md_render(
-            &base_cmd,
-            is_remote,
-            self.prefs_state.prefs.remote_md_render,
-            &self.prefs_state.prefs.inline_agent_extra_args,
-            acp_tty_exe.as_deref(),
-        );
+        let (cmd, record_builtin_session) = match &resolved_target {
+            InlineAgentTarget::Builtin(kind) => {
+                let base_cmd = resolve_headless_command(
+                    *kind,
+                    is_remote,
+                    &final_prompt,
+                    self.prefs_state.prefs.inline_agent_permission,
+                    &self.prefs_state.prefs.inline_agent_extra_args,
+                    continue_session,
+                );
+                let (wrapped, _) = wrap_inline_md_render(
+                    &base_cmd,
+                    is_remote,
+                    self.prefs_state.prefs.remote_md_render,
+                    &self.prefs_state.prefs.inline_agent_extra_args,
+                    acp_tty_exe.as_deref(),
+                );
+                (wrapped, kind.supports_headless_continue().then_some(*kind))
+            }
+            InlineAgentTarget::Custom(name) => {
+                let Some(custom) = self
+                    .prefs_state
+                    .prefs
+                    .custom_agents
+                    .iter()
+                    .find(|a| a.name.eq_ignore_ascii_case(name) && a.supports_inline())
+                else {
+                    self.cancel_inline_agent();
+                    return;
+                };
+                let base_cmd =
+                    custom.render_inline_command(&final_prompt, acp_tty_exe.as_deref(), is_remote);
+                let final_cmd = if custom.acp && custom.inline_args.trim().is_empty() {
+                    base_cmd
+                } else {
+                    wrap_inline_md_render(
+                        &base_cmd,
+                        is_remote,
+                        self.prefs_state.prefs.remote_md_render,
+                        &self.prefs_state.prefs.inline_agent_extra_args,
+                        acp_tty_exe.as_deref(),
+                    )
+                    .0
+                };
+                (final_cmd, None)
+            }
+        };
         self.cancel_inline_agent();
         // 始终定向发送到绑定窗格，避免广播模式下将单窗格 `?` 指令误群发到其他分屏。
         if let Some((cwd, bracketed_paste)) = pane_ctx {
             let bytes = encode_inline_submit_bytes(&cmd, bracketed_paste);
-            self.tabs_state.agent_panel.inline_agent.record_pane_agent(pane_id, kind);
-            if kind.supports_headless_continue() {
-                self.tabs_state.agent_panel.inline_agent.record_pane_session(pane_id, kind, cwd);
+            self.tabs_state
+                .agent_panel
+                .inline_agent
+                .record_pane_agent(pane_id, resolved_target);
+            if let Some(kind) = record_builtin_session {
+                self.tabs_state
+                    .agent_panel
+                    .inline_agent
+                    .record_pane_session(pane_id, kind, cwd);
             }
             self.send_bytes_to_pane(pane_id, bytes);
         }

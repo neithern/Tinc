@@ -173,6 +173,23 @@ pub fn resolve_agent_tui_shell(
     build_agent_tui_shell(kind, &bin, user_shell)
 }
 
+/// 按本机环境解析用户自定义 CLI / ACP Agent 的交互式终端启动参数。
+pub fn resolve_custom_agent_tui_shell(
+    agent: &crate::app::settings::prefs::CustomAgentConfig,
+    user_shell: Option<&str>,
+) -> (String, Vec<String>) {
+    let exec_cmd = if agent.acp {
+        let acp_exe = super::resolve_acp_tty_binary();
+        format!("exec {}", agent.acp_tty_prefix(acp_exe.as_deref(), false))
+    } else {
+        format!("exec {}", agent.command.trim())
+    };
+    (
+        resolve_login_shell(user_shell),
+        vec!["-lic".to_owned(), exec_cmd],
+    )
+}
+
 /// 将用户附加 CLI 参数安全拼接到命令末尾（去除首尾空白并将换行压平为单个空格，保留引号内原有空格）。
 fn append_extra_args(cmd: &mut String, extra_args: &str) {
     let extra = extra_args.trim();

@@ -441,6 +441,87 @@ pub(crate) fn apply_hit(
         }
         Hit::DefaultAgentMenu => HitEffect::OpenDefaultAgentMenu,
         Hit::AgentExtraArgsInput => HitEffect::FocusAgentExtraArgs,
+        Hit::AddCustomAgent => {
+            if ui.custom_agent_form.open {
+                ui.custom_agent_form.reset();
+                HitEffect::None
+            } else if prefs.custom_agents.len() >= prefs::MAX_CUSTOM_AGENTS {
+                HitEffect::None
+            } else {
+                ui.custom_agent_form.reset();
+                ui.custom_agent_form.open = true;
+                HitEffect::FocusCustomAgentName
+            }
+        }
+        Hit::DeleteCustomAgent(idx) => {
+            if idx < prefs.custom_agents.len() {
+                prefs.custom_agents.remove(idx);
+                ui.custom_agent_form.error = None;
+                HitEffect::PrefsChanged
+            } else {
+                HitEffect::None
+            }
+        }
+        Hit::CustomAgentNameInput => HitEffect::FocusCustomAgentName,
+        Hit::CustomAgentCommandInput => HitEffect::FocusCustomAgentCommand,
+        Hit::CustomAgentTemplateInput => HitEffect::FocusCustomAgentTemplate,
+        Hit::CustomAgentAcpToggle => {
+            ui.custom_agent_form.acp = !ui.custom_agent_form.acp;
+            ui.custom_agent_form.error = None;
+            HitEffect::None
+        }
+        Hit::CustomAgentCancel => {
+            ui.custom_agent_form.reset();
+            HitEffect::None
+        }
+        Hit::CustomAgentSave => {
+            if prefs.custom_agents.len() >= prefs::MAX_CUSTOM_AGENTS {
+                ui.custom_agent_form.error = Some(
+                    tr("最多支持添加 16 个自定义 Agent", "Up to 16 custom Agents are supported")
+                        .to_owned(),
+                );
+                return HitEffect::None;
+            }
+            let name = ui.custom_agent_form.name.text().trim();
+            let command = ui.custom_agent_form.command.text().trim();
+            if name.is_empty() {
+                ui.custom_agent_form.error =
+                    Some(tr("请输入 Agent 名称", "Please enter an Agent name").to_owned());
+                return HitEffect::FocusCustomAgentName;
+            }
+            if name.chars().count() > prefs::MAX_CUSTOM_AGENT_NAME_CHARS {
+                ui.custom_agent_form.error = Some(
+                    tr("名称最多 32 个字符", "Name must be at most 32 characters").to_owned(),
+                );
+                return HitEffect::FocusCustomAgentName;
+            }
+            if command.is_empty() {
+                ui.custom_agent_form.error =
+                    Some(tr("请输入启动命令", "Please enter a launch command").to_owned());
+                return HitEffect::FocusCustomAgentCommand;
+            }
+            if prefs
+                .custom_agents
+                .iter()
+                .any(|a| a.name.eq_ignore_ascii_case(name))
+            {
+                ui.custom_agent_form.error = Some(
+                    tr("已存在同名自定义 Agent", "A custom Agent with this name already exists")
+                        .to_owned(),
+                );
+                return HitEffect::FocusCustomAgentName;
+            }
+            let inline_args = ui.custom_agent_form.inline_template.text().trim().to_owned();
+            let acp = ui.custom_agent_form.acp;
+            prefs.custom_agents.push(prefs::CustomAgentConfig {
+                name: name.to_owned(),
+                command: command.to_owned(),
+                inline_args,
+                acp,
+            });
+            ui.custom_agent_form.reset();
+            HitEffect::PrefsChanged
+        }
         Hit::InlineAgentAttachErrorContext => {
             prefs.inline_agent_attach_error_context = !prefs.inline_agent_attach_error_context;
             HitEffect::PrefsChanged
@@ -1118,7 +1199,13 @@ mod tests {
                         command,
                         icon,
                         ..
-                    } => Some((title.as_ref(), *command, *icon)),
+                    } => {
+                        let kind = match icon {
+                            Some(crate::menu::MenuIcon::Agent(k)) => Some(*k),
+                            _ => None,
+                        };
+                        Some((title.as_ref(), *command, kind))
+                    }
                     _ => None,
                 })
                 .collect()

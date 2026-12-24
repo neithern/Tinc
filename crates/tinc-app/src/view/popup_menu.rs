@@ -218,7 +218,7 @@ fn draw_level(app: &App, frame: &mut Frame<'_>, level: &PopupLevel, check: f32) 
             } => (
                 title.as_ref(),
                 subtitle.as_deref(),
-                *icon,
+                icon.as_ref(),
                 *checked,
                 *enabled,
                 key.as_str(),
@@ -246,9 +246,17 @@ fn draw_level(app: &App, frame: &mut Frame<'_>, level: &PopupLevel, check: f32) 
         if checked {
             icons::check(frame, (rect.x + 13.0, cy), 9.0, ink, clip);
         }
-        if let Some(agent_kind) = icon {
-            let icon_rect = Rect::new(rect.x + check, cy - 8.0, 16.0, 16.0);
-            agent_icons::draw(frame, agent_kind, icon_rect, ink, clip);
+        match icon {
+            Some(crate::menu::MenuIcon::Agent(agent_kind)) => {
+                let icon_rect = Rect::new(rect.x + check, cy - 8.0, 16.0, 16.0);
+                agent_icons::draw(frame, *agent_kind, icon_rect, ink, clip);
+            }
+            Some(crate::menu::MenuIcon::CustomAgent(name)) => {
+                let icon_rect = Rect::new(rect.x + check, cy - 8.0, 16.0, 16.0);
+                let badge_accent = if hovered { ink } else { p.accent };
+                agent_icons::draw_custom_badge(frame, app, name, icon_rect, badge_accent, ink, clip);
+            }
+            None => {}
         }
 
         let text_x = rect.x + check + if icon.is_some() { ICON_COLUMN } else { 0.0 };

@@ -147,6 +147,115 @@ pub(crate) fn effective_remote_ipc_policy(
     }
 }
 
+/// 自定义 Agent 条目上限。
+pub(crate) const MAX_CUSTOM_AGENTS: usize = 16;
+/// 自定义 Agent 展示名称最大字符数。
+pub(crate) const MAX_CUSTOM_AGENT_NAME_CHARS: usize = 32;
+
+/// 通用解释器或命令 runner 名称列表：禁止作为自定义 Agent 探测二进制名，防止假阳性与误识别。
+const GENERIC_RUNNER_BINS: &[&str] = &[
+    "sh", "bash", "zsh", "fish", "dash", "ash", "ksh", "csh", "tcsh", "python", "python2",
+    "python3", "node", "nodejs", "npx", "npm", "pnpm", "yarn", "bun", "bunx", "deno", "uv", "uvx",
+    "cargo", "env", "ruby", "perl", "php", "java", "go", "dotnet", "exec", "sudo", "doas", "ssh",
+];
+
+/// 用户手动添加的轻量开源/自研 CLI 或 ACP Agent 配置。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CustomAgentConfig {
+    /// 展示名称（非空，最多 32 字符，忽略大小写去重）。
+    pub name: String,
+    /// 交互式启动命令（如 `forge` 或 `my-agent --tui`）。
+    pub command: String,
+    /// 可选，`?` 快捷运行参数（如 `-p`、`--prompt=`、`run`），执行时自动拼接为 `<command> <args> '<prompt>'`。
+    pub inline_args: String,
+    /// 是否通过内置 `acp-tty --cmd <command>` 桥接运行。
+    pub acp: bool,
+}
+
+impl CustomAgentConfig {
+    /// 提取 `command` 首词 basename 作为可安全用于本机/远端 `command -v` 与前台进程匹配的二进制名。
+    ///
+    /// 仅允许安全 ASCII 文件名字符（`[A-Za-z0-9._-]`），且排除 `sh`/`python3`/`npx`/`cargo` 等
+    /// 通用解释器或 runner，防止探测假阳性与 Shell 注入。
+    pub(crate) fn probe_binary_name(&self) -> Option<&str> {
+        let first = self.command.split_whitespace().next()?;
+        if first.bytes().any(|b| {
+            matches!(
+                b,
+                b';' | b'\'' | b'"' | b'`' | b'$' | b'|' | b'&' | b'(' | b')' | b'<' | b'>' | b'\\'
+            )
+        }) {
+            return None;
+        }
+        let base = first.rsplit('/').next()?;
+        if base.is_empty()
+            || matches!(base, "." | "..")
+            || base.len() > 64
+            || !base
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return None;
+        }
+        if GENERIC_RUNNER_BINS
+            .iter()
+            .any(|runner| runner.eq_ignore_ascii_case(base))
+        {
+            return None;
+        }
+        Some(base)
+    }
+
+    /// 是否支持在终端行内 `?` 快捷指令中使用（配置了快捷运行参数或启用 ACP 桥接）。
+    pub(crate) fn supports_inline(&self) -> bool {
+        !self.inline_args.trim().is_empty() || self.acp
+    }
+
+    /// 构造内置 `acp-tty` 桥接命令前缀（`<acp-tty> --app <name> --cmd <command>`），
+    /// 供交互式 TUI 启动与行内 `?` 单次运行共用。
+    pub(crate) fn acp_tty_prefix(
+        &self,
+        acp_tty_exe: Option<&std::path::Path>,
+        is_remote: bool,
+    ) -> String {
+        let acp_bin = if is_remote {
+            "acp-tty".to_owned()
+        } else {
+            acp_tty_exe
+                .map(crate::paths::shell_quote_path)
+                .unwrap_or_else(|| "acp-tty".to_owned())
+        };
+        let app_name = crate::paths::shell_quote_single(self.name.trim());
+        format!("{acp_bin} --app {app_name} --cmd {}", self.command.trim())
+    }
+
+    /// 构造终端行内 `?` 无交互单次执行命令行；自动拼接启动命令、快捷运行参数与单引号转义后的 `prompt`。
+    pub(crate) fn render_inline_command(
+        &self,
+        prompt: &str,
+        acp_tty_exe: Option<&std::path::Path>,
+        is_remote: bool,
+    ) -> String {
+        let quoted_prompt = crate::paths::shell_quote_single(prompt);
+        let cmd = self.command.trim();
+        let args = self.inline_args.trim();
+        if !args.is_empty() {
+            if args.ends_with('=') {
+                format!("{cmd} {args}{quoted_prompt}")
+            } else {
+                format!("{cmd} {args} {quoted_prompt}")
+            }
+        } else if self.acp {
+            format!(
+                "{} --once -- {quoted_prompt}",
+                self.acp_tty_prefix(acp_tty_exe, is_remote)
+            )
+        } else {
+            String::new()
+        }
+    }
+}
+
 /// Agent 任务完成或需要关注时的通知方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AgentNotifyMode {
@@ -349,6 +458,8 @@ pub(crate) struct TincPrefs {
     pub remote_ipc_policy: RemoteIpcPolicy,
     /// 显式信任完整协作的远端 SSH 主机列表（命中后反向 IPC 提升为 `Full`）。
     pub trusted_remote_hosts: Vec<String>,
+    /// 用户手动添加的自定义 CLI / ACP Agent 列表（最多 16 条）。
+    pub custom_agents: Vec<CustomAgentConfig>,
     /// 相对默认值的稀疏快捷键覆盖表（`action_id -> canonical_chord`，显式禁绑为 `""`）。
     pub shortcuts: BTreeMap<String, String>,
 }
@@ -389,6 +500,7 @@ impl Default for TincPrefs {
             inline_agent_continue: true,
             remote_ipc_policy: RemoteIpcPolicy::ReadAndNotify,
             trusted_remote_hosts: Vec::new(),
+            custom_agents: Vec::new(),
             shortcuts: BTreeMap::new(),
         }
     }
@@ -597,6 +709,60 @@ impl TincPrefs {
                 }
             }
         }
+        let mut custom_agents: Vec<CustomAgentConfig> = Vec::new();
+        if let Some(arr) = obj
+            .get("custom_agents")
+            .or_else(|| obj.get("customAgents"))
+            .and_then(winc_config::Json::as_array)
+        {
+            for item in arr {
+                if custom_agents.len() >= MAX_CUSTOM_AGENTS {
+                    break;
+                }
+                let Some(map) = item.as_object() else {
+                    continue;
+                };
+                let Some(raw_name) = map.get("name").and_then(winc_config::Json::as_str) else {
+                    continue;
+                };
+                let name: String = raw_name
+                    .trim()
+                    .chars()
+                    .take(MAX_CUSTOM_AGENT_NAME_CHARS)
+                    .collect();
+                let Some(command) = map
+                    .get("command")
+                    .and_then(winc_config::Json::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                if name.is_empty()
+                    || custom_agents
+                        .iter()
+                        .any(|a| a.name.eq_ignore_ascii_case(&name))
+                {
+                    continue;
+                }
+                let inline_args = map
+                    .get("inline_args")
+                    .or_else(|| map.get("inlineArgs"))
+                    .and_then(winc_config::Json::as_str)
+                    .map(|s| s.trim().to_owned())
+                    .unwrap_or_default();
+                let acp = map
+                    .get("acp")
+                    .and_then(winc_config::Json::as_bool)
+                    .unwrap_or(false);
+                custom_agents.push(CustomAgentConfig {
+                    name,
+                    command: command.to_owned(),
+                    inline_args,
+                    acp,
+                });
+            }
+        }
         let mut shortcuts = BTreeMap::new();
         if let Some(map) = obj.get("shortcuts").and_then(winc_config::Json::as_object) {
             for (k, v) in map {
@@ -652,6 +818,7 @@ impl TincPrefs {
             inline_agent_continue,
             remote_ipc_policy,
             trusted_remote_hosts,
+            custom_agents,
             shortcuts,
         }
     }
@@ -778,6 +945,33 @@ impl TincPrefs {
                 w.field_array("trustedRemoteHosts", |w| {
                     for host in &self.trusted_remote_hosts {
                         w.val_str(host);
+                    }
+                });
+            }
+            if !self.custom_agents.is_empty() {
+                w.field_array("custom_agents", |w| {
+                    for agent in &self.custom_agents {
+                        let name: String = agent
+                            .name
+                            .trim()
+                            .chars()
+                            .take(MAX_CUSTOM_AGENT_NAME_CHARS)
+                            .collect();
+                        let command = agent.command.trim();
+                        if name.is_empty() || command.is_empty() {
+                            continue;
+                        }
+                        w.object(|w| {
+                            w.field_str("name", &name);
+                            w.field_str("command", command);
+                            let args = agent.inline_args.trim();
+                            if !args.is_empty() {
+                                w.field_str("inline_args", args);
+                            }
+                            if agent.acp {
+                                w.field_bool("acp", true);
+                            }
+                        });
                     }
                 });
             }

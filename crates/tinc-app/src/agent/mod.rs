@@ -16,7 +16,7 @@ pub(crate) const TOOL_BLOCK_PREFIX: char = '▸';
 
 pub(crate) use command::{
     AgentPermissionMode, extra_args_has_session_flag, headless_command_preview,
-    resolve_agent_tui_shell, resolve_headless_command,
+    resolve_agent_tui_shell, resolve_custom_agent_tui_shell, resolve_headless_command,
 };
 pub(crate) use setup::{
     SKILL_MD, detect_installed_agents, hooks_snippet, install_all_for, install_hooks,

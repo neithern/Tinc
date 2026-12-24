@@ -138,7 +138,10 @@ impl TincApp {
                     w.field_bool("ended", pane.ended.is_some());
                     w.field_bool("locked", self.tabs_state.pane_ui.locked_panes.contains(&pane.id));
                     w.field_opt_str("tag", self.tabs_state.pane_ui.pane_tags.get(&pane.id).map(String::as_str));
-                    w.field_opt_str("agent", pane_agent_name(pane));
+                    w.field_opt_str(
+                        "agent",
+                        pane_agent_name_with_custom(pane, &self.prefs_state.prefs.custom_agents),
+                    );
                     if let Some((status, inferred)) = effective_status(pane) {
                         w.field_object("status", |w| write_status_json(w, &status, inferred));
                     }
@@ -923,6 +926,34 @@ pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
         .or_else(|| detect_agent_from_screen(tab))
 }
 
+/// 按用户自定义 Agent 的 `probe_binary_name()` 匹配前台进程名或窗口标题（词边界匹配，避免子串误判），
+/// 命中时返回对应自定义 Agent 的展示名称（本地与 SSH 远端均生效）。
+pub(super) fn detect_custom_agent_name<'a>(
+    tab: &TermTab,
+    custom_agents: &'a [super::settings::prefs::CustomAgentConfig],
+) -> Option<&'a str> {
+    if custom_agents.is_empty() || is_idle_shell_prompt(tab) {
+        return None;
+    }
+    let match_bin = |text: &str, bin: &str| -> bool {
+        if bin.contains('-') || bin.contains('.') {
+            contains_ci(text, bin)
+        } else {
+            text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|tok| tok.eq_ignore_ascii_case(bin))
+        }
+    };
+    for custom in custom_agents {
+        let Some(bin) = custom.probe_binary_name() else {
+            continue;
+        };
+        if match_bin(&tab.process, bin) || match_bin(&tab.title, bin) {
+            return Some(custom.name.as_str());
+        }
+    }
+    None
+}
+
 /// 返回窗格当前运行中的 Agent 名称（优先 OSC 7501 `app`，其次进程名与窗口标题；
 /// 已退出或已回到空闲 Shell 提示符时返回 `None`，避免退出 Agent 后残留旧类型）。
 pub(crate) fn pane_agent_name(pane: &TermTab) -> Option<&str> {
@@ -936,11 +967,20 @@ pub(crate) fn pane_agent_name(pane: &TermTab) -> Option<&str> {
         .or_else(|| detect_agent_name(pane))
 }
 
+/// 返回窗格当前运行中的 Agent 名称（包含用户自定义 Agent 前台进程/标题匹配）。
+pub(crate) fn pane_agent_name_with_custom<'a>(
+    pane: &'a TermTab,
+    custom_agents: &'a [super::settings::prefs::CustomAgentConfig],
+) -> Option<&'a str> {
+    pane_agent_name(pane).or_else(|| detect_custom_agent_name(pane, custom_agents))
+}
+
 /// 解析单个窗格对应的 `(Option<AgentKind>, 展示名称)`，供 Agent 面板列表与发送目标选择共用。
-pub(crate) fn pane_agent_info(
-    pane: &TermTab,
-) -> Option<(Option<crate::agent::AgentKind>, &str)> {
-    let raw = pane_agent_name(pane)?;
+pub(crate) fn pane_agent_info_with_custom<'a>(
+    pane: &'a TermTab,
+    custom_agents: &'a [super::settings::prefs::CustomAgentConfig],
+) -> Option<(Option<crate::agent::AgentKind>, &'a str)> {
+    let raw = pane_agent_name_with_custom(pane, custom_agents)?;
     let kind = crate::agent::AgentKind::from_name(raw);
     let display = kind.map_or(raw, |k| k.display_name());
     Some((kind, display))

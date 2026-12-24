@@ -602,7 +602,10 @@ impl TincApp {
         let agent = self
             .pane_agent_snapshot(pane.id)
             .and_then(|s| s.agent_name.as_deref())
-            .or_else(|| ipc_ops::pane_agent_info(pane).map(|(_, name)| name));
+            .or_else(|| {
+                ipc_ops::pane_agent_info_with_custom(pane, &self.prefs_state.prefs.custom_agents)
+                    .map(|(_, name)| name)
+            });
         Some(agent_panel::resolve_agent_pane_heading(agent, &pane.title, proc_name).to_owned())
     }
 

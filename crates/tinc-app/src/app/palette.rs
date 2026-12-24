@@ -67,6 +67,7 @@ pub(crate) enum ConnectTarget {
     HcLive { address: String, cwd: String },
     HcMachine(String),
     Agent(AgentKind),
+    CustomAgent(usize),
 }
 
 /// 二级子选择器条目动作。
@@ -75,6 +76,7 @@ pub(crate) enum SubPickerAction {
     UiTheme { dark: bool, id: String },
     TerminalTheme(Option<ThemeChoice>),
     NewAgent(AgentKind),
+    NewCustomAgent(usize),
     NewShell { program: String, args: Vec<String> },
 }
 
@@ -895,7 +897,13 @@ impl TincApp {
                 let agent_name = self
                     .pane_agent_snapshot(pane.id)
                     .and_then(|s| s.agent_name.as_deref())
-                    .or_else(|| super::ipc_ops::pane_agent_info(pane).map(|(_, name)| name));
+                    .or_else(|| {
+                        super::ipc_ops::pane_agent_info_with_custom(
+                            pane,
+                            &self.prefs_state.prefs.custom_agents,
+                        )
+                        .map(|(_, name)| name)
+                    });
                 let pane_tag = self
                     .tabs_state
                     .pane_ui
@@ -1027,6 +1035,14 @@ impl TincApp {
                 ConnectTarget::Agent(kind),
             ));
         }
+        for (idx, custom) in self.prefs_state.prefs.custom_agents.iter().enumerate() {
+            candidates.push((
+                custom.name.clone(),
+                custom.command.clone(),
+                if custom.acp { "ACP" } else { "Agent" },
+                ConnectTarget::CustomAgent(idx),
+            ));
+        }
 
         let mut scored = Vec::new();
         for (idx, (label, detail, tag, target)) in candidates.into_iter().enumerate() {
@@ -1132,6 +1148,14 @@ impl TincApp {
                         agent.default_binary_name().to_owned(),
                         false,
                         SubPickerAction::NewAgent(agent),
+                    ));
+                }
+                for (idx, custom) in self.prefs_state.prefs.custom_agents.iter().enumerate() {
+                    items.push((
+                        custom.name.clone(),
+                        custom.command.clone(),
+                        false,
+                        SubPickerAction::NewCustomAgent(idx),
                     ));
                 }
             }
@@ -1373,6 +1397,11 @@ impl TincApp {
                     }
                     ConnectTarget::HcMachine(name) => self.new_hc_tab_on_machine(name),
                     ConnectTarget::Agent(kind) => self.open_new_agent_tab(kind),
+                    ConnectTarget::CustomAgent(idx) => {
+                        if let Some(agent) = self.prefs_state.prefs.custom_agents.get(idx).cloned() {
+                            self.open_new_custom_agent_tab(&agent);
+                        }
+                    }
                 }
             }
             PaletteRow::SubItem { action, .. } => {
@@ -1400,6 +1429,12 @@ impl TincApp {
                     SubPickerAction::NewAgent(kind) => {
                         self.close_command_palette();
                         self.open_new_agent_tab(kind);
+                    }
+                    SubPickerAction::NewCustomAgent(idx) => {
+                        self.close_command_palette();
+                        if let Some(agent) = self.prefs_state.prefs.custom_agents.get(idx).cloned() {
+                            self.open_new_custom_agent_tab(&agent);
+                        }
                     }
                     SubPickerAction::NewShell { program, args } => {
                         self.close_command_palette();

@@ -475,7 +475,8 @@ impl TincApp {
         let is_active_ssh = self.transport_state.paste_state.pane_ssh.contains_key(&pane.id)
             || pane.remote_target.is_some();
         let is_busy = self.busy_pane_confirm_title(pane).is_some()
-            || ipc_ops::detect_agent_name(pane).is_some()
+            || ipc_ops::pane_agent_name_with_custom(pane, &self.prefs_state.prefs.custom_agents)
+                .is_some()
             || is_active_ssh;
         should_keep_daemon_session(
             self.transport_state.hc_runtime.config.local_keep_alive,
@@ -1562,7 +1563,8 @@ impl TincApp {
                 .as_ref()
                 .and_then(|s| s.app.as_deref())
                 .is_some_and(|app| !app.is_empty())
-                || ipc_ops::detect_agent_name(tab).is_some();
+                || ipc_ops::pane_agent_name_with_custom(tab, &self.prefs_state.prefs.custom_agents)
+                    .is_some();
             if !is_agent {
                 return None;
             }

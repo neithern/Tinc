@@ -533,20 +533,35 @@ fn pane_session_continue_tracks_agent_and_cwd() {
 fn pane_agent_remembered_per_pane_and_cleared_on_close() {
     let mut state = InlineAgentState::default();
     assert_eq!(state.pane_agent(1), None);
-    state.record_pane_agent(1, AgentKind::OpenCode);
-    state.record_pane_agent(2, AgentKind::Dsh);
-    assert_eq!(state.pane_agent(1), Some(AgentKind::OpenCode));
-    assert_eq!(state.pane_agent(2), Some(AgentKind::Dsh));
+    state.record_pane_agent(1, InlineAgentTarget::Builtin(AgentKind::OpenCode));
+    state.record_pane_agent(2, InlineAgentTarget::Builtin(AgentKind::Dsh));
+    assert_eq!(
+        state.pane_agent(1),
+        Some(InlineAgentTarget::Builtin(AgentKind::OpenCode))
+    );
+    assert_eq!(
+        state.pane_agent(2),
+        Some(InlineAgentTarget::Builtin(AgentKind::Dsh))
+    );
 
-    // 同一窗格切换后覆盖为最新选择
-    state.record_pane_agent(1, AgentKind::GrokBuild);
-    assert_eq!(state.pane_agent(1), Some(AgentKind::GrokBuild));
-    assert_eq!(state.pane_agent(2), Some(AgentKind::Dsh));
+    // 同一窗格切换后覆盖为最新选择（支持自定义 Agent 目标）
+    state.record_pane_agent(1, InlineAgentTarget::Custom("Forge".to_owned()));
+    assert_eq!(
+        state.pane_agent(1),
+        Some(InlineAgentTarget::Custom("Forge".to_owned()))
+    );
+    assert_eq!(
+        state.pane_agent(2),
+        Some(InlineAgentTarget::Builtin(AgentKind::Dsh))
+    );
 
     // 关闭窗格后仅清除对应窗格记录
     state.clear_pane_agent(1);
     assert_eq!(state.pane_agent(1), None);
-    assert_eq!(state.pane_agent(2), Some(AgentKind::Dsh));
+    assert_eq!(
+        state.pane_agent(2),
+        Some(InlineAgentTarget::Builtin(AgentKind::Dsh))
+    );
 }
 
 #[test]
@@ -554,7 +569,7 @@ fn sync_continue_state_preserves_manual_choice_and_clears_when_unavailable() {
     let mut prompt = InlineAgentPrompt {
         pane_id: 1,
         field: TextField::default(),
-        target_agent: Some(AgentKind::Claude),
+        target_agent: Some(InlineAgentTarget::Builtin(AgentKind::Claude)),
         attach_error_ctx: false,
         continue_available: true,
         continue_session: false,

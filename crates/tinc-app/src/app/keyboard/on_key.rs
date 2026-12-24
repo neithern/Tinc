@@ -123,7 +123,12 @@ impl TincApp {
                 let is_page_up = event.logical_key == Key::Named(NamedKey::PageUp);
                 let in_settings_field = matches!(
                     self.focus,
-                    Focus::SettingsSearch | Focus::SettingsHcPath | Focus::SettingsAgentArgs
+                    Focus::SettingsSearch
+                        | Focus::SettingsHcPath
+                        | Focus::SettingsAgentArgs
+                        | Focus::SettingsCustomAgentName
+                        | Focus::SettingsCustomAgentCommand
+                        | Focus::SettingsCustomAgentTemplate
                 );
                 if is_tab {
                     let forward = !m.shift_key();
@@ -188,7 +193,12 @@ impl TincApp {
             if event.logical_key == Key::Named(NamedKey::Escape) {
                 if matches!(
                     self.focus,
-                    Focus::SettingsSearch | Focus::SettingsHcPath | Focus::SettingsAgentArgs
+                    Focus::SettingsSearch
+                        | Focus::SettingsHcPath
+                        | Focus::SettingsAgentArgs
+                        | Focus::SettingsCustomAgentName
+                        | Focus::SettingsCustomAgentCommand
+                        | Focus::SettingsCustomAgentTemplate
                 ) && !self.ime.field_preedit.is_empty()
                 {
                     return;
@@ -201,6 +211,17 @@ impl TincApp {
                 }
                 if self.focus == Focus::SettingsAgentArgs {
                     self.cancel_agent_extra_args_edit();
+                    self.set_focus(Focus::Terminal);
+                    self.request_redraw();
+                    return;
+                }
+                if matches!(
+                    self.focus,
+                    Focus::SettingsCustomAgentName
+                        | Focus::SettingsCustomAgentCommand
+                        | Focus::SettingsCustomAgentTemplate
+                ) {
+                    self.settings.custom_agent_form.reset();
                     self.set_focus(Focus::Terminal);
                     self.request_redraw();
                     return;
@@ -249,6 +270,47 @@ impl TincApp {
                 {
                     self.settings.command_preview_copied = false;
                 }
+                self.reset_blink();
+                self.request_redraw();
+                return;
+            }
+            if matches!(
+                self.focus,
+                Focus::SettingsCustomAgentName
+                    | Focus::SettingsCustomAgentCommand
+                    | Focus::SettingsCustomAgentTemplate
+            ) {
+                if !self.ime.field_preedit.is_empty()
+                    && matches!(
+                        event.logical_key,
+                        Key::Named(
+                            NamedKey::Enter | NamedKey::ArrowUp | NamedKey::ArrowDown
+                        )
+                    )
+                {
+                    return;
+                }
+                if event.logical_key == Key::Named(NamedKey::Enter) {
+                    self.apply_settings_hit_effect(settings::Hit::CustomAgentSave, None);
+                    return;
+                }
+                let _ = self.clipboard_mut();
+                let clip = self.window_host.clipboard.as_mut();
+                let field = match self.focus {
+                    Focus::SettingsCustomAgentName => &mut self.settings.custom_agent_form.name,
+                    Focus::SettingsCustomAgentCommand => {
+                        &mut self.settings.custom_agent_form.command
+                    }
+                    _ => &mut self.settings.custom_agent_form.inline_template,
+                };
+                handle_field_key(
+                    field,
+                    event,
+                    self.pointer.input_state.modifiers,
+                    cmd,
+                    clip,
+                );
+                self.settings.custom_agent_form.error = None;
                 self.reset_blink();
                 self.request_redraw();
                 return;

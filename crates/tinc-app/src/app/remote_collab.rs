@@ -22,6 +22,7 @@ use crate::ipc::remote_proxy::RemoteIpcProxyGuard;
 
 use super::layout::TabLayout;
 use super::paste::SshSession;
+use super::settings::prefs::CustomAgentConfig;
 use super::terminal::TermTab;
 use super::{LinkTarget, NoticeLevel, SCROLLBACK, TincApp, terminal};
 
@@ -47,6 +48,8 @@ pub(crate) struct RemoteCapabilities {
     pub(crate) has_acp_tty: bool,
     /// 远端已安装 CLI Agent 位掩码（按 `AgentKind::bit()` 编码）。
     pub(crate) remote_agents_mask: u32,
+    /// 远端探测命中的用户自定义 Agent 名称列表（若配置了 `acp: true` 则同时要求远端具备 `acp-tty`）。
+    pub(crate) remote_custom_agents: Vec<String>,
     /// 探测完成时刻（用于 5 分钟 TTL 判断）。
     pub(crate) probed_at: Instant,
 }
@@ -63,6 +66,7 @@ impl RemoteCapabilities {
             || self.has_tinc_pty
             || self.has_acp_tty
             || self.remote_agents_mask != 0
+            || !self.remote_custom_agents.is_empty()
     }
 
     /// 构造用于标签悬停 Tooltip 的紧凑单行双语摘要（仅在悬停构建时调用，不在 `view::draw` 热路径分配）。
@@ -84,12 +88,17 @@ impl RemoteCapabilities {
         if !tinc_parts.is_empty() {
             sections.push(tinc_parts.join(" · "));
         }
-        if self.remote_agents_mask != 0 {
-            let names: Vec<&'static str> = AgentKind::ALL
+        if self.remote_agents_mask != 0 || !self.remote_custom_agents.is_empty() {
+            let mut names: Vec<&str> = AgentKind::ALL
                 .into_iter()
                 .filter(|&k| k != AgentKind::DshTty && (self.remote_agents_mask & k.bit()) != 0)
                 .map(AgentKind::display_name)
                 .collect();
+            for custom in &self.remote_custom_agents {
+                if !names.iter().any(|n| n.eq_ignore_ascii_case(custom)) {
+                    names.push(custom.as_str());
+                }
+            }
             if !names.is_empty() {
                 let shown = if names.len() <= 3 {
                     names.join(", ")
@@ -191,14 +200,26 @@ pub(super) const REMOTE_USER_PATH_EXPORT: &str = "PATH=\"$HOME/.local/bin:$HOME/
 for d in \"$HOME\"/.nvm/versions/node/*/bin \"$HOME\"/.fnm/node-versions/*/installation/bin; do [ -d \"$d\" ] && PATH=\"$d:$PATH\"; done; \
 export PATH;";
 
-/// 构造复合只读远端能力探测脚本（按 `AgentKind::ALL` 声明的全部 CLI 命令名自动生成）。
-fn build_remote_probe_script() -> String {
-    let mut bins: Vec<&'static str> = Vec::new();
+/// 构造复合只读远端能力探测脚本（按 `AgentKind::ALL` 声明的全部 CLI 命令名与用户自定义 Agent 合法命令名自动生成）。
+pub(crate) fn build_remote_probe_script(extra_bins: &[String]) -> String {
+    let mut bins: Vec<&str> = Vec::new();
     for kind in AgentKind::ALL {
         for &bin in kind.binary_names() {
             if !bins.contains(&bin) {
                 bins.push(bin);
             }
+        }
+    }
+    for extra in extra_bins {
+        let bin = extra.trim();
+        if !bin.is_empty()
+            && bin.len() <= 64
+            && bin
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+            && !bins.contains(&bin)
+        {
+            bins.push(bin);
         }
     }
     let list = bins.join(" ");
@@ -254,12 +275,17 @@ pub(crate) fn sanitize_tinc_version(raw: &str) -> Option<String> {
     None
 }
 
-/// 解析远端能力探测脚本的标准输出为 `RemoteCapabilities`。
-pub(crate) fn parse_remote_capabilities_output(stdout: &str, now: Instant) -> RemoteCapabilities {
+/// 解析远端能力探测脚本的标准输出为 `RemoteCapabilities`（含内置与自定义 Agent 命中判定）。
+pub(crate) fn parse_remote_capabilities_output(
+    stdout: &str,
+    custom_agents: &[CustomAgentConfig],
+    now: Instant,
+) -> RemoteCapabilities {
     let mut tinc_version = None;
     let mut has_tinc_pty = false;
     let mut has_acp_tty = false;
     let mut remote_agents_mask = 0u32;
+    let mut detected_bins: HashSet<&str> = HashSet::new();
 
     for raw_line in stdout.lines() {
         let line = raw_line.trim();
@@ -273,6 +299,9 @@ pub(crate) fn parse_remote_capabilities_output(stdout: &str, now: Instant) -> Re
             has_acp_tty = true;
         } else if let Some(bin) = line.strip_prefix("AGENT=") {
             let bin = bin.trim();
+            if !bin.is_empty() {
+                detected_bins.insert(bin);
+            }
             for kind in AgentKind::ALL {
                 if kind == AgentKind::DshTty {
                     continue;
@@ -288,11 +317,31 @@ pub(crate) fn parse_remote_capabilities_output(stdout: &str, now: Instant) -> Re
         remote_agents_mask |= AgentKind::DshTty.bit();
     }
 
+    let mut remote_custom_agents: Vec<String> = Vec::new();
+    for custom in custom_agents {
+        let Some(bin) = custom.probe_binary_name() else {
+            continue;
+        };
+        if !detected_bins.contains(bin) {
+            continue;
+        }
+        if custom.acp && !has_acp_tty {
+            continue;
+        }
+        if !remote_custom_agents
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(&custom.name))
+        {
+            remote_custom_agents.push(custom.name.clone());
+        }
+    }
+
     RemoteCapabilities {
         tinc_version,
         has_tinc_pty,
         has_acp_tty,
         remote_agents_mask,
+        remote_custom_agents,
         probed_at: now,
     }
 }
@@ -650,6 +699,12 @@ impl TincApp {
             .map(|c| c.remote_agents_mask)
     }
 
+    /// 返回指定远端 SSH 窗格已探测命中的用户自定义 Agent 名称列表（`None` 表示尚未探测或无复用通道）。
+    pub(crate) fn remote_probed_custom_agents_for_pane(&self, pane_id: u16) -> Option<&[String]> {
+        self.remote_capabilities_for_pane(pane_id)
+            .map(|c| c.remote_custom_agents.as_slice())
+    }
+
     /// 当 SSH 窗格收到有效远端输出/CWD/标题时，按需触发一次静默后台能力探测（带 5 分钟 TTL 与在途去重）。
     pub(crate) fn maybe_probe_remote_capabilities(&mut self, pane_id: u16) {
         let Some(session) = self.transport_state.paste_state.pane_ssh.get(&pane_id).cloned() else {
@@ -674,7 +729,12 @@ impl TincApp {
         let host_rollback = host.clone();
         let tx = self.runtime_caches.remote_collab.tx.clone();
         let wake = Arc::clone(&self.window_host.wake);
-        let script = build_remote_probe_script();
+        let custom_agents = self.prefs_state.prefs.custom_agents.clone();
+        let extra_bins: Vec<String> = custom_agents
+            .iter()
+            .filter_map(|a| a.probe_binary_name().map(str::to_owned))
+            .collect();
+        let script = build_remote_probe_script(&extra_bins);
         if !crate::worker::run_blocking(move || {
             let caps = build_control_master_ssh_cmd(&session, &script)
                 .and_then(|mut cmd| cmd.spawn().ok())
@@ -689,6 +749,7 @@ impl TincApp {
                         ..
                     } => Some(parse_remote_capabilities_output(
                         &String::from_utf8_lossy(&stdout),
+                        &custom_agents,
                         Instant::now(),
                     )),
                     _ => None,
@@ -821,7 +882,7 @@ exec cat -- \"$p\"' _ {quoted}"
                             .cache
                             .insert(host.clone(), c);
                         // 同步校正该主机上所有已打开或暂存的远端 `?` 草稿目标 Agent。
-                        let matching: Vec<(u16, Option<AgentKind>)> = self
+                        let matching: Vec<(u16, Option<super::inline_agent::InlineAgentTarget>)> = self
                             .tabs_state
                             .agent_panel
                             .inline_agent
@@ -837,13 +898,21 @@ exec cat -- \"$p\"' _ {quoted}"
                                         .get(&p.pane_id)
                                         .is_some_and(|s| s.display_host == host)
                             })
-                            .map(|p| (p.pane_id, p.target_agent))
+                            .map(|p| (p.pane_id, p.target_agent.clone()))
                             .collect();
-                        let updates: Vec<(u16, Option<AgentKind>, bool, bool)> = matching
+                        let updates: Vec<(
+                            u16,
+                            Option<super::inline_agent::InlineAgentTarget>,
+                            bool,
+                            bool,
+                        )> = matching
                             .into_iter()
                             .filter_map(|(pane_id, cur_target)| {
-                                let resolved =
-                                    self.resolve_inline_agent_target(pane_id, true, cur_target);
+                                let resolved = self.resolve_inline_agent_target(
+                                    pane_id,
+                                    true,
+                                    cur_target.as_ref(),
+                                );
                                 if resolved == cur_target {
                                     return None;
                                 }
@@ -851,9 +920,12 @@ exec cat -- \"$p\"' _ {quoted}"
                                     .pane_by_id(pane_id)
                                     .map(|t| t.cwd.clone())
                                     .unwrap_or_default();
-                                let avail = self.can_toggle_continue(resolved);
-                                let default_on =
-                                    self.default_continue_session(pane_id, resolved, &cwd);
+                                let avail = self.can_toggle_continue(resolved.as_ref());
+                                let default_on = self.default_continue_session(
+                                    pane_id,
+                                    resolved.as_ref(),
+                                    &cwd,
+                                );
                                 Some((pane_id, resolved, avail, default_on))
                             })
                             .collect();
@@ -867,7 +939,7 @@ exec cat -- \"$p\"' _ {quoted}"
                                 .chain(self.tabs_state.agent_panel.inline_agent.stashed.iter_mut())
                                 .filter(|p| p.pane_id == pane_id)
                             {
-                                prompt.target_agent = resolved;
+                                prompt.target_agent = resolved.clone();
                                 prompt.sync_continue_state(avail, default_on);
                             }
                         }
@@ -1159,7 +1231,7 @@ AGENT=codex\n\
 AGENT=gemini\n\
 AGENT=kiro-cli\n\
 AGENT=dsh\n";
-        let caps = parse_remote_capabilities_output(full, now);
+        let caps = parse_remote_capabilities_output(full, &[], now);
         assert_eq!(caps.tinc_version.as_deref(), Some("0.4.58"));
         assert!(caps.has_tinc_pty);
         assert!(caps.has_acp_tty);
@@ -1177,13 +1249,13 @@ AGENT=dsh\n";
         assert!(tip.contains("+"));
 
         let partial = "AGENT=opencode\nAGENT=unknown-cli\nTINC=invalid-version\n";
-        let caps_p = parse_remote_capabilities_output(partial, now);
+        let caps_p = parse_remote_capabilities_output(partial, &[], now);
         assert_eq!(caps_p.tinc_version, None);
         assert!(!caps_p.has_tinc_pty);
         assert!(!caps_p.has_acp_tty);
         assert_eq!(caps_p.remote_agents_mask, AgentKind::OpenCode.bit());
 
-        let empty = parse_remote_capabilities_output("noise\n\n", now);
+        let empty = parse_remote_capabilities_output("noise\n\n", &[], now);
         assert!(!empty.has_any());
         assert_eq!(empty.tooltip_summary(), None);
     }
@@ -1298,7 +1370,10 @@ AGENT=dsh\n";
     #[cfg(unix)]
     #[test]
     fn remote_probe_script_exits_zero_even_when_last_agent_is_missing() {
-        let script = build_remote_probe_script();
+        let extra = vec!["forge".to_owned(), "nonexistent-custom-agent-xyz".to_owned()];
+        let script = build_remote_probe_script(&extra);
+        assert!(script.contains("forge"));
+        assert!(script.contains("nonexistent-custom-agent-xyz"));
         // 以空 PATH 运行整个探测脚本，模拟远端未安装末尾 Agent 甚至未安装任何 Agent 的场景：
         // 脚本必须稳定返回退出码 0，不能因 `for` 循环末项缺失导致整次探测被丢弃。
         let out = Command::new("sh")
@@ -1314,5 +1389,44 @@ AGENT=dsh\n";
             out.status,
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    #[test]
+    fn parse_remote_capabilities_matches_custom_agents_and_enforces_acp_tty() {
+        let now = Instant::now();
+        let custom = vec![
+            CustomAgentConfig {
+                name: "Forge".to_owned(),
+                command: "/usr/local/bin/forge --tui".to_owned(),
+                inline_args: "-p".to_owned(),
+                acp: false,
+            },
+            CustomAgentConfig {
+                name: "MyAcp".to_owned(),
+                command: "my-acp --stdio".to_owned(),
+                inline_args: String::new(),
+                acp: true,
+            },
+        ];
+
+        // 远端无 `acp-tty` 时，仅命中普通自定义 CLI Agent，过滤依赖 `acp-tty` 的 ACP Agent。
+        let without_acp = "AGENT=forge\nAGENT=my-acp\n";
+        let caps_no_acp = parse_remote_capabilities_output(without_acp, &custom, now);
+        assert_eq!(caps_no_acp.remote_custom_agents, vec!["Forge".to_owned()]);
+        assert!(caps_no_acp.has_any());
+        let tip = caps_no_acp.tooltip_summary().expect("tooltip with custom agent");
+        assert!(tip.contains("Forge"));
+        assert!(!tip.contains("MyAcp"));
+
+        // 远端具备 `acp-tty` 时，普通自定义 CLI 与 ACP 自定义 Agent 均命中。
+        let with_acp = "ACP_TTY=1\nAGENT=forge\nAGENT=my-acp\n";
+        let caps_with_acp = parse_remote_capabilities_output(with_acp, &custom, now);
+        assert_eq!(
+            caps_with_acp.remote_custom_agents,
+            vec!["Forge".to_owned(), "MyAcp".to_owned()]
+        );
+        let tip2 = caps_with_acp.tooltip_summary().expect("tooltip with both");
+        assert!(tip2.contains("Forge"));
+        assert!(tip2.contains("MyAcp"));
     }
 }

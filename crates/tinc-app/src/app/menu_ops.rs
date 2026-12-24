@@ -281,7 +281,14 @@ impl TincApp {
             }
             MenuCommand::InlineAgentTarget(i) => {
                 if let Some(&kind) = crate::agent::AgentKind::ALL.get(i) {
-                    self.set_inline_agent_target(kind);
+                    self.set_inline_agent_target(super::inline_agent::InlineAgentTarget::Builtin(kind));
+                }
+            }
+            MenuCommand::InlineCustomAgentTarget(i) => {
+                if let Some(agent) = self.prefs_state.prefs.custom_agents.get(i) {
+                    self.set_inline_agent_target(super::inline_agent::InlineAgentTarget::Custom(
+                        agent.name.clone(),
+                    ));
                 }
             }
             MenuCommand::NewAgentTab(i) => {
@@ -289,6 +296,11 @@ impl TincApp {
                     && kind.supports_tui()
                 {
                     self.open_new_agent_tab(kind);
+                }
+            }
+            MenuCommand::NewCustomAgentTab(i) => {
+                if let Some(agent) = self.prefs_state.prefs.custom_agents.get(i).cloned() {
+                    self.open_new_custom_agent_tab(&agent);
                 }
             }
             MenuCommand::SettingChoice(idx) => {
@@ -927,22 +939,60 @@ impl TincApp {
         self.new_tab_with_shell(self.active_cwd(), Some(shell));
     }
 
-    /// 点击行内快捷指令的 Agent 图标时，在图标下方弹出与设置页同款的 Agent 选择菜单。
+    /// 在当前活动目录新建一个运行用户自定义 CLI / ACP Agent 的终端标签。
+    pub(super) fn open_new_custom_agent_tab(&mut self, agent: &settings::prefs::CustomAgentConfig) {
+        let shell = crate::agent::resolve_custom_agent_tui_shell(
+            agent,
+            self.config.terminal_shell.as_deref(),
+        );
+        self.new_tab_with_shell(self.active_cwd(), Some(shell));
+    }
+
+    /// 点击行内快捷指令的 Agent 图标时，在图标下方弹出与设置页同款的 Agent 选择菜单（含可用自定义 Agent）。
     pub(super) fn show_inline_agent_menu(&mut self, rect: Rect) {
-        let is_remote = self
-            .tabs_state.agent_panel.inline_agent
+        let Some((pane_id, is_remote, current)) = self
+            .tabs_state
+            .agent_panel
+            .inline_agent
             .active
             .as_ref()
-            .is_some_and(|p| p.is_remote);
+            .map(|p| (p.pane_id, p.is_remote, p.target_agent.clone()))
+        else {
+            return;
+        };
         if !is_remote {
             self.ensure_installed_agents_probed();
         }
-        let current = self.tabs_state.agent_panel.inline_agent.active.as_ref().and_then(|p| p.target_agent);
-        let entries = settings::agent_menu_entries(
+        let mut entries = settings::agent_menu_entries(
             self.inline_agent_target_mask(),
-            current,
+            current
+                .as_ref()
+                .and_then(super::inline_agent::InlineAgentTarget::builtin),
             MenuCommand::InlineAgentTarget,
         );
+        let custom_indices = self.available_inline_custom_agent_indices(pane_id, is_remote);
+        if !custom_indices.is_empty() {
+            if !entries.is_empty() {
+                entries.push(crate::menu::PopupEntry::Separator);
+            }
+            for idx in custom_indices {
+                let agent = &self.prefs_state.prefs.custom_agents[idx];
+                let checked = matches!(
+                    &current,
+                    Some(super::inline_agent::InlineAgentTarget::Custom(name))
+                        if name.eq_ignore_ascii_case(&agent.name)
+                );
+                entries.push(
+                    crate::menu::PopupEntry::checked(
+                        agent.name.clone(),
+                        MenuCommand::InlineCustomAgentTarget(idx),
+                        true,
+                        checked,
+                    )
+                    .with_custom_agent_icon(agent.name.clone()),
+                );
+            }
+        }
         if !entries.is_empty() {
             self.popup_menu_at(rect.x, rect.bottom() + MENU_BELOW_OFFSET, &entries);
         }
@@ -956,7 +1006,7 @@ impl TincApp {
         );
     }
 
-    /// 点击顶栏「新建 Agent 终端」按钮时，复用同款 Agent 菜单选择已安装且支持交互式 TUI 的 Agent 并新建终端运行。
+    /// 点击顶栏「新建 Agent 终端」按钮时，复用同款 Agent 菜单选择已安装且支持交互式 TUI 的 Agent（含自定义 Agent）并新建终端运行。
     pub(super) fn show_new_agent_tab_menu(&mut self, rect: Rect) {
         if !self.runtime_caches.probes.agents_probed {
             self.runtime_caches.probes.pending_new_agent_tab_menu = Some(rect);
@@ -965,7 +1015,25 @@ impl TincApp {
         }
         let tui_mask =
             crate::agent::AgentKind::filter_tui_mask(self.effective_installed_agents_mask());
-        let entries = settings::agent_menu_entries(tui_mask, None, MenuCommand::NewAgentTab);
+        let mut entries = settings::agent_menu_entries(tui_mask, None, MenuCommand::NewAgentTab);
+        if !self.prefs_state.prefs.custom_agents.is_empty() {
+            if !entries.is_empty() {
+                entries.push(crate::menu::PopupEntry::Separator);
+            }
+            for (idx, agent) in self.prefs_state.prefs.custom_agents.iter().enumerate() {
+                let entry = crate::menu::PopupEntry::item(
+                    agent.name.clone(),
+                    MenuCommand::NewCustomAgentTab(idx),
+                    true,
+                )
+                .with_custom_agent_icon(agent.name.clone());
+                entries.push(if agent.acp {
+                    entry.with_subtitle("ACP")
+                } else {
+                    entry
+                });
+            }
+        }
         if entries.is_empty() {
             self.notify_no_installed_agent();
             return;

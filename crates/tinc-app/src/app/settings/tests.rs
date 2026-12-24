@@ -667,6 +667,120 @@ fn hovered_setting_controls_map_to_their_setting_keys() {
 }
 
 #[test]
+fn custom_agent_probe_binary_filter_and_inline_command_quoting() {
+    use super::prefs::CustomAgentConfig;
+    use std::path::Path;
+
+    let ok_cli = CustomAgentConfig {
+        name: "Forge".to_owned(),
+        command: "/usr/local/bin/forge-cli".to_owned(),
+        inline_args: "-p".to_owned(),
+        acp: false,
+    };
+    assert_eq!(ok_cli.probe_binary_name(), Some("forge-cli"));
+    assert!(ok_cli.supports_inline());
+    assert_eq!(
+        ok_cli.render_inline_command("it's $(rm -rf /)", None, false),
+        "/usr/local/bin/forge-cli -p 'it'\\''s $(rm -rf /)'"
+    );
+
+    let eq_flag = CustomAgentConfig {
+        name: "Brief".to_owned(),
+        command: "brief_v2".to_owned(),
+        inline_args: "--prompt=".to_owned(),
+        acp: false,
+    };
+    assert_eq!(eq_flag.probe_binary_name(), Some("brief_v2"));
+    assert_eq!(
+        eq_flag.render_inline_command("hello world", None, false),
+        "brief_v2 --prompt='hello world'"
+    );
+
+    let acp_agent = CustomAgentConfig {
+        name: "LocalAcp".to_owned(),
+        command: "my-acp --stdio".to_owned(),
+        inline_args: String::new(),
+        acp: true,
+    };
+    assert!(acp_agent.supports_inline());
+    assert_eq!(
+        acp_agent.render_inline_command("fix 'bug'", Some(Path::new("/opt/tinc/acp-tty")), false),
+        "/opt/tinc/acp-tty --app 'LocalAcp' --cmd my-acp --stdio --once -- 'fix '\\''bug'\\'''"
+    );
+    assert_eq!(
+        acp_agent.render_inline_command("--help", Some(Path::new("/opt/tinc/acp-tty")), true),
+        "acp-tty --app 'LocalAcp' --cmd my-acp --stdio --once -- '--help'"
+    );
+
+    for bad_cmd in [
+        "sh -c foo",
+        "bash script.sh",
+        "python3 agent.py",
+        "npx my-agent",
+        "uvx agent",
+        "cargo run",
+        "env FOO=1 agent",
+        "forge;rm",
+        "'forge'",
+        "$(evil)",
+        "foo|bar",
+    ] {
+        let bad = CustomAgentConfig {
+            name: "Bad".to_owned(),
+            command: bad_cmd.to_owned(),
+            inline_args: String::new(),
+            acp: false,
+        };
+        assert_eq!(
+            bad.probe_binary_name(),
+            None,
+            "expected `{bad_cmd}` to be rejected"
+        );
+    }
+}
+
+#[test]
+fn custom_agents_prefs_json_roundtrip_and_limits() {
+    use super::prefs::{CustomAgentConfig, MAX_CUSTOM_AGENTS};
+
+    let def = TincPrefs::default();
+    assert!(def.custom_agents.is_empty());
+    assert!(!def.to_json_string().contains("custom_agents"));
+
+    let mut prefs = TincPrefs::default();
+    prefs.custom_agents.push(CustomAgentConfig {
+        name: "Forge".to_owned(),
+        command: "forge".to_owned(),
+        inline_args: "-p".to_owned(),
+        acp: false,
+    });
+    prefs.custom_agents.push(CustomAgentConfig {
+        name: "MyAcp".to_owned(),
+        command: "my-acp --stdio".to_owned(),
+        inline_args: String::new(),
+        acp: true,
+    });
+    let json = prefs.to_json_string();
+    assert!(json.contains("\"custom_agents\""));
+    assert!(json.contains("\"inline_args\""));
+    let parsed = TincPrefs::from_json_str(&json);
+    assert_eq!(parsed.custom_agents, prefs.custom_agents);
+
+    // 忽略大小写去重与上限 16 条校验
+    let mut many = TincPrefs::default();
+    for i in 0..(MAX_CUSTOM_AGENTS + 4) {
+        many.custom_agents.push(CustomAgentConfig {
+            name: format!("Agent{i}"),
+            command: format!("agent-{i}"),
+            inline_args: String::new(),
+            acp: false,
+        });
+    }
+    let parsed_many = TincPrefs::from_json_str(&many.to_json_string());
+    assert_eq!(parsed_many.custom_agents.len(), MAX_CUSTOM_AGENTS);
+}
+
+#[test]
 fn unrelated_settings_action_results_do_not_report_or_mark_agents_probed() {
     use super::SettingsActionResult;
     use crate::agent::{AgentKind, AgentStatus};

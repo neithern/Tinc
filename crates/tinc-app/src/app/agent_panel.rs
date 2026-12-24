@@ -540,10 +540,11 @@ impl TincApp {
                     now,
                     tracker,
                 );
-                let (agent_kind, agent_name) = match ipc_ops::pane_agent_info(pane) {
-                    Some((kind, name)) => (kind, Some(name.to_owned())),
-                    None => (None, None),
-                };
+                let (agent_kind, agent_name) =
+                    match ipc_ops::pane_agent_info_with_custom(pane, &self.prefs_state.prefs.custom_agents) {
+                        Some((kind, name)) => (kind, Some(name.to_owned())),
+                        None => (None, None),
+                    };
                 if transition.became_done_unread {
                     newly_done_notifies.push((agent_name.clone(), pane.label().to_owned()));
                 }
@@ -939,7 +940,9 @@ impl TincApp {
                 if pane.id == exclude_pane || pane.ended.is_some() {
                     continue;
                 }
-                if let Some((_, agent)) = ipc_ops::pane_agent_info(pane) {
+                if let Some((_, agent)) =
+                    ipc_ops::pane_agent_info_with_custom(pane, &self.prefs_state.prefs.custom_agents)
+                {
                     let tag = self
                         .tabs_state.pane_ui.pane_tags
                         .get(&pane.id)

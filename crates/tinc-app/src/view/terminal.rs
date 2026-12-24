@@ -885,7 +885,7 @@ fn draw_inline_agent_capsule(
     };
 
     let mut bounds = card;
-    if let Some(kind) = prompt.target_agent {
+    if let Some(target) = prompt.target_agent.as_ref() {
         // 将 Agent 图标与「↩ / +」会话切换合并为一枚浮动胶囊工具栏，复用窗格浮动工具栏同款
         // `draw_raised_surface` + `draw_button` 外观与间距。
         let btn_h = (card.h - 2.0 * FLOATING_TOOLBAR_PAD).clamp(14.0, BUTTON_SMALL);
@@ -946,7 +946,14 @@ fn draw_inline_agent_capsule(
             icon_size,
             icon_size,
         );
-        agent_icons::draw(frame, kind, icon_rect, p.text, pane_rect);
+        match target {
+            crate::app::inline_agent::InlineAgentTarget::Builtin(kind) => {
+                agent_icons::draw(frame, *kind, icon_rect, p.text, pane_rect);
+            }
+            crate::app::inline_agent::InlineAgentTarget::Custom(name) => {
+                agent_icons::draw_custom_badge(frame, app, name, icon_rect, p.accent, p.text, pane_rect);
+            }
+        }
         if prompt.attach_error_ctx {
             let dot_r = 2.0;
             let dot = Rect::new(
@@ -1011,7 +1018,7 @@ fn draw_inline_agent_capsule(
             let mut placeholder = std::mem::take(&mut *app.runtime_caches.render_cache.scratch.text.borrow_mut());
             placeholder.clear();
             placeholder.push_str(tr("告诉 ", "Tell "));
-            placeholder.push_str(kind.display_name());
+            placeholder.push_str(target.display_name());
             placeholder.push_str(tr(" 要做什么…", " what to do…"));
             let caret = draw_bar_field(app, frame, field_rect, &mut prompt.field, &placeholder, focused);
             *app.runtime_caches.render_cache.scratch.text.borrow_mut() = placeholder;

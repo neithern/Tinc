@@ -366,6 +366,9 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
             Focus::SettingsSearch
                 | Focus::SettingsHcPath
                 | Focus::SettingsAgentArgs
+                | Focus::SettingsCustomAgentName
+                | Focus::SettingsCustomAgentCommand
+                | Focus::SettingsCustomAgentTemplate
                 | Focus::ShortcutRecord
         );
     if keyboard_focus_active

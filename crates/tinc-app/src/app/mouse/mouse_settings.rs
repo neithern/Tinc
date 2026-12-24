@@ -39,7 +39,13 @@ impl TincApp {
             && y < header_h
         {
             self.cancel_shortcut_recording();
-            if self.focus == Focus::SettingsSearch {
+            if matches!(
+                self.focus,
+                Focus::SettingsSearch
+                    | Focus::SettingsCustomAgentName
+                    | Focus::SettingsCustomAgentCommand
+                    | Focus::SettingsCustomAgentTemplate
+            ) {
                 self.set_focus(Focus::Terminal);
             } else if matches!(self.focus, Focus::SettingsHcPath | Focus::SettingsAgentArgs) {
                 self.commit_active_settings_field();
@@ -123,6 +129,18 @@ impl TincApp {
                 self.commit_agent_extra_args();
             }
             self.set_focus(Focus::Terminal);
+        } else if matches!(
+            self.focus,
+            Focus::SettingsCustomAgentName
+                | Focus::SettingsCustomAgentCommand
+                | Focus::SettingsCustomAgentTemplate
+        ) && !matches!(
+            effect,
+            settings::HitEffect::FocusCustomAgentName
+                | settings::HitEffect::FocusCustomAgentCommand
+                | settings::HitEffect::FocusCustomAgentTemplate
+        ) {
+            self.set_focus(Focus::Terminal);
         }
         match effect {
             settings::HitEffect::ConfigChanged => {
@@ -159,6 +177,15 @@ impl TincApp {
             settings::HitEffect::OpenDefaultAgentMenu => self.show_default_agent_menu(),
             settings::HitEffect::FocusAgentExtraArgs => {
                 self.focus_settings_text_field(Focus::SettingsAgentArgs, pointer_click);
+            }
+            settings::HitEffect::FocusCustomAgentName => {
+                self.focus_settings_text_field(Focus::SettingsCustomAgentName, pointer_click);
+            }
+            settings::HitEffect::FocusCustomAgentCommand => {
+                self.focus_settings_text_field(Focus::SettingsCustomAgentCommand, pointer_click);
+            }
+            settings::HitEffect::FocusCustomAgentTemplate => {
+                self.focus_settings_text_field(Focus::SettingsCustomAgentTemplate, pointer_click);
             }
             settings::HitEffect::OpenSettingMenu(key) => self.show_setting_menu(key),
             #[cfg(target_os = "macos")]

@@ -68,27 +68,14 @@ pub(super) fn draw_agent_page(
 
     // 3. 已安装的 Agent（本机检测到的 CLI Agent 列表，支持刷新与一键配置）。
     let y = y + SETTINGS_GROUP_GAP;
-    let heading_rect = Rect::new(
-        x + SETTINGS_INSET,
-        y,
-        w - SETTINGS_INSET * 2.0,
-        SETTINGS_TITLE,
-    );
-    ui_text_small(
-        frame,
+    let (refresh_btn, y) = draw_heading_with_action(
         app,
-        heading_rect.x,
-        heading_rect,
+        frame,
+        x,
+        y,
+        w,
         tr("已安装的 Agent", "Installed Agents"),
-        p.text_dim,
         clip,
-    );
-    let btn_size = (SETTINGS_TITLE - 2.0).min(BUTTON);
-    let refresh_btn = Rect::new(
-        (heading_rect.right() - btn_size).round(),
-        (heading_rect.y + (heading_rect.h - btn_size) / 2.0).round(),
-        btn_size,
-        btn_size,
     );
     let refreshing = app.runtime_caches.probes.agents_probe_started_at.is_some();
     let refresh_hovered = !refreshing && app.settings.hover == Some(Hit::RefreshAgents);
@@ -105,11 +92,9 @@ pub(super) fn draw_agent_page(
     } else {
         icons::refresh(frame, center(refresh_btn), refresh_color, clip);
     }
-    let refresh_hit = refresh_btn.intersect(clip);
-    if !refreshing && refresh_hit.h > 0.0 && refresh_hit.w > 0.0 {
-        app.settings.hits.push((refresh_hit, Hit::RefreshAgents));
+    if !refreshing {
+        push_clipped_hit(&mut app.settings.hits, refresh_btn, clip, Hit::RefreshAgents);
     }
-    let y = heading_rect.bottom();
 
     let installed = std::mem::take(&mut app.settings.installed_agents);
     let total_rows = installed.len().max(1);
@@ -143,7 +128,354 @@ pub(super) fn draw_agent_page(
         }
     }
     app.settings.installed_agents = installed;
-    ag.bottom()
+    let y = ag.bottom() + SETTINGS_GROUP_GAP;
+
+    // 4. 自定义 Agent（手动添加轻量开源/自研 CLI 或 ACP Agent，联动新建终端、边栏、`?` 与远端 SSH 探测）。
+    draw_custom_agents_section(app, frame, clip, x, w, y)
+}
+
+/// 绘制分组标题与右侧对齐的图标按钮矩形，返回 `(按钮矩形, 下一行 y)`。
+fn draw_heading_with_action(
+    app: &App,
+    frame: &mut Frame<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    title: &str,
+    clip: Rect,
+) -> (Rect, f32) {
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
+    let p = &*palette;
+    let heading_rect = Rect::new(
+        x + SETTINGS_INSET,
+        y,
+        w - SETTINGS_INSET * 2.0,
+        SETTINGS_TITLE,
+    );
+    ui_text_small(
+        frame,
+        app,
+        heading_rect.x,
+        heading_rect,
+        title,
+        p.text_dim,
+        clip,
+    );
+    let btn_size = (SETTINGS_TITLE - 2.0).min(BUTTON);
+    let btn = Rect::new(
+        (heading_rect.right() - btn_size).round(),
+        (heading_rect.y + (heading_rect.h - btn_size) / 2.0).round(),
+        btn_size,
+        btn_size,
+    );
+    (btn, heading_rect.bottom())
+}
+
+/// 绘制「自定义 Agent」分组卡片（标题右侧 `+` 图标按钮 + 列表 + 图标删除按钮 + 可展开内联新增表单，零逐帧堆分配）。
+fn draw_custom_agents_section(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    clip: Rect,
+    x: f32,
+    w: f32,
+    y: f32,
+) -> f32 {
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
+    let p = &*palette;
+    let (add_btn, y) = draw_heading_with_action(
+        app,
+        frame,
+        x,
+        y,
+        w,
+        tr("自定义 Agent", "Custom Agents"),
+        clip,
+    );
+    let count = app.prefs_state.prefs.custom_agents.len();
+    let form_open = app.settings.custom_agent_form.open;
+    let can_add = count < crate::app::settings::prefs::MAX_CUSTOM_AGENTS;
+    let interactive = can_add || form_open;
+    let add_hovered = interactive && app.settings.hover == Some(Hit::AddCustomAgent);
+    draw_button(frame, p, add_btn, clip, add_hovered, form_open);
+    let add_color = if form_open || add_hovered {
+        p.text
+    } else if can_add {
+        p.text_dim
+    } else {
+        p.text_dim.alpha(0.45)
+    };
+    icons::plus(frame, center(add_btn), 9.0, add_color, clip);
+    push_clipped_hit(&mut app.settings.hits, add_btn, clip, Hit::AddCustomAgent);
+
+    let total_rows = if form_open { count + 5 } else { count.max(1) };
+    let card = Rect::new(x, y, w, SETTINGS_ROW * total_rows as f32);
+    frame.rect_clipped(card, RADIUS_CARD, p.group_bg, clip);
+
+    let mut ry = y;
+    if count == 0 && !form_open {
+        let empty_row = Rect::new(x, ry, w, SETTINGS_ROW);
+        ui_text(
+            frame,
+            app,
+            empty_row.x + SETTINGS_INSET,
+            empty_row,
+            tr("暂未添加自定义 Agent", "No custom Agents added"),
+            p.text_muted,
+            clip,
+        );
+        return card.bottom();
+    }
+    for idx in 0..count {
+        if idx > 0 {
+            draw_separator(frame, p, x, ry, w, clip);
+        }
+        let row = Rect::new(x, ry, w, SETTINGS_ROW);
+        draw_custom_agent_item_row(app, frame, row, idx, clip);
+        ry += SETTINGS_ROW;
+    }
+
+    if form_open {
+        if count > 0 {
+            draw_separator(frame, p, x, ry, w, clip);
+        }
+        // 1. 名称
+        let r_name = Rect::new(x, ry, w, SETTINGS_ROW);
+        draw_custom_agent_text_row(
+            app,
+            frame,
+            r_name,
+            tr("名称", "Name"),
+            tr("例如 Forge", "e.g. Forge"),
+            Focus::SettingsCustomAgentName,
+            Hit::CustomAgentNameInput,
+            clip,
+        );
+        ry += SETTINGS_ROW;
+        draw_separator(frame, p, x, ry, w, clip);
+
+        // 2. 启动命令
+        let r_cmd = Rect::new(x, ry, w, SETTINGS_ROW);
+        draw_custom_agent_text_row(
+            app,
+            frame,
+            r_cmd,
+            tr("启动命令", "Command"),
+            tr("例如 forge 或 my-acp --stdio", "e.g. forge or my-acp --stdio"),
+            Focus::SettingsCustomAgentCommand,
+            Hit::CustomAgentCommandInput,
+            clip,
+        );
+        ry += SETTINGS_ROW;
+        draw_separator(frame, p, x, ry, w, clip);
+
+        // 3. 可选快捷运行参数
+        let r_tpl = Rect::new(x, ry, w, SETTINGS_ROW);
+        draw_custom_agent_text_row(
+            app,
+            frame,
+            r_tpl,
+            tr("快捷运行参数", "Quick Run Args"),
+            tr("可选，如 -p 或 run", "Optional, e.g. -p or run"),
+            Focus::SettingsCustomAgentTemplate,
+            Hit::CustomAgentTemplateInput,
+            clip,
+        );
+        ry += SETTINGS_ROW;
+        draw_separator(frame, p, x, ry, w, clip);
+
+        // 4. ACP 协议开关
+        let r_acp = Rect::new(x, ry, w, SETTINGS_ROW);
+        let acp_on = app.settings.custom_agent_form.acp;
+        draw_switch_row(
+            app,
+            frame,
+            RowMeta::new(r_acp, clip, tr("ACP 协议", "ACP Protocol"), None),
+            acp_on,
+            Hit::CustomAgentAcpToggle,
+        );
+        ry += SETTINGS_ROW;
+        draw_separator(frame, p, x, ry, w, clip);
+
+        // 5. 错误/说明 + 取消/保存按钮
+        let r_act = Rect::new(x, ry, w, SETTINGS_ROW);
+        let save_label = tr("保存", "Save");
+        let cancel_label = tr("取消", "Cancel");
+        let save_w = pill_button_width(frame, app, save_label, 20.0, 0.0);
+        let cancel_w = pill_button_width(frame, app, cancel_label, 20.0, 0.0);
+        let bh = 24.0;
+        let by = (r_act.y + (r_act.h - bh) * 0.5).round();
+        let save_btn = Rect::new((r_act.right() - SETTINGS_INSET - save_w).round(), by, save_w, bh);
+        let cancel_btn = Rect::new((save_btn.x - 8.0 - cancel_w).round(), by, cancel_w, bh);
+        let msg_max_w = (cancel_btn.x - 10.0 - (r_act.x + SETTINGS_INSET)).max(0.0);
+        if msg_max_w > 16.0 {
+            let err_opt = app.settings.custom_agent_form.error.take();
+            if let Some(ref err) = err_opt {
+                let shown = truncate_end(frame, err, app.theme_state.fonts.ui_small, msg_max_w);
+                ui_text_small(frame, app, r_act.x + SETTINGS_INSET, r_act, &shown, p.error, clip);
+            } else if acp_on {
+                let hint = tr(
+                    "通过内置 acp-tty --cmd 桥接运行",
+                    "Bridged via built-in acp-tty --cmd",
+                );
+                let shown = truncate_end(frame, hint, app.theme_state.fonts.ui_small, msg_max_w);
+                ui_text_small(frame, app, r_act.x + SETTINGS_INSET, r_act, &shown, p.text_dim, clip);
+            }
+            app.settings.custom_agent_form.error = err_opt;
+        }
+        draw_pill_button(
+            app,
+            frame,
+            PillButton {
+                rect: cancel_btn,
+                label: cancel_label,
+                role: PillButtonRole::Secondary,
+                hovered: app.settings.hover == Some(Hit::CustomAgentCancel),
+                enabled: true,
+            },
+            clip,
+        );
+        push_clipped_hit(&mut app.settings.hits, cancel_btn, clip, Hit::CustomAgentCancel);
+        draw_pill_button(
+            app,
+            frame,
+            PillButton {
+                rect: save_btn,
+                label: save_label,
+                role: PillButtonRole::Primary,
+                hovered: app.settings.hover == Some(Hit::CustomAgentSave),
+                enabled: true,
+            },
+            clip,
+        );
+        push_clipped_hit(&mut app.settings.hits, save_btn, clip, Hit::CustomAgentSave);
+    }
+
+    card.bottom()
+}
+
+/// 绘制单条已添加自定义 Agent 展示行（图标、名称、命令/ACP 标识与右侧图标删除按钮）。
+fn draw_custom_agent_item_row(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    idx: usize,
+    clip: Rect,
+) {
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
+    let p = &*palette;
+    let icon_size = 16.0;
+    let icon_rect = Rect::new(
+        row.x + SETTINGS_INSET,
+        row.y + (row.h - icon_size) / 2.0,
+        icon_size,
+        icon_size,
+    );
+    let badge_name = app
+        .prefs_state
+        .prefs
+        .custom_agents
+        .get(idx)
+        .map_or("", |a| a.name.as_str());
+    super::super::agent_icons::draw_custom_badge(
+        frame,
+        app,
+        badge_name,
+        icon_rect,
+        p.accent,
+        p.text,
+        clip,
+    );
+
+    let del_size = (SETTINGS_ROW - 12.0).min(BUTTON);
+    let del_btn = Rect::new(
+        (row.right() - SETTINGS_INSET - del_size).round(),
+        (row.y + (row.h - del_size) * 0.5).round(),
+        del_size,
+        del_size,
+    );
+    let del_hovered = app.settings.hover == Some(Hit::DeleteCustomAgent(idx));
+    draw_button(frame, p, del_btn, clip, del_hovered, false);
+    let del_color = if del_hovered { p.error } else { p.text_dim };
+    icons::trash(frame, center(del_btn), del_color, clip);
+    push_clipped_hit(&mut app.settings.hits, del_btn, clip, Hit::DeleteCustomAgent(idx));
+
+    let text_x = icon_rect.right() + 8.0;
+    let max_right = del_btn.x - 10.0;
+    let mut name_buf =
+        std::mem::take(&mut *app.runtime_caches.render_cache.scratch.text.borrow_mut());
+    name_buf.clear();
+    if let Some(agent) = app.prefs_state.prefs.custom_agents.get(idx) {
+        name_buf.push_str(&agent.name);
+    }
+    let name_w = (max_right - text_x).max(0.0);
+    let name_shown = truncate_end(frame, &name_buf, app.theme_state.fonts.ui, name_w);
+    let name_end = ui_text(frame, app, text_x, row, &name_shown, p.text, clip);
+
+    name_buf.clear();
+    if let Some(agent) = app.prefs_state.prefs.custom_agents.get(idx) {
+        if agent.acp {
+            name_buf.push_str("ACP · ");
+        }
+        name_buf.push_str(&agent.command);
+    }
+    let detail_x = name_end + 10.0;
+    let detail_w = (max_right - detail_x).max(0.0);
+    if detail_w > 24.0 {
+        let shown = truncate_end(frame, &name_buf, app.theme_state.fonts.ui_small, detail_w);
+        ui_text_small(frame, app, detail_x, row, &shown, p.text_dim, clip);
+    }
+    *app.runtime_caches.render_cache.scratch.text.borrow_mut() = name_buf;
+}
+
+/// 绘制「自定义 Agent」表单的单行输入项。
+#[allow(clippy::too_many_arguments)]
+fn draw_custom_agent_text_row(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    label: &str,
+    placeholder: &str,
+    focus_kind: Focus,
+    hit: Hit,
+    clip: Rect,
+) {
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
+    let p = &*palette;
+    let ctrl_w = 260.0_f32.min((row.w * 0.54).max(140.0));
+    let rect = Rect::new(
+        (row.right() - SETTINGS_INSET - ctrl_w).round(),
+        (row.y + (row.h - SETTINGS_CONTROL_H) / 2.0).round(),
+        ctrl_w,
+        SETTINGS_CONTROL_H,
+    );
+    ui_text(frame, app, row.x + SETTINGS_INSET, row, label, p.text, clip);
+    let focused = app.window_host.flags.focused && app.focus == focus_kind;
+    field_box(app, frame, rect, p.editor_bg, focused, false);
+    let area = Rect::new(
+        rect.x + 8.0,
+        rect.y,
+        (rect.w - 16.0).max(0.0),
+        rect.h,
+    );
+    let mut field = match focus_kind {
+        Focus::SettingsCustomAgentName => {
+            std::mem::take(&mut app.settings.custom_agent_form.name)
+        }
+        Focus::SettingsCustomAgentCommand => {
+            std::mem::take(&mut app.settings.custom_agent_form.command)
+        }
+        _ => std::mem::take(&mut app.settings.custom_agent_form.inline_template),
+    };
+    let caret = draw_bar_field(app, frame, area, &mut field, placeholder, focused);
+    match focus_kind {
+        Focus::SettingsCustomAgentName => app.settings.custom_agent_form.name = field,
+        Focus::SettingsCustomAgentCommand => app.settings.custom_agent_form.command = field,
+        _ => app.settings.custom_agent_form.inline_template = field,
+    }
+    if caret.is_some() {
+        app.ime.cursor = caret;
+    }
+    push_clipped_hit(&mut app.settings.hits, rect, clip, hit);
 }
 
 /// 绘制「默认 Agent」原生下拉选择行（选中具体 Agent 时在名称前同步展示官方徽标）。
