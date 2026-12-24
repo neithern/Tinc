@@ -17,7 +17,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::*;
 
 mod ssh_control;
-pub(crate) use ssh_control::{close_ssh_control_masters, ssh_args_with_control};
+pub(crate) use ssh_control::{
+    close_ssh_control_masters, ssh_args_with_control, sweep_stale_ssh_control_sockets,
+};
 use ssh_control::BatchControlGuard;
 
 /// 单次上传到远端的最大总字节数（50 MiB，对齐上游 Winc）。
@@ -808,7 +810,7 @@ fn upload_to_remote(
         .map_or(0, |d| d.as_millis());
     // 多文件且没有既有 ControlPath 时，为本次批量上传临时复用连接，并在退出本函数时立即关闭。
     #[cfg(unix)]
-    let _batch_guard = BatchControlGuard(
+    let _batch_guard = BatchControlGuard::new(
         if session.control_path.is_none() && items.len() > 1 {
             crate::paths::ssh_control_dir().map(|d| {
                 d.join(format!(

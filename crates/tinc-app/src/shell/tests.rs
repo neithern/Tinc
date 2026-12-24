@@ -229,3 +229,26 @@ fn check_version_upgrade_triggers_only_on_strict_upgrade_and_never_downgrades_st
     assert_eq!(check_version_upgrade(Some("0.4.0"), "0.4.0"), (false, false));
     assert_eq!(check_version_upgrade(Some("0.4.0"), "0.3.161"), (false, false));
 }
+
+#[test]
+fn collect_restored_daemon_sessions_includes_normal_and_quick_windows_and_respects_restore_flag() {
+    use super::collect_restored_daemon_sessions;
+
+    let mut w1 = sample_window("/tmp/w1");
+    w1.tabs[0].panes[0].daemon_session = Some("s-100-1".to_owned());
+    let mut hc_pane = w1.tabs[0].panes[0].clone();
+    hc_pane.hc = Some("local/9".to_owned());
+    hc_pane.daemon_session = Some("should-ignore-hc".to_owned());
+    w1.tabs[0].panes.push(hc_pane);
+
+    let mut quick = sample_window("/tmp/quick");
+    quick.tabs[0].panes[0].daemon_session = Some("s-100-2".to_owned());
+
+    let ids = collect_restored_daemon_sessions(true, &[w1.clone()], Some(&quick));
+    assert_eq!(ids, vec!["s-100-1".to_owned(), "s-100-2".to_owned()]);
+
+    assert!(
+        collect_restored_daemon_sessions(false, &[w1], Some(&quick)).is_empty(),
+        "disabling session restore must leave keep_sessions empty so orphans are reaped"
+    );
+}

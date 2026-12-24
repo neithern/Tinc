@@ -18,7 +18,9 @@ use winc_pty::protocol::{IDLE_BUFFER, Message};
 /// 防止超时后迟到的旧 Ack 被下一次等待误消费。
 /// v3：`Hello` / `HelloAck` 与 `Attach` / `AttachResult` 同样携带并回显 `request_id`，
 /// 防止迟到的旧握手/附加响应满足后续等待。
-pub const PROTOCOL_VERSION: u32 = 3;
+/// v4：新增 `ReleaseClient`（窗口关闭/应用退出单帧移交保活清单并清理其余会话）与
+/// `ReconcileDetached`（启动后对账并清理未认领的空闲/已退出孤儿会话）。
+pub const PROTOCOL_VERSION: u32 = 4;
 /// 帧类型：透传 `winc_pty::protocol` 消息（`ToHelper` / `FromHelper`）。
 pub const FRAME_PTY: u8 = 0x01;
 /// 帧类型：Tinc 会话管理控制帧（`CtrlRequest` / `CtrlResponse`）。
@@ -38,6 +40,8 @@ mod req_tag {
     pub const DETACH: u8 = 4;
     pub const KILL: u8 = 5;
     pub const PRUNE_DETACHED: u8 = 6;
+    pub const RELEASE_CLIENT: u8 = 7;
+    pub const RECONCILE_DETACHED: u8 = 8;
 }
 
 /// 控制响应类型号。
@@ -85,6 +89,19 @@ pub enum CtrlRequest {
     Kill { session_id: String, request_id: u32 },
     /// 清理所有已退出且未附加的孤儿会话。
     PruneDetached { request_id: u32 },
+    /// 窗口关闭或应用退出时单帧结算当前客户端持有的全部会话：
+    /// 在 `keep_sessions` 内的分离转入后台保活，其余（含尚未消费 `SessionCreated` 的在途会话）立即终止。
+    ReleaseClient {
+        request_id: u32,
+        keep_sessions: Vec<String>,
+    },
+    /// 启动恢复对账：检查所有未附加会话，保留 `keep_sessions` 中的会话，
+    /// 并回收其余已退出或空闲会话（`kill_busy_unclaimed` 为真时一并回收未认领活跃会话）。
+    ReconcileDetached {
+        request_id: u32,
+        keep_sessions: Vec<String>,
+        kill_busy_unclaimed: bool,
+    },
 }
 
 /// 单个受管终端会话摘要。
@@ -290,6 +307,15 @@ fn put_opt_str(out: &mut Vec<u8>, s: Option<&str>) -> Result<(), ProtocolError> 
     }
 }
 
+fn put_str_list(out: &mut Vec<u8>, items: &[String]) -> Result<(), ProtocolError> {
+    let count = u32::try_from(items.len()).map_err(|_| ProtocolError("string list overflow"))?;
+    put_u32(out, count);
+    for item in items {
+        put_str(out, item)?;
+    }
+    Ok(())
+}
+
 struct BinReader<'a> {
     data: &'a [u8],
     pos: usize,
@@ -349,6 +375,18 @@ impl<'a> BinReader<'a> {
         } else {
             Ok(None)
         }
+    }
+
+    fn string_list(&mut self) -> Result<Vec<String>, ProtocolError> {
+        let count = self.u32()? as usize;
+        if count > 65_536 {
+            return Err(ProtocolError("string list count too large"));
+        }
+        let mut items = Vec::with_capacity(count.min(256));
+        for _ in 0..count {
+            items.push(self.string()?);
+        }
+        Ok(items)
     }
 
     fn finish(self) -> Result<(), ProtocolError> {
@@ -413,6 +451,24 @@ pub fn encode_ctrl_request(req: &CtrlRequest, out: &mut Vec<u8>) -> Result<(), P
             payload.push(req_tag::PRUNE_DETACHED);
             put_u32(&mut payload, *request_id);
         }
+        CtrlRequest::ReleaseClient {
+            request_id,
+            keep_sessions,
+        } => {
+            payload.push(req_tag::RELEASE_CLIENT);
+            put_u32(&mut payload, *request_id);
+            put_str_list(&mut payload, keep_sessions)?;
+        }
+        CtrlRequest::ReconcileDetached {
+            request_id,
+            keep_sessions,
+            kill_busy_unclaimed,
+        } => {
+            payload.push(req_tag::RECONCILE_DETACHED);
+            put_u32(&mut payload, *request_id);
+            put_str_list(&mut payload, keep_sessions)?;
+            payload.push(u8::from(*kill_busy_unclaimed));
+        }
     }
     encode_frame(FRAME_CTRL, &payload, out)
 }
@@ -446,6 +502,15 @@ pub fn decode_ctrl_request(payload: &[u8]) -> Result<CtrlRequest, ProtocolError>
         },
         req_tag::PRUNE_DETACHED => CtrlRequest::PruneDetached {
             request_id: r.u32()?,
+        },
+        req_tag::RELEASE_CLIENT => CtrlRequest::ReleaseClient {
+            request_id: r.u32()?,
+            keep_sessions: r.string_list()?,
+        },
+        req_tag::RECONCILE_DETACHED => CtrlRequest::ReconcileDetached {
+            request_id: r.u32()?,
+            keep_sessions: r.string_list()?,
+            kill_busy_unclaimed: r.bool()?,
         },
         _ => return Err(ProtocolError("unknown control request tag")),
     };
@@ -629,6 +694,15 @@ mod tests {
                 request_id: 42,
             },
             CtrlRequest::PruneDetached { request_id: 43 },
+            CtrlRequest::ReleaseClient {
+                request_id: 44,
+                keep_sessions: vec!["sess-01".to_owned(), "sess-03".to_owned()],
+            },
+            CtrlRequest::ReconcileDetached {
+                request_id: 45,
+                keep_sessions: vec!["sess-01".to_owned()],
+                kill_busy_unclaimed: false,
+            },
         ];
         for req in &requests {
             let mut wire = Vec::new();

@@ -478,58 +478,100 @@ impl TincApp {
         )
     }
 
-    /// 退出收尾前为刚发出的 `Spawn` 留出短暂窗口：排空迟到的 `SessionCreated`，
-    /// 避免快照漏掉新保活窗格、清理阶段又因映射缺失而留下孤儿会话。
+    /// 退出收尾前为刚发出的 `Spawn` 留出极短窗口：基于 `Condvar` 唤醒排空在途 `SessionCreated`，
+    /// 无在途创建（99.9%+ 场景）时 0ns 直接返回。
     pub(crate) fn await_pending_daemon_sessions(&mut self, timeout: Duration) {
         let deadline = Instant::now() + timeout;
         loop {
             self.drain_daemon_ctrl_events();
-            let pending = self.tabs_state.tabs.iter().flat_map(|tab| tab.panes()).any(|pane| {
-                pane.ended.is_none()
-                    && !self.transport_state.daemon_pool.pane_sessions.contains_key(&pane.id)
-                    && matches!(self.transport_state.daemon_pool.pane_routes.get(&pane.id), Some(Some(_)))
-            });
-            if !pending || Instant::now() >= deadline {
+            let pending_sock = self
+                .tabs_state
+                .tabs
+                .iter()
+                .flat_map(|tab| tab.panes())
+                .find_map(|pane| {
+                    if pane.ended.is_some()
+                        || self
+                            .transport_state
+                            .daemon_pool
+                            .pane_sessions
+                            .contains_key(&pane.id)
+                    {
+                        return None;
+                    }
+                    self.transport_state
+                        .daemon_pool
+                        .pane_routes
+                        .get(&pane.id)
+                        .and_then(|r| r.clone())
+                });
+            let Some(sock) = pending_sock else {
+                break;
+            };
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if let Some(dc) = self.daemon_client_for_socket(&sock) {
+                dc.wait_for_ctrl_activity(remaining.min(Duration::from_millis(15)));
+            } else {
                 break;
             }
-            std::thread::sleep(Duration::from_millis(5));
         }
         self.drain_daemon_ctrl_events();
     }
 
-    /// 优雅关窗或 `⌘Q` 退出时（在 `save_state()` 之后调用）：按 `LocalKeepAlive` 策略清理无需保留的空闲/已退出 daemon 会话。
-    ///
-    /// 逐条确认 `Kill` 后直接释放空闲连接；`tinc-pty --daemon` 在无存活会话且无活跃客户端时会自动立即退出。
+    /// 优雅关窗或 `⌘Q` 退出时（在 `save_state()` 之后调用）：对每个已连接的守护进程仅发送单帧
+    /// `ReleaseClient { keep_sessions }`，一次性由服务端原子分离保活会话并终止其余会话（含尚未消费
+    /// `SessionCreated` 的在途会话），随后立即释放连接。
     pub(crate) fn cleanup_daemon_sessions_on_close(&mut self, force_kill_all: bool) {
         self.drain_daemon_ctrl_events();
         let kill_all = force_kill_all || self.config.terminal_restore_session == Some(false);
-        let to_kill: Vec<u16> = self
-            .transport_state.daemon_pool
+        let pane_ids: Vec<u16> = self
+            .transport_state
+            .daemon_pool
             .pane_sessions
             .keys()
             .copied()
-            .filter(|&pane_id| {
-                kill_all
-                    || !self
-                        .pane_by_id(pane_id)
-                        .is_some_and(|p| self.should_keep_daemon_pane_on_close(p))
-            })
             .collect();
-        for pane_id in to_kill {
-            if let Some((session_id, sock_str)) = self.transport_state.daemon_pool.pane_sessions.remove(&pane_id) {
-                let sock = PathBuf::from(&sock_str);
-                if let Some(dc) = self.daemon_client_for_socket(&sock) {
-                    let _ = dc.kill(&session_id, Duration::from_millis(200));
+        let mut keep_by_sock: std::collections::HashMap<PathBuf, Vec<String>> =
+            std::collections::HashMap::new();
+        for pane_id in pane_ids {
+            let keep = !kill_all
+                && self
+                    .pane_by_id(pane_id)
+                    .is_some_and(|p| self.should_keep_daemon_pane_on_close(p));
+            if keep {
+                if let Some((session_id, sock_str)) =
+                    self.transport_state.daemon_pool.pane_sessions.get(&pane_id)
+                {
+                    keep_by_sock
+                        .entry(PathBuf::from(sock_str))
+                        .or_default()
+                        .push(session_id.clone());
                 }
-                self.transport_state.daemon_pool.pane_routes.remove(&pane_id);
+            } else {
+                self.transport_state
+                    .daemon_pool
+                    .pane_sessions
+                    .remove(&pane_id);
+                self.transport_state
+                    .daemon_pool
+                    .pane_routes
+                    .remove(&pane_id);
             }
         }
-        if !force_kill_all {
-            if matches!(self.transport_state.client, Some(PtyTransport::Daemon(_))) {
-                self.transport_state.client = None;
-                self.window_host.flags.ready = false;
-            }
-            self.transport_state.daemon_pool.aux_daemons.clear();
+
+        const RELEASE_ACK_BUDGET: Duration = Duration::from_millis(120);
+        if matches!(self.transport_state.client, Some(PtyTransport::Daemon(_)))
+            && let Some(PtyTransport::Daemon(dc)) = self.transport_state.client.take()
+        {
+            let keep = keep_by_sock.remove(dc.socket_path()).unwrap_or_default();
+            let _ = dc.release_client(keep, RELEASE_ACK_BUDGET);
+            self.window_host.flags.ready = false;
+        }
+        for (sock, dc) in std::mem::take(&mut self.transport_state.daemon_pool.aux_daemons) {
+            let keep = keep_by_sock.remove(&sock).unwrap_or_default();
+            let _ = dc.release_client(keep, RELEASE_ACK_BUDGET);
         }
     }
 

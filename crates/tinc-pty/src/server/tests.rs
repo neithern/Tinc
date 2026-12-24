@@ -1224,3 +1224,158 @@ fn attach_snapshot_requires_credit_before_delta() {
         "delta frame should follow client Credit: {pty:?}"
     );
 }
+
+#[test]
+fn release_client_detaches_kept_sessions_and_kills_rest_without_touching_other_clients() {
+    use super::conn::ClientConn;
+
+    let (s1, mut p1) = UnixStream::pair().expect("client 1 pair");
+    let (s2, _p2) = UnixStream::pair().expect("client 2 pair");
+    s1.set_nonblocking(true).unwrap();
+    s2.set_nonblocking(true).unwrap();
+    p1.set_nonblocking(true).unwrap();
+
+    let mut srv = DaemonServer::new(Duration::from_secs(60));
+    srv.clients.insert(1, ClientConn::new(s1));
+    srv.clients.insert(2, ClientConn::new(s2));
+
+    srv.sessions.insert(
+        "c1-keep".to_owned(),
+        make_test_session("c1-keep", Some((1, 1)), None, None),
+    );
+    srv.sessions.insert(
+        "c1-idle".to_owned(),
+        make_test_session("c1-idle", Some((1, 2)), None, None),
+    );
+    srv.sessions.insert(
+        "c2-live".to_owned(),
+        make_test_session("c2-live", Some((2, 1)), None, None),
+    );
+
+    srv.handle_ctrl_request(
+        1,
+        CtrlRequest::ReleaseClient {
+            request_id: 77,
+            keep_sessions: vec!["c1-keep".to_owned()],
+        },
+    );
+    srv.flush_all_clients();
+    let (_pty, ctrl) = read_from_peer(&mut p1);
+    assert!(matches!(
+        ctrl.as_slice(),
+        [CtrlResponse::Ack {
+            request_id: 77,
+            ok: true,
+            ..
+        }]
+    ));
+
+    // 保活清单中的会话已干净分离，未在清单中的同客户端会话已进入 closing，其他客户端会话完全不受影响。
+    assert_eq!(srv.sessions["c1-keep"].attached, None);
+    assert!(srv.sessions["c1-keep"].closing.is_none());
+    assert!(srv.sessions["c1-idle"].closing.is_some());
+    assert_eq!(srv.sessions["c2-live"].attached, Some((2, 1)));
+    assert!(srv.sessions["c2-live"].closing.is_none());
+}
+
+#[test]
+fn reconcile_detached_reaps_unclaimed_idle_orphans_and_protects_kept_busy_and_attached() {
+    use super::conn::ClientConn;
+    use winc_pty::protocol::{ProgramStatus, StatusState};
+
+    let (s1, mut p1) = UnixStream::pair().expect("client pair");
+    s1.set_nonblocking(true).unwrap();
+    p1.set_nonblocking(true).unwrap();
+
+    let mut srv = DaemonServer::new(Duration::from_secs(60));
+    srv.clients.insert(1, ClientConn::new(s1));
+
+    // 1. 待恢复清单中的 detached 空闲会话：必须保留。
+    srv.sessions.insert(
+        "kept-idle".to_owned(),
+        make_test_session("kept-idle", None, None, None),
+    );
+    // 2. 未在恢复清单中的 detached 空闲会话（含残留的 OSC 7501 `Done` 状态）：应被自动回收。
+    let mut done_orphan = make_test_session("orphan-idle", None, None, None);
+    done_orphan.last_status = Some(ProgramStatus {
+        state: StatusState::Done,
+        kind: None,
+        progress: None,
+        app: Some("Claude".to_owned()),
+        title: Some("Done".to_owned()),
+        msg: None,
+    });
+    srv.sessions.insert("orphan-idle".to_owned(), done_orphan);
+    // 3. 未在恢复清单中但正在运行活跃任务（如 OSC 7501 状态）的 detached 会话：默认保护不误杀。
+    let master_fd = {
+        use std::os::fd::FromRawFd as _;
+        let mut m = 0;
+        let mut s = 0;
+        // SAFETY: `m` 与 `s` 为有效栈上整数指针，其余可选参数传空指针；成功后关闭从端并将主端交给 `OwnedFd` 唯一接管。
+        unsafe {
+            let rc = libc::openpty(
+                &mut m,
+                &mut s,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
+            assert_eq!(rc, 0, "openpty");
+            libc::close(s);
+            std::os::fd::OwnedFd::from_raw_fd(m)
+        }
+    };
+    let mut busy_orphan = make_test_session("orphan-busy", None, None, None);
+    busy_orphan.master = Some(master_fd);
+    busy_orphan.last_status = Some(ProgramStatus {
+        state: StatusState::Working,
+        kind: None,
+        progress: None,
+        app: Some("Claude".to_owned()),
+        title: Some("Running".to_owned()),
+        msg: None,
+    });
+    srv.sessions.insert("orphan-busy".to_owned(), busy_orphan);
+
+    // 4. 已附加到当前窗口的新会话：即使不在恢复清单中也绝不受影响。
+    srv.sessions.insert(
+        "attached-new".to_owned(),
+        make_test_session("attached-new", Some((1, 1)), None, None),
+    );
+
+    srv.handle_ctrl_request(
+        1,
+        CtrlRequest::ReconcileDetached {
+            request_id: 88,
+            keep_sessions: vec!["kept-idle".to_owned()],
+            kill_busy_unclaimed: false,
+        },
+    );
+    srv.flush_all_clients();
+    let (_pty, ctrl) = read_from_peer(&mut p1);
+    assert!(matches!(
+        ctrl.as_slice(),
+        [CtrlResponse::Ack {
+            request_id: 88,
+            ok: true,
+            ..
+        }]
+    ));
+
+    assert!(srv.sessions["kept-idle"].closing.is_none());
+    assert!(srv.sessions["orphan-idle"].closing.is_some());
+    assert!(srv.sessions["orphan-busy"].closing.is_none());
+    assert!(srv.sessions["attached-new"].closing.is_none());
+
+    // 当用户显式设置 LocalKeepAlive::Off（`kill_busy_unclaimed = true`）时，未认领的活跃会话也一并清理。
+    srv.handle_ctrl_request(
+        1,
+        CtrlRequest::ReconcileDetached {
+            request_id: 89,
+            keep_sessions: vec!["kept-idle".to_owned()],
+            kill_busy_unclaimed: true,
+        },
+    );
+    assert!(srv.sessions["orphan-busy"].closing.is_some());
+    assert!(srv.sessions["kept-idle"].closing.is_none());
+}

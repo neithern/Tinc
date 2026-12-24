@@ -663,8 +663,9 @@ impl TincShell {
             let has_open_normal = self.windows.iter().any(WindowSlot::is_open_normal);
             for slot in &mut self.windows {
                 if slot.app.window_host.flags.should_close {
+                    slot.app.cancel_upload();
                     slot.app
-                        .await_pending_daemon_sessions(std::time::Duration::from_millis(250));
+                        .await_pending_daemon_sessions(std::time::Duration::from_millis(50));
                     slot.app.flush_pending_config_saves();
                     slot.app.discard_terminal_outputs();
                 }
@@ -876,6 +877,7 @@ impl TincShell {
         #[cfg(target_os = "linux")]
         crate::dbus_instance::stop_service();
         for slot in &mut self.windows {
+            slot.app.cancel_upload();
             slot.app.flush_pending_config_saves();
             slot.app.discard_terminal_outputs();
         }
@@ -884,7 +886,7 @@ impl TincShell {
         self.flush_settings_authority();
         for slot in &mut self.windows {
             slot.app
-                .await_pending_daemon_sessions(std::time::Duration::from_millis(250));
+                .await_pending_daemon_sessions(std::time::Duration::from_millis(50));
         }
         self.persist_windows_state(crate::app::tabs::SnapshotMode::Closing);
         for slot in &mut self.windows {
@@ -893,7 +895,7 @@ impl TincShell {
         crate::app::paste::close_ssh_control_masters();
         crate::paths::flush_async_writes();
         if let Some(marker) = self.running_marker.take() {
-            crate::app::output::mark_clean_exit(&marker);
+            marker.mark_clean_exit();
         }
     }
 }

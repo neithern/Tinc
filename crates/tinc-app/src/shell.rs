@@ -342,7 +342,7 @@ pub struct TincShell {
     show_welcome_help: bool,
     /// 已记录的最高运行版本号（保存 `state.json` 时沿用，防止旧版本退出时回退覆盖高版本）。
     recorded_version: String,
-    running_marker: Option<PathBuf>,
+    running_marker: Option<crate::app::output::RunningMarkerGuard>,
     /// 退出收尾是否已执行（防止 `RelaunchApp` → `exiting()` 重复执行）。
     exit_prepared: bool,
     /// 每日自动检查更新的最早触发时刻（含启动延迟与失败退避）。
@@ -398,10 +398,11 @@ impl TincShell {
         let prewarmed_transport = spawn_pty_prewarm(&proxy, &hc_config);
         let next_key = if prewarmed_transport.is_some() { 1 } else { 0 };
         let mut state = TincState::load();
-        let running_marker = crate::app::output::running_marker_path();
-        let crashed_last_time = running_marker
-            .as_deref()
-            .is_some_and(crate::app::output::mark_session_started);
+        let (crashed_last_time, running_marker) =
+            match crate::app::output::running_marker_path() {
+                Some(path) => crate::app::output::acquire_running_marker(&path),
+                None => (false, None),
+            };
         if !crashed_last_time {
             state.clear_outputs();
         }
@@ -449,13 +450,21 @@ impl TincShell {
         }
         let initial_focused = state.focused;
         let pending_windows = state.windows;
-        let quick_saved = state.quick_terminal;
+        let quick_saved = if restore_session {
+            state.quick_terminal
+        } else {
+            None
+        };
         let shared_state = SharedUiState {
             search_history: state.search_history,
             recent_remotes: state.recent_remotes,
         };
-        // 后台异步清理已失效的 tinc-pty daemon stale socket（绝不误删存活中的旧版本 daemon）。
-        tinc_pty::client::spawn_stale_socket_cleanup();
+        // 统一后台启动清理与孤儿会话对账（收口至通用阻塞池，零裸线程、零主线程等待）。
+        let restored_sessions =
+            collect_restored_daemon_sessions(restore_session, &pending_windows, quick_saved.as_ref());
+        let kill_busy_unclaimed =
+            hc_config.local_keep_alive == crate::app::hc::LocalKeepAlive::Off;
+        spawn_startup_hygiene(restored_sessions, kill_busy_unclaimed);
         let probe_hc_now =
             should_probe_hc_on_startup(&hc_config, &pending_windows, quick_saved.as_ref());
         let hc_available = if probe_hc_now {
@@ -962,4 +971,44 @@ fn should_probe_hc_on_startup(
         .flat_map(|w| w.tabs.iter())
         .flat_map(|t| t.panes.iter())
         .any(|p| p.hc.is_some())
+}
+
+/// 收集本次启动将恢复的全部本地保活会话 ID（包含普通窗口、错峰排队窗口与下拉终端快照）。
+pub(super) fn collect_restored_daemon_sessions(
+    restore_session: bool,
+    pending_windows: &[SavedWindow],
+    quick_saved: Option<&SavedWindow>,
+) -> Vec<String> {
+    if !restore_session {
+        return Vec::new();
+    }
+    let mut ids = Vec::new();
+    for sid in pending_windows
+        .iter()
+        .chain(quick_saved)
+        .flat_map(|w| w.tabs.iter())
+        .flat_map(|t| t.panes.iter())
+        .filter(|p| p.hc.is_none())
+        .filter_map(|p| p.daemon_session.as_deref())
+        .filter(|s| !s.is_empty())
+    {
+        if !ids.iter().any(|existing| existing == sid) {
+            ids.push(sid.to_owned());
+        }
+    }
+    ids
+}
+
+/// 统一后台启动清理与守护进程孤儿会话对账（收口到 `worker::run_blocking`，零裸线程、零首帧阻塞）：
+/// 1. 清理全协议版本已死的 `tinc-pty`、`tinc-ipc` 与 `tinc-ssh` 残留套接字/锁/指针文件；
+/// 2. 当确认本机无其他存活 Tinc GUI 实例时，与当前活跃 `tinc-pty --daemon` 对账并回收未认领的空闲/已退出孤儿会话。
+fn spawn_startup_hygiene(restored_sessions: Vec<String>, kill_busy_unclaimed: bool) {
+    let _ = crate::worker::run_blocking(move || {
+        tinc_pty::client::cleanup_stale_sockets();
+        let ipc_sweep = crate::ipc::sweep_stale_ipc_sockets();
+        crate::app::paste::sweep_stale_ssh_control_sockets();
+        if ipc_sweep.other_live_instances == 0 {
+            tinc_pty::client::reconcile_active_detached(restored_sessions, kill_busy_unclaimed);
+        }
+    });
 }

@@ -165,21 +165,55 @@ pub(crate) fn running_marker_path() -> Option<PathBuf> {
     state::state_path().map(|p| p.with_file_name("running"))
 }
 
-/// 启动时登记运行中标记：若上次遗留了标记文件说明发生过异常退出/崩溃，返回 `true`。
-/// 标记内容通过后台单写者异步原子落盘，避免阻塞首帧前主线程 I/O。
-pub(crate) fn mark_session_started(marker: &Path) -> bool {
-    let crashed = marker.exists();
-    crate::paths::enqueue_write_atomic(
-        marker.to_path_buf(),
-        format!("{}\n", std::process::id()),
-        false,
-    );
-    crashed
+/// 持有崩溃检测运行标记的进程生命周期守卫。
+pub(crate) struct RunningMarkerGuard {
+    #[cfg(unix)]
+    inner: Option<tinc_pty::ProcessLockGuard>,
+    #[cfg(not(unix))]
+    path: PathBuf,
 }
 
-/// 正常退出事件循环时移除运行中标记，确保下次启动不会回放上次命令输出。
-pub(crate) fn mark_clean_exit(marker: &Path) {
-    let _ = std::fs::remove_file(marker);
+impl RunningMarkerGuard {
+    /// 正常退出事件循环时清理运行中标记并释放锁，确保下次启动不会误回放上次命令输出。
+    pub(crate) fn mark_clean_exit(self) {
+        #[cfg(unix)]
+        if let Some(lock) = self.inner {
+            lock.clean_exit();
+        }
+        #[cfg(not(unix))]
+        let _ = std::fs::remove_file(self.path);
+    }
+}
+
+/// 启动时获取崩溃检测运行标记：返回 `(上次是否发生过异常崩溃, 本次运行守卫)`。
+///
+/// Unix 下基于内核 `flock(LOCK_EX | LOCK_NB)`：
+/// - 另一存活实例正持有锁时返回 `(false, None)`，避免多实例误判崩溃；
+/// - 进程崩溃或被 `SIGKILL` 时内核自动释放 `flock` 而保留非空标记文件，下次启动即精确识别崩溃。
+pub(crate) fn acquire_running_marker(marker: &Path) -> (bool, Option<RunningMarkerGuard>) {
+    #[cfg(unix)]
+    {
+        let (crashed, guard) = tinc_pty::acquire_crash_marker(marker);
+        (
+            crashed,
+            guard.map(|inner| RunningMarkerGuard { inner: Some(inner) }),
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let crashed = marker.exists();
+        crate::paths::enqueue_write_atomic(
+            marker.to_path_buf(),
+            format!("{}\n", std::process::id()),
+            false,
+        );
+        (
+            crashed,
+            Some(RunningMarkerGuard {
+                path: marker.to_path_buf(),
+            }),
+        )
+    }
 }
 
 fn is_safe_output_name(name: &str) -> bool {
@@ -324,19 +358,33 @@ mod tests {
         let marker = dir.join("running");
 
         // 首次启动：无残留标记，不视为崩溃。
-        assert!(!mark_session_started(&marker));
-        crate::paths::flush_async_writes();
+        let (crashed, guard1) = acquire_running_marker(&marker);
+        assert!(!crashed);
+        let guard1 = guard1.expect("first instance acquires running marker");
         assert!(marker.exists());
 
-        // 未调用 mark_clean_exit 即再次启动：检测到上次异常退出。
-        assert!(mark_session_started(&marker));
-        crate::paths::flush_async_writes();
+        // 同一实例仍存活持锁时，另一探测不得误判为崩溃。
+        #[cfg(unix)]
+        {
+            let (concurrent_crashed, concurrent_guard) = acquire_running_marker(&marker);
+            assert!(!concurrent_crashed);
+            assert!(concurrent_guard.is_none());
+        }
+
+        // 未调用 mark_clean_exit 直接析构（模拟进程崩溃释放内核 flock）：下次启动检测到异常退出。
+        drop(guard1);
+        let (crashed, guard2) = acquire_running_marker(&marker);
+        assert!(crashed);
+        let guard2 = guard2.expect("second instance acquires running marker after crash");
 
         // 正常退出后再次启动：标记已清除，不再视为崩溃。
-        mark_clean_exit(&marker);
+        guard2.mark_clean_exit();
         assert!(!marker.exists());
-        assert!(!mark_session_started(&marker));
-        crate::paths::flush_async_writes();
+        let (crashed, guard3) = acquire_running_marker(&marker);
+        assert!(!crashed);
+        if let Some(g) = guard3 {
+            g.mark_clean_exit();
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

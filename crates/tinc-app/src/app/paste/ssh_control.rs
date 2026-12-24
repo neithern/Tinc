@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// 记录本进程生命周期内是否实际创建过批量上传临时 `ControlMaster`（无创建时退出 0 开销跳过目录扫描与外部 `ssh` 调用）。
+#[cfg(unix)]
+static HAD_BATCH_SSH_CONTROL: AtomicBool = AtomicBool::new(false);
+
 /// 为 Tinc 发起的 `ssh` 参数注入 OpenSSH `ControlMaster` 复用选项，返回 `(实际启动参数, ControlPath)`。
 ///
 /// 显式设置 `ControlPersist=no`，避免 `exit` 退出 SSH 后 OpenSSH 派生常驻后台 `[mux]` 子进程，
@@ -44,11 +48,14 @@ fn close_ssh_control_socket(socket_path: &Path) {
     }
 }
 
-/// 退出应用时仅清理 Tinc 批量上传产生的临时 `b-*` OpenSSH 复用套接字，
+/// 退出应用时仅清理本进程批量上传产生的临时 `b-*` OpenSSH 复用套接字，
 /// 避免误杀 `LocalKeepAlive` 保活中的活跃 SSH 终端（后者已通过 `ControlPersist=no` 确保退出即灭）。
 pub(crate) fn close_ssh_control_masters() {
     #[cfg(unix)]
     {
+        if !HAD_BATCH_SSH_CONTROL.swap(false, Ordering::AcqRel) {
+            return;
+        }
         use std::os::unix::fs::FileTypeExt as _;
         let dir = crate::paths::ssh_control_dir_path();
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -67,9 +74,47 @@ pub(crate) fn close_ssh_control_masters() {
     }
 }
 
+/// 启动期后台清理上次崩溃或异常断连残留的已死 SSH `ControlMaster` 套接字（无需派生外部 `ssh` 子进程）。
+pub(crate) fn sweep_stale_ssh_control_sockets() {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt as _;
+        use std::os::unix::net::UnixStream;
+
+        let dir = crate::paths::ssh_control_dir_path();
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|ft| ft.is_socket()) {
+                continue;
+            }
+            let path = entry.path();
+            if let Err(err) = UnixStream::connect(&path)
+                && matches!(
+                    err.kind(),
+                    io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
+                )
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+}
+
 /// 批量上传临时 `ControlMaster` 守卫：上传结束、取消或失败时立即关闭后台 `[mux]` 进程。
 #[cfg(unix)]
 pub(super) struct BatchControlGuard(pub(super) Option<PathBuf>);
+
+#[cfg(unix)]
+impl BatchControlGuard {
+    pub(super) fn new(path: Option<PathBuf>) -> Self {
+        if path.is_some() {
+            HAD_BATCH_SSH_CONTROL.store(true, Ordering::Release);
+        }
+        Self(path)
+    }
+}
 
 #[cfg(unix)]
 impl Drop for BatchControlGuard {

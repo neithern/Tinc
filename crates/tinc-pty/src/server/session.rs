@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use winc_pty::Terminal;
-use winc_pty::protocol::{Block, Cursor, Frame, ProgramStatus, Size};
+use winc_pty::protocol::{Block, Cursor, Frame, ProgramStatus, Size, StatusState};
 
 use super::spawn::process_short_name;
 
@@ -215,6 +215,51 @@ impl Session {
             return None;
         }
         process_short_name(pgid).map(|name| (pgid, name))
+    }
+
+    /// 判定会话当前是否正在运行活跃任务（与 GUI 侧 `TermTab::busy` / Agent 状态对齐）：
+    /// 已退出、正在关闭或停留在空闲登录 Shell 提示符时返回 `false`。
+    pub(super) fn is_busy(&self) -> bool {
+        const SHELLS: &[&str] = &[
+            "zsh", "bash", "fish", "sh", "dash", "ksh", "tcsh", "csh", "nu",
+        ];
+        if self.closing.is_some()
+            || self.exited_code.is_some()
+            || self.eof
+            || self.master.is_none()
+        {
+            return false;
+        }
+        if self
+            .last_status
+            .as_ref()
+            .is_some_and(|st| matches!(st.state, StatusState::Working | StatusState::Blocked))
+        {
+            return true;
+        }
+        if self
+            .last_blocks
+            .last()
+            .is_some_and(|b| b.output.is_some() && b.end.is_none())
+        {
+            return true;
+        }
+        if let Some(master) = &self.master {
+            // SAFETY: `tcgetpgrp` 只读查询，`master` 为有效 PTY 主端描述符。
+            let pgid = unsafe { libc::tcgetpgrp(master.as_raw_fd()) };
+            if pgid > 0 {
+                if Some(pgid) != self.child_pid {
+                    return true;
+                }
+                if let Some(name) = process_short_name(pgid) {
+                    let trimmed = name.trim_start_matches('-');
+                    if !trimmed.is_empty() && !SHELLS.contains(&trimmed) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     #[cfg(test)]

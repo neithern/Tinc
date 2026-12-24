@@ -305,27 +305,58 @@ fn pointer_path() -> PathBuf {
     dir.join(format!("tinc-{user}.sock-path"))
 }
 
-/// 持有 IPC 监听资源，应用退出时自动清理本进程创建的 Socket 文件。
+/// 持有 IPC 监听资源，应用退出时自动清理本进程创建的 Socket 文件与存活锁。
 pub struct IpcGuard {
     path: PathBuf,
     #[cfg(unix)]
     created: std::sync::Arc<AtomicBool>,
+    #[cfg(unix)]
+    proc_lock: std::sync::Arc<std::sync::Mutex<Option<tinc_pty::ProcessLockGuard>>>,
 }
 
 impl Drop for IpcGuard {
     fn drop(&mut self) {
         #[cfg(unix)]
-        if !self.created.load(Ordering::Acquire) {
-            return;
+        let had_socket = self.created.load(Ordering::Acquire);
+        #[cfg(not(unix))]
+        let had_socket = true;
+
+        if had_socket {
+            let _ = std::fs::remove_file(&self.path);
+            let ptr = pointer_path();
+            if let Ok(saved) = std::fs::read_to_string(&ptr)
+                && Path::new(saved.trim()) == self.path
+            {
+                let _ = std::fs::remove_file(ptr);
+            }
         }
-        let _ = std::fs::remove_file(&self.path);
-        let ptr = pointer_path();
-        if let Ok(saved) = std::fs::read_to_string(&ptr)
-            && Path::new(saved.trim()) == self.path
+        #[cfg(unix)]
+        if let Some(lock) = self
+            .proc_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
         {
-            let _ = std::fs::remove_file(ptr);
+            lock.clean_exit();
         }
     }
+}
+
+/// 串行化本进程 `tinc-ipc` 绑定写指针与启动期 `sweep_stale_ipc_sockets`，防止删除刚写入的 `active.sock-path`。
+#[cfg(unix)]
+static IPC_POINTER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// 扫描私有 IPC 目录，基于内核 `flock` 零等待清理上次崩溃残留的 `tinc-<old_pid>.sock`，
+/// 并返回当前系统上其他存活 Tinc GUI 实例的数量。
+pub fn sweep_stale_ipc_sockets() -> tinc_pty::SweepSummary {
+    #[cfg(unix)]
+    {
+        let _guard = IPC_POINTER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(dir) = secure_ipc_dir() {
+            return tinc_pty::sweep_dead_socket_dir(&dir, "tinc-", Some(std::process::id()));
+        }
+    }
+    tinc_pty::SweepSummary::default()
 }
 
 /// 启动本地 Unix Socket 监听线程；主线程仅计算确定性 Socket 路径并写入 `SOCKET_PATH`，
@@ -345,6 +376,8 @@ pub fn start_server(
     let busy = std::sync::Arc::new(AtomicUsize::new(0));
     let created = std::sync::Arc::new(AtomicBool::new(false));
     let created_bg = std::sync::Arc::clone(&created);
+    let proc_lock = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let proc_lock_bg = std::sync::Arc::clone(&proc_lock);
     let bg_path = path.clone();
 
     std::thread::Builder::new()
@@ -358,18 +391,33 @@ pub fn start_server(
                 SOCKET_FAILED.store(true, Ordering::Release);
                 return;
             }
-            let _ = std::fs::remove_file(&bg_path);
-            let Ok(listener) = UnixListener::bind(&bg_path) else {
-                SOCKET_FAILED.store(true, Ordering::Release);
-                return;
+            let listener = {
+                let _ptr_guard = IPC_POINTER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(lock_guard) =
+                    tinc_pty::acquire_process_lock(&bg_path.with_extension("lock"))
+                else {
+                    SOCKET_FAILED.store(true, Ordering::Release);
+                    return;
+                };
+                *proc_lock_bg.lock().unwrap_or_else(|e| e.into_inner()) = Some(lock_guard);
+                let _ = std::fs::remove_file(&bg_path);
+                let Ok(listener) = UnixListener::bind(&bg_path) else {
+                    let _ = proc_lock_bg
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take();
+                    SOCKET_FAILED.store(true, Ordering::Release);
+                    return;
+                };
+                created_bg.store(true, Ordering::Release);
+                let _ = std::fs::set_permissions(&bg_path, std::fs::Permissions::from_mode(0o600));
+                let _ = crate::paths::write_atomic(
+                    &dir.join("active.sock-path"),
+                    &bg_path.to_string_lossy(),
+                    true,
+                );
+                listener
             };
-            created_bg.store(true, Ordering::Release);
-            let _ = std::fs::set_permissions(&bg_path, std::fs::Permissions::from_mode(0o600));
-            let _ = crate::paths::write_atomic(
-                &dir.join("active.sock-path"),
-                &bg_path.to_string_lossy(),
-                true,
-            );
 
             // 有界队列 + 按需惰性扩容的复用工作线程池（0 → 最多 `IPC_MAX_WORKERS` 条，避免每次连接新建线程）。
             // `busy` 统计排队中 + 处理中的总在途连接数，既严格限制总并发不超过 `MAX_CONCURRENT_IPC`，
@@ -455,7 +503,11 @@ pub fn start_server(
         })
         .ok()?;
 
-    Some(IpcGuard { path, created })
+    Some(IpcGuard {
+        path,
+        created,
+        proc_lock,
+    })
 }
 
 #[cfg(unix)]

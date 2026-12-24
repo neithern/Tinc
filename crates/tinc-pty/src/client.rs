@@ -53,7 +53,9 @@ fn ack_request_id(req: &CtrlRequest) -> Option<u32> {
         | CtrlRequest::Attach { request_id, .. }
         | CtrlRequest::Detach { request_id, .. }
         | CtrlRequest::Kill { request_id, .. }
-        | CtrlRequest::PruneDetached { request_id } => Some(*request_id),
+        | CtrlRequest::PruneDetached { request_id }
+        | CtrlRequest::ReleaseClient { request_id, .. }
+        | CtrlRequest::ReconcileDetached { request_id, .. } => Some(*request_id),
         CtrlRequest::ListSessions => None,
     }
 }
@@ -508,6 +510,19 @@ impl DaemonClient {
         lock(&self.shared.0).ctrl_inbox.pop_front()
     }
 
+    /// 基于内部 `Condvar` 等待下一条控制通知（如 `SessionCreated`）到达或超时，避免主线程 `sleep` 轮询。
+    pub fn wait_for_ctrl_activity(&self, timeout: Duration) {
+        let inbox = lock(&self.shared.0);
+        if !inbox.ctrl_inbox.is_empty() || inbox.closed {
+            return;
+        }
+        let _ = self
+            .shared
+            .1
+            .wait_timeout(inbox, timeout)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+
     /// 发送控制请求并按谓词精确匹配等待响应：不匹配的异步通知（如 `SessionCreated`）原样留在 `ctrl_inbox` 中，
     /// 交错到达的 `FRAME_PTY` 消息也保留在 `pty_inbox` 中不丢失。
     pub fn send_ctrl_and_wait_matching(
@@ -629,61 +644,104 @@ impl DaemonClient {
         }
     }
 
-    /// 分离指定会话（保留后台终端进程存活）。
-    #[allow(dead_code)]
-    pub fn detach(&self, session_id: &str, timeout: Duration) -> Result<(), String> {
-        let request_id = next_ctrl_request_id();
+    fn send_ctrl_expect_ack(
+        &self,
+        req: &CtrlRequest,
+        request_id: u32,
+        op: &str,
+        timeout: Duration,
+    ) -> Result<(), String> {
         match self.send_ctrl_and_wait_matching(
-            &CtrlRequest::Detach {
-                session_id: session_id.to_owned(),
-                request_id,
-            },
+            req,
             |r| matches!(r, CtrlResponse::Ack { request_id: rid, .. } if *rid == request_id),
             timeout,
         )? {
             CtrlResponse::Ack { ok: true, .. } => Ok(()),
             CtrlResponse::Ack {
                 ok: false, reason, ..
-            } => Err(reason.unwrap_or_else(|| "detach failed".to_owned())),
-            other => Err(format!("unexpected detach response: {other:?}")),
+            } => Err(reason.unwrap_or_else(|| format!("{op} failed"))),
+            other => Err(format!("unexpected {op} response: {other:?}")),
         }
+    }
+
+    /// 分离指定会话（保留后台终端进程存活）。
+    #[allow(dead_code)]
+    pub fn detach(&self, session_id: &str, timeout: Duration) -> Result<(), String> {
+        let request_id = next_ctrl_request_id();
+        self.send_ctrl_expect_ack(
+            &CtrlRequest::Detach {
+                session_id: session_id.to_owned(),
+                request_id,
+            },
+            request_id,
+            "detach",
+            timeout,
+        )
     }
 
     /// 彻底终止指定会话及其终端进程。
     #[allow(dead_code)]
     pub fn kill(&self, session_id: &str, timeout: Duration) -> Result<(), String> {
         let request_id = next_ctrl_request_id();
-        match self.send_ctrl_and_wait_matching(
+        self.send_ctrl_expect_ack(
             &CtrlRequest::Kill {
                 session_id: session_id.to_owned(),
                 request_id,
             },
-            |r| matches!(r, CtrlResponse::Ack { request_id: rid, .. } if *rid == request_id),
+            request_id,
+            "kill",
             timeout,
-        )? {
-            CtrlResponse::Ack { ok: true, .. } => Ok(()),
-            CtrlResponse::Ack {
-                ok: false, reason, ..
-            } => Err(reason.unwrap_or_else(|| "kill failed".to_owned())),
-            other => Err(format!("unexpected kill response: {other:?}")),
-        }
+        )
     }
 
     /// 清理所有未附加的后台会话。
     #[allow(dead_code)]
     pub fn prune_detached(&self, timeout: Duration) -> Result<(), String> {
         let request_id = next_ctrl_request_id();
-        match self.send_ctrl_and_wait_matching(
+        self.send_ctrl_expect_ack(
             &CtrlRequest::PruneDetached { request_id },
-            |r| matches!(r, CtrlResponse::Ack { request_id: rid, .. } if *rid == request_id),
+            request_id,
+            "prune_detached",
             timeout,
-        )? {
-            CtrlResponse::Ack { ok: true, .. } => Ok(()),
-            CtrlResponse::Ack {
-                ok: false, reason, ..
-            } => Err(reason.unwrap_or_else(|| "prune_detached failed".to_owned())),
-            other => Err(format!("unexpected prune_detached response: {other:?}")),
-        }
+        )
+    }
+
+    /// 窗口关闭或退出时单帧移交当前客户端持有的全部会话：保留 `keep_sessions` 后台保活，其余立即终止。
+    pub fn release_client(
+        &self,
+        keep_sessions: Vec<String>,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let request_id = next_ctrl_request_id();
+        self.send_ctrl_expect_ack(
+            &CtrlRequest::ReleaseClient {
+                request_id,
+                keep_sessions,
+            },
+            request_id,
+            "release_client",
+            timeout,
+        )
+    }
+
+    /// 启动对账：仅对未附加会话生效，保留 `keep_sessions` 并回收未认领的空闲/已退出会话。
+    pub fn reconcile_detached(
+        &self,
+        keep_sessions: Vec<String>,
+        kill_busy_unclaimed: bool,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let request_id = next_ctrl_request_id();
+        self.send_ctrl_expect_ack(
+            &CtrlRequest::ReconcileDetached {
+                request_id,
+                keep_sessions,
+                kill_busy_unclaimed,
+            },
+            request_id,
+            "reconcile_detached",
+            timeout,
+        )
     }
 
     /// 返回当前连接的 Unix Domain Socket 路径。
@@ -708,52 +766,41 @@ pub fn prune_active_detached() -> Result<Option<DaemonProbeInfo>, String> {
     Ok(DaemonClient::probe_active_info())
 }
 
-/// 扫描 `$TMPDIR/tinc-pty-<uid>/daemon-v<version>-*.sock` 并安全清理已失效的 stale socket
-/// （仅在连接返回 `ConnectionRefused`/`NotFound` 时删除，绝不误删存活中的旧版本 daemon）。
-pub fn cleanup_stale_sockets() {
-    #[cfg(unix)]
+/// 若当前存在存活的 `tinc pty-daemon`，与其对账并回收不在 `keep_sessions` 中的孤儿空闲/已退出会话
+/// （不会拉起新的守护进程）。
+pub fn reconcile_active_detached(keep_sessions: Vec<String>, kill_busy_unclaimed: bool) {
+    let Some(sock) = read_active_socket_path() else {
+        return;
+    };
+    let Ok(client) = DaemonClient::connect_socket(&sock) else {
+        return;
+    };
+    if client.hello(Duration::from_millis(250)).is_err() {
+        client.abort_connection();
+        return;
+    }
+    if client
+        .reconcile_detached(
+            keep_sessions,
+            kill_busy_unclaimed,
+            Duration::from_millis(400),
+        )
+        .is_err()
     {
-        // 与 `connect_or_spawn_with_wake` 串行化，避免在冷启动拉起新 daemon 窗口期并发探测或误删 `active-v*.path`。
-        let _spawn_lock = SpawnLockGuard::acquire();
-        let dir = super::protocol::daemon_runtime_dir();
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return;
-        };
-        let ptr = active_pointer_path();
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
-                continue;
-            };
-            if !name.starts_with(&format!("daemon-v{}-", PROTOCOL_VERSION))
-                || !name.ends_with(".sock")
-            {
-                continue;
-            }
-            match UnixStream::connect(&path) {
-                Ok(_) => {}
-                Err(err)
-                    if matches!(
-                        err.kind(),
-                        io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
-                    ) =>
-                {
-                    let _ = std::fs::remove_file(&path);
-                    if read_active_socket_path().as_deref() == Some(path.as_path()) {
-                        let _ = std::fs::remove_file(&ptr);
-                    }
-                }
-                Err(_) => {}
-            }
-        }
+        client.abort_connection();
     }
 }
 
-/// 在后台线程异步执行 stale socket 清理（不阻塞 GUI 冷启动首帧）。
-pub fn spawn_stale_socket_cleanup() {
-    let _ = std::thread::Builder::new()
-        .name("tinc-pty-cleanup".to_owned())
-        .spawn(cleanup_stale_sockets);
+/// 扫描 `$TMPDIR/tinc-pty-<uid>/` 中所有协议版本的 `daemon-v*-*.sock` / `.lock` 与指针文件，
+/// 基于内核 `flock`（历史遗留无锁文件回退 `connect`）安全清理已死守护进程残留。
+pub fn cleanup_stale_sockets() {
+    #[cfg(unix)]
+    {
+        // 与 `connect_or_spawn_with_wake` 串行化，避免在冷启动拉起新 daemon 窗口期交叉。
+        let _spawn_lock = SpawnLockGuard::acquire();
+        let dir = super::protocol::daemon_runtime_dir();
+        let _ = crate::sweep_dead_socket_dir(&dir, "daemon-v", None);
+    }
 }
 
 #[cfg(all(test, unix))]

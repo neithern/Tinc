@@ -635,6 +635,46 @@ impl DaemonServer {
                 }
                 self.queue_session_ack(client_id, true, request_id);
             }
+            CtrlRequest::ReleaseClient {
+                request_id,
+                keep_sessions,
+            } => {
+                for sess in self.sessions.values_mut() {
+                    if !sess
+                        .attached
+                        .is_some_and(|(owner, _)| owner == client_id)
+                    {
+                        continue;
+                    }
+                    if sess.closing.is_none()
+                        && keep_sessions.iter().any(|sid| sid == &sess.session_id)
+                    {
+                        sess.attached = None;
+                        sess.pasting = None;
+                    } else {
+                        sess.initiate_kill();
+                    }
+                }
+                self.queue_session_ack(client_id, true, request_id);
+            }
+            CtrlRequest::ReconcileDetached {
+                request_id,
+                keep_sessions,
+                kill_busy_unclaimed,
+            } => {
+                for sess in self.sessions.values_mut() {
+                    if sess.attached.is_some() || sess.closing.is_some() {
+                        continue;
+                    }
+                    if keep_sessions.iter().any(|sid| sid == &sess.session_id) {
+                        continue;
+                    }
+                    if kill_busy_unclaimed || !sess.is_busy() {
+                        sess.initiate_kill();
+                    }
+                }
+                self.queue_session_ack(client_id, true, request_id);
+            }
         }
     }
 
@@ -1264,6 +1304,9 @@ fn run_server(cfg: ServerConfig, external_stop: Option<Arc<AtomicBool>>) -> Resu
         daemon_socket_path(std::process::id())
     };
 
+    let lock_path = sock_path.with_extension("lock");
+    let daemon_lock = crate::acquire_process_lock(&lock_path)
+        .ok_or_else(|| format!("acquire lock {} failed", lock_path.display()))?;
     let _ = std::fs::remove_file(&sock_path);
     let listener = UnixListener::bind(&sock_path)
         .map_err(|e| format!("bind {} failed: {e}", sock_path.display()))?;
@@ -1377,6 +1420,7 @@ fn run_server(cfg: ServerConfig, external_stop: Option<Arc<AtomicBool>>) -> Resu
             let _ = std::fs::remove_file(ptr);
         }
     }
+    daemon_lock.clean_exit();
     Ok(())
 }
 
