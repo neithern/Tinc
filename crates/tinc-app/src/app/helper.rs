@@ -220,7 +220,6 @@ impl TincApp {
             && self.transport_state.hc_runtime.config.local_keep_alive != hc::LocalKeepAlive::Off
             && let Ok(dc) =
                 DaemonClient::connect_or_spawn_with_wake(&path, Some(Arc::clone(&self.window_host.wake)))
-            && dc.hello(Duration::from_secs(2)).is_ok()
         {
             let transport = PtyTransport::Daemon(Box::new(dc));
             transport.send(&ToHelper::Theme(pty_theme(&self.theme_state.terminal_palette)));
@@ -266,6 +265,9 @@ impl TincApp {
             if self.has_any_transport() {
                 self.poll_terminal();
             }
+        }
+        if !self.tabs_state.tabs.is_empty() {
+            self.request_redraw();
         }
     }
 
@@ -343,7 +345,6 @@ impl TincApp {
         let dc =
             DaemonClient::connect_or_spawn_with_wake(&helper_bin, Some(Arc::clone(&self.window_host.wake)))
                 .ok()?;
-        dc.hello(Duration::from_secs(2)).ok()?;
         let _ = dc.send(&ToHelper::Theme(pty_theme(&self.theme_state.terminal_palette)));
         let path = dc.socket_path().to_path_buf();
         if self.transport_state.client.is_none() {

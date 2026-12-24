@@ -226,9 +226,18 @@ impl TincShell {
         self.ensure_themes_ready();
         let (key, prewarmed_client, prewarm_pending) = if !is_settings_window {
             if let Some((pre_key, slot)) = self.prewarmed_transport.take() {
-                // 非阻塞认领：若后台 `tinc-pty` 预热已就绪则直接接管；若仍在握手，
-                // 先让首窗立即完成首帧绘制与显示，稍后由 `TincEvent::PrewarmReady` 无缝挂接。
-                let ready = slot.lock().ok().and_then(|mut g| g.take());
+                // 极短有界等待（最多 120ms）：覆盖常规 `tinc-pty --daemon` 15–50ms 冷启动窗口，
+                // 让 Linux / macOS 首帧直接带上标签页与终端，避免先闪空窗口；超时再非阻塞延后挂接。
+                const PREWARM_CLAIM_BUDGET: std::time::Duration =
+                    std::time::Duration::from_millis(120);
+                let ready = {
+                    let guard = slot.0.lock().unwrap_or_else(|e| e.into_inner());
+                    let (mut guard, _) = slot
+                        .1
+                        .wait_timeout_while(guard, PREWARM_CLAIM_BUDGET, |v| v.is_none())
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard.take()
+                };
                 match ready {
                     Some(client) => (pre_key, client, false),
                     None => {

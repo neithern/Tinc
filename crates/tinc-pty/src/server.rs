@@ -311,7 +311,6 @@ impl DaemonServer {
                     if stream.set_nonblocking(true).is_ok() {
                         let cid = self.next_client_id;
                         self.next_client_id += 1;
-                        self.had_client = true;
                         self.clients.insert(cid, ClientConn::new(stream));
                     }
                 }
@@ -423,6 +422,7 @@ impl DaemonServer {
                     );
                     return;
                 }
+                self.had_client = true;
                 let session_count = self
                     .sessions
                     .values()

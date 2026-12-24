@@ -772,6 +772,60 @@ fn short_lived_pty_final_output_precedes_exited() {
 }
 
 #[test]
+fn bare_probe_connect_does_not_trigger_idle_exit() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("tinc-pty-probe-idle-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let sock = tmp_dir.join("probe-idle.sock");
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let srv_stop = Arc::clone(&stop);
+    let srv_sock = sock.clone();
+    let srv_handle = std::thread::spawn(move || {
+        let cfg = ServerConfig {
+            socket_path: Some(srv_sock),
+            foreground: true,
+            idle_timeout: Duration::ZERO,
+        };
+        run_server(cfg, Some(srv_stop)).expect("daemon server ok");
+    });
+
+    // 模拟 `cleanup_stale_sockets` 的零字节探活连接并立刻断开。
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        if let Ok(probe) = UnixStream::connect(&sock) {
+            drop(probe);
+            break;
+        }
+        assert!(Instant::now() < deadline, "daemon socket did not appear");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // 给服务端留出处理探活 EOF 的时间窗口，确认不会误判 `had_client = true` 而提前退出。
+    std::thread::sleep(Duration::from_millis(80));
+
+    let client = DaemonClient::connect_socket(&sock).expect("daemon must stay alive after bare probe");
+    let (_, sessions) = client
+        .hello(Duration::from_secs(1))
+        .expect("real client hello must succeed after bare probe");
+    assert_eq!(sessions, 0);
+
+    // 真实客户端握手后断开，空闲超时为 0 时守护进程应迅速退出。
+    drop(client);
+    let exit_deadline = Instant::now() + Duration::from_secs(2);
+    while !srv_handle.is_finished() && Instant::now() < exit_deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        srv_handle.is_finished(),
+        "daemon should exit promptly after real client disconnects"
+    );
+    stop.store(true, Ordering::SeqCst);
+    let _ = srv_handle.join();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
 fn attach_and_detach_respect_session_ownership() {
     use super::conn::ClientConn;
 

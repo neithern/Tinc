@@ -53,7 +53,10 @@ impl StartupTrace {
 }
 
 /// 后台 `tinc-pty` 预热槽：`None` 表示仍在握手中，`Some(result)` 表示已结束（成功或失败）。
-type PrewarmSlot = Arc<Mutex<Option<Option<crate::app::helper::PtyTransport>>>>;
+type PrewarmSlot = Arc<(
+    Mutex<Option<Option<crate::app::helper::PtyTransport>>>,
+    std::sync::Condvar,
+)>;
 
 /// 后台预热工作线程的 RAII 兜底守卫：即使提前返回或 panic 也保证向槽位写入 `Some(None)` 并通知事件循环，避免主窗口永久等待。
 struct PrewarmNotifyGuard {
@@ -66,9 +69,11 @@ struct PrewarmNotifyGuard {
 impl PrewarmNotifyGuard {
     fn finish(mut self, transport: Option<crate::app::helper::PtyTransport>) {
         self.completed = true;
-        if let Ok(mut guard) = self.slot.lock() {
+        {
+            let mut guard = self.slot.0.lock().unwrap_or_else(|e| e.into_inner());
             *guard = Some(transport);
         }
+        self.slot.1.notify_all();
         let _ = self.proxy.send_event(TincEvent::PrewarmReady(self.key));
     }
 }
@@ -76,11 +81,13 @@ impl PrewarmNotifyGuard {
 impl Drop for PrewarmNotifyGuard {
     fn drop(&mut self) {
         if !self.completed {
-            if let Ok(mut guard) = self.slot.lock()
-                && guard.is_none()
             {
-                *guard = Some(None);
+                let mut guard = self.slot.0.lock().unwrap_or_else(|e| e.into_inner());
+                if guard.is_none() {
+                    *guard = Some(None);
+                }
             }
+            self.slot.1.notify_all();
             let _ = self.proxy.send_event(TincEvent::PrewarmReady(self.key));
         }
     }
@@ -727,7 +734,7 @@ fn spawn_pty_prewarm(
     let use_daemon_prewarm = hc_config.backend == crate::app::hc::TerminalBackend::Local
         && hc_config.local_keep_alive != crate::app::hc::LocalKeepAlive::Off;
     let helper_bin = crate::app::helper::helper_path()?;
-    let slot: PrewarmSlot = Arc::new(Mutex::new(None));
+    let slot: PrewarmSlot = Arc::new((Mutex::new(None), std::sync::Condvar::new()));
     let worker_slot = Arc::clone(&slot);
     let notify_proxy = proxy.clone();
     let wake_proxy = proxy.clone();
@@ -739,18 +746,21 @@ fn spawn_pty_prewarm(
             completed: false,
         };
         let transport = if use_daemon_prewarm {
+            let daemon_wake_proxy = wake_proxy.clone();
             let wake: tinc_pty::client::WakeFn = Arc::new(move || {
-                let _ = wake_proxy.send_event(TincEvent::Terminal(prewarmed_key));
+                let _ = daemon_wake_proxy.send_event(TincEvent::Terminal(prewarmed_key));
             });
-            if let Ok(dc) = tinc_pty::client::DaemonClient::connect_or_spawn_with_wake(
-                &helper_bin,
-                Some(wake),
-            ) && dc.hello(std::time::Duration::from_secs(2)).is_ok()
-            {
-                Some(crate::app::helper::PtyTransport::Daemon(Box::new(dc)))
-            } else {
-                None
-            }
+            tinc_pty::client::DaemonClient::connect_or_spawn_with_wake(&helper_bin, Some(wake))
+                .ok()
+                .map(|dc| crate::app::helper::PtyTransport::Daemon(Box::new(dc)))
+                .or_else(|| {
+                    // 守护进程预热失败时在后台直接回退直连 Pipe，避免主线程 `start_helper()` 重复再等一轮 daemon 拉起超时。
+                    winc_pty::client::Client::start(&helper_bin, move || {
+                        let _ = wake_proxy.send_event(TincEvent::Terminal(prewarmed_key));
+                    })
+                    .ok()
+                    .map(crate::app::helper::PtyTransport::Pipe)
+                })
         } else {
             winc_pty::client::Client::start(&helper_bin, move || {
                 let _ = wake_proxy.send_event(TincEvent::Terminal(prewarmed_key));

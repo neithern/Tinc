@@ -293,6 +293,14 @@ impl Drop for DaemonClient {
 }
 
 impl DaemonClient {
+    /// 在握手失败或探测异常时主动双向关闭连接，避免对端僵死导致 `reader_loop` 永久阻塞泄漏线程与 fd。
+    fn abort_connection(&self) {
+        #[cfg(unix)]
+        {
+            let _ = lock(&self.writer).stream.shutdown(Shutdown::Both);
+        }
+    }
+
     /// 连接到指定 Unix Domain Socket 路径（无 GUI 唤醒回调，用于探活与测试）。
     pub fn connect_socket(path: &Path) -> Result<Self, String> {
         Self::connect_socket_with_wake(path, None)
@@ -344,24 +352,45 @@ impl DaemonClient {
     }
 
     /// 带 GUI 唤醒回调的连接或自动拉起（通过 `flock` 串行化防止并发双实例竞态）。
+    ///
+    /// 返回的客户端已完成 `Hello` 活性握手：若现有 `active-v*.path` 指向垂死/残留守护进程，
+    /// 会在 250ms 内快速判定失效并直接拉起新守护进程，避免外层再白等 2 秒握手超时。
     pub fn connect_or_spawn_with_wake(
         helper_bin: &Path,
         wake: Option<WakeFn>,
     ) -> Result<Self, String> {
-        if let Some(sock) = read_active_socket_path()
-            && let Ok(client) = Self::connect_socket_with_wake(&sock, wake.clone())
+        const EXISTING_HELLO_TIMEOUT: Duration = Duration::from_millis(250);
+        const SPAWNED_HELLO_TIMEOUT: Duration = Duration::from_millis(400);
+
+        let try_existing = |sock: &Path, wake: &Option<WakeFn>| -> Option<Self> {
+            let client = Self::connect_socket_with_wake(sock, wake.clone()).ok()?;
+            if client.hello(EXISTING_HELLO_TIMEOUT).is_ok() {
+                Some(client)
+            } else {
+                client.abort_connection();
+                None
+            }
+        };
+
+        let first_sock = read_active_socket_path();
+        if let Some(sock) = first_sock.as_deref()
+            && let Some(client) = try_existing(sock, &wake)
         {
             return Ok(client);
         }
         #[cfg(unix)]
         let _spawn_lock = SpawnLockGuard::acquire();
-        // 持锁后二次检查，避免前一个并发调用刚完成拉起时重复 spawn。
-        if let Some(sock) = read_active_socket_path()
-            && let Ok(client) = Self::connect_socket_with_wake(&sock, wake.clone())
+        // 持锁后二次检查：仅当指针文件已变化（前一个并发调用刚完成拉起）时才再探测，
+        // 避免对同一个僵死 socket 重复等待 250ms。
+        let locked_sock = read_active_socket_path();
+        if locked_sock != first_sock
+            && let Some(sock) = locked_sock.as_deref()
+            && let Some(client) = try_existing(sock, &wake)
         {
             return Ok(client);
         }
-        std::process::Command::new(helper_bin)
+        let stale_sock = locked_sock;
+        let mut child = std::process::Command::new(helper_bin)
             .arg("--daemon")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -372,11 +401,22 @@ impl DaemonClient {
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline {
             if let Some(sock) = read_active_socket_path()
+                && stale_sock.as_ref() != Some(&sock)
                 && let Ok(client) = Self::connect_socket_with_wake(&sock, wake.clone())
             {
-                return Ok(client);
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                let hello_timeout = remaining
+                    .min(SPAWNED_HELLO_TIMEOUT)
+                    .max(Duration::from_millis(50));
+                if client.hello(hello_timeout).is_ok() {
+                    return Ok(client);
+                }
+                client.abort_connection();
             }
-            std::thread::sleep(Duration::from_millis(25));
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(format!("tinc pty-daemon exited early with status {status}"));
+            }
+            std::thread::sleep(Duration::from_millis(5));
         }
         Err("timed out waiting for tinc pty-daemon socket".to_owned())
     }
@@ -386,21 +426,33 @@ impl DaemonClient {
     pub fn probe_active() -> Option<(u32, usize)> {
         let sock = read_active_socket_path()?;
         let client = Self::connect_socket(&sock).ok()?;
-        client.hello(Duration::from_millis(300)).ok()
+        match client.hello(Duration::from_millis(300)) {
+            Ok(info) => Some(info),
+            Err(_) => {
+                client.abort_connection();
+                None
+            }
+        }
     }
 
     /// 探测当前活跃的 `tinc pty-daemon` 详情（PID、总会话数、未附加后台会话数）。
     pub fn probe_active_info() -> Option<DaemonProbeInfo> {
         let sock = read_active_socket_path()?;
         let client = Self::connect_socket(&sock).ok()?;
-        let (pid, session_count) = client.hello(Duration::from_millis(300)).ok()?;
+        let Ok((pid, session_count)) = client.hello(Duration::from_millis(300)) else {
+            client.abort_connection();
+            return None;
+        };
         let (total_sessions, detached_sessions) =
             match client.list_sessions(Duration::from_millis(300)) {
                 Ok(list) => {
                     let detached = list.iter().filter(|s| !s.attached).count();
                     (list.len(), detached)
                 }
-                Err(_) => (session_count, 0),
+                Err(_) => {
+                    client.abort_connection();
+                    (session_count, 0)
+                }
             };
         Some(DaemonProbeInfo {
             pid,
@@ -661,14 +713,13 @@ pub fn prune_active_detached() -> Result<Option<DaemonProbeInfo>, String> {
 pub fn cleanup_stale_sockets() {
     #[cfg(unix)]
     {
+        // 与 `connect_or_spawn_with_wake` 串行化，避免在冷启动拉起新 daemon 窗口期并发探测或误删 `active-v*.path`。
+        let _spawn_lock = SpawnLockGuard::acquire();
         let dir = super::protocol::daemon_runtime_dir();
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return;
         };
         let ptr = active_pointer_path();
-        let active_target = std::fs::read_to_string(&ptr)
-            .ok()
-            .map(|s| PathBuf::from(s.trim()));
         for entry in entries.flatten() {
             let path = entry.path();
             let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
@@ -688,7 +739,7 @@ pub fn cleanup_stale_sockets() {
                     ) =>
                 {
                     let _ = std::fs::remove_file(&path);
-                    if active_target.as_deref() == Some(path.as_path()) {
+                    if read_active_socket_path().as_deref() == Some(path.as_path()) {
                         let _ = std::fs::remove_file(&ptr);
                     }
                 }
