@@ -122,51 +122,17 @@ impl Page {
     pub(crate) const fn sections_for_platform(self, is_macos: bool) -> &'static [SettingSection] {
         use SettingKey as K;
 
-        const UI_ITEMS_MAC: &[SettingKey] = &[
+        const UI_ITEMS: &[SettingKey] = &[
             K::Language,
             K::Zoom,
-            K::WindowOpacity,
             K::WindowVibrancy,
+            K::WindowOpacity,
         ];
-        const UI_ITEMS_OTHER: &[SettingKey] = &[K::Language, K::Zoom, K::WindowOpacity];
 
-        const APPEARANCE_SECTIONS_MAC: &[SettingSection] = &[
+        const APPEARANCE_SECTIONS: &[SettingSection] = &[
             SettingSection {
                 title: SectionTitle::Tr("界面", "Interface"),
-                items: UI_ITEMS_MAC,
-            },
-            SettingSection {
-                title: SectionTitle::Tr("主题", "Theme"),
-                items: &[K::ThemeMode],
-            },
-            SettingSection {
-                title: SectionTitle::Tr("界面字体", "UI Font"),
-                items: &[K::UiFont, K::UiSize, K::UiFontWeight],
-            },
-            SettingSection {
-                title: SectionTitle::Tr("终端字体与排版", "Terminal Typography"),
-                items: &[
-                    K::TermFont,
-                    K::TermSize,
-                    K::TermFontWeight,
-                    K::TermLineHeight,
-                    K::TermPadding,
-                ],
-            },
-            SettingSection {
-                title: SectionTitle::Tr("光标与色彩", "Cursor & Colors"),
-                items: &[
-                    K::CursorStyle,
-                    K::CursorBlinking,
-                    K::Contrast,
-                    K::BoldBright,
-                ],
-            },
-        ];
-        const APPEARANCE_SECTIONS_OTHER: &[SettingSection] = &[
-            SettingSection {
-                title: SectionTitle::Tr("界面", "Interface"),
-                items: UI_ITEMS_OTHER,
+                items: UI_ITEMS,
             },
             SettingSection {
                 title: SectionTitle::Tr("主题", "Theme"),
@@ -300,13 +266,7 @@ impl Page {
         ];
 
         match self {
-            Page::Appearance => {
-                if is_macos {
-                    APPEARANCE_SECTIONS_MAC
-                } else {
-                    APPEARANCE_SECTIONS_OTHER
-                }
-            }
+            Page::Appearance => APPEARANCE_SECTIONS,
             Page::Terminal => {
                 if is_macos {
                     TERMINAL_SECTIONS_MAC

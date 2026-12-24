@@ -259,7 +259,12 @@ pub(super) fn draw_search_results(
         }
         let keys: Vec<SettingKey> = ALL_SETTINGS
             .into_iter()
-            .filter(|&key| key.is_available() && key.spec().page == page && matches(key))
+            .filter(|&key| {
+                key.is_available()
+                    && super::setting_is_visible(app, key)
+                    && key.spec().page == page
+                    && matches(key)
+            })
             .collect();
         if keys.is_empty() {
             continue;

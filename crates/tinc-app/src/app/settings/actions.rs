@@ -331,6 +331,9 @@ pub(crate) fn apply_hit(
         }
         Hit::PrunePtyDaemon => HitEffect::PrunePtyDaemon,
         Hit::WindowOpacity(inc) => {
+            if prefs.window_vibrancy == WindowVibrancyMode::Off {
+                return HitEffect::None;
+            }
             let cur = prefs.window_opacity;
             prefs.window_opacity = if inc {
                 cur.saturating_add(5).min(100)

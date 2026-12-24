@@ -15,8 +15,7 @@ impl SettingKey {
         } else {
             !matches!(
                 self,
-                Self::WindowVibrancy
-                    | Self::OptionAsMeta
+                Self::OptionAsMeta
                     | Self::QuickTerminalPosition
                     | Self::QuickTerminalWidth
                     | Self::QuickTerminalHeight
@@ -282,9 +281,13 @@ impl SettingKey {
             ),
             SettingKey::WindowVibrancy => (
                 Page::Appearance,
-                tr("毛玻璃背景", "Background Vibrancy"),
+                if cfg!(target_os = "macos") {
+                    tr("毛玻璃背景", "Background Vibrancy")
+                } else {
+                    tr("背景透明", "Background Transparency")
+                },
                 None,
-                "vibrancy blur glass frosted scope chrome whole frame pane tab 毛玻璃 模糊 透明 背景 范围 关闭 外框 整窗 窗格 标签 macos",
+                "vibrancy blur glass frosted scope chrome whole frame pane tab 毛玻璃 模糊 透明 背景 范围 关闭 外框 整窗 窗格 标签",
             ),
             SettingKey::QuickTerminalPosition => (
                 Page::Terminal,

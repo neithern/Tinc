@@ -665,6 +665,12 @@ fn draw_label_with_reset(
     );
 }
 
+/// 判断设置项在当前偏好状态下是否应显示（关闭背景透明时隐藏「背景不透明度」）。
+pub(super) fn setting_is_visible(app: &App, key: SettingKey) -> bool {
+    !(key == SettingKey::WindowOpacity
+        && app.prefs_state.prefs.window_vibrancy == crate::app::settings::WindowVibrancyMode::Off)
+}
+
 /// 绘制一组设置项：组标题 + 圆角卡片 + 行间分隔线。
 fn draw_setting_group(
     app: &mut App,
@@ -673,15 +679,23 @@ fn draw_setting_group(
     title: &str,
     keys: &[SettingKey],
 ) -> f32 {
+    let visible: Vec<SettingKey> = keys
+        .iter()
+        .copied()
+        .filter(|&k| setting_is_visible(app, k))
+        .collect();
+    if visible.is_empty() {
+        return layout.y;
+    }
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let GroupLayout { x, mut y, w, clip } = layout;
     y = draw_heading(app, frame, x, y, w, title, clip);
-    let total_h: f32 = keys.iter().map(|&k| setting_row_height(k)).sum();
+    let total_h: f32 = visible.iter().map(|&k| setting_row_height(k)).sum();
     let group = Rect::new(x, y, w, total_h);
     frame.rect_clipped(group, RADIUS_CARD, p.group_bg, clip);
     let mut ry = y;
-    for (i, &key) in keys.iter().enumerate() {
+    for (i, &key) in visible.iter().enumerate() {
         let h = setting_row_height(key);
         let row = Rect::new(x, ry, w, h);
         if i > 0 {

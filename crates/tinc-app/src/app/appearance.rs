@@ -153,37 +153,37 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 当前窗口是否启用逐像素背景透明合成：
-    /// - macOS：终端窗不透明度 `< 100%`，或设置窗启用「外框 / 整窗」毛玻璃；
-    /// - Linux Wayland：不透明度 `< 100%` 时经 `WaylandShm ARGB8888` 透出桌面背景。
+    /// 当前窗口是否启用逐像素背景透明合成（双端统一逻辑）：
+    /// 仅当「毛玻璃背景 / 背景透明」不为 `Off` 且不透明度 `< 100%` 时生效（Linux 仅限 Wayland）。
     pub(crate) fn per_pixel_transparent(&self) -> bool {
-        if self.prefs_state.prefs.window_alpha() >= 0.999 {
-            return false;
-        }
+        let enabled = self.prefs_state.prefs.window_vibrancy != settings::WindowVibrancyMode::Off
+            && self.prefs_state.prefs.window_alpha() < 0.999;
         #[cfg(target_os = "macos")]
         {
-            !self.window_host.flags.is_settings_window
-                || self.prefs_state.prefs.window_vibrancy != settings::WindowVibrancyMode::Off
+            enabled
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
-            self.window_host
-                .window
-                .as_ref()
-                .is_some_and(|w| crate::wayland::is_wayland(w))
+            enabled
+                && self
+                    .window_host
+                    .window
+                    .as_ref()
+                    .is_some_and(|w| crate::wayland::is_wayland(w))
         }
         #[cfg(not(unix))]
         {
+            let _ = enabled;
             false
         }
     }
 
-    /// 当前窗口的终端窗格（或设置窗右侧内容区）是否也透出背景（整窗毛玻璃、非 macOS 透明模式，
-    /// 或 macOS 终端窗关闭毛玻璃且不透明度 `< 100%`）。
+    /// 当前窗口的终端窗格（或设置窗右侧内容区）是否也透出背景（双端统一）：
+    /// 选「外框（`Chrome`）」时仅顶栏/侧栏/外框透出背景、终端窗格保持实色；
+    /// 选「整窗（`Whole`）」且启用透明时整窗透出背景。
     pub(crate) fn translucent_panes(&self) -> bool {
         self.per_pixel_transparent()
-            && (!cfg!(target_os = "macos")
-                || self.prefs_state.prefs.window_vibrancy != settings::WindowVibrancyMode::Chrome)
+            && self.prefs_state.prefs.window_vibrancy == settings::WindowVibrancyMode::Whole
     }
 
     /// 返回窗口外框底色：逐像素透明模式下按不透明度带 alpha，其余模式保持不透明 `frame_bg`。
@@ -232,10 +232,13 @@ impl TincApp {
         #[cfg(target_os = "macos")]
         if let Some(window) = &self.window_host.window {
             let follow_system = self.config.theme.unwrap_or(ThemeChoice::Auto) == ThemeChoice::Auto;
-            let (opacity, vibrancy) = if self.window_host.flags.is_settings_window && !transparent {
-                (100, settings::WindowVibrancyMode::Off)
+            let (opacity, vibrancy) = if transparent {
+                (
+                    self.prefs_state.prefs.window_opacity,
+                    self.prefs_state.prefs.window_vibrancy,
+                )
             } else {
-                (self.prefs_state.prefs.window_opacity, self.prefs_state.prefs.window_vibrancy)
+                (100, settings::WindowVibrancyMode::Off)
             };
             crate::macos::apply_window_appearance(
                 window,

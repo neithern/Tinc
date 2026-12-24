@@ -300,8 +300,8 @@ pub(crate) struct TincPrefs {
     pub shortcuts: BTreeMap<String, String>,
 }
 
-/// 默认窗口背景不透明度（macOS 搭配原生毛玻璃默认 75%，Linux/其他平台无毛玻璃默认 100% 实色）。
-pub(crate) const DEFAULT_WINDOW_OPACITY: u8 = if cfg!(target_os = "macos") { 75 } else { 100 };
+/// 默认窗口背景不透明度（macOS 搭配原生毛玻璃默认 75%，Linux/其他平台无毛玻璃默认 85%）。
+pub(crate) const DEFAULT_WINDOW_OPACITY: u8 = if cfg!(target_os = "macos") { 75 } else { 85 };
 
 impl Default for TincPrefs {
     fn default() -> Self {
