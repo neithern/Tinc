@@ -205,6 +205,10 @@ fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip:
         clip,
     );
     let state = app.settings.update_state.clone();
+    let show_progress = matches!(
+        state,
+        UpdateUiState::Checking | UpdateUiState::Downloading { .. }
+    );
     let progress_ratio = state.download_progress_ratio();
     let (hint, hint_color, btn_label, primary, clickable) = match state {
         UpdateUiState::Idle => (
@@ -329,14 +333,8 @@ fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip:
         app.prefs_state.prefs.auto_check_updates,
         Hit::AutoCheckUpdates,
     );
-    if let Some(ratio) = progress_ratio {
-        let track = Rect::new(
-            row.x + SETTINGS_INSET,
-            row.bottom() - 3.5,
-            (row.w - SETTINGS_INSET * 2.0).max(0.0),
-            2.5,
-        );
-        draw_progress_bar(frame, p, track, ratio, clip);
+    if show_progress {
+        widgets::draw_settings_row_progress(app, frame, p, row, progress_ratio, clip);
     }
 }
 

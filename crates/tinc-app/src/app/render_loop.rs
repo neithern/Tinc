@@ -258,8 +258,39 @@ impl TincApp {
                 .is_some_and(|vis| vis < agent_panel::POPUP_IN + settle)
     }
 
-    /// 当前窗口是否正显示按需后台探测转菊花（仅实际可见时驱动动画，避免后台窗口空转）。
+    /// 当前窗口是否正显示按需后台探测转菊花或不确定态进度条（仅窗口未隐藏且实际可见时驱动动画，避免后台窗口空转）。
     fn has_visible_probe_spinner(&self) -> bool {
+        if self.is_hidden() {
+            return false;
+        }
+        let settings_visible = self.window_host.flags.is_settings_window || self.settings.open;
+        let searching = self.settings.searching();
+        #[cfg(target_os = "macos")]
+        let shell_cmd_busy = self.settings.shell_command_busy;
+        #[cfg(not(target_os = "macos"))]
+        let shell_cmd_busy = false;
+        let integration_busy = self.settings.hc_installing || shell_cmd_busy;
+        let indeterminate_download = matches!(
+            self.settings.update_state,
+            update::UpdateUiState::Downloading {
+                total: None,
+                installing: false,
+                ..
+            }
+        );
+        let about_indeterminate = indeterminate_download
+            || matches!(self.settings.update_state, update::UpdateUiState::Checking);
+        let toast_indeterminate = indeterminate_download
+            && self.tabs_state.header_state.toast.error.is_some()
+            && self.tabs_state.header_state.toast.tag == NoticeTag::UpdateDownload
+            && self.tabs_state.header_state.toast.action.is_none()
+            && self.tabs_state.header_state.toast.level == NoticeLevel::Info;
+        let indeterminate_upload = self
+            .transport_state
+            .paste_state
+            .upload_progress
+            .as_deref()
+            .is_some_and(|up| up.total == 0 && up.visible_elapsed().is_some());
         self.runtime_caches.probes.pending_connect_menu.is_some()
             || (self.runtime_caches.probes.agents_probe_started_at.is_some()
                 && (self.runtime_caches.probes.pending_new_agent_tab_menu.is_some()
@@ -268,8 +299,18 @@ impl TincApp {
                         .active
                         .as_ref()
                         .is_some_and(|p| p.target_agent.is_none())
-                    || ((self.window_host.flags.is_settings_window || self.settings.open)
-                        && self.settings.page == settings::Page::Agent)))
+                    || (settings_visible && self.settings.page == settings::Page::Agent)))
+            || (settings_visible
+                && integration_busy
+                && (self.settings.page == settings::Page::Integration || searching))
+            || (settings_visible
+                && !self.settings.installing_agents.is_empty()
+                && (self.settings.page == settings::Page::Agent || searching))
+            || (settings_visible
+                && about_indeterminate
+                && (self.settings.page == settings::Page::About || searching))
+            || toast_indeterminate
+            || indeterminate_upload
     }
 
     /// 当前是否有需要逐帧推进的 UI 动画（用于决定是否保持 `DisplayLink` 运行）。

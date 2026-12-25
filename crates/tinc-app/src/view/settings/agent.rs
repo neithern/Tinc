@@ -549,4 +549,7 @@ fn draw_agent_integration_row(
         },
         clip,
     );
+    if installing {
+        widgets::draw_settings_row_progress(app, frame, p, row, None, clip);
+    }
 }

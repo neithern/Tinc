@@ -1001,17 +1001,15 @@ fn draw_popover_cell(
     {
         let bar_w = (cell.w - 10.0).max(0.0);
         let track = Rect::new(cell.x + 5.0, cell.bottom() - 4.0, bar_w, 2.0);
-        frame.rect_clipped(track, 1.0, p.hover, cell_clip);
-        let fill_w = (bar_w * (f32::from(pct.min(100)) / 100.0)).round();
-        if fill_w > 0.5 {
-            let bar_color = dot_color.unwrap_or(p.accent);
-            frame.rect_clipped(
-                Rect::new(track.x, track.y, fill_w, track.h),
-                1.0,
-                bar_color,
-                cell_clip,
-            );
-        }
+        super::draw_progress_bar_colored(
+            app,
+            frame,
+            p,
+            track,
+            Some(f32::from(pct.min(100)) / 100.0),
+            dot_color.unwrap_or(p.accent),
+            cell_clip,
+        );
     }
 
     if let Some(btn) = approve_btn {

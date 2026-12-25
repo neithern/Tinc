@@ -75,7 +75,7 @@
   - `app/agent_panel.rs` / `app/inline_agent.rs` / `app/paste.rs` / `app/remote_collab.rs` & `app/remote_collab/daemon_fwd.rs` / `app/ssh_config.rs`：Agent 边栏、行内快捷指令、剪贴板与 SSH 上传、远端能力静默探测/文件预览/远端 daemon 转发保活。
   - `app/settings.rs` & `app/settings/{actions,prefs}.rs` / `app/palette.rs`（统一多模式命令面板与拼音索引）/ `app/popup_menu.rs`（非 macOS 自绘弹出菜单）/ `app/shortcuts.rs` / `app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs` / `app/update.rs` & `app/update/{macos,linux,tests}.rs`。
 - **视图与平台桥接**：
-  - `view.rs` & `view/{terminal,agent_panel,agent_icons,settings,confirm,tooltip,popup_menu}`。
+  - `view.rs` & `view/{terminal,agent_panel,agent_icons,settings,confirm,tooltip,popup_menu}`；所有水平进度条统一复用 `view::draw_progress_bar` / `draw_progress_bar_colored`（支持 `Some(ratio)` 确定进度与 `None` 不确定态滑动加载），设置页操作行统一复用 `view::settings::widgets::draw_settings_row_progress`，并在 `app/render_loop.rs` 的 `has_visible_probe_spinner` 中按可见性驱动不确定态动画帧。
   - `ipc.rs` & `ipc/remote_proxy.rs`（含零中间分配 `JsonWriter` 与 SSH 反向转发权限隔离代理）、`mcp.rs`、`cli.rs`、`worker.rs`（进程级懒启动常驻 worker 封装）、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`linux.rs` & `linux/{chrome,dbus_instance,wayland_dnd,wayland_shadow,x11}.rs`、`paths.rs`、`i18n.rs`。
 
 ### `crates/tinc-pty/src/`

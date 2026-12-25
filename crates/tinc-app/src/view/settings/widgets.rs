@@ -286,6 +286,25 @@ pub(super) fn draw_action_row_tail(
     }
 }
 
+/// 在设置行底部绘制细进度条（供更新检查/下载、Herdr 安装、`tinc` 命令授权与 Agent 配置共用）：
+/// `Some(ratio)` 绘制确定进度，`None` 绘制不确定态滑动加载条。
+pub(super) fn draw_settings_row_progress(
+    app: &App,
+    frame: &mut Frame<'_>,
+    p: &Palette,
+    row: Rect,
+    ratio: Option<f32>,
+    clip: Rect,
+) {
+    let track = Rect::new(
+        row.x + SETTINGS_INSET,
+        row.bottom() - 3.5,
+        (row.w - SETTINGS_INSET * 2.0).max(0.0),
+        2.5,
+    );
+    draw_progress_bar(app, frame, p, track, ratio, clip);
+}
+
 /// 绘制右对齐分段控件轨道与各分段（零堆分配，最多支持 8 档），返回轨道左边界 `track.x`。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_segment_track<T: Copy + PartialEq>(

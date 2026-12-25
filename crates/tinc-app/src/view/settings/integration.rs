@@ -413,6 +413,9 @@ pub(super) fn draw_hc_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect
         },
         clip,
     );
+    if busy {
+        widgets::draw_settings_row_progress(app, frame, p, row, None, clip);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -497,6 +500,9 @@ pub(super) fn draw_shell_command_row(app: &mut App, frame: &mut Frame<'_>, row: 
         },
         clip,
     );
+    if busy {
+        widgets::draw_settings_row_progress(app, frame, p, row, None, clip);
+    }
 }
 
 pub(super) fn draw_default_shell_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
