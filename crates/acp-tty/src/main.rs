@@ -273,6 +273,8 @@ EXAMPLES:
     );
 }
 
+const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
+
 fn print_list_help() {
     println!(
         "\
@@ -283,7 +285,7 @@ USAGE:
 
 OPTIONS:
   --json        Output machine-readable JSON array
-  --probe       Run live ACP `initialize` handshake (3s timeout) in parallel against each candidate
+  --probe       Run live ACP `initialize` handshake (8s timeout) in parallel against each candidate
   -h, --help    Show this help
 
 DISCOVERY ORDER:
@@ -376,7 +378,7 @@ fn cmd_list(argv: &[String]) -> ExitCode {
             .map(|spec| {
                 let cwd_clone = cwd.clone();
                 thread::spawn(move || {
-                    let res = probe_server(&spec, &cwd_clone, Duration::from_secs(3));
+                    let res = probe_server(&spec, &cwd_clone, PROBE_TIMEOUT);
                     (spec, Some(res))
                 })
             })
@@ -488,7 +490,7 @@ fn cmd_probe(argv: &[String]) -> ExitCode {
         }
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    match probe_server(&spec, &cwd, Duration::from_secs(3)) {
+    match probe_server(&spec, &cwd, PROBE_TIMEOUT) {
         Ok(info) => {
             println!(
                 "ok: {} ({}) protocol={} agent={} version={}",

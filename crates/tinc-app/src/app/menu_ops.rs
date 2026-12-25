@@ -1361,7 +1361,7 @@ impl TincApp {
                 has_cmd,
             ));
             entries.push(PopupEntry::item(
-                tr("发送命令与输出给 Agent", "Send Command & Output to Agent"),
+                tr("发送给 Agent", "Send to Agent"),
                 MenuCommand::SendBlockToAgent(block_id),
                 has_cmd || has_out,
             ));

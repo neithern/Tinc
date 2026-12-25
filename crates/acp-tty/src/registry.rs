@@ -156,18 +156,27 @@ pub(crate) fn shorten_home(path: &str) -> String {
     path.to_owned()
 }
 
-/// 合并当前 `PATH` 与 macOS GUI 进程常缺的常用安装目录。
-pub(crate) fn search_path_dirs(home: Option<&Path>) -> Vec<PathBuf> {
+/// 合并给定 `PATH`、`extra_dir` 与 macOS GUI 进程常缺的常用安装目录（保持优先级并去重）。
+fn search_path_dirs_from(
+    current_path: Option<&std::ffi::OsStr>,
+    extra_dir: Option<&Path>,
+    home: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut push_unique = |p: PathBuf| {
         if !p.as_os_str().is_empty() && !dirs.contains(&p) {
             dirs.push(p);
         }
     };
-    if let Some(path_os) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&path_os) {
+    if let Some(path_os) = current_path {
+        for dir in std::env::split_paths(path_os) {
             push_unique(dir);
         }
+    }
+    if let Some(dir) = extra_dir
+        && dir.is_absolute()
+    {
+        push_unique(dir.to_path_buf());
     }
     push_unique(PathBuf::from("/opt/homebrew/bin"));
     push_unique(PathBuf::from("/usr/local/bin"));
@@ -179,6 +188,30 @@ pub(crate) fn search_path_dirs(home: Option<&Path>) -> Vec<PathBuf> {
         push_unique(home.join(".cargo").join("bin"));
     }
     dirs
+}
+
+/// 合并当前 `PATH` 与 macOS GUI 进程常缺的常用安装目录。
+pub(crate) fn search_path_dirs(home: Option<&Path>) -> Vec<PathBuf> {
+    let current = std::env::var_os("PATH");
+    search_path_dirs_from(current.as_deref(), None, home)
+}
+
+/// 为 ACP 子进程构造补全后的 `PATH`（保留原有 `PATH` 顺序，补充 `program` 所在目录与常见安装目录），
+/// 避免 macOS GUI 进程缺少 `/usr/local/bin`、`/opt/homebrew/bin` 等目录时 `#!/usr/bin/env node` 类脚本启动失败。
+fn child_path_env_from(
+    current_path: Option<&std::ffi::OsStr>,
+    program: &str,
+    home: Option<&Path>,
+) -> Option<std::ffi::OsString> {
+    let program_dir = Path::new(program).parent().filter(|p| p.is_absolute());
+    let dirs = search_path_dirs_from(current_path, program_dir, home);
+    std::env::join_paths(dirs).ok()
+}
+
+pub(crate) fn child_path_env(program: &str) -> Option<std::ffi::OsString> {
+    let current = std::env::var_os("PATH");
+    let home = home_dir();
+    child_path_env_from(current.as_deref(), program, home.as_deref())
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -621,5 +654,41 @@ mod tests {
         assert_eq!(absolutize_program("/bin/sh"), "/bin/sh");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn child_path_env_appends_program_dir_and_standard_gui_dirs() {
+        let base = std::env::join_paths([Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+        let home = Path::new("/Users/tester");
+        let built = child_path_env_from(
+            Some(base.as_os_str()),
+            "/custom/node/bin/dsh",
+            Some(home),
+        )
+        .expect("join_paths");
+        let dirs: Vec<PathBuf> = std::env::split_paths(&built).collect();
+
+        assert_eq!(dirs[0], PathBuf::from("/usr/bin"));
+        assert_eq!(dirs[1], PathBuf::from("/bin"));
+        assert_eq!(dirs[2], PathBuf::from("/custom/node/bin"));
+        assert!(dirs.contains(&PathBuf::from("/opt/homebrew/bin")));
+        assert!(dirs.contains(&PathBuf::from("/usr/local/bin")));
+        assert!(dirs.contains(&home.join(".local").join("bin")));
+        assert!(dirs.contains(&home.join(".volta").join("bin")));
+
+        // 相对路径命令不应把相对父目录注入 PATH，且重复目录应去重。
+        let dup_base =
+            std::env::join_paths([Path::new("/usr/local/bin"), Path::new("/usr/bin")]).unwrap();
+        let built_rel =
+            child_path_env_from(Some(dup_base.as_os_str()), "dsh", Some(home)).expect("join_paths");
+        let rel_dirs: Vec<PathBuf> = std::env::split_paths(&built_rel).collect();
+        assert_eq!(
+            rel_dirs
+                .iter()
+                .filter(|d| d.as_path() == Path::new("/usr/local/bin"))
+                .count(),
+            1
+        );
+        assert!(!rel_dirs.contains(&PathBuf::from("")));
     }
 }

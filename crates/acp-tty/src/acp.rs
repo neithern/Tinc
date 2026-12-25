@@ -365,6 +365,9 @@ impl AcpBridge {
             cmd.arg(arg);
         }
         cmd.current_dir(cwd);
+        if let Some(path) = crate::registry::child_path_env(&spec.program) {
+            cmd.env("PATH", path);
+        }
         for (k, v) in &spec.env {
             cmd.env(k, v);
         }
@@ -825,7 +828,14 @@ pub(crate) fn probe_server(
     super::terminate_child(&mut child, Duration::from_millis(400));
     bridge.mark_eof();
 
-    let result = init_res?;
+    let result = init_res.map_err(|err| {
+        let tail = bridge.stderr_summary();
+        if tail.is_empty() {
+            err
+        } else {
+            format!("{err} ({tail})")
+        }
+    })?;
     let protocol_version = result
         .get("protocolVersion")
         .and_then(|v| v.compact().parse::<u64>().ok());
