@@ -6,23 +6,37 @@ use super::*;
 #[cfg(unix)]
 static HAD_BATCH_SSH_CONTROL: AtomicBool = AtomicBool::new(false);
 
-/// 为 Tinc 发起的 `ssh` 参数注入 OpenSSH `ControlMaster` 复用选项，返回 `(实际启动参数, ControlPath)`。
+/// 为 Tinc 发起的 `ssh` 参数注入 OpenSSH `ControlMaster` 复用选项与 `COLORTERM=truecolor` 真彩色声明，
+/// 返回 `(实际启动参数, ControlPath)`。
 ///
 /// 显式设置 `ControlPersist=no`，避免 `exit` 退出 SSH 后 OpenSSH 派生常驻后台 `[mux]` 子进程，
 /// 导致应用关闭后 macOS Dock 仍因 `LaunchServices` 关联子进程显示「正在后台运行」。
+/// 若用户未显式传入 `COLORTERM`，自动通过 `SetEnv=COLORTERM=truecolor` 避免远端 `tmux` 与 CLI 退化为 16/256 色。
 pub(crate) fn ssh_args_with_control(base_args: &[String]) -> (Vec<String>, Option<String>) {
+    let has_colorterm = base_args.iter().any(|a| a.contains("COLORTERM"));
     #[cfg(unix)]
     if let Some(dir) = crate::paths::ssh_control_dir() {
         let control_path = format!("{}/%C", dir.to_string_lossy());
-        let mut full = Vec::with_capacity(base_args.len() + 6);
+        let mut full = Vec::with_capacity(base_args.len() + 8);
         full.push("-o".to_owned());
         full.push("ControlMaster=auto".to_owned());
         full.push("-o".to_owned());
         full.push(format!("ControlPath={control_path}"));
         full.push("-o".to_owned());
         full.push("ControlPersist=no".to_owned());
+        if !has_colorterm {
+            full.push("-o".to_owned());
+            full.push("SetEnv=COLORTERM=truecolor".to_owned());
+        }
         full.extend(base_args.iter().cloned());
         return (full, Some(control_path));
+    }
+    if !has_colorterm {
+        let mut full = Vec::with_capacity(base_args.len() + 2);
+        full.push("-o".to_owned());
+        full.push("SetEnv=COLORTERM=truecolor".to_owned());
+        full.extend(base_args.iter().cloned());
+        return (full, None);
     }
     (base_args.to_vec(), None)
 }

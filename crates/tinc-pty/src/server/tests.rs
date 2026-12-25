@@ -670,7 +670,7 @@ fn exited_is_queued_after_final_frame_for_short_lived_child() {
     });
     let exited_idx = pty
         .iter()
-        .position(|msg| matches!(msg, FromHelper::Exited { tab: 1, code: 0 }));
+        .position(|msg| matches!(msg, FromHelper::Exited { tab: 1, code: 0, .. }));
     assert!(frame_idx.is_some(), "final output frame missing: {pty:?}");
     assert!(exited_idx.is_some(), "Exited notification missing: {pty:?}");
     assert!(

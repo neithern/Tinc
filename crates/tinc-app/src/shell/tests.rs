@@ -46,6 +46,7 @@ fn build_state_for_save_skips_when_both_normal_and_quick_are_empty() {
             search_history: vec!["foo".to_owned()],
             recent_remotes: Vec::new(),
         },
+        None,
         "0.4.0",
         || {
         panic!("should not load existing state when nothing to save")
@@ -63,6 +64,7 @@ fn build_state_for_save_preserves_existing_windows_when_only_quick_terminal_is_o
         windows: vec![existing_normal],
         search_history: vec!["old".to_owned()],
         recent_remotes: vec!["old-host".to_owned()],
+        settings_view: None,
         quick_terminal: None,
     };
     let out = build_state_for_save(
@@ -73,6 +75,7 @@ fn build_state_for_save_preserves_existing_windows_when_only_quick_terminal_is_o
             search_history: vec!["new".to_owned()],
             recent_remotes: vec!["new-host".to_owned()],
         },
+        None,
         "0.4.0",
         move || existing_state,
     )
@@ -174,6 +177,7 @@ fn take_focused_pending_window_prioritizes_focused_and_preserves_rest_for_save()
         0,
         None,
         SharedUiState::default(),
+        None,
         "0.4.0",
         TincState::default,
     )

@@ -100,6 +100,24 @@ impl Page {
         Page::About,
     ];
 
+    /// 分类页的稳定持久化键名（写入 `state.json` 的 `settingsView.page`）。
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Page::Appearance => "appearance",
+            Page::Terminal => "terminal",
+            Page::Interaction => "interaction",
+            Page::Agent => "agent",
+            Page::Integration => "integration",
+            Page::Shortcuts => "shortcuts",
+            Page::About => "about",
+        }
+    }
+
+    /// 按持久化键名还原分类页；未知键名返回 `None`。
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|page| page.key() == key)
+    }
+
     /// 页面标题。
     pub(crate) fn title(self) -> &'static str {
         match self {
@@ -1156,6 +1174,32 @@ impl SettingsUi {
 }
 
 impl SettingsUi {
+    /// 返回当前设置界面应当记住的分类页与滚动位置（不记录搜索态临时滚动）。
+    pub(crate) fn view_snapshot(&self) -> winc_config::SettingsView {
+        let scroll = if self.searching() {
+            0.0
+        } else {
+            self.scroll.max(0.0)
+        };
+        winc_config::SettingsView {
+            page: self.page.key().to_owned(),
+            scroll,
+            nav_scroll: 0.0,
+        }
+    }
+
+    /// 恢复上次关闭设置窗口时停留的分类页与滚动位置。
+    pub(crate) fn restore_view(&mut self, view: &winc_config::SettingsView) {
+        if let Some(page) = Page::from_key(&view.page) {
+            self.page = page;
+            self.scroll = if view.scroll.is_finite() {
+                view.scroll.max(0.0)
+            } else {
+                0.0
+            };
+        }
+    }
+
     /// 使已缓存的设置背景快照失效（主题、窗口尺寸或非 PTY 状态变化时调用）。
     pub(crate) fn invalidate_backdrop(&mut self) {
         self.backdrop = None;

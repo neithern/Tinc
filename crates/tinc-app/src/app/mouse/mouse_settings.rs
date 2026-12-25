@@ -638,11 +638,12 @@ impl TincApp {
                 }
                 return;
             }
-            let wants_mouse = !switched_pane
+            let tab_wants_mouse = !switched_pane
                 && self
                     .tabs_state.tabs
                     .get(self.tabs_state.active)
-                    .is_some_and(|t| input::wants_mouse(t.modes))
+                    .is_some_and(|t| t.ended.is_none() && input::wants_mouse(t.modes));
+            let wants_mouse = tab_wants_mouse
                 && !self.pointer.input_state.modifiers.shift_key()
                 && !self.pointer.input_state.modifiers.alt_key();
             if wants_mouse && let Some(cell) = self.screen_cell_at(x, y) {
@@ -658,7 +659,9 @@ impl TincApp {
                 && let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active)
             {
                 let tab_id = tab.id;
+                // 程序开启了鼠标上报时，按住 ⇧ 是绕过上报来新建选区，不沿用上一次的起点。
                 if self.pointer.input_state.modifiers.shift_key()
+                    && !tab_wants_mouse
                     && let Some(sel) = &mut tab.selection
                 {
                     sel.head = point;

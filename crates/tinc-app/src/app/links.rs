@@ -253,37 +253,18 @@ impl TincApp {
         }
         let hit_idx = hit_idx?;
         if let Some((hit_s, hit_e, uri)) = terminal::locate::url_across(&group_lines, hit_idx, col) {
-            let mut spans = vec![(group_nos[hit_idx], hit_s, hit_e)];
-            // 向上扩展同一折行 URL（若 URL 从前一行折入本行，其必覆盖前一行末格）。
-            let mut idx = hit_idx;
-            while idx > 0 {
-                idx -= 1;
-                let width = line_cell_width(group_lines[idx]);
-                if width == 0 {
-                    break;
-                }
-                if let Some((s, e, u)) =
-                    terminal::locate::url_across(&group_lines, idx, width - 1)
-                    && u == uri
-                    && e == width
-                {
-                    spans.push((group_nos[idx], s, e));
-                } else {
-                    break;
-                }
-            }
-            spans.reverse();
-            // 向下扩展同一折行 URL（其必从下一行第 0 格继续）。
-            for (idx, &line_num) in group_nos.iter().enumerate().skip(hit_idx + 1) {
-                if let Some((s, e, u)) = terminal::locate::url_across(&group_lines, idx, 0)
-                    && u == uri
-                    && s == 0
-                {
-                    spans.push((line_num, s, e));
-                } else {
-                    break;
-                }
-            }
+            let spans = expand_wrapped_spans(
+                &group_lines,
+                &group_nos,
+                hit_idx,
+                hit_s,
+                hit_e,
+                |idx, c| {
+                    terminal::locate::url_across(&group_lines, idx, c)
+                        .filter(|(_, _, u)| u == &uri)
+                        .map(|(s, e, _)| (s, e))
+                },
+            );
             return Some(HoveredLink {
                 tab: tab.id,
                 spans,
@@ -292,26 +273,55 @@ impl TincApp {
             });
         }
 
-        // 3. 识别文件路径：SSH 复用窗格识别远端路径供按需拉取预览；本地窗格查短 TTL 缓存并后台探测。
+        // 3. 识别文件路径（支持跨软换行折行）：SSH 复用窗格识别远端路径供按需拉取预览；本地窗格查短 TTL 缓存并后台探测。
         if self.pane_has_ssh_control(tab.id) {
-            if let Some(hit) = remote_collab::remote_path_at_col(line, col, &tab.cwd) {
+            if let Some(hit) = remote_collab::remote_path_across(&group_lines, hit_idx, col, &tab.cwd)
+            {
+                let spans = expand_wrapped_spans(
+                    &group_lines,
+                    &group_nos,
+                    hit_idx,
+                    hit.start,
+                    hit.end,
+                    |idx, c| {
+                        remote_collab::remote_path_across(&group_lines, idx, c, &tab.cwd)
+                            .filter(|other| other.path == hit.path)
+                            .map(|other| (other.start, other.end))
+                    },
+                );
                 let label = remote_collab::format_remote_label(&hit.path, hit.line, hit.col);
                 return Some(HoveredLink {
                     tab: tab.id,
-                    spans: vec![(line_no, hit.start, hit.end)],
+                    spans,
                     label,
                     target: Self::remote_link_target(tab.id, hit.path, hit.line, hit.col),
                 });
             }
             return None;
         }
-        if let Some((s, e, path, target_line, target_col)) =
-            local_path_at_col_cached(line, col, &tab.cwd, Arc::clone(&self.window_host.wake))
-        {
+        if let Some((s, e, raw_path, path, target_line, target_col)) = local_path_across_cached(
+            &group_lines,
+            hit_idx,
+            col,
+            &tab.cwd,
+            Arc::clone(&self.window_host.wake),
+        ) {
+            let spans = expand_wrapped_spans(
+                &group_lines,
+                &group_nos,
+                hit_idx,
+                s,
+                e,
+                |idx, c| {
+                    terminal::locate::location_across(&group_lines, idx, c, true)
+                        .filter(|other| other.path == raw_path)
+                        .map(|other| (other.start, other.end))
+                },
+            );
             let label = format_local_label(&path, target_line, target_col);
             return Some(HoveredLink {
                 tab: tab.id,
-                spans: vec![(line_no, s, e)],
+                spans,
                 label,
                 target: LinkTarget::LocalPath {
                     path,
@@ -861,47 +871,93 @@ fn should_confirm_executable(path: &Path, bundle_id: Option<&str>) -> bool {
     false
 }
 
-type LocalPathHit = (usize, usize, PathBuf, Option<u32>, Option<u32>);
+/// 将折行命中段向前后相邻显示行扩展，供跨行 URL 与跨行文件路径下划线高亮共用。
+fn expand_wrapped_spans(
+    group_lines: &[&winc_pty::protocol::Line],
+    group_nos: &[u64],
+    hit_idx: usize,
+    hit_s: usize,
+    hit_e: usize,
+    match_at: impl Fn(usize, usize) -> Option<(usize, usize)>,
+) -> Vec<(u64, usize, usize)> {
+    let mut spans = vec![(group_nos[hit_idx], hit_s, hit_e)];
+    // 仅当当前段紧贴本行第 0 格时才可能从上一行折入。
+    let mut idx = hit_idx;
+    let mut cur_s = hit_s;
+    while cur_s == 0 && idx > 0 {
+        idx -= 1;
+        let width = line_cell_width(group_lines[idx]);
+        if width == 0 {
+            break;
+        }
+        if let Some((s, e)) = match_at(idx, width - 1)
+            && e == width
+        {
+            spans.push((group_nos[idx], s, e));
+            cur_s = s;
+        } else {
+            break;
+        }
+    }
+    spans.reverse();
+    // 仅当当前段紧贴本行末格时才可能折入下一行。
+    let mut prev_idx = hit_idx;
+    let mut prev_e = hit_e;
+    for (idx, &line_num) in group_nos.iter().enumerate().skip(hit_idx + 1) {
+        if prev_e != line_cell_width(group_lines[prev_idx]) {
+            break;
+        }
+        if let Some((s, e)) = match_at(idx, 0)
+            && s == 0
+        {
+            spans.push((line_num, s, e));
+            prev_idx = idx;
+            prev_e = e;
+        } else {
+            break;
+        }
+    }
+    spans
+}
 
-/// 非阻塞版本：仅查短 TTL 缓存，未命中时派发后台线程探测并在完成后 `wake`。
-fn local_path_at_col_cached(
-    line: &winc_pty::protocol::Line,
+#[cfg(test)]
+type LocalPathHit = (usize, usize, PathBuf, Option<u32>, Option<u32>);
+type LocalPathAcrossHit = (usize, usize, String, PathBuf, Option<u32>, Option<u32>);
+
+/// 非阻塞跨折行版本：先用 `location_across` 拼出完整路径，再查短 TTL 缓存，未命中时派发后台线程探测并在完成后 `wake`。
+fn local_path_across_cached(
+    rows: &[&winc_pty::protocol::Line],
+    row: usize,
     col: usize,
     cwd: &[u8],
     wake: Arc<dyn Fn() + Send + Sync>,
-) -> Option<LocalPathHit> {
-    for loc in terminal::locate::locations(line, true) {
-        if col < loc.start || col >= loc.end {
-            continue;
-        }
-        if loc.path.contains("://") || loc.path.is_empty() || matches!(loc.path.as_str(), "." | "..")
-        {
-            return None;
-        }
-        let key = (loc.path.clone(), cwd.to_vec());
-        let cached = {
-            let guard = link_cache().lock().unwrap_or_else(|e| e.into_inner());
-            guard.get(&key).and_then(|(at, val)| {
-                (at.elapsed() < LOCAL_LINK_CACHE_TTL).then(|| val.clone())
-            })
-        };
-        match cached {
-            Some(Some((resolved, is_file))) => {
-                let target_line = loc.line.and_then(|v| u32::try_from(v).ok());
-                let target_col = loc.col.and_then(|v| u32::try_from(v).ok());
-                if target_line.is_some() && !is_file {
-                    return Some((loc.start, loc.end, resolved, None, None));
-                }
-                return Some((loc.start, loc.end, resolved, target_line, target_col));
+) -> Option<LocalPathAcrossHit> {
+    let loc = terminal::locate::location_across(rows, row, col, true)?;
+    if loc.path.contains("://") || loc.path.is_empty() || matches!(loc.path.as_str(), "." | "..") {
+        return None;
+    }
+    let key = (loc.path.clone(), cwd.to_vec());
+    let cached = {
+        let guard = link_cache().lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(&key).and_then(|(at, val)| {
+            (at.elapsed() < LOCAL_LINK_CACHE_TTL).then(|| val.clone())
+        })
+    };
+    match cached {
+        Some(Some((resolved, is_file))) => {
+            let target_line = loc.line.and_then(|v| u32::try_from(v).ok());
+            let target_col = loc.col.and_then(|v| u32::try_from(v).ok());
+            if target_line.is_some() && !is_file {
+                return Some((loc.start, loc.end, loc.path, resolved, None, None));
             }
-            Some(None) => return None,
-            None => {
-                enqueue_link_probe(loc.path, cwd.to_vec(), wake);
-                return None;
-            }
+            Some((loc.start, loc.end, loc.path, resolved, target_line, target_col))
+        }
+        Some(None) => None,
+        None => {
+            enqueue_link_probe(loc.path, cwd.to_vec(), wake);
+            None
         }
     }
-    None
 }
 
 /// 复用共享 `terminal::locate::locations(line, true)` 在终端行内定位包含 `col` 的本地文件或目录路径。

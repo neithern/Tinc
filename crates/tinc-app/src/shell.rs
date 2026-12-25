@@ -343,6 +343,8 @@ pub struct TincShell {
     pending_windows: Vec<SavedWindow>,
     /// 上次保存的下拉终端独立会话（首次创建下拉终端窗口时一次性恢复）。
     quick_saved: Option<SavedWindow>,
+    /// 上次关闭设置窗口时停留的分类页与滚动位置（下次打开 `⌘,` 时恢复）。
+    settings_view: Option<winc_config::SettingsView>,
     shared_state: SharedUiState,
     initial_focused: usize,
     show_welcome_help: bool,
@@ -461,6 +463,7 @@ impl TincShell {
         } else {
             None
         };
+        let settings_view = state.settings_view;
         let shared_state = SharedUiState {
             search_history: state.search_history,
             recent_remotes: state.recent_remotes,
@@ -530,6 +533,7 @@ impl TincShell {
             startup_trace,
             pending_windows,
             quick_saved,
+            settings_view,
             shared_state,
             initial_focused,
             show_welcome_help,

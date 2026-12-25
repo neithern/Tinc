@@ -5,6 +5,10 @@
 //! 开关与滚动条匹配刻度）、OSC 8 与纯文本网址 `⌘+悬停` 多行下划线与悬浮卡片、光标与输入法组字。
 
 use crate::i18n::tr;
+/// 直接零拷贝挂载 `winc-app` 的 Unicode 制表符像素对齐矢量绘制模块。
+#[path = "../../../../vendor/winc/crates/winc-app/src/view/terminal/box_drawing.rs"]
+mod box_drawing;
+
 /// 直接零拷贝挂载 `winc-app` 的 Powerline 符号矢量绘制模块。
 #[path = "../../../../vendor/winc/crates/winc-app/src/view/terminal/powerline.rs"]
 mod powerline;

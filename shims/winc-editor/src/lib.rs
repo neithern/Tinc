@@ -182,15 +182,30 @@ pub mod goto {
         (text, None)
     }
 
-    /// 解析 `#L42`、`#L42C5`、`#42` 形式的行号锚点。
+    /// 解析 `#L42`、`#L42C5`、`#L12C5-L20C9`、`#42` 形式的行号锚点（与上游 `winc-editor` 对齐）。
     pub fn parse_anchor(fragment: &str) -> Option<TargetPos> {
-        let s = fragment.strip_prefix('L').unwrap_or(fragment);
-        let (line_s, col_s) = match s.split_once('C') {
-            Some((l, c)) => (l, Some(c)),
-            None => (s, None),
+        let point = |text: &str| -> Option<(u32, Option<usize>)> {
+            let s = text.strip_prefix(['L', 'l']).unwrap_or(text);
+            match s.split_once(['C', 'c']) {
+                Some((l, c)) => {
+                    let line = l.parse::<u32>().ok().filter(|&n| n > 0)?;
+                    let col = c.parse::<usize>().ok().filter(|&n| n > 0)?;
+                    Some((line, Some(col)))
+                }
+                None => {
+                    let line = s.parse::<u32>().ok().filter(|&n| n > 0)?;
+                    Some((line, None))
+                }
+            }
         };
-        let line = line_s.parse::<u32>().ok().filter(|&n| n > 0)?;
-        let col = col_s.and_then(|c| c.parse::<usize>().ok().filter(|&n| n > 0));
+        let (start, end) = match fragment.split_once('-') {
+            Some((start, end)) => (start, Some(end)),
+            None => (fragment, None),
+        };
+        let (line, col) = point(start)?;
+        if let Some(end) = end {
+            let _ = point(end)?;
+        }
         Some(TargetPos { line, col })
     }
 }

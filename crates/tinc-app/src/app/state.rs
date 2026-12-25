@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use crate::ipc::json_string;
-use winc_config::{Json, WindowFrame};
+use winc_config::{Json, SettingsView, WindowFrame};
 
 /// 默认窗口逻辑宽度（与 `shell.rs` 一致）。
 pub(crate) const DEFAULT_WIDTH: f64 = 1024.0;
@@ -116,6 +116,8 @@ pub(crate) struct TincState {
     pub search_history: Vec<String>,
     /// 最近连接过的远程主机名（SSH / Herdr 机器，最新的在前，跨窗口共用，重启后保留）。
     pub recent_remotes: Vec<String>,
+    /// 上次关闭设置窗口时停留的分类页与滚动位置。
+    pub settings_view: Option<SettingsView>,
     /// 最后聚焦的窗口在 `windows` 中的下标。
     pub focused: usize,
     /// 所有打开的普通终端窗口快照（不含下拉终端）。
@@ -255,6 +257,25 @@ fn parse_string_list(obj: &BTreeMap<String, Json>, key: &str, max_len: usize) ->
         .collect()
 }
 
+fn parse_settings_view(obj: &BTreeMap<String, Json>) -> Option<SettingsView> {
+    let page = obj
+        .get("page")
+        .and_then(Json::as_str)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let finite = |key| {
+        obj.get(key)
+            .and_then(Json::as_number)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map_or(0.0, |v| v as f32)
+    };
+    Some(SettingsView {
+        page,
+        scroll: finite("scroll"),
+        nav_scroll: finite("navScroll"),
+    })
+}
+
 fn write_string_list_json(out: &mut String, key: &str, items: &[String], max_len: usize) {
     if items.is_empty() {
         return;
@@ -286,6 +307,10 @@ impl TincState {
             .map(str::to_owned);
         let search_history = parse_string_list(obj, "searchHistory", MAX_SEARCH_HISTORY);
         let recent_remotes = parse_string_list(obj, "recentRemotes", MAX_RECENT_REMOTES);
+        let settings_view = obj
+            .get("settingsView")
+            .and_then(Json::as_object)
+            .and_then(parse_settings_view);
         let quick_terminal = obj
             .get("quickTerminal")
             .and_then(Json::as_object)
@@ -310,6 +335,7 @@ impl TincState {
                 last_version,
                 search_history,
                 recent_remotes,
+                settings_view,
                 focused,
                 windows,
                 quick_terminal,
@@ -326,6 +352,7 @@ impl TincState {
             last_version,
             search_history,
             recent_remotes,
+            settings_view,
             focused: 0,
             windows,
             quick_terminal,
@@ -364,6 +391,24 @@ impl TincState {
         }
         write_string_list_json(&mut out, "searchHistory", &self.search_history, MAX_SEARCH_HISTORY);
         write_string_list_json(&mut out, "recentRemotes", &self.recent_remotes, MAX_RECENT_REMOTES);
+        if let Some(view) = &self.settings_view
+            && !view.page.is_empty()
+        {
+            let scroll = if view.scroll.is_finite() {
+                view.scroll.max(0.0)
+            } else {
+                0.0
+            };
+            let nav_scroll = if view.nav_scroll.is_finite() {
+                view.nav_scroll.max(0.0)
+            } else {
+                0.0
+            };
+            out.push_str(&format!(
+                "  \"settingsView\": {{ \"page\": {}, \"scroll\": {scroll:.2}, \"navScroll\": {nav_scroll:.2} }},\n",
+                json_string(&view.page)
+            ));
+        }
         let focused = self.focused.min(self.windows.len().saturating_sub(1));
         out.push_str(&format!("  \"focused\": {focused},\n"));
         out.push_str("  \"windows\": [\n");
@@ -869,6 +914,11 @@ mod tests {
             last_version: Some("0.1.0".to_owned()),
             search_history: vec!["error".to_owned(), "panic".to_owned()],
             recent_remotes: vec!["prod-api".to_owned(), "staging".to_owned()],
+            settings_view: Some(SettingsView {
+                page: "agent".to_owned(),
+                scroll: 142.5,
+                nav_scroll: 0.0,
+            }),
             focused: 1,
             quick_terminal: None,
             windows: vec![
@@ -956,6 +1006,7 @@ mod tests {
         assert_eq!(parsed.last_version.as_deref(), Some("0.1.0"));
         assert_eq!(parsed.search_history, vec!["error", "panic"]);
         assert_eq!(parsed.recent_remotes, vec!["prod-api", "staging"]);
+        assert_eq!(parsed.settings_view, state.settings_view);
         assert_eq!(parsed.focused, 1);
         assert_eq!(parsed.windows.len(), 2);
         assert!(parsed.windows[0].agent_sidebar_open);
@@ -1137,6 +1188,7 @@ mod tests {
             last_version: Some("0.1.0".to_owned()),
             search_history: Vec::new(),
             recent_remotes: Vec::new(),
+            settings_view: None,
             focused: 0,
             windows: vec![SavedWindow {
                 window: None,

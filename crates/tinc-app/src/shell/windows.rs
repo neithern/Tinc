@@ -480,7 +480,18 @@ impl TincShell {
         }
 
         let (key, mut app) = self.create_app(font_system, None, true);
+        let restored_scroll = if page.is_none()
+            && let Some(view) = &self.settings_view
+        {
+            app.settings.restore_view(view);
+            Some(app.settings.scroll)
+        } else {
+            None
+        };
         app.open_settings_page(page);
+        if let Some(scroll) = restored_scroll {
+            app.settings.scroll = scroll;
+        }
 
         let wayland_transparent = is_wayland_display(event_loop);
         let attrs = base_window_attributes(
@@ -645,9 +656,12 @@ impl TincShell {
         if !any_closing {
             return;
         }
+        let mut settings_closed = false;
         for slot in &mut self.windows {
             if slot.app.window_host.flags.should_close && Some(slot.key) == self.settings_key {
+                self.settings_view = Some(slot.app.settings.view_snapshot());
                 self.settings_key = None;
+                settings_closed = true;
             }
         }
         // 最后一个普通终端窗口关闭时，连带关闭独立设置窗口和已隐藏的下拉终端并退出应用。
@@ -671,6 +685,9 @@ impl TincShell {
             // 即将退出整个应用：直接走统一退出收尾，避免随后 `exiting()` 重复保存与清理。
             self.prepare_app_exit();
         } else {
+            if settings_closed {
+                self.save_all_windows();
+            }
             let has_open_normal = self.windows.iter().any(WindowSlot::is_open_normal);
             for slot in &mut self.windows {
                 if slot.app.window_host.flags.should_close {

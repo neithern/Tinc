@@ -583,7 +583,11 @@ impl DaemonServer {
                         });
                     }
                     if let Some(code) = exited {
-                        c.queue_pty(&FromHelper::Exited { tab, code });
+                        c.queue_pty(&FromHelper::Exited {
+                            tab,
+                            code,
+                            signal: None,
+                        });
                     }
                 }
             }
@@ -1204,7 +1208,14 @@ impl DaemonServer {
                 self.pending_exits.push((cid, tab, code));
                 continue;
             }
-            self.queue_client_pty(cid, &FromHelper::Exited { tab, code });
+            self.queue_client_pty(
+                cid,
+                &FromHelper::Exited {
+                    tab,
+                    code,
+                    signal: None,
+                },
+            );
         }
         self.flush_all_clients();
     }

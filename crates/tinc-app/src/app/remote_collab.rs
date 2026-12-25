@@ -371,33 +371,27 @@ pub(crate) struct RemotePathHit {
     pub(crate) col: Option<u32>,
 }
 
-/// 在 SSH 窗格终端行内查找光标列命中的远端文件路径（复用了共享 `terminal::locate::locations`）。
-pub(crate) fn remote_path_at_col(
-    line: &winc_pty::protocol::Line,
+/// 在 SSH 窗格折行终端行组内查找 `(row, col)` 命中的远端文件路径（复用了共享 `terminal::locate::location_across`）。
+pub(crate) fn remote_path_across(
+    rows: &[&winc_pty::protocol::Line],
+    row: usize,
     col: usize,
     cwd: &[u8],
 ) -> Option<RemotePathHit> {
-    for loc in terminal::locate::locations(line, true) {
-        if col < loc.start || col >= loc.end {
-            continue;
-        }
-        let Some(resolved) = resolve_remote_path(&loc.path, cwd) else {
-            continue;
-        };
-        if resolved == "/" {
-            continue;
-        }
-        let target_line = loc.line.and_then(|v| u32::try_from(v).ok());
-        let target_col = loc.col.and_then(|v| u32::try_from(v).ok());
-        return Some(RemotePathHit {
-            start: loc.start,
-            end: loc.end,
-            path: resolved,
-            line: target_line,
-            col: target_col,
-        });
+    let loc = terminal::locate::location_across(rows, row, col, true)?;
+    let resolved = resolve_remote_path(&loc.path, cwd)?;
+    if resolved == "/" {
+        return None;
     }
-    None
+    let target_line = loc.line.and_then(|v| u32::try_from(v).ok());
+    let target_col = loc.col.and_then(|v| u32::try_from(v).ok());
+    Some(RemotePathHit {
+        start: loc.start,
+        end: loc.end,
+        path: resolved,
+        line: target_line,
+        col: target_col,
+    })
 }
 
 /// 格式化远端路径标签（附带可选 `:行[:列]`）。

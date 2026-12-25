@@ -1445,7 +1445,7 @@ impl TincApp {
                 let restored = self.restore_pane_after_command_exit(id, was_busy);
                 changed || restored
             }
-            FromHelper::Exited { tab: id, code } => {
+            FromHelper::Exited { tab: id, code, .. } => {
                 if self
                     .transport_state.hc_runtime.panes
                     .get(&id)

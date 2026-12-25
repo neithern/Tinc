@@ -193,12 +193,17 @@ unsafe fn service_paths(pasteboard: &AnyObject) -> Vec<PathBuf> {
     }
 }
 
-/// 读取系统通用剪贴板中的本地文件路径列表（例如在访达中 `⌘C` 复制的文件或文件夹）。
+/// 读取系统通用剪贴板中的本地文件路径列表（例如在访达或 VS Code 资源管理器中 `⌘C` 复制的文件或文件夹）。
 pub fn clipboard_files() -> Vec<PathBuf> {
     // SAFETY: 主线程调用 AppKit `NSPasteboard.generalPasteboard` 并复用 `service_paths` 读取文件 URL。
-    unsafe {
+    let files = unsafe {
         let pb: *mut AnyObject = msg_send![class!(NSPasteboard), generalPasteboard];
         pb.as_ref().map(|pb| service_paths(pb)).unwrap_or_default()
+    };
+    if files.is_empty() {
+        pasteboard::pasteboard_vscode_files()
+    } else {
+        files
     }
 }
 

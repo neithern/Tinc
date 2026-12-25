@@ -29,6 +29,7 @@ impl TincShell {
         let mut focused = 0usize;
         for slot in &mut self.windows {
             if slot.app.window_host.flags.is_settings_window {
+                self.settings_view = Some(slot.app.settings.view_snapshot());
                 continue;
             }
             // 仍有其他普通窗口打开时跳过正在关闭的窗口；若全部窗口都在退出，则完整采集它们（含下拉终端）。
@@ -65,6 +66,7 @@ impl TincShell {
             focused,
             quick,
             self.shared_state.clone(),
+            self.settings_view.clone(),
             &self.recorded_version,
             TincState::latest_loaded_or_saved,
         )
@@ -399,6 +401,7 @@ pub(super) fn build_state_for_save(
     focused: usize,
     quick: Option<SavedWindow>,
     shared_state: SharedUiState,
+    settings_view: Option<winc_config::SettingsView>,
     recorded_version: &str,
     load_existing: impl FnOnce() -> TincState,
 ) -> Option<TincState> {
@@ -411,6 +414,9 @@ pub(super) fn build_state_for_save(
         existing.quick_terminal = Some(quick);
         existing.search_history = shared_state.search_history;
         existing.recent_remotes = shared_state.recent_remotes;
+        if settings_view.is_some() {
+            existing.settings_view = settings_view;
+        }
         return Some(existing);
     }
     Some(TincState {
@@ -419,6 +425,7 @@ pub(super) fn build_state_for_save(
         windows: saved,
         search_history: shared_state.search_history,
         recent_remotes: shared_state.recent_remotes,
+        settings_view,
         quick_terminal: quick,
     })
 }
