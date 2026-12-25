@@ -1023,9 +1023,9 @@ impl TincApp {
                 ConnectTarget::HcMachine(m.name),
             ));
         }
-        let tui_mask = AgentKind::filter_tui_mask(self.effective_installed_agents_mask());
+        let tui_mask = self.effective_installed_agents_mask();
         for kind in AgentKind::ALL {
-            if !kind.supports_tui() || (tui_mask & kind.bit()) == 0 {
+            if (tui_mask & kind.bit()) == 0 {
                 continue;
             }
             candidates.push((
@@ -1039,7 +1039,7 @@ impl TincApp {
             candidates.push((
                 custom.name.clone(),
                 custom.command.clone(),
-                if custom.acp { "ACP" } else { "Agent" },
+                "Agent",
                 ConnectTarget::CustomAgent(idx),
             ));
         }
@@ -1138,9 +1138,9 @@ impl TincApp {
                 ));
             }
             SubPickerKind::NewAgentTab => {
-                let tui_mask = AgentKind::filter_tui_mask(self.effective_installed_agents_mask());
+                let tui_mask = self.effective_installed_agents_mask();
                 for agent in AgentKind::ALL {
-                    if !agent.supports_tui() || (tui_mask & agent.bit()) == 0 {
+                    if (tui_mask & agent.bit()) == 0 {
                         continue;
                     }
                     items.push((

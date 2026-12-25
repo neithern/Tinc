@@ -333,7 +333,12 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
 
     let content_h = (end_y + app.settings.scroll) - body.y + SETTINGS_BOTTOM;
     app.settings.max_scroll = (content_h - body.h).max(0.0);
-    if app.settings.scroll > app.settings.max_scroll {
+    if std::mem::take(&mut app.settings.scroll_to_bottom)
+        && (app.settings.scroll - app.settings.max_scroll).abs() > 0.5
+    {
+        app.settings.scroll = app.settings.max_scroll;
+        app.request_redraw();
+    } else if app.settings.scroll > app.settings.max_scroll {
         app.settings.scroll = app.settings.max_scroll;
     }
 
@@ -368,7 +373,6 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
                 | Focus::SettingsAgentArgs
                 | Focus::SettingsCustomAgentName
                 | Focus::SettingsCustomAgentCommand
-                | Focus::SettingsCustomAgentTemplate
                 | Focus::ShortcutRecord
         );
     if keyboard_focus_active

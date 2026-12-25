@@ -93,27 +93,27 @@ fn prefs_roundtrips_inline_agent_fields() {
     assert!(prefs.inline_agent_attach_error_context);
 
     prefs.inline_agent_enabled = false;
-    prefs.default_agent = Some(AgentKind::GrokBuild);
+    prefs.default_agent = Some(AgentKind::Agy);
     prefs.inline_agent_permission = AgentPermissionMode::AllowAll;
-    prefs.inline_agent_extra_args = "--model grok-3".to_owned();
+    prefs.inline_agent_extra_args = "--model gemini-2.5".to_owned();
     prefs.inline_agent_attach_error_context = false;
 
     let json = prefs.to_json_string();
     assert!(json.contains("\"inlineAgentEnabled\": false"));
-    assert!(json.contains("\"defaultAgent\": \"grok\""));
+    assert!(json.contains("\"defaultAgent\": \"agy\""));
     assert!(!json.contains("\"inlineAgentSplit\""));
     assert!(json.contains("\"inlineAgentPermissionMode\": \"allow_all\""));
-    assert!(json.contains("\"inlineAgentExtraArgs\": \"--model grok-3\""));
+    assert!(json.contains("\"inlineAgentExtraArgs\": \"--model gemini-2.5\""));
     assert!(json.contains("\"inlineAgentAttachErrorContext\": false"));
 
     let parsed = TincPrefs::from_json_str(&json);
     assert_eq!(parsed, prefs);
 
-    // 兼容旧配置里可能写入的 "cursor" 别名、"inlineAgentAllowWrite" 与已移除的 "inlineAgentSplit"
+    // 兼容旧配置里可能写入的 "gemini" 别名、"inlineAgentAllowWrite" 与已移除的 "inlineAgentSplit"
     let legacy = TincPrefs::from_json_str(
-        r#"{ "defaultAgent": "cursor", "inlineAgentSplit": true, "inlineAgentAllowWrite": true }"#,
+        r#"{ "defaultAgent": "gemini", "inlineAgentSplit": true, "inlineAgentAllowWrite": true }"#,
     );
-    assert_eq!(legacy.default_agent, Some(AgentKind::GrokBuild));
+    assert_eq!(legacy.default_agent, Some(AgentKind::Agy));
     assert_eq!(
         legacy.inline_agent_permission,
         AgentPermissionMode::WorkspaceWrite
@@ -669,47 +669,39 @@ fn hovered_setting_controls_map_to_their_setting_keys() {
 #[test]
 fn custom_agent_probe_binary_filter_and_inline_command_quoting() {
     use super::prefs::CustomAgentConfig;
-    use std::path::Path;
 
     let ok_cli = CustomAgentConfig {
         name: "Forge".to_owned(),
         command: "/usr/local/bin/forge-cli".to_owned(),
         inline_args: "-p".to_owned(),
-        acp: false,
+        continue_args: "--continue".to_owned(),
     };
     assert_eq!(ok_cli.probe_binary_name(), Some("forge-cli"));
     assert!(ok_cli.supports_inline());
+    assert!(ok_cli.supports_continue());
     assert_eq!(
-        ok_cli.render_inline_command("it's $(rm -rf /)", None, false),
+        ok_cli.render_inline_command("it's $(rm -rf /)", false),
         "/usr/local/bin/forge-cli -p 'it'\\''s $(rm -rf /)'"
+    );
+    assert_eq!(
+        ok_cli.render_inline_command("follow up", true),
+        "/usr/local/bin/forge-cli --continue -p 'follow up'"
     );
 
     let eq_flag = CustomAgentConfig {
         name: "Brief".to_owned(),
         command: "brief_v2".to_owned(),
         inline_args: "--prompt=".to_owned(),
-        acp: false,
+        continue_args: "--resume".to_owned(),
     };
     assert_eq!(eq_flag.probe_binary_name(), Some("brief_v2"));
     assert_eq!(
-        eq_flag.render_inline_command("hello world", None, false),
+        eq_flag.render_inline_command("hello world", false),
         "brief_v2 --prompt='hello world'"
     );
-
-    let acp_agent = CustomAgentConfig {
-        name: "LocalAcp".to_owned(),
-        command: "my-acp --stdio".to_owned(),
-        inline_args: String::new(),
-        acp: true,
-    };
-    assert!(acp_agent.supports_inline());
     assert_eq!(
-        acp_agent.render_inline_command("fix 'bug'", Some(Path::new("/opt/tinc/acp-tty")), false),
-        "/opt/tinc/acp-tty --app 'LocalAcp' --cmd my-acp --stdio --once -- 'fix '\\''bug'\\'''"
-    );
-    assert_eq!(
-        acp_agent.render_inline_command("--help", Some(Path::new("/opt/tinc/acp-tty")), true),
-        "acp-tty --app 'LocalAcp' --cmd my-acp --stdio --once -- '--help'"
+        eq_flag.render_inline_command("hello world", true),
+        "brief_v2 --resume --prompt='hello world'"
     );
 
     for bad_cmd in [
@@ -729,7 +721,7 @@ fn custom_agent_probe_binary_filter_and_inline_command_quoting() {
             name: "Bad".to_owned(),
             command: bad_cmd.to_owned(),
             inline_args: String::new(),
-            acp: false,
+            continue_args: String::new(),
         };
         assert_eq!(
             bad.probe_binary_name(),
@@ -752,17 +744,18 @@ fn custom_agents_prefs_json_roundtrip_and_limits() {
         name: "Forge".to_owned(),
         command: "forge".to_owned(),
         inline_args: "-p".to_owned(),
-        acp: false,
+        continue_args: "--continue".to_owned(),
     });
     prefs.custom_agents.push(CustomAgentConfig {
-        name: "MyAcp".to_owned(),
-        command: "my-acp --stdio".to_owned(),
+        name: "Kimi".to_owned(),
+        command: "kimi".to_owned(),
         inline_args: String::new(),
-        acp: true,
+        continue_args: String::new(),
     });
     let json = prefs.to_json_string();
     assert!(json.contains("\"custom_agents\""));
     assert!(json.contains("\"inline_args\""));
+    assert!(json.contains("\"continue_args\""));
     let parsed = TincPrefs::from_json_str(&json);
     assert_eq!(parsed.custom_agents, prefs.custom_agents);
 
@@ -773,11 +766,35 @@ fn custom_agents_prefs_json_roundtrip_and_limits() {
             name: format!("Agent{i}"),
             command: format!("agent-{i}"),
             inline_args: String::new(),
-            acp: false,
+            continue_args: String::new(),
         });
     }
     let parsed_many = TincPrefs::from_json_str(&many.to_json_string());
     assert_eq!(parsed_many.custom_agents.len(), MAX_CUSTOM_AGENTS);
+}
+
+#[test]
+fn parse_custom_agent_help_flags_detects_prompt_and_continue_without_false_positives() {
+    use super::prefs::{parse_custom_agent_help_flags, probe_custom_agent_cli_help};
+
+    // 标准带颜色的 AI CLI 帮助输出
+    let help = "\x1b[1mOptions:\x1b[0m\n  -p, --print <prompt>   Run non-interactive prompt\n  -c, --continue         Continue the latest session\n";
+    assert_eq!(
+        parse_custom_agent_help_flags(help),
+        ("-p".to_owned(), "--continue".to_owned())
+    );
+
+    // -p 用于 --port / --profile 以及 --continue-from 时不得误判
+    let false_p = "Options:\n  -p, --port <num>       Listen port\n  -p, --profile <name>   Profile name\n  --continue-from <id>   Resume from a specific id\n";
+    assert_eq!(
+        parse_custom_agent_help_flags(false_p),
+        (String::new(), String::new())
+    );
+
+    // 不存在或运行失败的命令应返回错误
+    assert!(probe_custom_agent_cli_help("definitely-nonexistent-agent-bin-xyz").is_err());
+    #[cfg(unix)]
+    assert!(probe_custom_agent_cli_help("/usr/bin/false").is_err());
 }
 
 #[test]

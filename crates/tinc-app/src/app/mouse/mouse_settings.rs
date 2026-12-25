@@ -44,7 +44,6 @@ impl TincApp {
                 Focus::SettingsSearch
                     | Focus::SettingsCustomAgentName
                     | Focus::SettingsCustomAgentCommand
-                    | Focus::SettingsCustomAgentTemplate
             ) {
                 self.set_focus(Focus::Terminal);
             } else if matches!(self.focus, Focus::SettingsHcPath | Focus::SettingsAgentArgs) {
@@ -131,14 +130,11 @@ impl TincApp {
             self.set_focus(Focus::Terminal);
         } else if matches!(
             self.focus,
-            Focus::SettingsCustomAgentName
-                | Focus::SettingsCustomAgentCommand
-                | Focus::SettingsCustomAgentTemplate
+            Focus::SettingsCustomAgentName | Focus::SettingsCustomAgentCommand
         ) && !matches!(
             effect,
             settings::HitEffect::FocusCustomAgentName
                 | settings::HitEffect::FocusCustomAgentCommand
-                | settings::HitEffect::FocusCustomAgentTemplate
         ) {
             self.set_focus(Focus::Terminal);
         }
@@ -184,8 +180,21 @@ impl TincApp {
             settings::HitEffect::FocusCustomAgentCommand => {
                 self.focus_settings_text_field(Focus::SettingsCustomAgentCommand, pointer_click);
             }
-            settings::HitEffect::FocusCustomAgentTemplate => {
-                self.focus_settings_text_field(Focus::SettingsCustomAgentTemplate, pointer_click);
+            settings::HitEffect::ProbeCustomAgent => {
+                let name = self.settings.custom_agent_form.name.text().trim().to_owned();
+                let command = self
+                    .settings
+                    .custom_agent_form
+                    .command
+                    .text()
+                    .trim()
+                    .to_owned();
+                self.settings.spawn_probe_custom_agent(
+                    name,
+                    command,
+                    Arc::clone(&self.window_host.wake),
+                );
+                self.request_redraw();
             }
             settings::HitEffect::OpenSettingMenu(key) => self.show_setting_menu(key),
             #[cfg(target_os = "macos")]
@@ -298,7 +307,11 @@ impl TincApp {
 
     /// 聚焦设置页文本输入框：鼠标点击沿用 `click_field` 的定位/选词语义；
     /// 键盘激活不伪造鼠标拖选，只把光标移到末尾并重置闪烁。
-    fn focus_settings_text_field(&mut self, focus: Focus, pointer_click: Option<(f32, f32, u8)>) {
+    pub(in crate::app) fn focus_settings_text_field(
+        &mut self,
+        focus: Focus,
+        pointer_click: Option<(f32, f32, u8)>,
+    ) {
         self.set_focus(focus);
         if let Some((x, y, count)) = pointer_click {
             self.click_field(x, y, count);

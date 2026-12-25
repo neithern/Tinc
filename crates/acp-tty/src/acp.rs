@@ -368,9 +368,6 @@ impl AcpBridge {
         if let Some(path) = crate::registry::child_path_env(&spec.program) {
             cmd.env("PATH", path);
         }
-        for (k, v) in &spec.env {
-            cmd.env(k, v);
-        }
         if skip_permissions && spec.dsh_approve_env {
             cmd.env("DSH_PERMISSION_MODE", "danger-full-access");
         }
@@ -805,54 +802,6 @@ pub(super) fn initialize_session(
         set_acp_config_option(bridge, &sid, "reasoning_effort", &eff, &mut config_opts)?;
     }
     Ok((sid, config_opts))
-}
-
-/// `acp-tty list --probe` / `acp-tty probe` 返回的真实 ACP 握手结果。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ProbeInfo {
-    pub protocol_version: Option<u64>,
-    pub agent_name: Option<String>,
-    pub agent_version: Option<String>,
-}
-
-/// 拉起候选 ACP 服务并发送标准 `initialize` 请求进行真实探活，随后立即回收子进程。
-pub(crate) fn probe_server(
-    spec: &AcpServerSpec,
-    cwd: &Path,
-    timeout: Duration,
-) -> Result<ProbeInfo, String> {
-    let ui = Arc::new(TerminalUI::new(spec.app_name.clone(), true, false, true, false)?);
-    let (bridge, mut child) = AcpBridge::spawn(spec, cwd, false, Arc::clone(&ui))?;
-    let init_res = send_initialize(&bridge, timeout);
-    bridge.close_stdin();
-    super::terminate_child(&mut child, Duration::from_millis(400));
-    bridge.mark_eof();
-
-    let result = init_res.map_err(|err| {
-        let tail = bridge.stderr_summary();
-        if tail.is_empty() {
-            err
-        } else {
-            format!("{err} ({tail})")
-        }
-    })?;
-    let protocol_version = result
-        .get("protocolVersion")
-        .and_then(|v| v.compact().parse::<u64>().ok());
-    let info = result.get("agentInfo");
-    let agent_name = info
-        .and_then(|i| i.get("name"))
-        .and_then(Json::as_str)
-        .map(str::to_owned);
-    let agent_version = info
-        .and_then(|i| i.get("version"))
-        .and_then(Json::as_str)
-        .map(str::to_owned);
-    Ok(ProbeInfo {
-        protocol_version,
-        agent_name,
-        agent_version,
-    })
 }
 
 #[cfg(test)]

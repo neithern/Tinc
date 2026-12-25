@@ -1,4 +1,4 @@
-//! 零外部依赖的流式 JSON 构造器（供 ACP JSON-RPC 2.0 请求与 `acp-tty list --json` 输出使用）。
+//! 零外部依赖的流式 JSON 构造器（供 ACP JSON-RPC 2.0 请求使用）。
 
 use std::fmt::Write as _;
 
@@ -24,8 +24,6 @@ fn write_json_str(out: &mut String, s: &str) {
 pub(crate) struct JsonWriter {
     buf: String,
     need_comma: bool,
-    pretty: bool,
-    depth: usize,
 }
 
 impl JsonWriter {
@@ -34,44 +32,18 @@ impl JsonWriter {
         Self {
             buf: String::with_capacity(cap),
             need_comma: false,
-            pretty: false,
-            depth: 0,
         }
     }
 
     #[inline]
-    pub(crate) fn with_capacity_pretty(cap: usize) -> Self {
-        Self {
-            buf: String::with_capacity(cap),
-            need_comma: false,
-            pretty: true,
-            depth: 0,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn into_string(mut self) -> String {
-        if self.pretty && !self.buf.ends_with('\n') {
-            self.buf.push('\n');
-        }
+    pub(crate) fn into_string(self) -> String {
         self.buf
-    }
-
-    #[inline]
-    fn write_indent(&mut self) {
-        for _ in 0..self.depth {
-            self.buf.push_str("  ");
-        }
     }
 
     #[inline]
     fn sep(&mut self) {
         if self.need_comma {
             self.buf.push(',');
-        }
-        if self.pretty && self.depth > 0 {
-            self.buf.push('\n');
-            self.write_indent();
         }
         self.need_comma = true;
     }
@@ -80,11 +52,7 @@ impl JsonWriter {
     fn write_key(&mut self, key: &str) {
         self.sep();
         write_json_str(&mut self.buf, key);
-        if self.pretty {
-            self.buf.push_str(": ");
-        } else {
-            self.buf.push(':');
-        }
+        self.buf.push(':');
     }
 
     #[inline]
@@ -93,14 +61,7 @@ impl JsonWriter {
         self.buf.push('{');
         let prev = self.need_comma;
         self.need_comma = false;
-        self.depth += 1;
         f(self);
-        let had_fields = self.need_comma;
-        self.depth -= 1;
-        if self.pretty && had_fields {
-            self.buf.push('\n');
-            self.write_indent();
-        }
         self.buf.push('}');
         self.need_comma = prev;
     }
@@ -111,14 +72,7 @@ impl JsonWriter {
         self.buf.push('[');
         let prev = self.need_comma;
         self.need_comma = false;
-        self.depth += 1;
         f(self);
-        let had_items = self.need_comma;
-        self.depth -= 1;
-        if self.pretty && had_items {
-            self.buf.push('\n');
-            self.write_indent();
-        }
         self.buf.push(']');
         self.need_comma = prev;
     }
@@ -133,19 +87,6 @@ impl JsonWriter {
     pub(crate) fn field_str(&mut self, key: &str, val: &str) {
         self.write_key(key);
         write_json_str(&mut self.buf, val);
-    }
-
-    #[inline]
-    pub(crate) fn field_opt_str(&mut self, key: &str, val: Option<&str>) {
-        if let Some(v) = val {
-            self.field_str(key, v);
-        }
-    }
-
-    #[inline]
-    pub(crate) fn field_bool(&mut self, key: &str, val: bool) {
-        self.write_key(key);
-        self.buf.push_str(if val { "true" } else { "false" });
     }
 
     #[inline]

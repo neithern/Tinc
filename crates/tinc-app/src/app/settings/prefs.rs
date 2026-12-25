@@ -159,7 +159,213 @@ const GENERIC_RUNNER_BINS: &[&str] = &[
     "cargo", "env", "ruby", "perl", "php", "java", "go", "dotnet", "exec", "sudo", "doas", "ssh",
 ];
 
-/// 用户手动添加的轻量开源/自研 CLI 或 ACP Agent 配置。
+/// 从 `<command> --help` 文本中自动探测是否支持 `-p`（无交互快捷运行）与 `--continue`（续接会话）。
+///
+/// 会先剥离 ANSI 颜色转义，再逐行按词边界匹配：
+/// - `-p` 仅在同行为 `-p, --print` / `-p, --prompt` 或说明包含 `prompt`/`print`/`non-interactive`/`headless`/`one-shot`/`message`
+///   且不含 `--port`/`--profile`/`--path`/`--project`/`--provider`/`--password` 时命中，避免把端口/配置文件参数误判为快捷运行参数；
+/// - `--continue` 按独立词边界匹配。
+pub(crate) fn parse_custom_agent_help_flags(help_text: &str) -> (String, String) {
+    let mut inline_args = String::new();
+    let mut continue_args = String::new();
+    for raw_line in help_text.lines() {
+        let line = strip_ansi_csi(raw_line);
+        let lower = line.to_ascii_lowercase();
+        if inline_args.is_empty() && line_advertises_prompt_short_flag(&lower) {
+            inline_args.push_str("-p");
+        }
+        if continue_args.is_empty() && contains_cli_flag_token(&lower, "--continue") {
+            continue_args.push_str("--continue");
+        }
+        if !inline_args.is_empty() && !continue_args.is_empty() {
+            break;
+        }
+    }
+    (inline_args, continue_args)
+}
+
+fn strip_ansi_csi(s: &str) -> String {
+    if !s.contains('\x1b') {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            chars.next();
+            for c in chars.by_ref() {
+                if ('@'..='~').contains(&c) {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn is_flag_boundary(b: Option<u8>) -> bool {
+    !matches!(b, Some(b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_'))
+}
+
+fn contains_cli_flag_token(haystack: &str, token: &str) -> bool {
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(token) {
+        let pos = start + rel;
+        let end = pos + token.len();
+        let prev = pos.checked_sub(1).and_then(|i| bytes.get(i).copied());
+        let next = bytes.get(end).copied();
+        if is_flag_boundary(prev) && is_flag_boundary(next) {
+            return true;
+        }
+        start = end;
+    }
+    false
+}
+
+fn line_advertises_prompt_short_flag(lower_line: &str) -> bool {
+    if !contains_cli_flag_token(lower_line, "-p") {
+        return false;
+    }
+    const CONFLICT_LONG_FLAGS: &[&str] = &[
+        "--port",
+        "--profile",
+        "--path",
+        "--project",
+        "--provider",
+        "--password",
+        "--pid",
+        "--prefix",
+        "--plugin",
+    ];
+    if CONFLICT_LONG_FLAGS
+        .iter()
+        .any(|f| contains_cli_flag_token(lower_line, f))
+    {
+        return false;
+    }
+    contains_cli_flag_token(lower_line, "--print")
+        || contains_cli_flag_token(lower_line, "--prompt")
+        || lower_line.contains("prompt")
+        || lower_line.contains("non-interactive")
+        || lower_line.contains("headless")
+        || lower_line.contains("one-shot")
+        || lower_line.contains("print")
+        || lower_line.contains("message")
+}
+
+/// 在后台线程执行 `<command> --help` 验证自定义 CLI Agent 可运行，并自动探测 `-p` 与 `--continue`。
+///
+/// 启动失败、超时（8s）或非零退出均视为不支持并返回错误提示。
+pub(crate) fn probe_custom_agent_cli_help(command: &str) -> Result<(String, String), String> {
+    use std::io::Read;
+    use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    const MAX_HELP_BYTES: usize = 256 * 1024;
+    const HELP_TIMEOUT: Duration = Duration::from_secs(8);
+
+    let Some((prog, args)) = crate::app::terminal::command_words(command.trim()) else {
+        return Err(tr("请输入有效的启动命令", "Please enter a valid launch command").to_owned());
+    };
+    let home = crate::agent::home_dir().ok();
+    let dirs = crate::agent::search_path_dirs(home.as_deref());
+    let resolved: PathBuf = if Path::new(&prog).components().count() > 1 {
+        PathBuf::from(&prog)
+    } else if let Some(found) =
+        crate::paths::find_in_dirs(&prog, dirs.iter().map(PathBuf::as_path))
+    {
+        found
+    } else {
+        return Err(tr("未找到可执行程序或不支持", "Command not found or unsupported").to_owned());
+    };
+
+    let mut path_dirs = dirs;
+    if let Some(parent) = resolved.parent()
+        && parent.is_absolute()
+        && !path_dirs.iter().any(|d| d.as_path() == parent)
+    {
+        path_dirs.push(parent.to_path_buf());
+    }
+
+    let mut cmd = Command::new(&resolved);
+    cmd.args(&args)
+        .arg("--help")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Ok(joined) = std::env::join_paths(&path_dirs) {
+        cmd.env("PATH", joined);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|_| tr("命令运行失败或不支持", "Command failed or is unsupported").to_owned())?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_reader = stdout.map(|mut r| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = (&mut r).take(MAX_HELP_BYTES as u64).read_to_end(&mut buf);
+            buf
+        })
+    });
+    let err_reader = stderr.map(|mut r| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = (&mut r).take(MAX_HELP_BYTES as u64).read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = Instant::now() + HELP_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+
+    let Some(status) = status else {
+        // 超时强杀后不再阻塞等待可能被孙进程持有的管道读线程，避免拖死后台 worker。
+        return Err(tr("命令运行超时或不支持", "Command timed out or is unsupported").to_owned());
+    };
+    if !status.success() {
+        return Err(tr("命令运行失败或不支持", "Command failed or is unsupported").to_owned());
+    }
+    let mut combined = String::new();
+    if let Some(handle) = out_reader
+        && let Ok(bytes) = handle.join()
+    {
+        combined.push_str(&String::from_utf8_lossy(&bytes));
+    }
+    if let Some(handle) = err_reader
+        && let Ok(bytes) = handle.join()
+    {
+        if !combined.is_empty() {
+            combined.push('\n');
+        }
+        combined.push_str(&String::from_utf8_lossy(&bytes));
+    }
+    Ok(parse_custom_agent_help_flags(&combined))
+}
+
+/// 用户手动添加的自定义 CLI Agent 配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CustomAgentConfig {
     /// 展示名称（非空，最多 32 字符，忽略大小写去重）。
@@ -168,8 +374,8 @@ pub(crate) struct CustomAgentConfig {
     pub command: String,
     /// 可选，`?` 快捷运行参数（如 `-p`、`--prompt=`、`run`），执行时自动拼接为 `<command> <args> '<prompt>'`。
     pub inline_args: String,
-    /// 是否通过内置 `acp-tty --cmd <command>` 桥接运行。
-    pub acp: bool,
+    /// 可选，`?` 快捷运行续接上一轮对话参数（如 `--continue`、`--resume`），续接时自动拼接在快捷运行参数之前。
+    pub continue_args: String,
 }
 
 impl CustomAgentConfig {
@@ -206,53 +412,37 @@ impl CustomAgentConfig {
         Some(base)
     }
 
-    /// 是否支持在终端行内 `?` 快捷指令中使用（配置了快捷运行参数或启用 ACP 桥接）。
+    /// 是否支持在终端行内 `?` 快捷指令中使用（配置了快捷运行参数）。
     pub(crate) fn supports_inline(&self) -> bool {
-        !self.inline_args.trim().is_empty() || self.acp
+        !self.inline_args.trim().is_empty()
     }
 
-    /// 构造内置 `acp-tty` 桥接命令前缀（`<acp-tty> --app <name> --cmd <command>`），
-    /// 供交互式 TUI 启动与行内 `?` 单次运行共用。
-    pub(crate) fn acp_tty_prefix(
-        &self,
-        acp_tty_exe: Option<&std::path::Path>,
-        is_remote: bool,
-    ) -> String {
-        let acp_bin = if is_remote {
-            "acp-tty".to_owned()
-        } else {
-            acp_tty_exe
-                .map(crate::paths::shell_quote_path)
-                .unwrap_or_else(|| "acp-tty".to_owned())
-        };
-        let app_name = crate::paths::shell_quote_single(self.name.trim());
-        format!("{acp_bin} --app {app_name} --cmd {}", self.command.trim())
+    /// 是否支持在终端行内 `?` 快捷指令中续接上一轮对话（需配置了快捷运行参数与继续会话参数）。
+    pub(crate) fn supports_continue(&self) -> bool {
+        !self.inline_args.trim().is_empty() && !self.continue_args.trim().is_empty()
     }
 
-    /// 构造终端行内 `?` 无交互单次执行命令行；自动拼接启动命令、快捷运行参数与单引号转义后的 `prompt`。
-    pub(crate) fn render_inline_command(
-        &self,
-        prompt: &str,
-        acp_tty_exe: Option<&std::path::Path>,
-        is_remote: bool,
-    ) -> String {
+    /// 构造终端行内 `?` 无交互单次执行命令行；自动拼接启动命令、可选继续会话参数、快捷运行参数与单引号转义后的 `prompt`。
+    pub(crate) fn render_inline_command(&self, prompt: &str, continue_session: bool) -> String {
         let quoted_prompt = crate::paths::shell_quote_single(prompt);
         let cmd = self.command.trim();
         let args = self.inline_args.trim();
-        if !args.is_empty() {
-            if args.ends_with('=') {
-                format!("{cmd} {args}{quoted_prompt}")
-            } else {
-                format!("{cmd} {args} {quoted_prompt}")
-            }
-        } else if self.acp {
-            format!(
-                "{} --once -- {quoted_prompt}",
-                self.acp_tty_prefix(acp_tty_exe, is_remote)
-            )
-        } else {
-            String::new()
+        let cont = self.continue_args.trim();
+        if args.is_empty() {
+            return String::new();
         }
+        let mut out = String::from(cmd);
+        if continue_session && !cont.is_empty() {
+            out.push(' ');
+            out.push_str(cont);
+        }
+        out.push(' ');
+        out.push_str(args);
+        if !args.ends_with('=') {
+            out.push(' ');
+        }
+        out.push_str(&quoted_prompt);
+        out
     }
 }
 
@@ -751,15 +941,17 @@ impl TincPrefs {
                     .and_then(winc_config::Json::as_str)
                     .map(|s| s.trim().to_owned())
                     .unwrap_or_default();
-                let acp = map
-                    .get("acp")
-                    .and_then(winc_config::Json::as_bool)
-                    .unwrap_or(false);
+                let continue_args = map
+                    .get("continue_args")
+                    .or_else(|| map.get("continueArgs"))
+                    .and_then(winc_config::Json::as_str)
+                    .map(|s| s.trim().to_owned())
+                    .unwrap_or_default();
                 custom_agents.push(CustomAgentConfig {
                     name,
                     command: command.to_owned(),
                     inline_args,
-                    acp,
+                    continue_args,
                 });
             }
         }
@@ -968,8 +1160,9 @@ impl TincPrefs {
                             if !args.is_empty() {
                                 w.field_str("inline_args", args);
                             }
-                            if agent.acp {
-                                w.field_bool("acp", true);
+                            let cont = agent.continue_args.trim();
+                            if !cont.is_empty() {
+                                w.field_str("continue_args", cont);
                             }
                         });
                     }

@@ -15,8 +15,7 @@ pub(super) fn settings_cursor_icon(hover: Option<settings::Hit>) -> CursorIcon {
             | settings::Hit::HcPathInput
             | settings::Hit::AgentExtraArgsInput
             | settings::Hit::CustomAgentNameInput
-            | settings::Hit::CustomAgentCommandInput
-            | settings::Hit::CustomAgentTemplateInput,
+            | settings::Hit::CustomAgentCommandInput,
         ) => CursorIcon::Text,
         Some(settings::Hit::Card | settings::Hit::Backdrop | settings::Hit::Row(_)) | None => {
             CursorIcon::Default

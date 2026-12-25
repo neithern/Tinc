@@ -350,7 +350,7 @@ fn trigger_text_and_double_question_escape_match_only_question_marks() {
 
 #[test]
 fn next_installed_agent_cycles_and_wraps_around() {
-    let mask = AgentKind::Claude.bit() | AgentKind::Codex.bit() | AgentKind::GrokBuild.bit();
+    let mask = AgentKind::Claude.bit() | AgentKind::Codex.bit() | AgentKind::OpenCode.bit();
     assert_eq!(next_installed_agent(0, None), None);
     assert_eq!(next_installed_agent(mask, None), Some(AgentKind::Claude));
     assert_eq!(
@@ -359,10 +359,10 @@ fn next_installed_agent_cycles_and_wraps_around() {
     );
     assert_eq!(
         next_installed_agent(mask, Some(AgentKind::Codex)),
-        Some(AgentKind::GrokBuild)
+        Some(AgentKind::OpenCode)
     );
     assert_eq!(
-        next_installed_agent(mask, Some(AgentKind::GrokBuild)),
+        next_installed_agent(mask, Some(AgentKind::OpenCode)),
         Some(AgentKind::Claude)
     );
 }
@@ -396,17 +396,7 @@ fn resolve_remote_target_agent_honors_preferred_even_when_local_differs() {
         AgentKind::OpenCode
     );
     assert_eq!(resolve_remote_target_agent(None, 0), AgentKind::Claude);
-    // 仅本机可用的 DshTty 在远端窗格自动映射为标准 Dsh，且不包含在远端循环掩码中
-    assert_eq!(
-        resolve_remote_target_agent(Some(AgentKind::DshTty), AgentKind::DshTty.bit()),
-        AgentKind::Dsh
-    );
-    assert_eq!(
-        resolve_remote_target_agent(None, AgentKind::DshTty.bit()),
-        AgentKind::Claude
-    );
-    assert_eq!(REMOTE_AGENTS_MASK & AgentKind::DshTty.bit(), 0);
-    // 远端 Tab 循环使用全量标准 CLI Agent 掩码
+    // 远端 Tab 循环使用全量内置 CLI Agent 掩码
     assert_eq!(
         next_installed_agent(REMOTE_AGENTS_MASK, Some(AgentKind::Claude)),
         Some(AgentKind::Codex)
@@ -509,24 +499,38 @@ fn push_inline_agent_history_dedups_and_caps_at_20() {
 #[test]
 fn pane_session_continue_tracks_agent_and_cwd() {
     let mut state = InlineAgentState::default();
-    assert!(!state.can_continue_pane(1, AgentKind::Claude, b"/tmp/a"));
+    let claude = InlineAgentTarget::Builtin(AgentKind::Claude);
+    let codex = InlineAgentTarget::Builtin(AgentKind::Codex);
+    let dsh = InlineAgentTarget::Builtin(AgentKind::Dsh);
+    let forge = InlineAgentTarget::Custom("Forge".to_owned());
 
-    state.record_pane_session(1, AgentKind::Claude, b"/tmp/a".to_vec());
-    assert!(state.can_continue_pane(1, AgentKind::Claude, b"/tmp/a"));
+    assert!(!state.can_continue_pane(1, &claude, b"/tmp/a"));
+
+    state.record_pane_session(1, claude.clone(), b"/tmp/a".to_vec());
+    assert!(state.can_continue_pane(1, &claude, b"/tmp/a"));
     // 切换目录、Agent 或窗格后不续接
-    assert!(!state.can_continue_pane(1, AgentKind::Claude, b"/tmp/b"));
-    assert!(!state.can_continue_pane(1, AgentKind::Codex, b"/tmp/a"));
-    assert!(!state.can_continue_pane(2, AgentKind::Claude, b"/tmp/a"));
+    assert!(!state.can_continue_pane(1, &claude, b"/tmp/b"));
+    assert!(!state.can_continue_pane(1, &codex, b"/tmp/a"));
+    assert!(!state.can_continue_pane(2, &claude, b"/tmp/a"));
 
-    // 不支持无交互续接的 Agent 即使记录也不返回可续接
-    state.record_pane_session(1, AgentKind::Crush, b"/tmp/a".to_vec());
-    assert!(!state.can_continue_pane(1, AgentKind::Crush, b"/tmp/a"));
+    // 不支持无交互续接的内置 Agent 即使记录也不返回可续接
+    state.record_pane_session(1, dsh.clone(), b"/tmp/a".to_vec());
+    assert!(!state.can_continue_pane(1, &dsh, b"/tmp/a"));
+
+    // 自定义 Agent 支持按名称忽略大小写续接
+    state.record_pane_session(1, forge.clone(), b"/tmp/a".to_vec());
+    assert!(state.can_continue_pane(
+        1,
+        &InlineAgentTarget::Custom("forge".to_owned()),
+        b"/tmp/a"
+    ));
+    assert!(!state.can_continue_pane(1, &forge, b"/tmp/b"));
 
     // 清除窗格后失效
-    state.record_pane_session(1, AgentKind::Codex, b"/tmp/b".to_vec());
-    assert!(state.can_continue_pane(1, AgentKind::Codex, b"/tmp/b"));
+    state.record_pane_session(1, codex.clone(), b"/tmp/b".to_vec());
+    assert!(state.can_continue_pane(1, &codex, b"/tmp/b"));
     state.clear_pane_session(1);
-    assert!(!state.can_continue_pane(1, AgentKind::Codex, b"/tmp/b"));
+    assert!(!state.can_continue_pane(1, &codex, b"/tmp/b"));
 }
 
 #[test]

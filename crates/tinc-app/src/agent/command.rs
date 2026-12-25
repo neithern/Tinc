@@ -45,15 +45,12 @@ impl AgentKind {
                 Self::Claude => Some(r#"--allowedTools "Read,Edit,Bash""#),
                 Self::Codex => Some("--sandbox workspace-write"),
                 Self::Copilot => Some("--allow-all-tools"),
-                Self::Droid => Some("--auto medium"),
                 _ => self.spec().shared_write_permission_flag,
             },
             AgentPermissionMode::AllowAll => match self {
                 Self::Claude => Some("--dangerously-skip-permissions"),
                 Self::Codex => Some("--dangerously-bypass-approvals-and-sandbox"),
                 Self::Copilot => Some("--allow-all"),
-                Self::Droid => Some("--skip-permissions-unsafe"),
-                Self::DshTty => Some("--approve"),
                 _ => self.spec().shared_write_permission_flag,
             },
         }
@@ -61,17 +58,12 @@ impl AgentKind {
 
     /// 返回当前 Agent 在无交互模式下是否支持续接上一轮对话（与 [`Self::headless_continue_flag`] 及子命令改写保持单一数据源）。
     pub const fn supports_headless_continue(self) -> bool {
-        self.headless_continue_flag().is_some() || matches!(self, Self::Codex | Self::Amp)
+        self.headless_continue_flag().is_some() || matches!(self, Self::Codex)
     }
 
-    /// 返回追加在子命令之后、权限参数之前的无交互续接参数（`Codex` / `Amp` 改写子命令本身，不走此项）。
+    /// 返回追加在子命令之后、权限参数之前的无交互续接参数（`Codex` 改写子命令本身，不走此项）。
     pub const fn headless_continue_flag(self) -> Option<&'static str> {
         self.spec().headless_continue_flag
-    }
-
-    /// 返回该 Agent 启动交互式 TUI / 终端会话所需的子命令参数（空切片表示直接运行主二进制）。
-    pub const fn tui_launch_args(self) -> &'static [&'static str] {
-        self.spec().tui_launch_args
     }
 }
 
@@ -129,8 +121,8 @@ fn resolve_login_shell(user_shell: Option<&str>) -> String {
 }
 
 /// 构造用于新建终端标签并直接运行指定 Agent 交互式 TUI 的 `(shell, args)` 启动参数：
-/// 通过用户登录交互式 Shell（`-lic`）先加载 `PATH` 与环境变量，再 `exec` 替换为目标 Agent 进程，
-/// 既保证各类运行时/密钥环境完整，又让终端进程身份与退出行为直接归属该 Agent。
+/// 通过用户登录交互式 Shell（`-lic`）先加载 `PATH` 与环境变量，再 `exec` 替换为目标 Agent 进程。
+/// `DeepSeek`（`dsh`）与自定义 ACP Agent 统一通过内置 `acp-tty --app <name> --cmd <command>` 桥接。
 pub fn build_agent_tui_shell(
     kind: AgentKind,
     bin: &str,
@@ -141,11 +133,14 @@ pub fn build_agent_tui_shell(
     } else {
         crate::paths::shell_quote_path(Path::new(bin.trim()))
     };
-    let mut exec_cmd = format!("exec {bin_token}");
-    for arg in kind.tui_launch_args() {
-        exec_cmd.push(' ');
-        exec_cmd.push_str(arg);
-    }
+    let exec_cmd = if kind == AgentKind::Dsh {
+        let acp_bin = super::resolve_acp_tty_binary()
+            .map(|p| crate::paths::shell_quote_path(&p))
+            .unwrap_or_else(|| "acp-tty".to_owned());
+        format!("exec {acp_bin} --app 'dsh' --cmd {bin_token} --profile acp")
+    } else {
+        format!("exec {bin_token}")
+    };
     (
         resolve_login_shell(user_shell),
         vec!["-lic".to_owned(), exec_cmd],
@@ -153,15 +148,9 @@ pub fn build_agent_tui_shell(
 }
 
 fn resolve_local_command_bin(kind: AgentKind) -> String {
-    if kind == AgentKind::DshTty {
-        super::resolve_acp_tty_binary()
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|| kind.default_binary_name().to_owned())
-    } else {
-        resolve_agent_binary_path(kind)
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_else(|| kind.default_binary_name().to_owned())
-    }
+    resolve_agent_binary_path(kind)
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| kind.default_binary_name().to_owned())
 }
 
 /// 按本机环境解析指定 Agent 的交互式 TUI 终端启动参数。
@@ -173,17 +162,12 @@ pub fn resolve_agent_tui_shell(
     build_agent_tui_shell(kind, &bin, user_shell)
 }
 
-/// 按本机环境解析用户自定义 CLI / ACP Agent 的交互式终端启动参数。
+/// 按本机环境解析用户自定义 CLI Agent 的交互式终端启动参数。
 pub fn resolve_custom_agent_tui_shell(
     agent: &crate::app::settings::prefs::CustomAgentConfig,
     user_shell: Option<&str>,
 ) -> (String, Vec<String>) {
-    let exec_cmd = if agent.acp {
-        let acp_exe = super::resolve_acp_tty_binary();
-        format!("exec {}", agent.acp_tty_prefix(acp_exe.as_deref(), false))
-    } else {
-        format!("exec {}", agent.command.trim())
-    };
+    let exec_cmd = format!("exec {}", agent.command.trim());
     (
         resolve_login_shell(user_shell),
         vec!["-lic".to_owned(), exec_cmd],
@@ -235,7 +219,6 @@ pub fn build_headless_command(
         crate::paths::shell_quote_path(Path::new(bin.trim()))
     };
     let quoted_prompt = crate::paths::shell_quote_single(prompt);
-    let allow_write = permission != AgentPermissionMode::Safe;
     let should_continue = continue_session
         && kind.supports_headless_continue()
         && !extra_args_has_session_flag(extra_args);
@@ -244,11 +227,10 @@ pub fn build_headless_command(
         AgentKind::Claude
         | AgentKind::Agy
         | AgentKind::Copilot
-        | AgentKind::GrokBuild
-        | AgentKind::Qwen
-        | AgentKind::Kimi
+        | AgentKind::Qoder
         | AgentKind::Pi
-        | AgentKind::Pig => (None, Some("-p")),
+        | AgentKind::GrokBuild
+        | AgentKind::Kimi => (None, Some("-p")),
         AgentKind::Codex => (
             Some(if should_continue {
                 "exec resume --last"
@@ -257,31 +239,11 @@ pub fn build_headless_command(
             }),
             None,
         ),
-        AgentKind::Droid => (Some("exec"), None),
         AgentKind::OpenCode => (Some("run"), None),
-        AgentKind::Crush => (None, Some("run")),
-        AgentKind::Aider => (Some("--yes"), Some("-m")),
-        AgentKind::Goose => (Some("run"), Some("-t")),
-        AgentKind::Amp => (
-            if should_continue {
-                Some("threads continue")
-            } else {
-                None
-            },
-            Some("-x"),
-        ),
-        AgentKind::Cline => (Some("-y"), None),
-        AgentKind::Kiro => (Some("chat --no-interactive"), None),
-        AgentKind::OpenHands => (Some("--headless"), Some("-t")),
         AgentKind::Dsh => (Some("--profile headless"), None),
-        AgentKind::DshTty => (Some("--agent dsh --once --quiet"), None),
     };
 
-    let mut cmd = if kind == AgentKind::Goose && allow_write {
-        format!("GOOSE_MODE=auto {bin_token}")
-    } else {
-        bin_token
-    };
+    let mut cmd = bin_token;
 
     if let Some(prefix) = prefix_args {
         cmd.push(' ');
@@ -306,13 +268,10 @@ pub fn build_headless_command(
         cmd.push(' ');
         cmd.push_str(flag);
     }
-    // 对以位置参数接收 prompt 的 CLI（含 `-p` 为布尔开关的 `agy`/`pi`/`pig` 与子命令 `crush run`），
+    // 对以位置参数接收 prompt 的 CLI（含 `-p` 为布尔开关的 `agy` / `pi` / `pig`），
     // 当 prompt 以 `-` 开头时补 `--` 分隔符，防止被目标 CLI 误解析为选项标志。
-    let positional_prompt = prompt_flag.is_none()
-        || matches!(
-            kind,
-            AgentKind::Crush | AgentKind::Agy | AgentKind::Pi | AgentKind::Pig
-        );
+    let positional_prompt =
+        prompt_flag.is_none() || matches!(kind, AgentKind::Agy | AgentKind::Pi);
     if positional_prompt && prompt.starts_with('-') {
         cmd.push_str(" --");
     }
@@ -323,17 +282,21 @@ pub fn build_headless_command(
 }
 
 /// 按窗格位置（本地 / 远端 SSH·容器）与本机环境解析单次无交互（headless）Agent 命令：
-/// 远端窗格不做本机 `PATH` 探测，统一使用默认命令名。
+/// 远端窗格不做本机 `PATH` 探测，优先使用远端探测命中的真实命令名（如 `pig`/`gemini`/`qoder`），否则退回默认命令名。
 pub fn resolve_headless_command(
     kind: AgentKind,
     is_remote: bool,
+    remote_bin: Option<&str>,
     prompt: &str,
     permission: AgentPermissionMode,
     extra_args: &str,
     continue_session: bool,
 ) -> String {
     let bin = if is_remote {
-        kind.default_binary_name().to_owned()
+        remote_bin
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| kind.default_binary_name())
+            .to_owned()
     } else {
         resolve_local_command_bin(kind)
     };
@@ -361,7 +324,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn build_headless_command_covers_all_20_agents_safe_and_write_modes() {
+    fn build_headless_command_covers_all_core_agents_safe_and_write_modes() {
         let cases: &[(AgentKind, &str, &str)] = &[
             (
                 AgentKind::Claude,
@@ -389,59 +352,25 @@ mod tests {
                 "copilot --allow-all-tools -p 'fix bug'",
             ),
             (
-                AgentKind::GrokBuild,
-                "grok -p 'fix bug'",
-                "grok --always-approve -p 'fix bug'",
-            ),
-            (AgentKind::Qwen, "qwen -p 'fix bug'", "qwen -p 'fix bug'"),
-            (
-                AgentKind::Kimi,
-                "kimi -p 'fix bug'",
-                "kimi --yolo -p 'fix bug'",
-            ),
-            (
-                AgentKind::Aider,
-                "aider --yes -m 'fix bug'",
-                "aider --yes -m 'fix bug'",
-            ),
-            (
-                AgentKind::Goose,
-                "goose run -t 'fix bug'",
-                "GOOSE_MODE=auto goose run -t 'fix bug'",
-            ),
-            (AgentKind::Amp, "amp -x 'fix bug'", "amp -x 'fix bug'"),
-            (
-                AgentKind::Crush,
-                "crush run 'fix bug'",
-                "crush run 'fix bug'",
-            ),
-            (
-                AgentKind::Droid,
-                "droid exec 'fix bug'",
-                "droid exec --auto medium 'fix bug'",
-            ),
-            (AgentKind::Cline, "cline -y 'fix bug'", "cline -y 'fix bug'"),
-            (
-                AgentKind::Kiro,
-                "kiro-cli chat --no-interactive 'fix bug'",
-                "kiro-cli chat --no-interactive --trust-all-tools 'fix bug'",
-            ),
-            (
-                AgentKind::OpenHands,
-                "openhands --headless -t 'fix bug'",
-                "openhands --headless -t 'fix bug'",
-            ),
-            (
                 AgentKind::Dsh,
                 "dsh --profile headless 'fix bug'",
                 "dsh --profile headless --permission-mode workspace-write 'fix bug'",
             ),
-            (AgentKind::Pi, "pi -p 'fix bug'", "pi -p 'fix bug'"),
-            (AgentKind::Pig, "pig -p 'fix bug'", "pig -p 'fix bug'"),
             (
-                AgentKind::DshTty,
-                "acp-tty --agent dsh --once --quiet 'fix bug'",
-                "acp-tty --agent dsh --once --quiet 'fix bug'",
+                AgentKind::Qoder,
+                "qodercli -p 'fix bug'",
+                "qodercli --yolo -p 'fix bug'",
+            ),
+            (AgentKind::Pi, "pi -p 'fix bug'", "pi -p 'fix bug'"),
+            (
+                AgentKind::GrokBuild,
+                "grok -p 'fix bug'",
+                "grok --always-approve -p 'fix bug'",
+            ),
+            (
+                AgentKind::Kimi,
+                "kimi -p 'fix bug'",
+                "kimi --yolo -p 'fix bug'",
             ),
         ];
         assert_eq!(cases.len(), AgentKind::ALL.len());
@@ -478,16 +407,15 @@ mod tests {
         );
         assert_eq!(
             build_headless_command(
-                AgentKind::Pig,
-                "pig",
+                AgentKind::Agy,
+                "agy",
                 "-v",
                 AgentPermissionMode::Safe,
                 "",
                 false,
             ),
-            "pig -p -- '-v'"
+            "agy -p -- '-v'"
         );
-        // `-p <prompt>` 取值型 CLI 不在 `-p` 与 prompt 之间插 `--`，避免把 `--` 当成提示词。
         assert_eq!(
             build_headless_command(
                 AgentKind::Claude,
@@ -532,28 +460,6 @@ mod tests {
             ),
             "copilot --allow-all -p 'fix bug'"
         );
-        assert_eq!(
-            build_headless_command(
-                AgentKind::Droid,
-                "droid",
-                "fix bug",
-                AgentPermissionMode::AllowAll,
-                "",
-                false,
-            ),
-            "droid exec --skip-permissions-unsafe 'fix bug'"
-        );
-        assert_eq!(
-            build_headless_command(
-                AgentKind::DshTty,
-                "acp-tty",
-                "fix bug",
-                AgentPermissionMode::AllowAll,
-                "",
-                false,
-            ),
-            "acp-tty --agent dsh --once --quiet --approve 'fix bug'"
-        );
     }
 
     #[test]
@@ -593,40 +499,6 @@ mod tests {
         );
         assert_eq!(
             build_headless_command(
-                AgentKind::Kiro,
-                "kiro-cli",
-                "follow up",
-                AgentPermissionMode::Safe,
-                "",
-                true,
-            ),
-            "kiro-cli chat --no-interactive --resume 'follow up'"
-        );
-        assert_eq!(
-            build_headless_command(
-                AgentKind::Goose,
-                "goose",
-                "follow up",
-                AgentPermissionMode::Safe,
-                "",
-                true,
-            ),
-            "goose run -r -t 'follow up'"
-        );
-        assert_eq!(
-            build_headless_command(
-                AgentKind::Amp,
-                "amp",
-                "follow up",
-                AgentPermissionMode::Safe,
-                "",
-                true,
-            ),
-            "amp threads continue -x 'follow up'"
-        );
-        // 不支持续接的 Agent 静默跳过。
-        assert_eq!(
-            build_headless_command(
                 AgentKind::Dsh,
                 "dsh",
                 "follow up",
@@ -636,7 +508,6 @@ mod tests {
             ),
             "dsh --profile headless 'follow up'"
         );
-        // extra_args 已含会话/隔离参数时不再注入 --continue，避免冲突。
         assert_eq!(
             build_headless_command(
                 AgentKind::Claude,
@@ -662,39 +533,23 @@ mod tests {
     }
 
     #[test]
-    fn build_agent_tui_shell_covers_bare_and_subcommand_agents() {
+    fn build_agent_tui_shell_covers_direct_and_dsh_acp_bridge() {
         let (sh, args) =
             build_agent_tui_shell(AgentKind::Claude, "/opt/bin/claude", Some("/bin/zsh"));
         assert_eq!(sh, "/bin/zsh");
         assert_eq!(args, vec!["-lic", "exec /opt/bin/claude"]);
 
-        let (sh, args) =
-            build_agent_tui_shell(AgentKind::Goose, "/opt/my bin/goose", Some("/bin/bash"));
-        assert_eq!(sh, "/bin/bash");
-        assert_eq!(args, vec!["-lic", "exec '/opt/my bin/goose' session"]);
-        // 往返序列化/反序列化后，点击「重启」可无损恢复完整 Agent 启动参数
         let saved = crate::app::terminal::format_command_words(&sh, &args);
         assert_eq!(crate::app::terminal::command_words(&saved), Some((sh, args)));
-
-        let (_, args) = build_agent_tui_shell(AgentKind::Dsh, "dsh", Some("/bin/zsh"));
-        assert_eq!(args, vec!["-lic", "exec dsh tui"]);
 
         let (_, args) = build_agent_tui_shell(AgentKind::OpenCode, "", Some("/bin/zsh"));
         assert_eq!(args, vec!["-lic", "exec opencode"]);
 
-        let (sh, args) = build_agent_tui_shell(
-            AgentKind::DshTty,
-            "/Applications/Tinc.app/Contents/MacOS/acp-tty",
-            Some("/bin/zsh"),
-        );
-        assert_eq!(sh, "/bin/zsh");
-        assert_eq!(
-            args,
-            vec![
-                "-lic",
-                "exec /Applications/Tinc.app/Contents/MacOS/acp-tty --agent dsh"
-            ]
-        );
+        let (_, dsh_args) =
+            build_agent_tui_shell(AgentKind::Dsh, "/usr/local/bin/dsh", Some("/bin/zsh"));
+        assert_eq!(dsh_args.len(), 2);
+        assert_eq!(dsh_args[0], "-lic");
+        assert!(dsh_args[1].contains("--app 'dsh' --cmd /usr/local/bin/dsh --profile acp"));
     }
 
     #[test]
@@ -713,15 +568,11 @@ mod tests {
         );
         assert_eq!(
             headless_command_preview(
-                AgentKind::GrokBuild,
-                AgentPermissionMode::AllowAll,
-                "--model grok-3"
+                AgentKind::OpenCode,
+                AgentPermissionMode::WorkspaceWrite,
+                "--model sonnet"
             ),
-            "grok --always-approve --model grok-3 -p '<prompt>'"
-        );
-        assert_eq!(
-            headless_command_preview(AgentKind::Crush, AgentPermissionMode::Safe, "--debug"),
-            "crush --debug run '<prompt>'"
+            "opencode run --auto --model sonnet '<prompt>'"
         );
     }
 }

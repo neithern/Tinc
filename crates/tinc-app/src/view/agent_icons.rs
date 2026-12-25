@@ -1,4 +1,4 @@
-//! 19 套 AI Agent 的官方彩色/多色图标解码、高质量降采样与缓存绘制（`DshTty` 复用 `Dsh` 图标）。
+//! 6 套核心内置 AI Agent 官方图标解码、高质量降采样、缓存绘制，以及自定义 Agent 双字母徽标绘制。
 //!
 //! 图标数据由 `cargo xtask agent-icons` 显式以 64×64 预光栅化并无损压缩后入库
 //! （纯单色图标用 RLE Alpha 掩码，官方彩色/渐变/滤镜图标用无头 QOI），
@@ -458,20 +458,7 @@ mod tests {
     fn multicolor_svgs_preserve_official_colors() {
         let size = 32u32;
         let theme_fg = [0x11, 0x11, 0x11, 0xFF];
-        for kind in [
-            AgentKind::Claude,
-            AgentKind::Agy,
-            AgentKind::Qwen,
-            AgentKind::Kimi,
-            AgentKind::Amp,
-            AgentKind::Kiro,
-            AgentKind::OpenHands,
-            AgentKind::Dsh,
-            AgentKind::Droid,
-            AgentKind::Crush,
-            AgentKind::Aider,
-            AgentKind::Pig,
-        ] {
+        for kind in [AgentKind::Claude, AgentKind::Agy, AgentKind::Dsh] {
             let rgba = render_icon_rgba(kind, size, theme_fg);
             let has_chroma = rgba
                 .as_chunks::<4>()

@@ -39,6 +39,15 @@ impl InlineAgentTarget {
             Self::Custom(name) => name.as_str(),
         }
     }
+
+    #[inline]
+    pub(crate) fn matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Builtin(a), Self::Builtin(b)) => a == b,
+            (Self::Custom(a), Self::Custom(b)) => a.eq_ignore_ascii_case(b),
+            _ => false,
+        }
+    }
 }
 
 /// 终端命令行内浮动的 `?` / `？` 无交互 Agent 指令编辑态。
@@ -84,8 +93,8 @@ pub(crate) struct InlineAgentState {
     pub history: Vec<String>,
     /// 每个窗格最近一次显式选择或提交的 `(pane_id, target)`，后续在同一窗格呼出快捷指令时优先沿用。
     pub pane_agents: Vec<(u16, InlineAgentTarget)>,
-    /// 每个窗格最近一次通过快捷指令提交的 `(pane_id, agent_kind, cwd)`，用于同窗格同目录自动续接对话。
-    pub pane_sessions: Vec<(u16, AgentKind, Vec<u8>)>,
+    /// 每个窗格最近一次通过快捷指令提交的 `(pane_id, target, cwd)`，用于同窗格同目录自动续接对话。
+    pub pane_sessions: Vec<(u16, InlineAgentTarget, Vec<u8>)>,
     /// 当前处于 Shell Vi 模式 `Esc` 后抑制态的 `pane_id` 集合（空提示符按 `Esc` 后屏蔽单字符 `?`，
     /// 避免截获 `Esc -> ?` Vi 反向搜索历史；回到插入态或提交/中止命令时自动清除）。
     pub vi_esc_panes: Vec<u16>,
@@ -153,22 +162,35 @@ impl InlineAgentState {
         self.pane_agents.retain(|(id, _)| *id != pane_id);
     }
 
-    /// 判断指定窗格在当前 `(agent_kind, cwd)` 下是否存在可续接的上一轮快捷指令会话。
-    pub(crate) fn can_continue_pane(&self, pane_id: u16, kind: AgentKind, cwd: &[u8]) -> bool {
-        kind.supports_headless_continue()
-            && self
-                .pane_sessions
-                .iter()
-                .any(|(id, k, c)| *id == pane_id && *k == kind && c.as_slice() == cwd)
+    /// 判断指定窗格在当前 `(target, cwd)` 下是否存在可续接的上一轮快捷指令会话。
+    pub(crate) fn can_continue_pane(
+        &self,
+        pane_id: u16,
+        target: &InlineAgentTarget,
+        cwd: &[u8],
+    ) -> bool {
+        if let InlineAgentTarget::Builtin(kind) = target
+            && !kind.supports_headless_continue()
+        {
+            return false;
+        }
+        self.pane_sessions
+            .iter()
+            .any(|(id, saved, c)| *id == pane_id && c.as_slice() == cwd && saved.matches(target))
     }
 
-    /// 记录指定窗格最近一次通过快捷指令提交的 `(agent_kind, cwd)`（同一窗格仅保留最新一条）。
-    pub(crate) fn record_pane_session(&mut self, pane_id: u16, kind: AgentKind, cwd: Vec<u8>) {
+    /// 记录指定窗格最近一次通过快捷指令提交的 `(target, cwd)`（同一窗格仅保留最新一条）。
+    pub(crate) fn record_pane_session(
+        &mut self,
+        pane_id: u16,
+        target: InlineAgentTarget,
+        cwd: Vec<u8>,
+    ) {
         if let Some(entry) = self.pane_sessions.iter_mut().find(|(id, _, _)| *id == pane_id) {
-            entry.1 = kind;
+            entry.1 = target;
             entry.2 = cwd;
         } else {
-            self.pane_sessions.push((pane_id, kind, cwd));
+            self.pane_sessions.push((pane_id, target, cwd));
         }
     }
 
@@ -271,8 +293,8 @@ pub(crate) fn classify_vi_esc_key(
     ViEscAction::Keep
 }
 
-/// 远端 SSH/容器窗格允许切换的 CLI Agent 全量位掩码（排除仅本机可用的独立 `acp-tty`）。
-const REMOTE_AGENTS_MASK: u32 = ((1u32 << AgentKind::ALL.len()) - 1) & !AgentKind::DshTty.bit();
+/// 远端 SSH/容器窗格允许切换的内置 CLI Agent 全量位掩码。
+const REMOTE_AGENTS_MASK: u32 = (1u32 << AgentKind::ALL.len()) - 1;
 
 /// 根据用户配置的默认 Agent 与本机已安装位掩码解析本地窗格初始目标 Agent。
 pub(crate) fn resolve_initial_target_agent(
@@ -298,15 +320,10 @@ pub(crate) fn resolve_remote_target_agent_with_probe(
 ) -> Option<AgentKind> {
     if let Some(probed) = probed_remote_mask {
         let allowed = probed & REMOTE_AGENTS_MASK;
-        if let Some(pref) = preferred {
-            let mapped = if pref == AgentKind::DshTty {
-                AgentKind::Dsh
-            } else {
-                pref
-            };
-            if (allowed & mapped.bit()) != 0 {
-                return Some(mapped);
-            }
+        if let Some(pref) = preferred
+            && (allowed & pref.bit()) != 0
+        {
+            return Some(pref);
         }
         return first_agent_in_mask(allowed);
     }
@@ -314,14 +331,12 @@ pub(crate) fn resolve_remote_target_agent_with_probe(
 }
 
 /// 解析远端 SSH/容器窗格的初始目标 Agent（未探测到远端安装集合时的兜底解析）：
-/// 优先尊重用户配置的默认 Agent（若设为仅本机的 `DshTty` 则自动映射为远端标准 `Dsh`），
-/// 其次回退本机首个已安装 CLI Agent，最后兜底 `Claude`。
+/// 优先尊重用户配置的默认 Agent，其次回退本机首个已安装 CLI Agent，最后兜底 `Claude`。
 pub(crate) fn resolve_remote_target_agent(
     preferred: Option<AgentKind>,
     installed_mask: u32,
 ) -> AgentKind {
     preferred
-        .map(|k| if k == AgentKind::DshTty { AgentKind::Dsh } else { k })
         .or_else(|| first_agent_in_mask(installed_mask & REMOTE_AGENTS_MASK))
         .unwrap_or(AgentKind::Claude)
 }
@@ -804,10 +819,19 @@ impl TincApp {
 
     /// 判断指定目标 Agent 当前是否允许展示并切换「续接 / 新对话」按钮（支持无交互续接且 `extra_args` 无冲突参数）。
     pub(super) fn can_toggle_continue(&self, target: Option<&InlineAgentTarget>) -> bool {
-        !extra_args_has_session_flag(&self.prefs_state.prefs.inline_agent_extra_args)
-            && target
-                .and_then(InlineAgentTarget::builtin)
-                .is_some_and(AgentKind::supports_headless_continue)
+        if extra_args_has_session_flag(&self.prefs_state.prefs.inline_agent_extra_args) {
+            return false;
+        }
+        match target {
+            Some(InlineAgentTarget::Builtin(kind)) => kind.supports_headless_continue(),
+            Some(InlineAgentTarget::Custom(name)) => self
+                .prefs_state
+                .prefs
+                .custom_agents
+                .iter()
+                .any(|a| a.name.eq_ignore_ascii_case(name) && a.supports_continue()),
+            None => false,
+        }
     }
 
     /// 判断指定窗格在当前偏好、附加参数与 `(target, cwd)` 下是否应默认开启续接对话。
@@ -819,9 +843,12 @@ impl TincApp {
     ) -> bool {
         self.prefs_state.prefs.inline_agent_continue
             && self.can_toggle_continue(target)
-            && target
-                .and_then(InlineAgentTarget::builtin)
-                .is_some_and(|k| self.tabs_state.agent_panel.inline_agent.can_continue_pane(pane_id, k, cwd))
+            && target.is_some_and(|t| {
+                self.tabs_state
+                    .agent_panel
+                    .inline_agent
+                    .can_continue_pane(pane_id, t, cwd)
+            })
     }
 
     /// 清理残余组合输入状态并将焦点切换至行内 Agent 输入框。
@@ -838,31 +865,15 @@ impl TincApp {
     /// 远端 SSH 窗格已完成探测时严格限定为 `remote_custom_agents` 中实际命中的条目。
     pub(crate) fn available_inline_custom_agent_indices(
         &self,
-        pane_id: u16,
-        is_remote: bool,
+        _pane_id: u16,
+        _is_remote: bool,
     ) -> Vec<usize> {
-        let probed = if is_remote {
-            self.remote_probed_custom_agents_for_pane(pane_id)
-        } else {
-            None
-        };
         self.prefs_state
             .prefs
             .custom_agents
             .iter()
             .enumerate()
-            .filter(|(_, agent)| {
-                if !agent.supports_inline() {
-                    return false;
-                }
-                if let Some(probed_names) = probed {
-                    probed_names
-                        .iter()
-                        .any(|n| n.eq_ignore_ascii_case(&agent.name))
-                } else {
-                    true
-                }
-            })
+            .filter(|(_, agent)| agent.supports_inline())
             .map(|(idx, _)| idx)
             .collect()
     }
@@ -1305,13 +1316,7 @@ impl TincApp {
         }
         let next = match current_target {
             Some(ref cur) => {
-                if let Some(pos) = candidates.iter().position(|c| match (c, cur) {
-                    (InlineAgentTarget::Builtin(a), InlineAgentTarget::Builtin(b)) => a == b,
-                    (InlineAgentTarget::Custom(a), InlineAgentTarget::Custom(b)) => {
-                        a.eq_ignore_ascii_case(b)
-                    }
-                    _ => false,
-                }) {
+                if let Some(pos) = candidates.iter().position(|c| c.matches(cur)) {
                     candidates[(pos + 1) % candidates.len()].clone()
                 } else {
                     candidates[0].clone()
@@ -1407,11 +1412,15 @@ impl TincApp {
             .pane_by_id(pane_id)
             .map(|t| (t.cwd.clone(), t.modes.has(Modes::BRACKETED_PASTE)));
         let acp_tty_exe = crate::agent::resolve_acp_tty_binary();
-        let (cmd, record_builtin_session) = match &resolved_target {
+        let (cmd, record_session) = match &resolved_target {
             InlineAgentTarget::Builtin(kind) => {
+                let remote_bin = is_remote
+                    .then(|| self.remote_probed_agent_bin_for_pane(pane_id, *kind))
+                    .flatten();
                 let base_cmd = resolve_headless_command(
                     *kind,
                     is_remote,
+                    remote_bin,
                     &final_prompt,
                     self.prefs_state.prefs.inline_agent_permission,
                     &self.prefs_state.prefs.inline_agent_extra_args,
@@ -1424,7 +1433,7 @@ impl TincApp {
                     &self.prefs_state.prefs.inline_agent_extra_args,
                     acp_tty_exe.as_deref(),
                 );
-                (wrapped, kind.supports_headless_continue().then_some(*kind))
+                (wrapped, kind.supports_headless_continue())
             }
             InlineAgentTarget::Custom(name) => {
                 let Some(custom) = self
@@ -1437,21 +1446,19 @@ impl TincApp {
                     self.cancel_inline_agent();
                     return;
                 };
-                let base_cmd =
-                    custom.render_inline_command(&final_prompt, acp_tty_exe.as_deref(), is_remote);
-                let final_cmd = if custom.acp && custom.inline_args.trim().is_empty() {
-                    base_cmd
-                } else {
-                    wrap_inline_md_render(
-                        &base_cmd,
-                        is_remote,
-                        self.prefs_state.prefs.remote_md_render,
-                        &self.prefs_state.prefs.inline_agent_extra_args,
-                        acp_tty_exe.as_deref(),
-                    )
-                    .0
-                };
-                (final_cmd, None)
+                let custom_continue = continue_session
+                    && custom.supports_continue()
+                    && !extra_args_has_session_flag(&self.prefs_state.prefs.inline_agent_extra_args);
+                let base_cmd = custom.render_inline_command(&final_prompt, custom_continue);
+                let final_cmd = wrap_inline_md_render(
+                    &base_cmd,
+                    is_remote,
+                    self.prefs_state.prefs.remote_md_render,
+                    &self.prefs_state.prefs.inline_agent_extra_args,
+                    acp_tty_exe.as_deref(),
+                )
+                .0;
+                (final_cmd, custom.supports_continue())
             }
         };
         self.cancel_inline_agent();
@@ -1461,12 +1468,12 @@ impl TincApp {
             self.tabs_state
                 .agent_panel
                 .inline_agent
-                .record_pane_agent(pane_id, resolved_target);
-            if let Some(kind) = record_builtin_session {
+                .record_pane_agent(pane_id, resolved_target.clone());
+            if record_session {
                 self.tabs_state
                     .agent_panel
                     .inline_agent
-                    .record_pane_session(pane_id, kind, cwd);
+                    .record_pane_session(pane_id, resolved_target, cwd);
             }
             self.send_bytes_to_pane(pane_id, bytes);
         }

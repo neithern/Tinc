@@ -19,7 +19,6 @@ fn settings_keyboard_nav_yields_to_ime(focus: Focus, field_preedit: &str) -> boo
             | Focus::SettingsAgentArgs
             | Focus::SettingsCustomAgentName
             | Focus::SettingsCustomAgentCommand
-            | Focus::SettingsCustomAgentTemplate
     ) && !field_preedit.is_empty()
 }
 
@@ -363,7 +362,6 @@ impl TincApp {
                     | Focus::SettingsAgentArgs
                     | Focus::SettingsCustomAgentName
                     | Focus::SettingsCustomAgentCommand
-                    | Focus::SettingsCustomAgentTemplate
                     | Focus::ShortcutRecord
             )
     }
@@ -376,7 +374,6 @@ impl TincApp {
             Focus::SettingsAgentArgs => Some(settings::Hit::AgentExtraArgsInput),
             Focus::SettingsCustomAgentName => Some(settings::Hit::CustomAgentNameInput),
             Focus::SettingsCustomAgentCommand => Some(settings::Hit::CustomAgentCommandInput),
-            Focus::SettingsCustomAgentTemplate => Some(settings::Hit::CustomAgentTemplateInput),
             _ => None,
         }
     }
@@ -712,6 +709,18 @@ impl TincApp {
         self.open_settings();
         if open_search {
             self.set_focus(Focus::SettingsSearch);
+        }
+        self.request_redraw();
+    }
+
+    /// 打开设置「Agent」页并展开「添加自定义 Agent」表单（未达数量上限时自动滚动到底部并聚焦名称输入框）。
+    pub(crate) fn open_add_custom_agent_form(&mut self) {
+        self.settings.search.set_text("");
+        self.open_settings_page(Some(settings::Page::Agent));
+        self.settings.scroll_to_bottom = true;
+        if self.prefs_state.prefs.custom_agents.len() < settings::prefs::MAX_CUSTOM_AGENTS {
+            self.settings.custom_agent_form.open_add();
+            self.focus_settings_text_field(Focus::SettingsCustomAgentName, None);
         }
         self.request_redraw();
     }
@@ -1287,8 +1296,7 @@ impl TincApp {
             | Focus::SettingsHcPath
             | Focus::SettingsAgentArgs
             | Focus::SettingsCustomAgentName
-            | Focus::SettingsCustomAgentCommand
-            | Focus::SettingsCustomAgentTemplate => {
+            | Focus::SettingsCustomAgentCommand => {
                 self.ime.field_preedit.clear();
                 self.ime.field_preedit.push_str(text);
             }
@@ -1328,19 +1336,13 @@ impl TincApp {
             }
             Focus::SettingsCustomAgentName => {
                 self.settings.custom_agent_form.name.insert(text);
-                self.settings.custom_agent_form.error = None;
+                self.settings.custom_agent_form.mark_edited();
                 self.reset_blink();
                 self.request_redraw();
             }
             Focus::SettingsCustomAgentCommand => {
                 self.settings.custom_agent_form.command.insert(text);
-                self.settings.custom_agent_form.error = None;
-                self.reset_blink();
-                self.request_redraw();
-            }
-            Focus::SettingsCustomAgentTemplate => {
-                self.settings.custom_agent_form.inline_template.insert(text);
-                self.settings.custom_agent_form.error = None;
+                self.settings.custom_agent_form.mark_edited();
                 self.reset_blink();
                 self.request_redraw();
             }

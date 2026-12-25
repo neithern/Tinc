@@ -1,9 +1,7 @@
 //! 独立零 GUI 依赖的通用 ACP (Agent Client Protocol) 终端 TUI 桥接器与流式 Markdown 渲染器。
 //!
 //! 支持：
-//! - `acp-tty [--agent <id> | --cmd <program> [args...]] [OPTIONS] [PROMPT]`：交互式极简 TUI 或 `--once` 无交互执行；
-//! - `acp-tty list [--json] [--probe]`：识别本机可用 ACP 服务（内置预设 + `~/.config/acp-tty/servers.json`，`--probe` 执行真实 ACP `initialize` 握手探活）；
-//! - `acp-tty probe [<id> | --cmd <program> [args...]]`：探活单个 ACP 服务；
+//! - `acp-tty --cmd <program> [args...] [OPTIONS] [--] [PROMPT]`：交互式极简 TUI 或 `--once` 无交互执行；
 //! - `acp-tty md-render [--auto | --force]`：独立的流式 Markdown → ANSI + Unicode 表格管道渲染器。
 
 #![allow(unsafe_code)]
@@ -30,22 +28,16 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use acp::{AcpBridge, format_model_label, initialize_session, probe_server};
-use json_writer::JsonWriter;
-use registry::{
-    AcpServerSpec, build_custom_cmd_spec, discover_servers, resolve_server_by_id,
-    resolve_tinc_binary,
-};
+use acp::{AcpBridge, format_model_label, initialize_session};
+use registry::{AcpServerSpec, build_custom_cmd_spec, resolve_tinc_binary};
 use ui::TerminalUI;
 
 pub(crate) const TOOL_BLOCK_PREFIX: char = '▸';
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RunArgs {
-    agent_id: Option<String>,
     cmd_parts: Vec<String>,
     app_override: Option<String>,
-    profile: Option<String>,
     model: Option<String>,
     effort: Option<String>,
     cwd: PathBuf,
@@ -60,14 +52,9 @@ struct RunArgs {
 }
 
 fn parse_run_args(argv: &[String]) -> Result<RunArgs, String> {
-    let default_profile = std::env::var("HCS_DSH_PROFILE")
-        .ok()
-        .filter(|s| !s.trim().is_empty());
     let mut args = RunArgs {
-        agent_id: None,
         cmd_parts: Vec::new(),
         app_override: None,
-        profile: default_profile,
         model: None,
         effort: None,
         cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
@@ -101,14 +88,6 @@ fn parse_run_args(argv: &[String]) -> Result<RunArgs, String> {
                 args.show_version = true;
                 return Ok(args);
             }
-            "--agent" | "-a" => {
-                i += 1;
-                args.agent_id = Some(
-                    argv.get(i)
-                        .ok_or_else(|| "--agent requires a value".to_owned())?
-                        .clone(),
-                );
-            }
             "--cmd" => {
                 i += 1;
                 let first = argv
@@ -120,10 +99,7 @@ fn parse_run_args(argv: &[String]) -> Result<RunArgs, String> {
                     if next == "--"
                         || matches!(
                             next.as_str(),
-                            "--agent"
-                                | "-a"
-                                | "--app"
-                                | "--profile"
+                            "--app"
                                 | "--model"
                                 | "--effort"
                                 | "--cwd"
@@ -149,14 +125,6 @@ fn parse_run_args(argv: &[String]) -> Result<RunArgs, String> {
                 args.app_override = Some(
                     argv.get(i)
                         .ok_or_else(|| "--app requires a value".to_owned())?
-                        .clone(),
-                );
-            }
-            "--profile" => {
-                i += 1;
-                args.profile = Some(
-                    argv.get(i)
-                        .ok_or_else(|| "--profile requires a value".to_owned())?
                         .clone(),
                 );
             }
@@ -216,21 +184,17 @@ fn print_help() {
 acp-tty {version} — Standalone ACP (Agent Client Protocol) interactive TTY bridge & Markdown renderer
 
 USAGE:
-  acp-tty [OPTIONS] [--] [PROMPT]
+  acp-tty --cmd <program> [args...] [OPTIONS] [--] [PROMPT]
   acp-tty <COMMAND> [ARGS]
 
 COMMANDS:
-  list [--json] [--probe]                   List detected local ACP servers (presets + servers.json)
-  probe [<agent-id> | --cmd <prog> [args]]  Verify a single ACP server via live `initialize` handshake
   md-render [--auto | --force]              Stream Markdown from stdin to ANSI styles & Unicode tables
-  help [list | probe | md-render]           Show general or subcommand help
+  help [md-render]                          Show general or subcommand help
   version                                   Show version
 
 OPTIONS:
-  -a, --agent <id>                  ACP preset or custom server id (default: dsh)
-  --cmd <program> [args...]         Connect directly to a custom stdio ACP server command
-  --app <name>                      Override OSC 7501 app identifier (default: derived from server)
-  --profile <name>                  dsh profile for `--agent dsh` (default: $HCS_DSH_PROFILE or acp)
+  --cmd <program> [args...]         Connect directly to a stdio ACP server command (required)
+  --app <name>                      Override OSC 7501 app identifier (default: derived from command)
   --model <id>                      Initial model id or substring
   --effort <level>                  Initial reasoning effort (low|medium|high|max)
   --cwd <dir>                       Working directory (default: current directory)
@@ -243,74 +207,11 @@ OPTIONS:
   -v, -V, --version                 Show version
   -h, --help                        Show this help
 
-BUILT-IN ACP PRESETS (--agent):
-  dsh (deepseek), opencode, goose, kiro, kimi, qwen, gemini (agy), copilot, claude-acp, codex-acp
-
-CUSTOM SERVERS CONFIG (~/.config/acp-tty/servers.json):
-  {{ \"servers\": {{ \"my-acp\": {{ \"name\": \"My ACP\", \"app\": \"myacp\", \"command\": \"my-acp\", \"args\": [\"--acp\"], \"env\": {{}} }} }} }}
-
-INTERACTIVE COMMANDS & KEYS:
-  /new, /model, /thinking, /skills, /approve, /clear, /help, /quit
-                                            Slash commands & inline keyboard pickers
-  !cmd                                      Run a local shell command without leaving the session
-  @path + Tab                               Complete workspace file paths inline
-  Shift+Enter / Option+Enter / trailing \\   Insert a newline in multi-line prompts
-  Ctrl-C                                    Cancel active turn or clear input
-  Ctrl-D                                    Exit interactive session on empty input
-
-TERMINAL INTEGRATION:
-  Emits OSC 133 (collapsible tool blocks & #/## headings), OSC 7501 (status), OSC 7 (cwd), and OSC 2 (title).
-  Automatically injects sibling/PATH `tinc mcp` into ACP `session/new` unless `--no-tinc-mcp` is set.
-
 EXAMPLES:
-  acp-tty                                   Start interactive DeepSeek Harness (dsh) session
-  acp-tty -a opencode                       Start interactive OpenCode ACP session
-  acp-tty --cmd my-acp --stdio -- \"hello\"   Connect to a custom ACP server with an initial prompt
-  acp-tty -a dsh --once -q -- \"explain git\" One-shot headless run (final answer only)
-  acp-tty list --probe                      Discover and handshake-verify all local ACP servers
-  cat README.md | acp-tty md-render --force Render Markdown stream to ANSI with Unicode tables",
+  acp-tty --app dsh --cmd dsh --profile acp
+  acp-tty --cmd my-acp --stdio -- \"hello\"
+  cat README.md | acp-tty md-render --force",
         version = winc_version::VERSION
-    );
-}
-
-const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
-
-fn print_list_help() {
-    println!(
-        "\
-acp-tty list — Discover available local ACP servers
-
-USAGE:
-  acp-tty list [OPTIONS]
-
-OPTIONS:
-  --json        Output machine-readable JSON array
-  --probe       Run live ACP `initialize` handshake (8s timeout) in parallel against each candidate
-  -h, --help    Show this help
-
-DISCOVERY ORDER:
-  1. Built-in presets in $PATH and standard macOS/Unix install directories (plus DeepSeek Harness.app)
-  2. Custom entries from ~/.config/acp-tty/servers.json (same id overrides built-in)"
-    );
-}
-
-fn print_probe_help() {
-    println!(
-        "\
-acp-tty probe — Verify a single local ACP server via live `initialize` handshake
-
-USAGE:
-  acp-tty probe [<agent-id>]
-  acp-tty probe --cmd <program> [args...]
-
-OPTIONS:
-  --cmd <program> [args...]   Probe an arbitrary stdio ACP command directly
-  -h, --help                  Show this help
-
-EXAMPLES:
-  acp-tty probe dsh
-  acp-tty probe opencode
-  acp-tty probe --cmd /usr/local/bin/my-acp --acp"
     );
 }
 
@@ -351,171 +252,6 @@ pub(crate) fn terminate_child(child: &mut Child, grace: Duration) {
     }
 }
 
-fn cmd_list(argv: &[String]) -> ExitCode {
-    let mut as_json = false;
-    let mut do_probe = false;
-    for arg in argv {
-        match arg.as_str() {
-            "--json" => as_json = true,
-            "--probe" => do_probe = true,
-            "-h" | "--help" => {
-                print_list_help();
-                return ExitCode::SUCCESS;
-            }
-            other => {
-                eprintln!("acp-tty list: unknown option: {other}");
-                return ExitCode::FAILURE;
-            }
-        }
-    }
-
-    let servers = discover_servers(None);
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-
-    let probed: Vec<(AcpServerSpec, Option<Result<acp::ProbeInfo, String>>)> = if do_probe {
-        let handles: Vec<_> = servers
-            .into_iter()
-            .map(|spec| {
-                let cwd_clone = cwd.clone();
-                thread::spawn(move || {
-                    let res = probe_server(&spec, &cwd_clone, PROBE_TIMEOUT);
-                    (spec, Some(res))
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .filter_map(|h| h.join().ok())
-            .collect()
-    } else {
-        servers.into_iter().map(|s| (s, None)).collect()
-    };
-
-    if as_json {
-        let mut w = JsonWriter::with_capacity_pretty(512);
-        w.array(|w| {
-            for (spec, probe) in &probed {
-                w.object(|w| {
-                    w.field_str("id", &spec.id);
-                    w.field_str("name", &spec.display_name);
-                    w.field_str("app", &spec.app_name);
-                    w.field_str("source", spec.source);
-                    w.field_str("program", &spec.program);
-                    w.field_array("args", |w| {
-                        for a in &spec.args {
-                            w.val_str(a);
-                        }
-                    });
-                    if let Some(res) = probe {
-                        match res {
-                            Ok(info) => {
-                                w.field_bool("acp_ok", true);
-                                if let Some(v) = info.protocol_version {
-                                    w.field_display("protocol_version", v);
-                                }
-                                w.field_opt_str("agent_name", info.agent_name.as_deref());
-                                w.field_opt_str("agent_version", info.agent_version.as_deref());
-                            }
-                            Err(err) => {
-                                w.field_bool("acp_ok", false);
-                                w.field_str("probe_error", err);
-                            }
-                        }
-                    }
-                });
-            }
-        });
-        print!("{}", w.into_string());
-        return ExitCode::SUCCESS;
-    }
-
-    if probed.is_empty() {
-        println!("No local ACP servers detected.");
-        return ExitCode::SUCCESS;
-    }
-    for (spec, probe) in &probed {
-        let args_str = if spec.args.is_empty() {
-            String::new()
-        } else {
-            format!(" {}", spec.args.join(" "))
-        };
-        let status = match probe {
-            None => String::new(),
-            Some(Ok(info)) => {
-                let ver = info
-                    .agent_version
-                    .as_deref()
-                    .map(|v| format!(" v{v}"))
-                    .unwrap_or_default();
-                let reported = info.agent_name.as_deref().unwrap_or("ok");
-                format!(
-                    "  [ACP ok: {}{}]" ,
-                    osc::sanitize_inline(reported),
-                    osc::sanitize_multiline(&ver)
-                )
-            }
-            Some(Err(err)) => format!("  [ACP failed: {}]", osc::sanitize_inline(err)),
-        };
-        println!(
-            "{:<12} {:<18} ({:<7})  {}{}{}",
-            spec.id, spec.display_name, spec.source, spec.program, args_str, status
-        );
-    }
-    ExitCode::SUCCESS
-}
-
-fn cmd_probe(argv: &[String]) -> ExitCode {
-    if argv.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) {
-        print_probe_help();
-        return ExitCode::SUCCESS;
-    }
-    let spec = if let Some(first) = argv.first()
-        && first == "--cmd"
-    {
-        match build_custom_cmd_spec(&argv[1..], None) {
-            Ok(s) => s,
-            Err(err) => {
-                eprintln!("error: {err}");
-                return ExitCode::FAILURE;
-            }
-        }
-    } else {
-        let id = argv.first().map(String::as_str).unwrap_or("dsh");
-        match resolve_server_by_id(id, None) {
-            Ok(s) => s,
-            Err(err) => {
-                eprintln!("error: {err}");
-                return ExitCode::FAILURE;
-            }
-        }
-    };
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    match probe_server(&spec, &cwd, PROBE_TIMEOUT) {
-        Ok(info) => {
-            println!(
-                "ok: {} ({}) protocol={} agent={} version={}",
-                spec.id,
-                spec.program,
-                info.protocol_version
-                    .map(|v| v.to_string())
-                    .unwrap_or_else(|| "?".to_owned()),
-                osc::sanitize_inline(info.agent_name.as_deref().unwrap_or("-")),
-                osc::sanitize_inline(info.agent_version.as_deref().unwrap_or("-")),
-            );
-            ExitCode::SUCCESS
-        }
-        Err(err) => {
-            eprintln!(
-                "failed: {} ({}): {}",
-                spec.id,
-                spec.program,
-                osc::sanitize_inline(&err)
-            );
-            ExitCode::FAILURE
-        }
-    }
-}
-
 fn run_session(argv: &[String]) -> ExitCode {
     let args = match parse_run_args(argv) {
         Ok(a) => a,
@@ -543,7 +279,7 @@ fn run_session(argv: &[String]) -> ExitCode {
     let real_cwd = std::fs::canonicalize(&args.cwd).unwrap_or_else(|_| args.cwd.clone());
     let cwd_str = real_cwd.to_string_lossy().into_owned();
 
-    let mut spec: AcpServerSpec = if !args.cmd_parts.is_empty() {
+    let spec: AcpServerSpec = if !args.cmd_parts.is_empty() {
         match build_custom_cmd_spec(&args.cmd_parts, args.app_override.as_deref()) {
             Ok(s) => s,
             Err(err) => {
@@ -552,23 +288,9 @@ fn run_session(argv: &[String]) -> ExitCode {
             }
         }
     } else {
-        let id = args.agent_id.as_deref().unwrap_or("dsh");
-        match resolve_server_by_id(id, args.profile.as_deref()) {
-            Ok(s) => s,
-            Err(err) => {
-                eprintln!("error: {err}");
-                return ExitCode::FAILURE;
-            }
-        }
+        eprintln!("error: --cmd <program> [args...] is required (see `acp-tty --help`)");
+        return ExitCode::FAILURE;
     };
-    if let Some(app_ov) = args
-        .app_override
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        spec.app_name = app_ov.to_owned();
-    }
 
     let session_name = args
         .name
@@ -681,7 +403,7 @@ fn run_session(argv: &[String]) -> ExitCode {
             #[cfg(unix)]
             let ran_tty = if is_tty {
                 let ctx = slash::SessionContext {
-                    agent_id: spec.id.clone(),
+                    agent_id: spec.app_name.clone(),
                     cwd: real_cwd.clone(),
                     default_title: title.clone(),
                     tinc_mcp_bin: tinc_mcp_bin.clone(),
@@ -787,14 +509,6 @@ fn wait_worker_or_signal(
 
 fn cmd_help(argv: &[String]) -> ExitCode {
     match argv.first().map(String::as_str) {
-        Some("list") => {
-            print_list_help();
-            ExitCode::SUCCESS
-        }
-        Some("probe") => {
-            print_probe_help();
-            ExitCode::SUCCESS
-        }
         Some("md-render") => md_render::run_md_render_cli(&["--help".to_owned()]),
         None => {
             print_help();
@@ -811,8 +525,6 @@ fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {
         Some("md-render") => md_render::run_md_render_cli(&argv[1..]),
-        Some("list") => cmd_list(&argv[1..]),
-        Some("probe") => cmd_probe(&argv[1..]),
         Some("help") => cmd_help(&argv[1..]),
         Some("version") => {
             println!("acp-tty {}", winc_version::VERSION);
@@ -827,10 +539,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_run_args_supports_agent_cmd_flags_and_prompt() {
+    fn parse_run_args_supports_cmd_flags_and_prompt() {
         let argv: Vec<String> = [
-            "--agent",
-            "opencode",
+            "--cmd",
+            "dsh",
+            "--profile",
+            "acp",
+            "--app",
+            "dsh",
             "--model",
             "gpt-5",
             "--effort",
@@ -846,29 +562,13 @@ mod tests {
         .map(str::to_owned)
         .collect();
         let parsed = parse_run_args(&argv).unwrap();
-        assert_eq!(parsed.agent_id.as_deref(), Some("opencode"));
+        assert_eq!(parsed.cmd_parts, vec!["dsh", "--profile", "acp"]);
+        assert_eq!(parsed.app_override.as_deref(), Some("dsh"));
         assert_eq!(parsed.model.as_deref(), Some("gpt-5"));
         assert_eq!(parsed.effort.as_deref(), Some("high"));
         assert!(parsed.skip_permissions);
         assert!(parsed.once);
         assert!(parsed.quiet);
         assert_eq!(parsed.prompt.as_deref(), Some("fix bug"));
-
-        let cmd_argv: Vec<String> = [
-            "--cmd",
-            "my-acp",
-            "--stdio",
-            "--app",
-            "custom",
-            "--",
-            "hello",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-        let parsed_cmd = parse_run_args(&cmd_argv).unwrap();
-        assert_eq!(parsed_cmd.cmd_parts, vec!["my-acp", "--stdio"]);
-        assert_eq!(parsed_cmd.app_override.as_deref(), Some("custom"));
-        assert_eq!(parsed_cmd.prompt.as_deref(), Some("hello"));
     }
 }

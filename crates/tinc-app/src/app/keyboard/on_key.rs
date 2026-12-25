@@ -128,7 +128,6 @@ impl TincApp {
                         | Focus::SettingsAgentArgs
                         | Focus::SettingsCustomAgentName
                         | Focus::SettingsCustomAgentCommand
-                        | Focus::SettingsCustomAgentTemplate
                 );
                 if is_tab {
                     let forward = !m.shift_key();
@@ -198,7 +197,6 @@ impl TincApp {
                         | Focus::SettingsAgentArgs
                         | Focus::SettingsCustomAgentName
                         | Focus::SettingsCustomAgentCommand
-                        | Focus::SettingsCustomAgentTemplate
                 ) && !self.ime.field_preedit.is_empty()
                 {
                     return;
@@ -217,9 +215,7 @@ impl TincApp {
                 }
                 if matches!(
                     self.focus,
-                    Focus::SettingsCustomAgentName
-                        | Focus::SettingsCustomAgentCommand
-                        | Focus::SettingsCustomAgentTemplate
+                    Focus::SettingsCustomAgentName | Focus::SettingsCustomAgentCommand
                 ) {
                     self.settings.custom_agent_form.reset();
                     self.set_focus(Focus::Terminal);
@@ -276,9 +272,7 @@ impl TincApp {
             }
             if matches!(
                 self.focus,
-                Focus::SettingsCustomAgentName
-                    | Focus::SettingsCustomAgentCommand
-                    | Focus::SettingsCustomAgentTemplate
+                Focus::SettingsCustomAgentName | Focus::SettingsCustomAgentCommand
             ) {
                 if !self.ime.field_preedit.is_empty()
                     && matches!(
@@ -298,10 +292,7 @@ impl TincApp {
                 let clip = self.window_host.clipboard.as_mut();
                 let field = match self.focus {
                     Focus::SettingsCustomAgentName => &mut self.settings.custom_agent_form.name,
-                    Focus::SettingsCustomAgentCommand => {
-                        &mut self.settings.custom_agent_form.command
-                    }
-                    _ => &mut self.settings.custom_agent_form.inline_template,
+                    _ => &mut self.settings.custom_agent_form.command,
                 };
                 handle_field_key(
                     field,
@@ -310,7 +301,7 @@ impl TincApp {
                     cmd,
                     clip,
                 );
-                self.settings.custom_agent_form.error = None;
+                self.settings.custom_agent_form.mark_edited();
                 self.reset_blink();
                 self.request_redraw();
                 return;

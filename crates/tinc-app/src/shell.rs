@@ -113,6 +113,10 @@ impl ShellBridge {
         let _ = self.proxy.send_event(TincEvent::OpenSettings(page));
     }
 
+    pub(crate) fn open_add_custom_agent(&self) {
+        let _ = self.proxy.send_event(TincEvent::OpenAddCustomAgent);
+    }
+
     pub(crate) fn notify_settings(&self, change: Box<SettingsChange>) {
         let _ = self.proxy.send_event(TincEvent::SettingsChanged(change));
     }
@@ -192,6 +196,8 @@ pub(crate) enum TincEvent {
     NewWindow,
     /// 打开或聚焦独立单例设置窗口（可选指定初始分类页）。
     OpenSettings(Option<crate::app::settings::Page>),
+    /// 打开或聚焦独立设置窗口「Agent」页并展开「添加自定义 Agent」内联表单。
+    OpenAddCustomAgent,
     /// 指定窗口提交了一份设置变更快照（配置/偏好/hc），由外壳权威合并并广播。
     SettingsChanged(Box<SettingsChange>),
     /// 汇总所有普通窗口状态并写回 `state.json`。

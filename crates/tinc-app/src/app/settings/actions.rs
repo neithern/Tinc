@@ -143,6 +143,7 @@ pub(crate) fn apply_hit(
                 }
                 ui.page = page;
                 ui.scroll = 0.0;
+                ui.scroll_to_bottom = false;
                 ui.about_logo_at = (page == Page::About).then(Instant::now);
                 if page == Page::Agent {
                     ui.agent_notice = None;
@@ -448,8 +449,8 @@ pub(crate) fn apply_hit(
             } else if prefs.custom_agents.len() >= prefs::MAX_CUSTOM_AGENTS {
                 HitEffect::None
             } else {
-                ui.custom_agent_form.reset();
-                ui.custom_agent_form.open = true;
+                ui.custom_agent_form.open_add();
+                ui.scroll_to_bottom = true;
                 HitEffect::FocusCustomAgentName
             }
         }
@@ -464,17 +465,14 @@ pub(crate) fn apply_hit(
         }
         Hit::CustomAgentNameInput => HitEffect::FocusCustomAgentName,
         Hit::CustomAgentCommandInput => HitEffect::FocusCustomAgentCommand,
-        Hit::CustomAgentTemplateInput => HitEffect::FocusCustomAgentTemplate,
-        Hit::CustomAgentAcpToggle => {
-            ui.custom_agent_form.acp = !ui.custom_agent_form.acp;
-            ui.custom_agent_form.error = None;
-            HitEffect::None
-        }
         Hit::CustomAgentCancel => {
             ui.custom_agent_form.reset();
             HitEffect::None
         }
         Hit::CustomAgentSave => {
+            if ui.custom_agent_form.probing {
+                return HitEffect::None;
+            }
             if prefs.custom_agents.len() >= prefs::MAX_CUSTOM_AGENTS {
                 ui.custom_agent_form.error = Some(
                     tr("最多支持添加 16 个自定义 Agent", "Up to 16 custom Agents are supported")
@@ -511,16 +509,7 @@ pub(crate) fn apply_hit(
                 );
                 return HitEffect::FocusCustomAgentName;
             }
-            let inline_args = ui.custom_agent_form.inline_template.text().trim().to_owned();
-            let acp = ui.custom_agent_form.acp;
-            prefs.custom_agents.push(prefs::CustomAgentConfig {
-                name: name.to_owned(),
-                command: command.to_owned(),
-                inline_args,
-                acp,
-            });
-            ui.custom_agent_form.reset();
-            HitEffect::PrefsChanged
+            HitEffect::ProbeCustomAgent
         }
         Hit::InlineAgentAttachErrorContext => {
             prefs.inline_agent_attach_error_context = !prefs.inline_agent_attach_error_context;
@@ -1189,7 +1178,7 @@ mod tests {
     use crate::agent::AgentKind;
 
     #[test]
-    fn agent_menu_entries_sorts_by_display_name_including_dsh_tty() {
+    fn agent_menu_entries_sorts_by_display_name() {
         fn extract(entries: &[PopupEntry]) -> Vec<(&str, MenuCommand, Option<AgentKind>)> {
             entries
                 .iter()
@@ -1211,19 +1200,18 @@ mod tests {
                 .collect()
         }
 
-        let mask = AgentKind::Pi.bit()
-            | AgentKind::DshTty.bit()
-            | AgentKind::Claude.bit()
+        let mask = AgentKind::OpenCode.bit()
             | AgentKind::Dsh.bit()
-            | AgentKind::Aider.bit();
+            | AgentKind::Claude.bit()
+            | AgentKind::Agy.bit();
         let entries = agent_menu_entries(mask, None, MenuCommand::InlineAgentTarget);
         assert_eq!(
             extract(&entries),
             vec![
                 (
-                    "Aider",
-                    MenuCommand::InlineAgentTarget(AgentKind::Aider as usize),
-                    Some(AgentKind::Aider),
+                    "Antigravity",
+                    MenuCommand::InlineAgentTarget(AgentKind::Agy as usize),
+                    Some(AgentKind::Agy),
                 ),
                 (
                     "Claude Code",
@@ -1236,56 +1224,19 @@ mod tests {
                     Some(AgentKind::Dsh),
                 ),
                 (
-                    "DeepSeek (TTY)",
-                    MenuCommand::InlineAgentTarget(AgentKind::DshTty as usize),
-                    Some(AgentKind::DshTty),
-                ),
-                (
-                    "Pi",
-                    MenuCommand::InlineAgentTarget(AgentKind::Pi as usize),
-                    Some(AgentKind::Pi),
-                ),
-            ]
-        );
-
-        let tui_entries = agent_menu_entries(
-            AgentKind::filter_tui_mask(mask),
-            None,
-            MenuCommand::NewAgentTab,
-        );
-        assert_eq!(
-            extract(&tui_entries),
-            vec![
-                (
-                    "Aider",
-                    MenuCommand::NewAgentTab(AgentKind::Aider as usize),
-                    Some(AgentKind::Aider),
-                ),
-                (
-                    "Claude Code",
-                    MenuCommand::NewAgentTab(AgentKind::Claude as usize),
-                    Some(AgentKind::Claude),
-                ),
-                (
-                    "DeepSeek (TTY)",
-                    MenuCommand::NewAgentTab(AgentKind::DshTty as usize),
-                    Some(AgentKind::DshTty),
-                ),
-                (
-                    "Pi",
-                    MenuCommand::NewAgentTab(AgentKind::Pi as usize),
-                    Some(AgentKind::Pi),
+                    "OpenCode",
+                    MenuCommand::InlineAgentTarget(AgentKind::OpenCode as usize),
+                    Some(AgentKind::OpenCode),
                 ),
             ]
         );
 
         let installed = vec![
-            (AgentKind::Pi, crate::agent::AgentStatus::default()),
-            (AgentKind::DshTty, crate::agent::AgentStatus::default()),
+            (AgentKind::OpenCode, crate::agent::AgentStatus::default()),
+            (AgentKind::Dsh, crate::agent::AgentStatus::default()),
             (AgentKind::Claude, crate::agent::AgentStatus::default()),
         ];
-        let default_entries =
-            default_agent_menu_entries(&installed, Some(AgentKind::DshTty));
+        let default_entries = default_agent_menu_entries(&installed, Some(AgentKind::Dsh));
         let titles: Vec<&str> = default_entries
             .iter()
             .filter_map(|e| match e {
@@ -1294,10 +1245,46 @@ mod tests {
                 PopupEntry::Submenu { .. } => None,
             })
             .collect();
-        assert_eq!(
-            &titles[1..],
-            &["---", "Claude Code", "DeepSeek (TTY)", "Pi"]
-        );
+        assert_eq!(&titles[1..], &["---", "Claude Code", "DeepSeek", "OpenCode"]);
+    }
+
+    #[test]
+    fn custom_agent_save_triggers_help_probe() {
+        let mut config = Config::default();
+        let mut prefs = TincPrefs::default();
+        let mut ui = SettingsUi::default();
+        let mut hc = HcConfig::default();
+        let themes = crate::theme::Themes::built_in();
+
+        assert!(matches!(
+            apply_hit(
+                &mut ui,
+                Hit::AddCustomAgent,
+                &mut config,
+                &mut hc,
+                &mut prefs,
+                &themes,
+            ),
+            HitEffect::FocusCustomAgentName
+        ));
+        assert!(ui.custom_agent_form.open);
+        assert!(ui.scroll_to_bottom);
+
+        // 保存时触发后台 --help 探测，未探测通过前不直接写入 prefs
+        ui.custom_agent_form.name.set_text("Forge");
+        ui.custom_agent_form.command.set_text("forge");
+        assert!(matches!(
+            apply_hit(
+                &mut ui,
+                Hit::CustomAgentSave,
+                &mut config,
+                &mut hc,
+                &mut prefs,
+                &themes,
+            ),
+            HitEffect::ProbeCustomAgent
+        ));
+        assert!(prefs.custom_agents.is_empty());
     }
 }
 

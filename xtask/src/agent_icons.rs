@@ -1,9 +1,9 @@
-//! 生成 Tinc 的 19 套 Agent SVG 图标光栅化数据（`DshTty` 复用 `Dsh` 图标），供显式 `cargo xtask agent-icons` 使用。
+//! 生成 Tinc 的 10 套核心内置 Agent SVG 图标光栅化数据，供显式 `cargo xtask agent-icons` 使用。
 //!
 //! 每个图标按 64×64（满足 1x/2x/3x Retina 清晰缩放）预光栅化并无损压缩：
 //! - 纯 `currentColor` 单色图标 → 单通道 RLE Alpha 掩码；
 //! - 官方多色/渐变/滤镜图标 → 无头 QOI 压缩直通 RGBA；
-//! - 混合图标（如 Kimi：`currentColor` 主体 + 固定蓝色圆点）→ 单色掩码 + 固定彩色层。
+//! - 混合图标 → 单色掩码 + 固定彩色层。
 
 use std::fmt::Write as _;
 use std::fs;
@@ -17,20 +17,11 @@ const AGENTS: &[(&str, &str)] = &[
     ("Agy", "agy"),
     ("OpenCode", "opencode"),
     ("Copilot", "copilot"),
-    ("GrokBuild", "grok"),
-    ("Qwen", "qwen"),
-    ("Kimi", "kimi"),
-    ("Aider", "aider"),
-    ("Goose", "goose"),
-    ("Amp", "amp"),
-    ("Crush", "crush"),
-    ("Droid", "droid"),
-    ("Cline", "cline"),
-    ("Kiro", "kiro"),
-    ("OpenHands", "openhands"),
-    ("Dsh | AgentKind::DshTty", "dsh"),
+    ("Dsh", "dsh"),
+    ("Qoder", "qoder"),
     ("Pi", "pi"),
-    ("Pig", "pig"),
+    ("GrokBuild", "grok"),
+    ("Kimi", "kimi"),
 ];
 
 pub(crate) fn generate(root: &Path) -> Result<(), String> {
@@ -41,6 +32,7 @@ pub(crate) fn generate(root: &Path) -> Result<(), String> {
         code,
         "// 自动生成文件，请勿手动编辑（由 `cargo xtask agent-icons` 生成）。\n\
          const ICON_RASTER_SIZE: u32 = {RASTER_SIZE};\n\n\
+         #[allow(dead_code)]\n\
          enum IconAsset {{\n\
              Mono(&'static [u8]),\n\
              Color(&'static [u8]),\n\

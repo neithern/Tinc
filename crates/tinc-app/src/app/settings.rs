@@ -634,10 +634,6 @@ pub(crate) enum Hit {
     CustomAgentNameInput,
     /// 点击「自定义 Agent」表单的启动命令输入框。
     CustomAgentCommandInput,
-    /// 点击「自定义 Agent」表单的行内模板输入框。
-    CustomAgentTemplateInput,
-    /// 切换「自定义 Agent」表单的「ACP 协议」开关。
-    CustomAgentAcpToggle,
     /// 提交保存「自定义 Agent」表单。
     CustomAgentSave,
     /// 取消关闭「自定义 Agent」表单。
@@ -800,8 +796,8 @@ pub(crate) enum HitEffect {
     FocusCustomAgentName,
     /// 点击了「自定义 Agent」表单启动命令输入框。
     FocusCustomAgentCommand,
-    /// 点击了「自定义 Agent」表单行内模板输入框。
-    FocusCustomAgentTemplate,
+    /// 非 ACP 自定义 Agent 提交后，需在后台执行 `<command> --help` 验证并自动探测参数。
+    ProbeCustomAgent,
     /// 点击了多选设置下拉框，需要弹出对应原生菜单。
     OpenSettingMenu(SettingKey),
     /// 点击了「设为默认终端 / 恢复系统终端」。
@@ -869,6 +865,12 @@ pub(crate) enum SettingsActionResult {
     PtyDaemonPruned {
         result: Result<Option<tinc_pty::client::DaemonProbeInfo>, String>,
     },
+    CustomAgentProbed {
+        generation: u64,
+        name: String,
+        command: String,
+        result: Result<(String, String), String>,
+    },
     #[cfg(target_os = "macos")]
     DefaultTerminalToggled(bool),
 }
@@ -877,12 +879,14 @@ pub(crate) enum SettingsActionResult {
 ///
 /// `changed` 驱动通知/重绘；`agents_updated` 仅在 `AgentInstalled` 成功刷新
 /// `installed_agents` 时为 `true`，调用方据此决定是否标记 Agent 探测完成并广播。
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SettingsActionUpdate {
     /// 是否有后台设置操作结果被处理（需要刷新提示与重绘）。
     pub(crate) changed: bool,
     /// 是否由成功的 Agent 安装刷新了 `installed_agents`。
     pub(crate) agents_updated: bool,
+    /// 后台 `--help` 探测通过后待写入偏好的自定义 Agent 配置。
+    pub(crate) custom_agent_added: Option<prefs::CustomAgentConfig>,
 }
 
 /// 「关于」页图标首次入场时长（毫秒）。
@@ -921,11 +925,11 @@ pub(crate) struct CustomAgentForm {
     pub name: TextField,
     /// 交互式启动命令输入框。
     pub command: TextField,
-    /// 可选 `?` 行内无交互执行模板输入框（支持 `{prompt}`）。
-    pub inline_template: TextField,
-    /// 是否通过内置 `acp-tty --cmd <command>` 桥接运行。
-    pub acp: bool,
-    /// 表单校验错误提示（双语）。
+    /// 是否正在后台执行 `<command> --help` 验证与参数探测。
+    pub probing: bool,
+    /// 探测代际号（取消、重置或重新提交时递增，丢弃过期回包）。
+    pub probe_gen: u64,
+    /// 表单校验或探测失败错误提示（双语）。
     pub error: Option<String>,
 }
 
@@ -934,9 +938,23 @@ impl CustomAgentForm {
         self.open = false;
         self.name.set_text("");
         self.command.set_text("");
-        self.inline_template.set_text("");
-        self.acp = false;
+        self.probing = false;
+        self.probe_gen = self.probe_gen.wrapping_add(1);
         self.error = None;
+    }
+
+    pub(crate) fn open_add(&mut self) {
+        self.reset();
+        self.open = true;
+    }
+
+    /// 用户编辑表单文本时清除错误提示；若正处于后台 `--help` 探测中则自动递增代际号取消旧探测。
+    pub(crate) fn mark_edited(&mut self) {
+        self.error = None;
+        if self.probing {
+            self.probing = false;
+            self.probe_gen = self.probe_gen.wrapping_add(1);
+        }
     }
 }
 
@@ -958,6 +976,8 @@ pub(crate) struct SettingsUi {
     pub scroll: f32,
     /// 上次绘制计算出的最大滚动量。
     pub max_scroll: f32,
+    /// 下一帧计算出最新 `max_scroll` 后自动滚动到最底部（用于展开底部「添加自定义 Agent」表单）。
+    pub scroll_to_bottom: bool,
     /// 鼠标悬停的部件。
     pub hover: Option<Hit>,
     /// 键盘导航当前聚焦的命中目标（用于 Tab/方向键 + Enter 操作设置页）。
@@ -1039,6 +1059,7 @@ impl Default for SettingsUi {
             custom_agent_form: CustomAgentForm::default(),
             scroll: 0.0,
             max_scroll: 0.0,
+            scroll_to_bottom: false,
             hover: None,
             keyboard_hit: None,
             hits: Vec::new(),
@@ -1279,6 +1300,35 @@ impl SettingsUi {
         });
     }
 
+    /// 在后台线程执行 `<command> --help` 验证自定义 CLI Agent 并探测 `-p` / `--continue`。
+    pub(crate) fn spawn_probe_custom_agent(
+        &mut self,
+        name: String,
+        command: String,
+        wake: Arc<dyn Fn() + Send + Sync>,
+    ) {
+        self.custom_agent_form.probing = true;
+        self.custom_agent_form.error = None;
+        self.custom_agent_form.probe_gen = self.custom_agent_form.probe_gen.wrapping_add(1);
+        let generation = self.custom_agent_form.probe_gen;
+        let tx = self.action_tx.clone();
+        if !crate::worker::run_blocking(move || {
+            let result = prefs::probe_custom_agent_cli_help(&command);
+            let _ = tx.send(SettingsActionResult::CustomAgentProbed {
+                generation,
+                name,
+                command,
+                result,
+            });
+            wake();
+        }) {
+            self.custom_agent_form.probing = false;
+            self.custom_agent_form.error = Some(
+                tr("后台任务队列繁忙，请重试", "Background worker busy, please retry").to_owned(),
+            );
+        }
+    }
+
     /// 非阻塞消费后台设置操作结果，返回本次的 UI 更新摘要。
     pub(crate) fn poll_action(&mut self) -> SettingsActionUpdate {
         let mut items = Vec::new();
@@ -1288,6 +1338,7 @@ impl SettingsUi {
         let mut update = SettingsActionUpdate {
             changed: !items.is_empty(),
             agents_updated: false,
+            custom_agent_added: None,
         };
         for item in items {
             match item {
@@ -1337,6 +1388,33 @@ impl SettingsUi {
                         }
                     }
                 }
+                SettingsActionResult::CustomAgentProbed {
+                    generation,
+                    name,
+                    command,
+                    result,
+                } => {
+                    if generation != self.custom_agent_form.probe_gen
+                        || !self.custom_agent_form.open
+                    {
+                        continue;
+                    }
+                    self.custom_agent_form.probing = false;
+                    match result {
+                        Ok((inline_args, continue_args)) => {
+                            self.custom_agent_form.reset();
+                            update.custom_agent_added = Some(prefs::CustomAgentConfig {
+                                name,
+                                command,
+                                inline_args,
+                                continue_args,
+                            });
+                        }
+                        Err(err) => {
+                            self.custom_agent_form.error = Some(err);
+                        }
+                    }
+                }
                 #[cfg(target_os = "macos")]
                 SettingsActionResult::DefaultTerminalToggled(actual) => {
                     self.toggling_default_terminal = false;
@@ -1360,6 +1438,7 @@ impl SettingsUi {
         self.open = false;
         self.hover = None;
         self.keyboard_hit = None;
+        self.scroll_to_bottom = false;
         self.hits.clear();
         self.search.set_text("");
         self.about_logo_at = None;

@@ -207,7 +207,7 @@ fn draw_custom_agents_section(
     icons::plus(frame, center(add_btn), 9.0, add_color, clip);
     push_clipped_hit(&mut app.settings.hits, add_btn, clip, Hit::AddCustomAgent);
 
-    let total_rows = if form_open { count + 5 } else { count.max(1) };
+    let total_rows = if form_open { count + 3 } else { count.max(1) };
     let card = Rect::new(x, y, w, SETTINGS_ROW * total_rows as f32);
     frame.rect_clipped(card, RADIUS_CARD, p.group_bg, clip);
 
@@ -260,7 +260,7 @@ fn draw_custom_agents_section(
             frame,
             r_cmd,
             tr("启动命令", "Command"),
-            tr("例如 forge 或 my-acp --stdio", "e.g. forge or my-acp --stdio"),
+            tr("例如 forge 或 kimi", "e.g. forge or kimi"),
             Focus::SettingsCustomAgentCommand,
             Hit::CustomAgentCommandInput,
             clip,
@@ -268,37 +268,14 @@ fn draw_custom_agents_section(
         ry += SETTINGS_ROW;
         draw_separator(frame, p, x, ry, w, clip);
 
-        // 3. 可选快捷运行参数
-        let r_tpl = Rect::new(x, ry, w, SETTINGS_ROW);
-        draw_custom_agent_text_row(
-            app,
-            frame,
-            r_tpl,
-            tr("快捷运行参数", "Quick Run Args"),
-            tr("可选，如 -p 或 run", "Optional, e.g. -p or run"),
-            Focus::SettingsCustomAgentTemplate,
-            Hit::CustomAgentTemplateInput,
-            clip,
-        );
-        ry += SETTINGS_ROW;
-        draw_separator(frame, p, x, ry, w, clip);
-
-        // 4. ACP 协议开关
-        let r_acp = Rect::new(x, ry, w, SETTINGS_ROW);
-        let acp_on = app.settings.custom_agent_form.acp;
-        draw_switch_row(
-            app,
-            frame,
-            RowMeta::new(r_acp, clip, tr("ACP 协议", "ACP Protocol"), None),
-            acp_on,
-            Hit::CustomAgentAcpToggle,
-        );
-        ry += SETTINGS_ROW;
-        draw_separator(frame, p, x, ry, w, clip);
-
-        // 5. 错误/说明 + 取消/保存按钮
+        // 3. 错误/说明 + 取消/保存按钮
         let r_act = Rect::new(x, ry, w, SETTINGS_ROW);
-        let save_label = tr("保存", "Save");
+        let probing = app.settings.custom_agent_form.probing;
+        let save_label = if probing {
+            tr("检测中…", "Checking…")
+        } else {
+            tr("保存", "Save")
+        };
         let cancel_label = tr("取消", "Cancel");
         let save_w = pill_button_width(frame, app, save_label, 20.0, 0.0);
         let cancel_w = pill_button_width(frame, app, cancel_label, 20.0, 0.0);
@@ -312,11 +289,8 @@ fn draw_custom_agents_section(
             if let Some(ref err) = err_opt {
                 let shown = truncate_end(frame, err, app.theme_state.fonts.ui_small, msg_max_w);
                 ui_text_small(frame, app, r_act.x + SETTINGS_INSET, r_act, &shown, p.error, clip);
-            } else if acp_on {
-                let hint = tr(
-                    "通过内置 acp-tty --cmd 桥接运行",
-                    "Bridged via built-in acp-tty --cmd",
-                );
+            } else if probing {
+                let hint = tr("正在通过 --help 检测支持的参数…", "Probing supported flags via --help…");
                 let shown = truncate_end(frame, hint, app.theme_state.fonts.ui_small, msg_max_w);
                 ui_text_small(frame, app, r_act.x + SETTINGS_INSET, r_act, &shown, p.text_dim, clip);
             }
@@ -342,12 +316,14 @@ fn draw_custom_agents_section(
                 rect: save_btn,
                 label: save_label,
                 role: PillButtonRole::Primary,
-                hovered: app.settings.hover == Some(Hit::CustomAgentSave),
-                enabled: true,
+                hovered: !probing && app.settings.hover == Some(Hit::CustomAgentSave),
+                enabled: !probing,
             },
             clip,
         );
-        push_clipped_hit(&mut app.settings.hits, save_btn, clip, Hit::CustomAgentSave);
+        if !probing {
+            push_clipped_hit(&mut app.settings.hits, save_btn, clip, Hit::CustomAgentSave);
+        }
     }
 
     card.bottom()
@@ -413,9 +389,6 @@ fn draw_custom_agent_item_row(
 
     name_buf.clear();
     if let Some(agent) = app.prefs_state.prefs.custom_agents.get(idx) {
-        if agent.acp {
-            name_buf.push_str("ACP · ");
-        }
         name_buf.push_str(&agent.command);
     }
     let detail_x = name_end + 10.0;
@@ -461,16 +434,12 @@ fn draw_custom_agent_text_row(
         Focus::SettingsCustomAgentName => {
             std::mem::take(&mut app.settings.custom_agent_form.name)
         }
-        Focus::SettingsCustomAgentCommand => {
-            std::mem::take(&mut app.settings.custom_agent_form.command)
-        }
-        _ => std::mem::take(&mut app.settings.custom_agent_form.inline_template),
+        _ => std::mem::take(&mut app.settings.custom_agent_form.command),
     };
     let caret = draw_bar_field(app, frame, area, &mut field, placeholder, focused);
     match focus_kind {
         Focus::SettingsCustomAgentName => app.settings.custom_agent_form.name = field,
-        Focus::SettingsCustomAgentCommand => app.settings.custom_agent_form.command = field,
-        _ => app.settings.custom_agent_form.inline_template = field,
+        _ => app.settings.custom_agent_form.command = field,
     }
     if caret.is_some() {
         app.ime.cursor = caret;

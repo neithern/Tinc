@@ -292,9 +292,7 @@ impl TincApp {
                 }
             }
             MenuCommand::NewAgentTab(i) => {
-                if let Some(&kind) = crate::agent::AgentKind::ALL.get(i)
-                    && kind.supports_tui()
-                {
+                if let Some(&kind) = crate::agent::AgentKind::ALL.get(i) {
                     self.open_new_agent_tab(kind);
                 }
             }
@@ -302,6 +300,9 @@ impl TincApp {
                 if let Some(agent) = self.prefs_state.prefs.custom_agents.get(i).cloned() {
                     self.open_new_custom_agent_tab(&agent);
                 }
+            }
+            MenuCommand::AddCustomAgent => {
+                self.window_host.shell.open_add_custom_agent();
             }
             MenuCommand::SettingChoice(idx) => {
                 if let Some(key) = self.settings.active_popup_key.take() {
@@ -1013,31 +1014,31 @@ impl TincApp {
             self.ensure_installed_agents_probed();
             return;
         }
-        let tui_mask =
-            crate::agent::AgentKind::filter_tui_mask(self.effective_installed_agents_mask());
+        let tui_mask = self.effective_installed_agents_mask();
         let mut entries = settings::agent_menu_entries(tui_mask, None, MenuCommand::NewAgentTab);
         if !self.prefs_state.prefs.custom_agents.is_empty() {
             if !entries.is_empty() {
                 entries.push(crate::menu::PopupEntry::Separator);
             }
             for (idx, agent) in self.prefs_state.prefs.custom_agents.iter().enumerate() {
-                let entry = crate::menu::PopupEntry::item(
-                    agent.name.clone(),
-                    MenuCommand::NewCustomAgentTab(idx),
-                    true,
-                )
-                .with_custom_agent_icon(agent.name.clone());
-                entries.push(if agent.acp {
-                    entry.with_subtitle("ACP")
-                } else {
-                    entry
-                });
+                entries.push(
+                    crate::menu::PopupEntry::item(
+                        agent.name.clone(),
+                        MenuCommand::NewCustomAgentTab(idx),
+                        true,
+                    )
+                    .with_custom_agent_icon(agent.name.clone()),
+                );
             }
         }
-        if entries.is_empty() {
-            self.notify_no_installed_agent();
-            return;
+        if !entries.is_empty() {
+            entries.push(crate::menu::PopupEntry::Separator);
         }
+        entries.push(crate::menu::PopupEntry::item(
+            tr("添加自定义 Agent…", "Add Custom Agent…"),
+            MenuCommand::AddCustomAgent,
+            true,
+        ));
         self.popup_menu_below_right(rect, &entries);
     }
 

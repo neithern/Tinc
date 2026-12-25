@@ -328,8 +328,6 @@ pub(crate) enum Focus {
     SettingsCustomAgentName,
     /// 设置页「自定义 Agent」表单启动命令输入框。
     SettingsCustomAgentCommand,
-    /// 设置页「自定义 Agent」表单行内模板输入框。
-    SettingsCustomAgentTemplate,
     /// 设置页快捷键录制态（关闭 IME 并暂停菜单/全局热键）。
     ShortcutRecord,
     /// Agent 状态总览面板底部快速回复框。
@@ -946,9 +944,7 @@ impl TincApp {
             Focus::SettingsSearch
             | Focus::SettingsHcPath
             | Focus::SettingsAgentArgs => !self.settings.open,
-            Focus::SettingsCustomAgentName
-            | Focus::SettingsCustomAgentCommand
-            | Focus::SettingsCustomAgentTemplate => {
+            Focus::SettingsCustomAgentName | Focus::SettingsCustomAgentCommand => {
                 !self.settings.open || !self.settings.custom_agent_form.open
             }
             Focus::ShortcutRecord => !self.settings.open || self.settings.recorder.is_none(),
@@ -982,7 +978,6 @@ impl TincApp {
                     | Focus::SettingsAgentArgs
                     | Focus::SettingsCustomAgentName
                     | Focus::SettingsCustomAgentCommand
-                    | Focus::SettingsCustomAgentTemplate
             );
         }
         match self.focus {
@@ -995,7 +990,6 @@ impl TincApp {
             | Focus::SettingsAgentArgs
             | Focus::SettingsCustomAgentName
             | Focus::SettingsCustomAgentCommand
-            | Focus::SettingsCustomAgentTemplate
             | Focus::ShortcutRecord
             | Focus::AgentPanel => false,
             Focus::Terminal => self
@@ -1023,9 +1017,6 @@ impl TincApp {
             Focus::SettingsCustomAgentCommand => (self.settings.open
                 && self.settings.custom_agent_form.open)
                 .then_some(&mut self.settings.custom_agent_form.command),
-            Focus::SettingsCustomAgentTemplate => (self.settings.open
-                && self.settings.custom_agent_form.open)
-                .then_some(&mut self.settings.custom_agent_form.inline_template),
             Focus::Terminal | Focus::ShortcutRecord | Focus::AgentPanel => None,
         }
     }
@@ -1229,9 +1220,6 @@ impl TincApp {
             Focus::SettingsCustomAgentCommand => (self.settings.open
                 && self.settings.custom_agent_form.open)
                 .then_some(&self.settings.custom_agent_form.command),
-            Focus::SettingsCustomAgentTemplate => (self.settings.open
-                && self.settings.custom_agent_form.open)
-                .then_some(&self.settings.custom_agent_form.inline_template),
             Focus::Terminal | Focus::ShortcutRecord | Focus::AgentPanel => None,
         }
     }
@@ -1254,8 +1242,7 @@ impl TincApp {
             | Focus::SettingsHcPath
             | Focus::SettingsAgentArgs
             | Focus::SettingsCustomAgentName
-            | Focus::SettingsCustomAgentCommand
-            | Focus::SettingsCustomAgentTemplate => {
+            | Focus::SettingsCustomAgentCommand => {
                 let Some(field) = self.active_text_field() else {
                     return PublishedSelection::Nothing;
                 };

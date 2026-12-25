@@ -22,7 +22,6 @@ use crate::ipc::remote_proxy::RemoteIpcProxyGuard;
 
 use super::layout::TabLayout;
 use super::paste::SshSession;
-use super::settings::prefs::CustomAgentConfig;
 use super::terminal::TermTab;
 use super::{LinkTarget, NoticeLevel, SCROLLBACK, TincApp, terminal};
 
@@ -48,13 +47,18 @@ pub(crate) struct RemoteCapabilities {
     pub(crate) has_acp_tty: bool,
     /// 远端已安装 CLI Agent 位掩码（按 `AgentKind::bit()` 编码）。
     pub(crate) remote_agents_mask: u32,
-    /// 远端探测命中的用户自定义 Agent 名称列表（若配置了 `acp: true` 则同时要求远端具备 `acp-tty`）。
-    pub(crate) remote_custom_agents: Vec<String>,
+    /// 远端每个内置 Agent 实际探测到的最高优先级命令名（如仅安装别名 `pig` / `gemini` / `qoder` / `cursor-agent` 时保留真实命令名）。
+    pub(crate) remote_agent_bins: [Option<&'static str>; AgentKind::ALL.len()],
     /// 探测完成时刻（用于 5 分钟 TTL 判断）。
     pub(crate) probed_at: Instant,
 }
 
 impl RemoteCapabilities {
+    /// 返回指定内置 Agent 在远端实际探测到的命令名（若未探测到则返回 `None`）。
+    pub(crate) fn resolved_agent_bin(&self, kind: AgentKind) -> Option<&'static str> {
+        self.remote_agent_bins[kind as usize]
+    }
+
     /// 当前快照是否仍在 5 分钟 TTL 有效期内。
     pub(crate) fn is_fresh(&self, now: Instant) -> bool {
         now.saturating_duration_since(self.probed_at) < REMOTE_CAP_TTL
@@ -66,7 +70,6 @@ impl RemoteCapabilities {
             || self.has_tinc_pty
             || self.has_acp_tty
             || self.remote_agents_mask != 0
-            || !self.remote_custom_agents.is_empty()
     }
 
     /// 构造用于标签悬停 Tooltip 的紧凑单行双语摘要（仅在悬停构建时调用，不在 `view::draw` 热路径分配）。
@@ -88,17 +91,12 @@ impl RemoteCapabilities {
         if !tinc_parts.is_empty() {
             sections.push(tinc_parts.join(" · "));
         }
-        if self.remote_agents_mask != 0 || !self.remote_custom_agents.is_empty() {
-            let mut names: Vec<&str> = AgentKind::ALL
+        if self.remote_agents_mask != 0 {
+            let names: Vec<&str> = AgentKind::ALL
                 .into_iter()
-                .filter(|&k| k != AgentKind::DshTty && (self.remote_agents_mask & k.bit()) != 0)
+                .filter(|&k| (self.remote_agents_mask & k.bit()) != 0)
                 .map(AgentKind::display_name)
                 .collect();
-            for custom in &self.remote_custom_agents {
-                if !names.iter().any(|n| n.eq_ignore_ascii_case(custom)) {
-                    names.push(custom.as_str());
-                }
-            }
             if !names.is_empty() {
                 let shown = if names.len() <= 3 {
                     names.join(", ")
@@ -196,30 +194,18 @@ fn build_control_master_ssh_cmd(session: &SshSession, remote_cmd: &str) -> Optio
 }
 
 /// 非交互式 SSH 探测/拉起脚本共用的用户级 `PATH` 补全片段（覆盖 `~/.local/bin`、cargo、bun、volta、npm、homebrew、nvm、fnm）。
-pub(super) const REMOTE_USER_PATH_EXPORT: &str = "PATH=\"$HOME/.local/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$HOME/.volta/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; \
+pub(super) const REMOTE_USER_PATH_EXPORT: &str = "PATH=\"$HOME/.local/bin:$HOME/.gemini/bin:$HOME/.grok/bin:$HOME/.cargo/bin:$HOME/.bun/bin:$HOME/.volta/bin:$HOME/.npm-global/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; \
 for d in \"$HOME\"/.nvm/versions/node/*/bin \"$HOME\"/.fnm/node-versions/*/installation/bin; do [ -d \"$d\" ] && PATH=\"$d:$PATH\"; done; \
 export PATH;";
 
-/// 构造复合只读远端能力探测脚本（按 `AgentKind::ALL` 声明的全部 CLI 命令名与用户自定义 Agent 合法命令名自动生成）。
-pub(crate) fn build_remote_probe_script(extra_bins: &[String]) -> String {
+/// 构造复合只读远端能力探测脚本（按 `AgentKind::ALL` 声明的全部内置 CLI 命令名自动生成）。
+pub(crate) fn build_remote_probe_script() -> String {
     let mut bins: Vec<&str> = Vec::new();
     for kind in AgentKind::ALL {
         for &bin in kind.binary_names() {
             if !bins.contains(&bin) {
                 bins.push(bin);
             }
-        }
-    }
-    for extra in extra_bins {
-        let bin = extra.trim();
-        if !bin.is_empty()
-            && bin.len() <= 64
-            && bin
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-            && !bins.contains(&bin)
-        {
-            bins.push(bin);
         }
     }
     let list = bins.join(" ");
@@ -275,17 +261,13 @@ pub(crate) fn sanitize_tinc_version(raw: &str) -> Option<String> {
     None
 }
 
-/// 解析远端能力探测脚本的标准输出为 `RemoteCapabilities`（含内置与自定义 Agent 命中判定）。
-pub(crate) fn parse_remote_capabilities_output(
-    stdout: &str,
-    custom_agents: &[CustomAgentConfig],
-    now: Instant,
-) -> RemoteCapabilities {
+/// 解析远端能力探测脚本的标准输出为 `RemoteCapabilities`。
+pub(crate) fn parse_remote_capabilities_output(stdout: &str, now: Instant) -> RemoteCapabilities {
     let mut tinc_version = None;
     let mut has_tinc_pty = false;
     let mut has_acp_tty = false;
     let mut remote_agents_mask = 0u32;
-    let mut detected_bins: HashSet<&str> = HashSet::new();
+    let mut remote_agent_bins = [None; AgentKind::ALL.len()];
 
     for raw_line in stdout.lines() {
         let line = raw_line.trim();
@@ -299,40 +281,23 @@ pub(crate) fn parse_remote_capabilities_output(
             has_acp_tty = true;
         } else if let Some(bin) = line.strip_prefix("AGENT=") {
             let bin = bin.trim();
-            if !bin.is_empty() {
-                detected_bins.insert(bin);
-            }
             for kind in AgentKind::ALL {
-                if kind == AgentKind::DshTty {
-                    continue;
-                }
-                if kind.binary_names().contains(&bin) {
+                if let Some(pos) = kind.binary_names().iter().position(|&b| b == bin) {
                     remote_agents_mask |= kind.bit();
+                    let slot = &mut remote_agent_bins[kind as usize];
+                    let replace = match slot {
+                        None => true,
+                        Some(existing) => kind
+                            .binary_names()
+                            .iter()
+                            .position(|b| b == existing)
+                            .is_none_or(|old_pos| pos < old_pos),
+                    };
+                    if replace {
+                        *slot = Some(kind.binary_names()[pos]);
+                    }
                 }
             }
-        }
-    }
-    // 远端同时有 `dsh` 与 `acp-tty` 时可安全启用 `DshTty` 标记。
-    if has_acp_tty && (remote_agents_mask & AgentKind::Dsh.bit()) != 0 {
-        remote_agents_mask |= AgentKind::DshTty.bit();
-    }
-
-    let mut remote_custom_agents: Vec<String> = Vec::new();
-    for custom in custom_agents {
-        let Some(bin) = custom.probe_binary_name() else {
-            continue;
-        };
-        if !detected_bins.contains(bin) {
-            continue;
-        }
-        if custom.acp && !has_acp_tty {
-            continue;
-        }
-        if !remote_custom_agents
-            .iter()
-            .any(|n| n.eq_ignore_ascii_case(&custom.name))
-        {
-            remote_custom_agents.push(custom.name.clone());
         }
     }
 
@@ -341,7 +306,7 @@ pub(crate) fn parse_remote_capabilities_output(
         has_tinc_pty,
         has_acp_tty,
         remote_agents_mask,
-        remote_custom_agents,
+        remote_agent_bins,
         probed_at: now,
     }
 }
@@ -699,10 +664,14 @@ impl TincApp {
             .map(|c| c.remote_agents_mask)
     }
 
-    /// 返回指定远端 SSH 窗格已探测命中的用户自定义 Agent 名称列表（`None` 表示尚未探测或无复用通道）。
-    pub(crate) fn remote_probed_custom_agents_for_pane(&self, pane_id: u16) -> Option<&[String]> {
+    /// 返回指定远端 SSH 窗格已探测到的指定内置 Agent 真实命令名（用于远端仅安装别名的场景）。
+    pub(crate) fn remote_probed_agent_bin_for_pane(
+        &self,
+        pane_id: u16,
+        kind: AgentKind,
+    ) -> Option<&'static str> {
         self.remote_capabilities_for_pane(pane_id)
-            .map(|c| c.remote_custom_agents.as_slice())
+            .and_then(|c| c.resolved_agent_bin(kind))
     }
 
     /// 当 SSH 窗格收到有效远端输出/CWD/标题时，按需触发一次静默后台能力探测（带 5 分钟 TTL 与在途去重）。
@@ -729,12 +698,7 @@ impl TincApp {
         let host_rollback = host.clone();
         let tx = self.runtime_caches.remote_collab.tx.clone();
         let wake = Arc::clone(&self.window_host.wake);
-        let custom_agents = self.prefs_state.prefs.custom_agents.clone();
-        let extra_bins: Vec<String> = custom_agents
-            .iter()
-            .filter_map(|a| a.probe_binary_name().map(str::to_owned))
-            .collect();
-        let script = build_remote_probe_script(&extra_bins);
+        let script = build_remote_probe_script();
         if !crate::worker::run_blocking(move || {
             let caps = build_control_master_ssh_cmd(&session, &script)
                 .and_then(|mut cmd| cmd.spawn().ok())
@@ -749,7 +713,6 @@ impl TincApp {
                         ..
                     } => Some(parse_remote_capabilities_output(
                         &String::from_utf8_lossy(&stdout),
-                        &custom_agents,
                         Instant::now(),
                     )),
                     _ => None,
@@ -1229,18 +1192,25 @@ ACP_TTY=1\n\
 AGENT=claude\n\
 AGENT=codex\n\
 AGENT=gemini\n\
-AGENT=kiro-cli\n\
-AGENT=dsh\n";
-        let caps = parse_remote_capabilities_output(full, &[], now);
+AGENT=copilot\n\
+AGENT=dsh\n\
+AGENT=pig\n\
+AGENT=qoder\n";
+        let caps = parse_remote_capabilities_output(full, now);
         assert_eq!(caps.tinc_version.as_deref(), Some("0.4.58"));
         assert!(caps.has_tinc_pty);
         assert!(caps.has_acp_tty);
         assert_ne!(caps.remote_agents_mask & AgentKind::Claude.bit(), 0);
         assert_ne!(caps.remote_agents_mask & AgentKind::Codex.bit(), 0);
         assert_ne!(caps.remote_agents_mask & AgentKind::Agy.bit(), 0);
-        assert_ne!(caps.remote_agents_mask & AgentKind::Kiro.bit(), 0);
+        assert_ne!(caps.remote_agents_mask & AgentKind::Copilot.bit(), 0);
         assert_ne!(caps.remote_agents_mask & AgentKind::Dsh.bit(), 0);
-        assert_ne!(caps.remote_agents_mask & AgentKind::DshTty.bit(), 0);
+        assert_ne!(caps.remote_agents_mask & AgentKind::Pi.bit(), 0);
+        assert_ne!(caps.remote_agents_mask & AgentKind::Qoder.bit(), 0);
+        assert_eq!(caps.resolved_agent_bin(AgentKind::Agy), Some("gemini"));
+        assert_eq!(caps.resolved_agent_bin(AgentKind::Pi), Some("pig"));
+        assert_eq!(caps.resolved_agent_bin(AgentKind::Qoder), Some("qoder"));
+        assert_eq!(caps.resolved_agent_bin(AgentKind::Kimi), None);
         assert!(caps.has_any());
         let tip = caps.tooltip_summary().expect("tooltip summary");
         assert!(tip.contains("0.4.58"));
@@ -1249,13 +1219,13 @@ AGENT=dsh\n";
         assert!(tip.contains("+"));
 
         let partial = "AGENT=opencode\nAGENT=unknown-cli\nTINC=invalid-version\n";
-        let caps_p = parse_remote_capabilities_output(partial, &[], now);
+        let caps_p = parse_remote_capabilities_output(partial, now);
         assert_eq!(caps_p.tinc_version, None);
         assert!(!caps_p.has_tinc_pty);
         assert!(!caps_p.has_acp_tty);
         assert_eq!(caps_p.remote_agents_mask, AgentKind::OpenCode.bit());
 
-        let empty = parse_remote_capabilities_output("noise\n\n", &[], now);
+        let empty = parse_remote_capabilities_output("noise\n\n", now);
         assert!(!empty.has_any());
         assert_eq!(empty.tooltip_summary(), None);
     }
@@ -1370,10 +1340,7 @@ AGENT=dsh\n";
     #[cfg(unix)]
     #[test]
     fn remote_probe_script_exits_zero_even_when_last_agent_is_missing() {
-        let extra = vec!["forge".to_owned(), "nonexistent-custom-agent-xyz".to_owned()];
-        let script = build_remote_probe_script(&extra);
-        assert!(script.contains("forge"));
-        assert!(script.contains("nonexistent-custom-agent-xyz"));
+        let script = build_remote_probe_script();
         // 以空 PATH 运行整个探测脚本，模拟远端未安装末尾 Agent 甚至未安装任何 Agent 的场景：
         // 脚本必须稳定返回退出码 0，不能因 `for` 循环末项缺失导致整次探测被丢弃。
         let out = Command::new("sh")
@@ -1389,44 +1356,5 @@ AGENT=dsh\n";
             out.status,
             String::from_utf8_lossy(&out.stderr)
         );
-    }
-
-    #[test]
-    fn parse_remote_capabilities_matches_custom_agents_and_enforces_acp_tty() {
-        let now = Instant::now();
-        let custom = vec![
-            CustomAgentConfig {
-                name: "Forge".to_owned(),
-                command: "/usr/local/bin/forge --tui".to_owned(),
-                inline_args: "-p".to_owned(),
-                acp: false,
-            },
-            CustomAgentConfig {
-                name: "MyAcp".to_owned(),
-                command: "my-acp --stdio".to_owned(),
-                inline_args: String::new(),
-                acp: true,
-            },
-        ];
-
-        // 远端无 `acp-tty` 时，仅命中普通自定义 CLI Agent，过滤依赖 `acp-tty` 的 ACP Agent。
-        let without_acp = "AGENT=forge\nAGENT=my-acp\n";
-        let caps_no_acp = parse_remote_capabilities_output(without_acp, &custom, now);
-        assert_eq!(caps_no_acp.remote_custom_agents, vec!["Forge".to_owned()]);
-        assert!(caps_no_acp.has_any());
-        let tip = caps_no_acp.tooltip_summary().expect("tooltip with custom agent");
-        assert!(tip.contains("Forge"));
-        assert!(!tip.contains("MyAcp"));
-
-        // 远端具备 `acp-tty` 时，普通自定义 CLI 与 ACP 自定义 Agent 均命中。
-        let with_acp = "ACP_TTY=1\nAGENT=forge\nAGENT=my-acp\n";
-        let caps_with_acp = parse_remote_capabilities_output(with_acp, &custom, now);
-        assert_eq!(
-            caps_with_acp.remote_custom_agents,
-            vec!["Forge".to_owned(), "MyAcp".to_owned()]
-        );
-        let tip2 = caps_with_acp.tooltip_summary().expect("tooltip with both");
-        assert!(tip2.contains("Forge"));
-        assert!(tip2.contains("MyAcp"));
     }
 }

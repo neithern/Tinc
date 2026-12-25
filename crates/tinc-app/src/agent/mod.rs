@@ -23,7 +23,7 @@ pub(crate) use setup::{
     install_skill, mcp_full_config_doc, mcp_json_snippet, remote_hooks_script,
 };
 
-/// 支持自动集成的 AI Coding Agent 类型。
+/// 支持自动集成的核心内置 AI Coding Agent 类型（其余长尾 CLI / ACP Agent 通过自定义 Agent 添加）。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AgentKind {
@@ -37,59 +37,37 @@ pub enum AgentKind {
     OpenCode = 3,
     /// GitHub Copilot CLI (`~/.copilot/`).
     Copilot = 4,
+    /// `DeepSeek` Harness (`dsh`，交互式 TUI 通过内置 `acp-tty --cmd` 桥接运行，`~/.dsh/`).
+    Dsh = 5,
+    /// `Qoder CLI` (`qodercli` / `qoder`，`~/.qoder/`).
+    Qoder = 6,
+    /// `Pi Coding Agent`（`pi`，兼容别名 `pig`，`~/.pi/`）.
+    Pi = 7,
     /// Grok Build CLI（原 Cursor CLI，`~/.grok/`）。
-    GrokBuild = 5,
-    /// Qwen Code (`~/.qwen/`).
-    Qwen = 6,
+    GrokBuild = 8,
     /// Kimi CLI (`~/.kimi/`).
-    Kimi = 7,
-    /// Aider (`~/.aider/`).
-    Aider = 8,
-    /// Goose (`~/.config/goose/`).
-    Goose = 9,
-    /// Amp (`~/.config/amp/`).
-    Amp = 10,
-    /// Crush (`~/.config/crush/`).
-    Crush = 11,
-    /// Factory Droid (`~/.factory/`).
-    Droid = 12,
-    /// Cline CLI (`~/.cline/`).
-    Cline = 13,
-    /// Kiro CLI (`~/.kiro/`).
-    Kiro = 14,
-    /// `OpenHands` (`~/.openhands/`).
-    OpenHands = 15,
-    /// dsh (`~/.dsh/`).
-    Dsh = 16,
-    /// Pi Coding Agent (`~/.pi/`).
-    Pi = 17,
-    /// Pig (`~/.pig/`).
-    Pig = 18,
-    /// `DeepSeek` Harness 独立 ACP → TTY 桥接（`acp-tty --agent dsh`，`~/.dsh/`）。
-    DshTty = 19,
+    Kimi = 9,
 }
 
-/// 单个 Agent 的静态声明式元数据（集中维护，避免 20 路 `match` 分散在各处）。
+/// 单个 Agent 的静态声明式元数据（集中维护，避免多路 `match` 分散在各处）。
 pub(crate) struct AgentSpec {
     pub display_name: &'static str,
     pub cli_flag: &'static str,
     pub binary_names: &'static [&'static str],
     pub supports_hooks: bool,
-    pub tui_launch_args: &'static [&'static str],
     pub headless_continue_flag: Option<&'static str>,
     pub shared_write_permission_flag: Option<&'static str>,
     /// 相对 `$HOME` 的 `skills` 目录路径段（调用方统一追加 `tinc/SKILL.md`）。
     pub skill_dir_parts: &'static [&'static str],
 }
 
-const SPECS: [AgentSpec; 20] = [
+const SPECS: [AgentSpec; 10] = [
     // Claude
     AgentSpec {
         display_name: "Claude Code",
         cli_flag: "claude",
         binary_names: &["claude"],
         supports_hooks: true,
-        tui_launch_args: &[],
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: None,
         skill_dir_parts: &[".claude", "skills"],
@@ -100,7 +78,6 @@ const SPECS: [AgentSpec; 20] = [
         cli_flag: "codex",
         binary_names: &["codex"],
         supports_hooks: true,
-        tui_launch_args: &[],
         headless_continue_flag: None,
         shared_write_permission_flag: None,
         skill_dir_parts: &[".codex", "skills"],
@@ -111,7 +88,6 @@ const SPECS: [AgentSpec; 20] = [
         cli_flag: "agy",
         binary_names: &["agy", "gemini"],
         supports_hooks: true,
-        tui_launch_args: &[],
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: Some("--dangerously-skip-permissions"),
         skill_dir_parts: &[".gemini", "skills"],
@@ -122,7 +98,6 @@ const SPECS: [AgentSpec; 20] = [
         cli_flag: "opencode",
         binary_names: &["opencode"],
         supports_hooks: false,
-        tui_launch_args: &[],
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: Some("--auto"),
         skill_dir_parts: &[".config", "opencode", "skills"],
@@ -133,131 +108,9 @@ const SPECS: [AgentSpec; 20] = [
         cli_flag: "copilot",
         binary_names: &["copilot"],
         supports_hooks: false,
-        tui_launch_args: &[],
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: None,
         skill_dir_parts: &[".copilot", "skills"],
-    },
-    // GrokBuild
-    AgentSpec {
-        display_name: "Grok Build",
-        cli_flag: "grok",
-        binary_names: &["grok", "cursor-agent"],
-        supports_hooks: false,
-        tui_launch_args: &[],
-        headless_continue_flag: Some("--continue"),
-        shared_write_permission_flag: Some("--always-approve"),
-        skill_dir_parts: &[".grok", "skills"],
-    },
-    // Qwen
-    AgentSpec {
-        display_name: "Qwen Code",
-        cli_flag: "qwen",
-        binary_names: &["qwen"],
-        supports_hooks: false,
-        tui_launch_args: &[],
-        headless_continue_flag: Some("--continue"),
-        shared_write_permission_flag: None,
-        skill_dir_parts: &[".qwen", "skills"],
-    },
-    // Kimi
-    AgentSpec {
-        display_name: "Kimi CLI",
-        cli_flag: "kimi",
-        binary_names: &["kimi"],
-        supports_hooks: false,
-        tui_launch_args: &[],
-        headless_continue_flag: Some("--continue"),
-        shared_write_permission_flag: Some("--yolo"),
-        skill_dir_parts: &[".kimi", "skills"],
-    },
-    // Aider
-    AgentSpec {
-        display_name: "Aider",
-        cli_flag: "aider",
-        binary_names: &["aider"],
-        supports_hooks: false,
-        tui_launch_args: &[],
-        headless_continue_flag: Some("--restore-chat-history"),
-        shared_write_permission_flag: None,
-        skill_dir_parts: &[".agents", "skills"],
-    },
-    // Goose
-    AgentSpec {
-        display_name: "Goose",
-        cli_flag: "goose",
-        binary_names: &["goose"],
-        supports_hooks: false,
-        tui_launch_args: &["session"],
-        headless_continue_flag: Some("-r"),
-        shared_write_permission_flag: None,
-        skill_dir_parts: &[".config", "agents", "skills"],
-    },
-    // Amp
-    AgentSpec {
-        display_name: "Amp",
-        cli_flag: "amp",
-        binary_names: &["amp"],
-        supports_hooks: false,
-        tui_launch_args: &[],
-        headless_continue_flag: None,
-        shared_write_permission_flag: None,
-        skill_dir_parts: &[".agents", "skills"],
-    },
-    // Crush
-    AgentSpec {
-        display_name: "Crush",
-        cli_flag: "crush",
-        binary_names: &["crush"],
-        supports_hooks: false,
-        tui_launch_args: &[],
-        headless_continue_flag: None,
-        shared_write_permission_flag: None,
-        skill_dir_parts: &[".crush", "skills"],
-    },
-    // Droid
-    AgentSpec {
-        display_name: "Factory Droid",
-        cli_flag: "droid",
-        binary_names: &["droid"],
-        supports_hooks: false,
-        tui_launch_args: &[],
-        headless_continue_flag: None,
-        shared_write_permission_flag: None,
-        skill_dir_parts: &[".factory", "skills"],
-    },
-    // Cline
-    AgentSpec {
-        display_name: "Cline CLI",
-        cli_flag: "cline",
-        binary_names: &["cline"],
-        supports_hooks: false,
-        tui_launch_args: &[],
-        headless_continue_flag: None,
-        shared_write_permission_flag: None,
-        skill_dir_parts: &[".cline", "skills"],
-    },
-    // Kiro
-    AgentSpec {
-        display_name: "Kiro CLI",
-        cli_flag: "kiro",
-        binary_names: &["kiro-cli"],
-        supports_hooks: false,
-        tui_launch_args: &[],
-        headless_continue_flag: Some("--resume"),
-        shared_write_permission_flag: Some("--trust-all-tools"),
-        skill_dir_parts: &[".kiro", "skills"],
-    },
-    // OpenHands
-    AgentSpec {
-        display_name: "OpenHands",
-        cli_flag: "openhands",
-        binary_names: &["openhands"],
-        supports_hooks: false,
-        tui_launch_args: &[],
-        headless_continue_flag: None,
-        shared_write_permission_flag: None,
-        skill_dir_parts: &[".openhands", "skills"],
     },
     // Dsh
     AgentSpec {
@@ -265,80 +118,66 @@ const SPECS: [AgentSpec; 20] = [
         cli_flag: "dsh",
         binary_names: &["dsh"],
         supports_hooks: false,
-        tui_launch_args: &["tui"],
         headless_continue_flag: None,
         shared_write_permission_flag: Some("--permission-mode workspace-write"),
         skill_dir_parts: &[".dsh", "skills"],
     },
-    // Pi
+    // Qoder
+    AgentSpec {
+        display_name: "Qoder",
+        cli_flag: "qoder",
+        binary_names: &["qodercli", "qoder"],
+        supports_hooks: false,
+        headless_continue_flag: Some("--continue"),
+        shared_write_permission_flag: Some("--yolo"),
+        skill_dir_parts: &[".qoder", "skills"],
+    },
+    // Pi (with `pig` alias)
     AgentSpec {
         display_name: "Pi",
         cli_flag: "pi",
-        binary_names: &["pi"],
+        binary_names: &["pi", "pig"],
         supports_hooks: false,
-        tui_launch_args: &[],
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: None,
         skill_dir_parts: &[".pi", "agent", "skills"],
     },
-    // Pig
+    // GrokBuild
     AgentSpec {
-        display_name: "Pig",
-        cli_flag: "pig",
-        binary_names: &["pig"],
+        display_name: "Grok Build",
+        cli_flag: "grok",
+        binary_names: &["grok", "cursor-agent"],
         supports_hooks: false,
-        tui_launch_args: &[],
         headless_continue_flag: Some("--continue"),
-        shared_write_permission_flag: None,
-        skill_dir_parts: &[".pig", "agent", "skills"],
+        shared_write_permission_flag: Some("--always-approve"),
+        skill_dir_parts: &[".grok", "skills"],
     },
-    // DshTty
+    // Kimi
     AgentSpec {
-        display_name: "DeepSeek (TTY)",
-        cli_flag: "dsh-tty",
-        binary_names: &["dsh"],
+        display_name: "Kimi CLI",
+        cli_flag: "kimi",
+        binary_names: &["kimi"],
         supports_hooks: false,
-        tui_launch_args: &["--agent", "dsh"],
-        headless_continue_flag: None,
-        shared_write_permission_flag: None,
-        skill_dir_parts: &[".dsh", "skills"],
+        headless_continue_flag: Some("--continue"),
+        shared_write_permission_flag: Some("--yolo"),
+        skill_dir_parts: &[".kimi", "skills"],
     },
 ];
 
 impl AgentKind {
-    /// 全部支持的 Agent（按设置页展示顺序）。
-    pub const ALL: [AgentKind; 20] = [
+    /// 全部内置支持的核心 Agent（按设置页展示顺序）。
+    pub const ALL: [AgentKind; 10] = [
         AgentKind::Claude,
         AgentKind::Codex,
         AgentKind::Agy,
         AgentKind::OpenCode,
         AgentKind::Copilot,
-        AgentKind::GrokBuild,
-        AgentKind::Qwen,
-        AgentKind::Kimi,
-        AgentKind::Aider,
-        AgentKind::Goose,
-        AgentKind::Amp,
-        AgentKind::Crush,
-        AgentKind::Droid,
-        AgentKind::Cline,
-        AgentKind::Kiro,
-        AgentKind::OpenHands,
         AgentKind::Dsh,
+        AgentKind::Qoder,
         AgentKind::Pi,
-        AgentKind::Pig,
-        AgentKind::DshTty,
+        AgentKind::GrokBuild,
+        AgentKind::Kimi,
     ];
-
-    /// 是否支持作为交互式终端 TUI 启动（`DeepSeek` 原版 `dsh` 无内置 TUI，仅用于行内无交互快捷指令，交互 TUI 由 `DshTty` 提供）。
-    pub const fn supports_tui(self) -> bool {
-        !matches!(self, Self::Dsh)
-    }
-
-    /// 从 Agent 位掩码中过滤出支持交互式 TUI 的子集（供顶栏「新建 Agent 终端」菜单使用）。
-    pub const fn filter_tui_mask(mask: u32) -> u32 {
-        mask & !Self::Dsh.bit()
-    }
 
     pub(crate) const fn spec(self) -> &'static AgentSpec {
         &SPECS[self as usize]
@@ -357,8 +196,10 @@ impl AgentKind {
     /// 按 CLI 参数短名解析 `AgentKind`。
     pub fn from_cli_flag(flag: &str) -> Option<Self> {
         match flag {
-            "deepseek" => return Some(Self::Dsh),
+            "deepseek" | "dsh-tty" => return Some(Self::Dsh),
             "antigravity" | "gemini" => return Some(Self::Agy),
+            "qodercli" | "qoder-cli" => return Some(Self::Qoder),
+            "pig" => return Some(Self::Pi),
             "grok-build" | "cursor" => return Some(Self::GrokBuild),
             _ => {}
         }
@@ -384,13 +225,10 @@ impl AgentKind {
             "antigravity" | "gemini" | "gemini-cli" => Some(Self::Agy),
             "open-code" => Some(Self::OpenCode),
             "copilot-cli" => Some(Self::Copilot),
+            "deepseek" | "dsh-tty" | "deepseek (tty)" => Some(Self::Dsh),
+            "qoder-cli" => Some(Self::Qoder),
             "grok-build" | "grok-cli" | "cursor" | "cursor-cli" => Some(Self::GrokBuild),
-            "qwen-code" => Some(Self::Qwen),
             "kimi-cli" => Some(Self::Kimi),
-            "factory" | "factory-droid" => Some(Self::Droid),
-            "cline-cli" => Some(Self::Cline),
-            "open-hands" => Some(Self::OpenHands),
-            "deepseek" => Some(Self::Dsh),
             _ => None,
         }
     }
@@ -407,11 +245,7 @@ impl AgentKind {
 
     /// 首选默认可执行文件名（零 I/O，供命令预览与兜底使用）。
     pub fn default_binary_name(self) -> &'static str {
-        if self == Self::DshTty {
-            "acp-tty"
-        } else {
-            self.binary_names().first().copied().unwrap_or(self.cli_flag())
-        }
+        self.binary_names().first().copied().unwrap_or(self.cli_flag())
     }
 
     /// 在 [`AgentKind::ALL`] 中的稳定位掩码（用于 `TincApp` 零堆分配紧凑缓存）。
@@ -504,29 +338,10 @@ pub(crate) fn resolve_acp_tty_binary() -> Option<PathBuf> {
     tinc_pty::md_filter::resolve_acp_tty_binary()
 }
 
-/// 通过独立 `acp-tty probe dsh` 验证本机存在可正常完成 ACP `initialize` 握手的 `DeepSeek` 服务
-/// （统一复用 `acp-tty` 的预设探测、自定义 `servers.json` 与桌面版 `DeepSeek Harness.app` 逻辑）。
-fn is_dsh_tty_available() -> bool {
-    let Some(acp_tty) = resolve_acp_tty_binary() else {
-        return false;
-    };
-    std::process::Command::new(acp_tty)
-        .args(["probe", "dsh"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
 /// 使用预先构建好的 `dirs` 检测指定 Agent 是否已安装（供批量探测复用，避免重复切分 `$PATH`）。
 ///
-/// - 所有标准 CLI Agent（含 `dsh`）统一走 `find_agent_binary_in_dirs`；
-/// - `AgentKind::DshTty` 通过独立 `acp-tty probe dsh` 确认本机存在可用 ACP 服务后才视为可用。
+/// 所有内置 Agent 均仅做零子进程的文件存在性与可执行权限检查，避免初始化菜单时阻塞。
 pub(crate) fn is_agent_installed_in(kind: AgentKind, dirs: &[PathBuf]) -> bool {
-    if kind == AgentKind::DshTty {
-        return is_dsh_tty_available();
-    }
     find_agent_binary_in_dirs(kind, dirs).is_some()
 }
 
@@ -610,27 +425,33 @@ mod tests {
 
         // 仅存在次选名时返回次选名
         make_exec("gemini");
-        make_exec("cursor-agent");
         assert_eq!(
             resolve_agent_binary_in_dirs(AgentKind::Agy, std::slice::from_ref(&dir)),
             Some("gemini".to_owned())
         );
-        assert_eq!(
-            resolve_agent_binary_in_dirs(AgentKind::GrokBuild, std::slice::from_ref(&dir)),
-            Some("cursor-agent".to_owned())
-        );
 
         // 首选名出现后优先命中首选名
         make_exec("agy");
-        make_exec("grok");
         assert_eq!(
             resolve_agent_binary_in_dirs(AgentKind::Agy, std::slice::from_ref(&dir)),
             Some("agy".to_owned())
         );
+
+        // `pig` 作为 `pi` 的次选别名：仅有 `pig` 时命中 `pig`，存在 `pi` 时优先命中 `pi`
+        make_exec("pig");
         assert_eq!(
-            resolve_agent_binary_in_dirs(AgentKind::GrokBuild, std::slice::from_ref(&dir)),
-            Some("grok".to_owned())
+            resolve_agent_binary_in_dirs(AgentKind::Pi, std::slice::from_ref(&dir)),
+            Some("pig".to_owned())
         );
+        make_exec("pi");
+        assert_eq!(
+            resolve_agent_binary_in_dirs(AgentKind::Pi, std::slice::from_ref(&dir)),
+            Some("pi".to_owned())
+        );
+        assert_eq!(AgentKind::from_cli_flag("pig"), Some(AgentKind::Pi));
+        assert_eq!(AgentKind::from_name("pig"), Some(AgentKind::Pi));
+        assert_eq!(AgentKind::from_cli_flag("qodercli"), Some(AgentKind::Qoder));
+        assert_eq!(AgentKind::from_name("qoder"), Some(AgentKind::Qoder));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -643,25 +464,25 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("tinc-exec-only-installed-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("pi")).unwrap();
+        std::fs::create_dir_all(dir.join("claude")).unwrap();
         // 同名目录 / 不可执行文件都不算已安装。
         assert_eq!(
-            resolve_agent_binary_in_dirs(AgentKind::Pi, std::slice::from_ref(&dir)),
+            resolve_agent_binary_in_dirs(AgentKind::Claude, std::slice::from_ref(&dir)),
             None
         );
-        std::fs::remove_dir(dir.join("pi")).unwrap();
-        let path = dir.join("pi");
+        std::fs::remove_dir(dir.join("claude")).unwrap();
+        let path = dir.join("claude");
         std::fs::write(&path, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(
-            resolve_agent_binary_in_dirs(AgentKind::Pi, std::slice::from_ref(&dir)),
+            resolve_agent_binary_in_dirs(AgentKind::Claude, std::slice::from_ref(&dir)),
             None
         );
 
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(
-            resolve_agent_binary_in_dirs(AgentKind::Pi, std::slice::from_ref(&dir)),
-            Some("pi".to_owned())
+            resolve_agent_binary_in_dirs(AgentKind::Claude, std::slice::from_ref(&dir)),
+            Some("claude".to_owned())
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

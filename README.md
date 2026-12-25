@@ -11,19 +11,19 @@ Tinc 基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 的终端与渲染
 ## 核心特性
 
 ### 1. AI Agent 协作闭环
-- **行内 Agent 快捷指令**：空提示符输入 `?` 原位呼出输入条（支持连按 `??` 透传、Vi 模式 `Esc → ?` 自动避让，也可在快捷键设置中自定义呼出键如 `⌘/`），向 20 种已安装 Agent 发送单次指令；支持 `Tab` 切换目标 Agent、`↑`/`↓` 历史翻阅、同窗格自动续接对话（`↩ / +` 一键切换）以及自动附带上一条失败命令块上下文。
-- **Agent 状态边栏（`⇧⌘A`）**：可停靠、可缩放的左侧边栏，实时识别 20 种 CLI Agent（Codex、Antigravity、DeepSeek、OpenCode、Grok Build、Pi、Pig 等）的运行、等待审批与完成状态，支持一键批准；对 SSH / 容器 / `herdr-core` 远程窗格同时提供标题与屏幕特征兜底识别。
+- **行内 Agent 快捷指令**：空提示符输入 `?` 原位呼出输入条（支持连按 `??` 透传、Vi 模式 `Esc → ?` 自动避让，也可在快捷键设置中自定义呼出键如 `⌘/`），向内置核心 Agent（Claude Code、Codex、Antigravity、OpenCode、Copilot、DeepSeek）及自定义 CLI Agent 发送单次指令；支持 `Tab` 切换目标 Agent、`↑`/`↓` 历史翻阅、同窗格自动续接对话（`↩ / +` 一键切换）以及自动附带上一条失败命令块上下文。
+- **Agent 状态边栏（`⇧⌘A`）**：可停靠、可缩放的左侧边栏，实时识别内置核心 Agent 与用户自定义 Agent 的运行、等待审批与完成状态，支持一键批准；对 SSH / 容器 / `herdr-core` 远程窗格同时提供标题与屏幕特征兜底识别。
 - **窗格写入保护与联动**：支持 **写入锁定（`⇧⌘L`）**（拦截外部脚本/Agent 写入，保留人工输入）与 **一键发送给 Agent（`⇧⌘E`）**（发送选区或命令块并高亮外部写入）。
-- **独立 Agent 设置页**：集中配置总开关、默认 Agent、窗格续接、权限模式（默认安全 / 允许修改工作区 / 全部允许）、附加 CLI 参数与实时命令预览。
+- **独立 Agent 设置页与自定义 Agent**：集中配置总开关、默认 Agent、窗格续接、权限模式（默认安全 / 允许修改工作区 / 全部允许）、附加 CLI 参数、实时命令预览以及自定义 CLI Agent（只需填写名称与启动命令，添加时自动执行 `--help` 验证并识别 `-p` / `--continue`）。
 
 ### 2. 内置 MCP Server、自动化 CLI 与独立 `acp-tty`
 GUI 启动时自动创建仅当前用户可读写的本地 Unix Domain Socket，并向终端注入 `TERM_PROGRAM=tinc`、`TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE`：
 - **零依赖 MCP Server**：通过 `tinc mcp` 提供标准 stdio JSON-RPC 2.0 服务（暴露 9 个终端控制工具，可用 `tinc mcp --print-config` 导出配置）。
 - **独立零 GUI 通用 ACP 桥接与流式 Markdown 渲染器（`acp-tty`）**：随 `Tinc.app/Contents/MacOS/acp-tty` 分发，不链接任何 GUI 框架，也可独立运行于任意终端或 Linux 远端机：
-  - **三层 ACP 发现与探活**：内置常见本地 ACP 预设（`dsh`、`opencode`、`goose`、`kiro`、`kimi`、`qwen`、`gemini`、`copilot`、`codex-acp`），支持 `~/.config/acp-tty/servers.json` 自定义服务与 `--cmd` 直连，通过标准 ACP `initialize` 并行握手探活。
-  - **极简 TUI 与 Tinc 联动**：内置 `/model`、`/thinking`、`/clear`、`/help`、`/quit` 斜杠命令与内联选择器，原生输出状态/审批与可折叠工具块，并在 ACP `session/new` 自动注入 `tinc mcp`（`--no-tinc-mcp` 可关闭）。
+  - **统一 `--cmd` 桥接**：通过 `acp-tty --app <name> --cmd <program> [args...]` 直接桥接 stdio ACP 服务（如内置 DeepSeek），自动补全 GUI `PATH` 并在 ACP `session/new` 注入 `tinc mcp`（`--no-tinc-mcp` 可关闭）。
+  - **极简 TUI 与 Tinc 联动**：内置 `/new`、`/model`、`/thinking`、`/skills`、`/approve`、`/clear`、`/help`、`/quit` 斜杠命令与内联选择器，原生输出状态/审批与可折叠工具块。
   - **本地与远程流式 Markdown 渲染**：`acp-tty md-render` 零拷贝复用上游 `winc-preview::markdown`，自动识别 Markdown 并流式输出对齐框线表格、任务清单、GFM 提示块、CJK 强调与可点击链接；本地行内 `?` 与远程 SSH 行内 `?`（开启「设置 → 集成 → 远程 Markdown 渲染」）均通过本地 `acp-tty` 渲染，`tinc-app` 主程序零 Markdown 解析依赖。
-- **多 Agent Hooks & Skill 安装**：内置 `tinc hooks`（一键配置本地通知桥接，支持 `tmux` 透传与 `tinc hooks --print-remote | ssh <host> sh` 远端零依赖部署）与 `tinc skill`（覆盖 20 种常见 Agent）。
+- **多 Agent Hooks & Skill 安装**：内置 `tinc hooks`（一键配置本地通知桥接，支持 `tmux` 透传与 `tinc hooks --print-remote | ssh <host> sh` 远端零依赖部署）与 `tinc skill`（覆盖 10 种内置核心 Agent）。
 
 ### 3. 现代终端体验与会话保活
 - **命令块交互**：支持长输出 **命令吸顶（Sticky Header）**、单条命令输出 **折叠/展开与一键复制**、左侧状态色带与退出码/耗时标注。

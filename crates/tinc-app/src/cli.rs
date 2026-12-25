@@ -80,7 +80,7 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
   tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote]
                                       生成或安装多 Agent Hooks/Notify → OSC 7501 桥接脚本（`--print-remote` 输出 SSH/tmux 远端一键安装脚本）
   tinc skill [--install-<agent> | --install-all]
-                                      输出或安装 Agent Skill 文档（支持 claude/codex/agy/opencode/copilot/grok/qwen/kimi/aider/goose/amp/crush/droid/cline/kiro/openhands/dsh/pi/pig）
+                                      输出或安装 Agent Skill 文档（支持 claude/codex/agy/opencode/copilot/dsh/qoder/pi/grok/kimi）
 
 环境变量（在 Tinc 终端内自动注入）:
   TERM_PROGRAM=tinc   TINC_SOCKET   TINC_WINDOW   TINC_PANE";
@@ -120,7 +120,7 @@ Usage:
   tinc hooks [--install-claude | --install-codex | --install-agy | --install-all | --print-claude | --print-codex | --print-agy | --print-remote]
                                       Generate or install Agent Hooks/Notify -> OSC 7501 bridge scripts (`--print-remote` prints SSH/tmux installer)
   tinc skill [--install-<agent> | --install-all]
-                                      Print or install Agent Skill docs (claude/codex/agy/opencode/copilot/grok/qwen/kimi/aider/goose/amp/crush/droid/cline/kiro/openhands/dsh/pi/pig)
+                                      Print or install Agent Skill docs (claude/codex/agy/opencode/copilot/dsh/qoder/pi/grok/kimi)
 
 Environment variables (auto-injected inside Tinc terminals):
   TERM_PROGRAM=tinc   TINC_SOCKET   TINC_WINDOW   TINC_PANE";
