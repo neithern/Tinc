@@ -39,14 +39,7 @@ impl TincApp {
             && y < header_h
         {
             self.cancel_shortcut_recording();
-            if matches!(
-                self.focus,
-                Focus::SettingsSearch
-                    | Focus::SettingsCustomAgentName
-                    | Focus::SettingsCustomAgentCommand
-            ) {
-                self.set_focus(Focus::Terminal);
-            } else if matches!(self.focus, Focus::SettingsHcPath | Focus::SettingsAgentArgs) {
+            if matches!(self.focus, Focus::SettingsField(_)) {
                 self.commit_active_settings_field();
                 self.set_focus(Focus::Terminal);
             }
@@ -106,37 +99,28 @@ impl TincApp {
             &mut self.prefs_state.prefs,
             &self.theme_state.themes,
         );
-        if self.focus == Focus::SettingsSearch
-            && !matches!(effect, settings::HitEffect::FocusSearch)
-            && (!self.settings.open || hit != settings::Hit::Search)
-        {
-            self.set_focus(Focus::Terminal);
-        } else if self.focus == Focus::SettingsHcPath
-            && !matches!(effect, settings::HitEffect::FocusHcPath)
-            && (!self.settings.open || hit != settings::Hit::HcPathInput)
-        {
-            // 若点击了 Reset(HcPath)，hc_config 已被清空，跳过提交以免把输入框旧值写回
-            if hit != settings::Hit::Reset(settings::SettingKey::HcPath) {
-                self.commit_hc_path();
+        if let Focus::SettingsField(active_field) = self.focus {
+            let staying = matches!(effect, settings::HitEffect::FocusField(next) if next == active_field)
+                || (self.settings.open && hit == active_field.hit());
+            if !staying {
+                match active_field {
+                    settings::SettingsTextField::HcPath
+                        if hit != settings::Hit::Reset(settings::SettingKey::HcPath) =>
+                    {
+                        self.commit_hc_path();
+                    }
+                    settings::SettingsTextField::AgentExtraArgs
+                        if hit
+                            != settings::Hit::Reset(settings::SettingKey::InlineAgentExtraArgs) =>
+                    {
+                        self.commit_agent_extra_args();
+                    }
+                    _ => {}
+                }
+                if !matches!(effect, settings::HitEffect::FocusField(_)) {
+                    self.set_focus(Focus::Terminal);
+                }
             }
-            self.set_focus(Focus::Terminal);
-        } else if self.focus == Focus::SettingsAgentArgs
-            && !matches!(effect, settings::HitEffect::FocusAgentExtraArgs)
-            && (!self.settings.open || hit != settings::Hit::AgentExtraArgsInput)
-        {
-            if hit != settings::Hit::Reset(settings::SettingKey::InlineAgentExtraArgs) {
-                self.commit_agent_extra_args();
-            }
-            self.set_focus(Focus::Terminal);
-        } else if matches!(
-            self.focus,
-            Focus::SettingsCustomAgentName | Focus::SettingsCustomAgentCommand
-        ) && !matches!(
-            effect,
-            settings::HitEffect::FocusCustomAgentName
-                | settings::HitEffect::FocusCustomAgentCommand
-        ) {
-            self.set_focus(Focus::Terminal);
         }
         match effect {
             settings::HitEffect::ConfigChanged => {
@@ -160,26 +144,14 @@ impl TincApp {
             settings::HitEffect::PrefsChanged => {
                 self.apply_prefs_change(true);
             }
-            settings::HitEffect::FocusSearch => {
-                self.focus_settings_text_field(Focus::SettingsSearch, pointer_click);
+            settings::HitEffect::FocusField(field) => {
+                self.focus_settings_text_field(Focus::SettingsField(field), pointer_click);
             }
             settings::HitEffect::OpenUiFontMenu => self.show_ui_font_menu(),
             settings::HitEffect::OpenTermFontMenu => self.show_term_font_menu(),
             settings::HitEffect::OpenDefaultShellMenu => self.show_default_shell_menu(),
             settings::HitEffect::OpenStartFolderMenu => self.show_start_folder_menu(),
-            settings::HitEffect::FocusHcPath => {
-                self.focus_settings_text_field(Focus::SettingsHcPath, pointer_click);
-            }
             settings::HitEffect::OpenDefaultAgentMenu => self.show_default_agent_menu(),
-            settings::HitEffect::FocusAgentExtraArgs => {
-                self.focus_settings_text_field(Focus::SettingsAgentArgs, pointer_click);
-            }
-            settings::HitEffect::FocusCustomAgentName => {
-                self.focus_settings_text_field(Focus::SettingsCustomAgentName, pointer_click);
-            }
-            settings::HitEffect::FocusCustomAgentCommand => {
-                self.focus_settings_text_field(Focus::SettingsCustomAgentCommand, pointer_click);
-            }
             settings::HitEffect::ProbeCustomAgent => {
                 let name = self.settings.custom_agent_form.name.text().trim().to_owned();
                 let command = self
@@ -238,16 +210,6 @@ impl TincApp {
                 self.request_redraw();
             }
             settings::HitEffect::OpenConfig => self.open_config_file(),
-            settings::HitEffect::CheckUpdates => {
-                if !matches!(
-                    self.settings.update_state,
-                    super::update::UpdateUiState::Checking
-                        | super::update::UpdateUiState::Downloading { .. }
-                ) {
-                    self.window_host.shell.check_updates();
-                }
-                self.request_redraw();
-            }
             settings::HitEffect::UpdateAction => {
                 match self.settings.update_state.clone() {
                     super::update::UpdateUiState::Checking

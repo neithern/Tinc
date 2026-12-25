@@ -240,30 +240,40 @@ fn draw_custom_agents_section(
         }
         // 1. 名称
         let r_name = Rect::new(x, ry, w, SETTINGS_ROW);
-        draw_custom_agent_text_row(
+        draw_text_input_row(
             app,
             frame,
             r_name,
-            tr("名称", "Name"),
-            tr("例如 Forge", "e.g. Forge"),
-            Focus::SettingsCustomAgentName,
-            Hit::CustomAgentNameInput,
             clip,
+            TextInputRow {
+                field: SettingsTextField::CustomAgentName,
+                label: tr("名称", "Name"),
+                key: None,
+                placeholder: tr("例如 Forge", "e.g. Forge"),
+                max_w: 260.0,
+                width_ratio: 0.54,
+                min_w: 140.0,
+            },
         );
         ry += SETTINGS_ROW;
         draw_separator(frame, p, x, ry, w, clip);
 
         // 2. 启动命令
         let r_cmd = Rect::new(x, ry, w, SETTINGS_ROW);
-        draw_custom_agent_text_row(
+        draw_text_input_row(
             app,
             frame,
             r_cmd,
-            tr("启动命令", "Command"),
-            tr("例如 forge 或 kimi", "e.g. forge or kimi"),
-            Focus::SettingsCustomAgentCommand,
-            Hit::CustomAgentCommandInput,
             clip,
+            TextInputRow {
+                field: SettingsTextField::CustomAgentCommand,
+                label: tr("启动命令", "Command"),
+                key: None,
+                placeholder: tr("例如 forge 或 kimi", "e.g. forge or kimi"),
+                max_w: 260.0,
+                width_ratio: 0.54,
+                min_w: 140.0,
+            },
         );
         ry += SETTINGS_ROW;
         draw_separator(frame, p, x, ry, w, clip);
@@ -400,53 +410,6 @@ fn draw_custom_agent_item_row(
     *app.runtime_caches.render_cache.scratch.text.borrow_mut() = name_buf;
 }
 
-/// 绘制「自定义 Agent」表单的单行输入项。
-#[allow(clippy::too_many_arguments)]
-fn draw_custom_agent_text_row(
-    app: &mut App,
-    frame: &mut Frame<'_>,
-    row: Rect,
-    label: &str,
-    placeholder: &str,
-    focus_kind: Focus,
-    hit: Hit,
-    clip: Rect,
-) {
-    let palette = std::sync::Arc::clone(&app.theme_state.palette);
-    let p = &*palette;
-    let ctrl_w = 260.0_f32.min((row.w * 0.54).max(140.0));
-    let rect = Rect::new(
-        (row.right() - SETTINGS_INSET - ctrl_w).round(),
-        (row.y + (row.h - SETTINGS_CONTROL_H) / 2.0).round(),
-        ctrl_w,
-        SETTINGS_CONTROL_H,
-    );
-    ui_text(frame, app, row.x + SETTINGS_INSET, row, label, p.text, clip);
-    let focused = app.window_host.flags.focused && app.focus == focus_kind;
-    field_box(app, frame, rect, p.editor_bg, focused, false);
-    let area = Rect::new(
-        rect.x + 8.0,
-        rect.y,
-        (rect.w - 16.0).max(0.0),
-        rect.h,
-    );
-    let mut field = match focus_kind {
-        Focus::SettingsCustomAgentName => {
-            std::mem::take(&mut app.settings.custom_agent_form.name)
-        }
-        _ => std::mem::take(&mut app.settings.custom_agent_form.command),
-    };
-    let caret = draw_bar_field(app, frame, area, &mut field, placeholder, focused);
-    match focus_kind {
-        Focus::SettingsCustomAgentName => app.settings.custom_agent_form.name = field,
-        _ => app.settings.custom_agent_form.command = field,
-    }
-    if caret.is_some() {
-        app.ime.cursor = caret;
-    }
-    push_clipped_hit(&mut app.settings.hits, rect, clip, hit);
-}
-
 /// 绘制「默认 Agent」原生下拉选择行（选中具体 Agent 时在名称前同步展示官方徽标）。
 pub(super) fn draw_default_agent_row(
     app: &mut App,
@@ -542,45 +505,21 @@ pub(super) fn draw_agent_extra_args_row(
     row: Rect,
     clip: Rect,
 ) {
-    let palette = std::sync::Arc::clone(&app.theme_state.palette);
-    let p = &*palette;
-    let ctrl_w = 240.0_f32.min((row.w * 0.48).max(120.0));
-    let rect = Rect::new(
-        (row.right() - SETTINGS_INSET - ctrl_w).round(),
-        (row.y + (row.h - SETTINGS_CONTROL_H) / 2.0).round(),
-        ctrl_w,
-        SETTINGS_CONTROL_H,
-    );
-    draw_label_with_reset(
+    draw_text_input_row(
         app,
         frame,
-        RowMeta::new(
-            row,
-            clip,
-            SettingKey::InlineAgentExtraArgs.spec().title,
-            Some(SettingKey::InlineAgentExtraArgs),
-        ),
-        rect.x,
+        row,
+        clip,
+        TextInputRow {
+            field: SettingsTextField::AgentExtraArgs,
+            label: SettingKey::InlineAgentExtraArgs.spec().title,
+            key: Some(SettingKey::InlineAgentExtraArgs),
+            placeholder: tr("例如 --model sonnet", "e.g. --model sonnet"),
+            max_w: 240.0,
+            width_ratio: 0.48,
+            min_w: 120.0,
+        },
     );
-    let focused = app.window_host.flags.focused && app.focus == Focus::SettingsAgentArgs;
-    field_box(app, frame, rect, p.editor_bg, focused, false);
-    let area = Rect::new(
-        rect.x + 8.0,
-        rect.y,
-        (rect.w - 16.0).max(0.0),
-        rect.h,
-    );
-    let placeholder = tr("例如 --model sonnet", "e.g. --model sonnet");
-    let mut field = std::mem::take(&mut app.settings.agent_extra_args);
-    let caret = draw_bar_field(app, frame, area, &mut field, placeholder, focused);
-    app.settings.agent_extra_args = field;
-    if caret.is_some() {
-        app.ime.cursor = caret;
-    }
-    let visible = rect.intersect(clip);
-    if visible.h > 0.0 && visible.w > 0.0 {
-        app.settings.hits.push((visible, Hit::AgentExtraArgsInput));
-    }
 }
 
 /// 绘制紧凑无交互命令模板预览行（随默认 Agent、权限模式与附加参数实时联动，右侧提供一键复制按钮）。
@@ -602,35 +541,22 @@ fn draw_command_preview_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, cli
     } else {
         tr("复制", "Copy")
     };
-    let bw = pill_button_width(frame, app, btn_label, 16.0, 0.0);
-    let bh = 22.0;
-    let btn = Rect::new(
-        (row.right() - SETTINGS_INSET - bw).round(),
-        (row.y + (row.h - bh) * 0.5).round(),
-        bw,
-        bh,
-    );
     let preview = app.current_inline_agent_preview();
-    let px = label_end + 12.0;
-    let max_w = (btn.x - 10.0 - px).max(0.0);
-    if max_w > 16.0 {
-        let shown = truncate_end(frame, &preview, app.theme_state.fonts.ui_small, max_w);
-        ui_text_small(frame, app, px, row, &shown, p.text_muted, clip);
-    }
-    let hovered = app.settings.hover == Some(Hit::CopyCommandPreview);
-    draw_pill_button(
+    draw_action_row_tail(
         app,
         frame,
-        PillButton {
-            rect: btn,
-            label: btn_label,
-            role: PillButtonRole::Secondary,
-            hovered,
-            enabled: true,
+        row,
+        label_end,
+        ActionRowTail {
+            hint: &preview,
+            hint_color: p.text_muted,
+            btn_label,
+            hit: Hit::CopyCommandPreview,
+            primary: false,
+            clickable: true,
         },
         clip,
     );
-    push_clipped_hit(&mut app.settings.hits, btn, clip, Hit::CopyCommandPreview);
 }
 
 /// 绘制单个 AI Agent 集成行（含「一键配置 / 重新配置」按钮）。
@@ -680,41 +606,19 @@ fn draw_agent_integration_row(
     } else {
         tr("安装 Skill", "Install Skill")
     };
-    let install_w = pill_button_width(frame, app, install_label, 20.0, 0.0);
-    let install_btn = Rect::new(
-        row.right() - SETTINGS_INSET - install_w,
-        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
-        install_w,
-        SETTINGS_CONTROL_H,
-    );
-
-    let hint_x = title_end + 10.0;
-    let hint_max_w = (install_btn.x - 10.0 - hint_x).max(0.0);
-    if hint_max_w > 12.0 {
-        let shown = truncate_end(frame, &hint, app.theme_state.fonts.ui_small, hint_max_w);
-        ui_text_small(frame, app, hint_x, row, &shown, hint_color, clip);
-    }
-
-    let install_hit = Hit::InstallAgent(kind);
-    let install_hovered = app.settings.hover == Some(install_hit);
-    let install_role = if !installing && !complete {
-        PillButtonRole::Primary
-    } else {
-        PillButtonRole::Secondary
-    };
-    draw_pill_button(
+    draw_action_row_tail(
         app,
         frame,
-        PillButton {
-            rect: install_btn,
-            label: install_label,
-            role: install_role,
-            hovered: install_hovered,
-            enabled: !installing,
+        row,
+        title_end,
+        ActionRowTail {
+            hint: &hint,
+            hint_color,
+            btn_label: install_label,
+            hit: Hit::InstallAgent(kind),
+            primary: !installing && !complete,
+            clickable: !installing,
         },
         clip,
     );
-    if !installing {
-        push_clipped_hit(&mut app.settings.hits, install_btn, clip, install_hit);
-    }
 }

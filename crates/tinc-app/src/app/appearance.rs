@@ -309,7 +309,7 @@ impl TincApp {
         if preview_prefs_changed {
             self.settings.command_preview_copied = false;
         }
-        if self.focus != Focus::SettingsAgentArgs {
+        if self.focus != Focus::SettingsField(settings::SettingsTextField::AgentExtraArgs) {
             self.settings
                 .agent_extra_args
                 .set_text(&self.prefs_state.prefs.inline_agent_extra_args);
@@ -364,7 +364,7 @@ impl TincApp {
         if changed {
             self.release_idle_daemon_transports();
         }
-        if self.focus != Focus::SettingsHcPath {
+        if self.focus != Focus::SettingsField(settings::SettingsTextField::HcPath) {
             self.settings
                 .hc_path
                 .set_text(self.transport_state.hc_runtime.config.hc_path.as_deref().unwrap_or(""));
@@ -555,9 +555,9 @@ impl TincApp {
 
     /// 提交当前持有焦点的设置页单行输入框（`hc 路径` 或 `附加 CLI 参数`）。
     pub(super) fn commit_active_settings_field(&mut self) {
-        if self.focus == Focus::SettingsHcPath {
+        if self.focus == Focus::SettingsField(settings::SettingsTextField::HcPath) {
             self.commit_hc_path();
-        } else if self.focus == Focus::SettingsAgentArgs {
+        } else if self.focus == Focus::SettingsField(settings::SettingsTextField::AgentExtraArgs) {
             self.commit_agent_extra_args();
         }
     }

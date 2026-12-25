@@ -121,60 +121,6 @@ pub(super) fn draw_integration_page(
     y
 }
 
-pub(super) struct ActionRowTail<'a> {
-    pub(super) hint: &'a str,
-    pub(super) hint_color: Color,
-    pub(super) btn_label: &'a str,
-    pub(super) hit: Hit,
-    pub(super) primary: bool,
-    pub(super) clickable: bool,
-}
-
-/// 绘制设置行的状态副标题（自动截断）与右侧胶囊操作按钮。
-pub(super) fn draw_action_row_tail(
-    app: &mut App,
-    frame: &mut Frame<'_>,
-    row: Rect,
-    title_end: f32,
-    tail: ActionRowTail<'_>,
-    clip: Rect,
-) {
-    let bw = pill_button_width(frame, app, tail.btn_label, 20.0, 0.0);
-    let btn = Rect::new(
-        row.right() - SETTINGS_INSET - bw,
-        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
-        bw,
-        SETTINGS_CONTROL_H,
-    );
-    let hint_x = title_end + 10.0;
-    let hint_max_w = (btn.x - 10.0 - hint_x).max(0.0);
-    if hint_max_w > 12.0 {
-        let shown = truncate_end(frame, tail.hint, app.theme_state.fonts.ui_small, hint_max_w);
-        ui_text_small(frame, app, hint_x, row, &shown, tail.hint_color, clip);
-    }
-    let hovered = app.settings.hover == Some(tail.hit);
-    let role = if tail.primary {
-        PillButtonRole::Primary
-    } else {
-        PillButtonRole::Secondary
-    };
-    draw_pill_button(
-        app,
-        frame,
-        PillButton {
-            rect: btn,
-            label: tail.btn_label,
-            role,
-            hovered,
-            enabled: tail.clickable,
-        },
-        clip,
-    );
-    if tail.clickable {
-        push_clipped_hit(&mut app.settings.hits, btn, clip, tail.hit);
-    }
-}
-
 /// 复用三档单行分段设置行渲染（标题与三档控件同行，下方全宽动态说明文案；零堆分配）。
 #[allow(clippy::too_many_arguments)]
 fn draw_three_segment_row<T: Copy + PartialEq>(
@@ -192,24 +138,17 @@ fn draw_three_segment_row<T: Copy + PartialEq>(
     let p = &*palette;
     let x = row.x + SETTINGS_INSET;
     let content_w = (row.w - SETTINGS_INSET * 2.0).max(0.0);
-
-    let font = Font::ui(app.theme_state.fonts.ui_small);
-    let mut widths = [0.0f32; 3];
-    let mut total_w = 0.0f32;
-    for (i, (_, text)) in choices.iter().enumerate() {
-        let w = (frame.measure(font, text) + 16.0).ceil().max(34.0);
-        widths[i] = w;
-        total_w += w;
-    }
-    let track_w = total_w + SEGMENT_SPACING * 2.0;
     let top_rect = Rect::new(row.x, row.y + 4.0, row.w, SETTINGS_CONTROL_H);
-    let track = Rect::new(
-        row.right() - SETTINGS_INSET - track_w,
+    let track_x = draw_segment_track(
+        app,
+        frame,
+        row.right() - SETTINGS_INSET,
         top_rect.y,
-        track_w,
-        SETTINGS_CONTROL_H,
+        clip,
+        current,
+        &choices,
+        hit_for,
     );
-
     let reset_hit = is_changed(
         &app.config,
         &app.transport_state.hc_runtime.config,
@@ -222,7 +161,7 @@ fn draw_three_segment_row<T: Copy + PartialEq>(
         frame,
         top_rect,
         clip,
-        track.x,
+        track_x,
         RowLabel {
             title: label,
             desc: None,
@@ -230,49 +169,6 @@ fn draw_three_segment_row<T: Copy + PartialEq>(
             enabled: true,
         },
     );
-
-    let seg_at = |i: usize| {
-        let mut offset = 0.0f32;
-        for w in &widths[..i] {
-            offset += *w;
-        }
-        Rect::new(
-            track.x + SEGMENT_SPACING + offset,
-            track.y + SEGMENT_SPACING,
-            widths[i],
-            track.h - SEGMENT_SPACING * 2.0,
-        )
-    };
-    let active_idx = choices.iter().position(|(c, _)| *c == current);
-    controls::segment_track(
-        frame,
-        p,
-        track,
-        p.group_bg,
-        active_idx.map(seg_at),
-        clip,
-    );
-    for (i, &(choice, text)) in choices.iter().enumerate() {
-        let seg = seg_at(i);
-        let selected = current == choice;
-        let hit = hit_for(choice);
-        let hovered = app.settings.hover == Some(hit);
-        if hovered && !selected {
-            frame.rect_clipped(seg, RADIUS_ROW, p.hover, clip);
-        }
-        let color = if selected || hovered {
-            p.text
-        } else {
-            p.text_muted
-        };
-        let tw = frame.measure(font, text);
-        let tx = (seg.x + (seg.w - tw) / 2.0).round();
-        ui_text_small(frame, app, tx, seg, text, color, clip);
-        let hit_rect = seg.intersect(clip);
-        if hit_rect.h > 0.0 && hit_rect.w > 0.0 {
-            app.settings.hits.push((hit_rect, hit));
-        }
-    }
 
     if let Some(desc) = setting_desc_for(app, key) {
         let desc_rect = Rect::new(row.x, top_rect.bottom() + 1.0, row.w, 18.0);
@@ -665,57 +561,27 @@ pub(super) fn draw_start_folder_row(app: &mut App, frame: &mut Frame<'_>, row: R
 
 /// 绘制「hc 路径」文本输入行（留空时显示「自动检测」占位符，Enter 或失焦自动保存）。
 pub(super) fn draw_hc_path_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let palette = std::sync::Arc::clone(&app.theme_state.palette);
-    let p = &*palette;
-    let ctrl_w = 220.0_f32.min((row.w * 0.44).max(120.0));
-    let rect = Rect::new(
-        (row.right() - SETTINGS_INSET - ctrl_w).round(),
-        (row.y + (row.h - SETTINGS_CONTROL_H) / 2.0).round(),
-        ctrl_w,
-        SETTINGS_CONTROL_H,
-    );
-    draw_label_with_reset(
-        app,
-        frame,
-        RowMeta::new(
-            row,
-            clip,
-            SettingKey::HcPath.spec().title,
-            Some(SettingKey::HcPath),
-        ),
-        rect.x,
-    );
-    let focused = app.window_host.flags.focused && app.focus == Focus::SettingsHcPath;
-    field_box(app, frame, rect, p.editor_bg, focused, false);
-    let area = Rect::new(
-        rect.x + 8.0,
-        rect.y,
-        (rect.w - 16.0).max(0.0),
-        rect.h,
-    );
     let placeholder = app
         .settings
         .hc_bin_path
         .as_deref()
         .map(crate::paths::shorten_home)
         .unwrap_or_else(|| tr("自动检测", "Auto-detect").to_owned());
-    let mut field = std::mem::take(&mut app.settings.hc_path);
-    let caret = draw_bar_field(
+    draw_text_input_row(
         app,
         frame,
-        area,
-        &mut field,
-        &placeholder,
-        focused,
+        row,
+        clip,
+        TextInputRow {
+            field: SettingsTextField::HcPath,
+            label: SettingKey::HcPath.spec().title,
+            key: Some(SettingKey::HcPath),
+            placeholder: &placeholder,
+            max_w: 220.0,
+            width_ratio: 0.44,
+            min_w: 120.0,
+        },
     );
-    app.settings.hc_path = field;
-    if caret.is_some() {
-        app.ime.cursor = caret;
-    }
-    let visible = rect.intersect(clip);
-    if visible.h > 0.0 && visible.w > 0.0 {
-        app.settings.hits.push((visible, Hit::HcPathInput));
-    }
 }
 
 /// 绘制内置 MCP Server 行（提供一键复制 JSON 配置片段）。

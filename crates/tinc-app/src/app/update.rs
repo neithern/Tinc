@@ -304,10 +304,9 @@ pub(crate) fn download_progress_ratio(
     Some((downloaded as f32 / total as f32).clamp(0.0, 1.0))
 }
 
-/// 后台按需拉取当前版本更新日志的回传结果。
+/// 后台按需拉取更新日志的回传结果。
 #[derive(Debug, Clone)]
 pub(crate) struct ReleaseNotesResult {
-    version: String,
     url: String,
     notes: Option<String>,
 }
@@ -605,9 +604,9 @@ impl TincApp {
         );
     }
 
-    /// 弹出当前版本的「更新日志」浮层（附带前往 GitHub 发布页入口）。
-    fn show_current_release_notes_dialog(&mut self, version: &str, notes: &str, url: String) {
-        let title = crate::i18n::tr_fmt!("Tinc v{version} 更新日志", "Tinc v{version} Release Notes");
+    /// 弹出「更新日志」浮层（附带前往 GitHub 发布页入口）。
+    fn show_current_release_notes_dialog(&mut self, notes: &str, url: String) {
+        let title = tr("Tinc 更新日志", "Tinc Release Notes").to_owned();
         self.open_confirm_with_cancel(
             title,
             notes.to_owned(),
@@ -618,7 +617,7 @@ impl TincApp {
         );
     }
 
-    /// 打开更新日志：若有待安装的新版本优先展示新版更新内容，否则展示当前版本日志（优先读离线缓存，未命中时后台按需拉取）。
+    /// 打开更新日志：若有待安装的新版本优先展示新版更新内容，否则展示最近更新日志（优先读离线缓存，未命中时后台按需拉取）。
     pub(crate) fn open_release_notes(&mut self) {
         if let UpdateUiState::Available {
             latest,
@@ -635,7 +634,7 @@ impl TincApp {
         if let Some(cached) = &cached
             && cached.recent
         {
-            self.show_current_release_notes_dialog(&cached.version, &cached.notes, cached.url.clone());
+            self.show_current_release_notes_dialog(&cached.notes, cached.url.clone());
             return;
         }
         if self.runtime_caches.update_channels.notes_rx.is_some() {
@@ -646,7 +645,7 @@ impl TincApp {
         if !self.window_host.flags.is_settings_window && self.tabs_state.header_state.toast.tag != NoticeTag::UpdateDownload {
             self.show_notice_level(
                 NoticeLevel::Info,
-                crate::i18n::tr_fmt!("正在获取 v{current} 更新日志…", "Loading v{current} release notes…"),
+                tr("正在获取更新日志…", "Loading release notes…").to_owned(),
             );
             self.tabs_state.header_state.toast.tag = NoticeTag::LoadingReleaseNotes;
         }
@@ -670,11 +669,7 @@ impl TincApp {
                     },
                 },
             };
-            let _ = tx.send(ReleaseNotesResult {
-                version: current,
-                url,
-                notes,
-            });
+            let _ = tx.send(ReleaseNotesResult { url, notes });
             wake();
         }) {
             self.runtime_caches.update_channels.notes_rx = None;
@@ -694,7 +689,7 @@ impl TincApp {
                     self.dismiss_notice();
                 }
                 if let Some(notes) = result.notes {
-                    self.show_current_release_notes_dialog(&result.version, &notes, result.url);
+                    self.show_current_release_notes_dialog(&notes, result.url);
                 } else {
                     super::links::open_url(&result.url);
                 }

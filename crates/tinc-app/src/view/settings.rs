@@ -16,7 +16,8 @@ pub(crate) use about::window_icon_rgba;
 
 use super::*;
 use crate::app::settings::{
-    ALL_SETTINGS, DEFAULT_FONT_WEIGHT, Hit, Page, SettingKey, ZOOM_STEPS, is_changed,
+    ALL_SETTINGS, DEFAULT_FONT_WEIGHT, Hit, Page, SettingKey, SettingsTextField, ZOOM_STEPS,
+    is_changed,
 };
 use crate::app::terminal::command_words;
 use crate::app::hc::{LocalKeepAlive, TerminalBackend};
@@ -280,7 +281,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
             TextButton {
                 rect: open_btn,
                 text: open_label,
-                radius: RADIUS_TAB,
+                radius: RADIUS_ROW,
                 bg: hovered.then_some(p.hover),
                 fg,
             },
@@ -366,15 +367,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>, draw_scrim: bool) {
 
     // 设置页键盘焦点的可见指示环；焦点位于文本输入框时由输入框自身描边承担。
     let keyboard_focus_active = app.settings.keyboard_hit.is_some()
-        && !matches!(
-            app.focus,
-            Focus::SettingsSearch
-                | Focus::SettingsHcPath
-                | Focus::SettingsAgentArgs
-                | Focus::SettingsCustomAgentName
-                | Focus::SettingsCustomAgentCommand
-                | Focus::ShortcutRecord
-        );
+        && !matches!(app.focus, Focus::SettingsField(_) | Focus::ShortcutRecord);
     if keyboard_focus_active
         && let Some(focused) = app.settings.keyboard_hit
         && let Some(&(rect, _)) = app.settings.hits.iter().find(|(_, hit)| *hit == focused)
@@ -437,7 +430,8 @@ fn add_setting_row_hover_targets(app: &mut App, body: Rect, x: f32, w: f32) {
 /// 左侧搜索框（对齐 Winc `46fedcf85` `draw_search_box`，复用 `field_box`）。
 fn draw_search(app: &mut App, frame: &mut Frame<'_>, search: Rect) -> Option<Rect> {
     let p = &*app.theme_state.palette;
-    let focused = app.window_host.flags.focused && app.focus == Focus::SettingsSearch;
+    let focused = app.window_host.flags.focused
+        && app.focus == Focus::SettingsField(crate::app::settings::SettingsTextField::Search);
     field_box(app, frame, search, p.group_bg, focused, false);
     let cy = search.y + search.h / 2.0;
     icons::magnifier(frame, (search.x + 14.0, cy), p.text_dim, search);
@@ -1307,8 +1301,9 @@ use integration::{
 };
 use shortcuts::{draw_shortcut_search_group, draw_shortcuts_page};
 use widgets::{
-    draw_font_row, draw_popup_row, draw_search_results, draw_segmented_row, draw_separator,
-    draw_stepper_row, draw_switch_row, draw_theme_section,
+    ActionRowTail, TextInputRow, draw_action_row_tail, draw_font_row, draw_popup_row,
+    draw_search_results, draw_segment_track, draw_segmented_row, draw_separator, draw_stepper_row,
+    draw_switch_control, draw_switch_row, draw_text_input_row, draw_theme_section,
 };
 
 #[cfg(test)]

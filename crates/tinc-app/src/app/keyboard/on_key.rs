@@ -95,7 +95,9 @@ impl TincApp {
                 }
                 if self.prefs_state.shortcuts.matches(ShortcutAction::Find, c) {
                     self.commit_active_settings_field();
-                    self.set_focus(Focus::SettingsSearch);
+                    self.set_focus(Focus::SettingsField(
+                        settings::SettingsTextField::Search,
+                    ));
                     self.request_redraw();
                     return;
                 }
@@ -121,14 +123,7 @@ impl TincApp {
                 let is_tab = event.logical_key == Key::Named(NamedKey::Tab) && !cmd;
                 let is_page_down = event.logical_key == Key::Named(NamedKey::PageDown);
                 let is_page_up = event.logical_key == Key::Named(NamedKey::PageUp);
-                let in_settings_field = matches!(
-                    self.focus,
-                    Focus::SettingsSearch
-                        | Focus::SettingsHcPath
-                        | Focus::SettingsAgentArgs
-                        | Focus::SettingsCustomAgentName
-                        | Focus::SettingsCustomAgentCommand
-                );
+                let in_settings_field = matches!(self.focus, Focus::SettingsField(_));
                 if is_tab {
                     let forward = !m.shift_key();
                     let hint = self.settings_field_focus_hit();
@@ -167,7 +162,8 @@ impl TincApp {
                         _ => {}
                     }
                 }
-                let search_select = self.focus == Focus::SettingsSearch
+                let search_select = self.focus
+                    == Focus::SettingsField(settings::SettingsTextField::Search)
                     && self.settings.searching()
                     && matches!(
                         event.logical_key,
@@ -190,37 +186,34 @@ impl TincApp {
                 }
             }
             if event.logical_key == Key::Named(NamedKey::Escape) {
-                if matches!(
-                    self.focus,
-                    Focus::SettingsSearch
-                        | Focus::SettingsHcPath
-                        | Focus::SettingsAgentArgs
-                        | Focus::SettingsCustomAgentName
-                        | Focus::SettingsCustomAgentCommand
-                ) && !self.ime.field_preedit.is_empty()
+                if matches!(self.focus, Focus::SettingsField(_))
+                    && !self.ime.field_preedit.is_empty()
                 {
                     return;
                 }
-                if self.focus == Focus::SettingsHcPath {
-                    self.cancel_hc_path_edit();
-                    self.set_focus(Focus::Terminal);
-                    self.request_redraw();
-                    return;
-                }
-                if self.focus == Focus::SettingsAgentArgs {
-                    self.cancel_agent_extra_args_edit();
-                    self.set_focus(Focus::Terminal);
-                    self.request_redraw();
-                    return;
-                }
-                if matches!(
-                    self.focus,
-                    Focus::SettingsCustomAgentName | Focus::SettingsCustomAgentCommand
-                ) {
-                    self.settings.custom_agent_form.reset();
-                    self.set_focus(Focus::Terminal);
-                    self.request_redraw();
-                    return;
+                if let Focus::SettingsField(field_kind) = self.focus {
+                    match field_kind {
+                        settings::SettingsTextField::HcPath => {
+                            self.cancel_hc_path_edit();
+                            self.set_focus(Focus::Terminal);
+                            self.request_redraw();
+                            return;
+                        }
+                        settings::SettingsTextField::AgentExtraArgs => {
+                            self.cancel_agent_extra_args_edit();
+                            self.set_focus(Focus::Terminal);
+                            self.request_redraw();
+                            return;
+                        }
+                        settings::SettingsTextField::CustomAgentName
+                        | settings::SettingsTextField::CustomAgentCommand => {
+                            self.settings.custom_agent_form.reset();
+                            self.set_focus(Focus::Terminal);
+                            self.request_redraw();
+                            return;
+                        }
+                        settings::SettingsTextField::Search => {}
+                    }
                 }
                 if self.settings.searching() {
                     self.settings.search.set_text("");
@@ -231,7 +224,7 @@ impl TincApp {
                 self.request_redraw();
                 return;
             }
-            if self.focus == Focus::SettingsAgentArgs {
+            if let Focus::SettingsField(field_kind) = self.focus {
                 if !self.ime.field_preedit.is_empty()
                     && matches!(
                         event.logical_key,
@@ -243,108 +236,47 @@ impl TincApp {
                     return;
                 }
                 if event.logical_key == Key::Named(NamedKey::Enter) {
-                    self.commit_agent_extra_args();
-                    self.set_focus(Focus::Terminal);
-                    self.request_redraw();
-                    return;
+                    match field_kind {
+                        settings::SettingsTextField::AgentExtraArgs => {
+                            self.commit_agent_extra_args();
+                            self.set_focus(Focus::Terminal);
+                            self.request_redraw();
+                            return;
+                        }
+                        settings::SettingsTextField::HcPath => {
+                            self.commit_hc_path();
+                            self.set_focus(Focus::Terminal);
+                            self.request_redraw();
+                            return;
+                        }
+                        settings::SettingsTextField::CustomAgentName
+                        | settings::SettingsTextField::CustomAgentCommand => {
+                            self.apply_settings_hit_effect(settings::Hit::CustomAgentSave, None);
+                            return;
+                        }
+                        settings::SettingsTextField::Search => {}
+                    }
                 }
                 let before_text = self
                     .settings
-                    .command_preview_copied
-                    .then(|| self.settings.agent_extra_args.text().to_owned());
+                    .text_field(field_kind)
+                    .map(|f| f.text().to_owned());
                 let _ = self.clipboard_mut();
                 let clip = self.window_host.clipboard.as_mut();
-                handle_field_key(
-                    &mut self.settings.agent_extra_args,
-                    event,
-                    self.pointer.input_state.modifiers,
-                    cmd,
-                    clip,
-                );
-                if let Some(before) = before_text
-                    && self.settings.agent_extra_args.text() != before
+                if let Some(field) = self.settings.text_field_mut(field_kind) {
+                    handle_field_key(
+                        field,
+                        event,
+                        self.pointer.input_state.modifiers,
+                        cmd,
+                        clip,
+                    );
+                }
+                if before_text.as_deref()
+                    != self.settings.text_field(field_kind).map(|f| f.text())
                 {
-                    self.settings.command_preview_copied = false;
+                    self.on_settings_field_edited(field_kind);
                 }
-                self.reset_blink();
-                self.request_redraw();
-                return;
-            }
-            if matches!(
-                self.focus,
-                Focus::SettingsCustomAgentName | Focus::SettingsCustomAgentCommand
-            ) {
-                if !self.ime.field_preedit.is_empty()
-                    && matches!(
-                        event.logical_key,
-                        Key::Named(
-                            NamedKey::Enter | NamedKey::ArrowUp | NamedKey::ArrowDown
-                        )
-                    )
-                {
-                    return;
-                }
-                if event.logical_key == Key::Named(NamedKey::Enter) {
-                    self.apply_settings_hit_effect(settings::Hit::CustomAgentSave, None);
-                    return;
-                }
-                let _ = self.clipboard_mut();
-                let clip = self.window_host.clipboard.as_mut();
-                let field = match self.focus {
-                    Focus::SettingsCustomAgentName => &mut self.settings.custom_agent_form.name,
-                    _ => &mut self.settings.custom_agent_form.command,
-                };
-                handle_field_key(
-                    field,
-                    event,
-                    self.pointer.input_state.modifiers,
-                    cmd,
-                    clip,
-                );
-                self.settings.custom_agent_form.mark_edited();
-                self.reset_blink();
-                self.request_redraw();
-                return;
-            }
-            if self.focus == Focus::SettingsHcPath {
-                if !self.ime.field_preedit.is_empty()
-                    && matches!(
-                        event.logical_key,
-                        Key::Named(
-                            NamedKey::Enter | NamedKey::ArrowUp | NamedKey::ArrowDown
-                        )
-                    )
-                {
-                    return;
-                }
-                if event.logical_key == Key::Named(NamedKey::Enter) {
-                    self.commit_hc_path();
-                    self.set_focus(Focus::Terminal);
-                    self.request_redraw();
-                    return;
-                }
-                let _ = self.clipboard_mut();
-                let clip = self.window_host.clipboard.as_mut();
-                handle_field_key(&mut self.settings.hc_path, event, self.pointer.input_state.modifiers, cmd, clip);
-                self.reset_blink();
-                self.request_redraw();
-                return;
-            }
-            if self.focus == Focus::SettingsSearch {
-                if !self.ime.field_preedit.is_empty()
-                    && matches!(
-                        event.logical_key,
-                        Key::Named(
-                            NamedKey::Enter | NamedKey::ArrowUp | NamedKey::ArrowDown
-                        )
-                    )
-                {
-                    return;
-                }
-                let _ = self.clipboard_mut();
-                let clip = self.window_host.clipboard.as_mut();
-                handle_field_key(&mut self.settings.search, event, self.pointer.input_state.modifiers, cmd, clip);
-                self.settings.scroll = 0.0;
                 self.reset_blink();
                 self.request_redraw();
             }

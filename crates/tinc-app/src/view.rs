@@ -432,7 +432,9 @@ pub(in crate::view) fn center(rect: Rect) -> (f32, f32) {
     (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0)
 }
 
-/// 绘制按钮底色：按下（`on`）时用中性的选中色，悬停时再叠加一层浅色（正圆/全胶囊圆角）。
+/// 绘制按钮底色：按下（`on`）时用中性的选中色，悬停时再叠加一层浅色。
+///
+/// 统一按钮圆角规则：正方形单图标按钮用圆形（`h / 2`），其余宽按钮用默认圆角矩形（`RADIUS_ROW`）。
 pub(in crate::view) fn draw_button(
     frame: &mut Frame<'_>,
     p: &Palette,
@@ -441,7 +443,11 @@ pub(in crate::view) fn draw_button(
     hovered: bool,
     on: bool,
 ) {
-    let radius = rect.h / 2.0;
+    let radius = if (rect.w - rect.h).abs() <= 1.0 {
+        rect.h / 2.0
+    } else {
+        RADIUS_ROW
+    };
     if on {
         frame.rect_clipped(rect, radius, p.selected_inactive, clip);
     }
@@ -571,13 +577,13 @@ pub(in crate::view) fn draw_pill_button(
             if enabled { p.text } else { p.text_dim },
         ),
     };
-    frame.rect_clipped(rect, rect.h / 2.0, fill, clip);
+    frame.rect_clipped(rect, RADIUS_ROW, fill, clip);
     let lw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), label);
     let tx = (rect.x + (rect.w - lw) / 2.0).round();
     ui_text_small(frame, app, tx, rect, label, text_color, clip);
 }
 
-/// 绘制选项开关（`Aa`、`ab`、`.*` 等）的底色：打开时用淡强调色，悬停时再叠加一层浅色（正圆/全胶囊圆角）。
+/// 绘制选项开关（`Aa`、`ab`、`.*` 等）的底色：打开时用淡强调色，悬停时再叠加一层浅色（圆角矩形）。
 pub(in crate::view) fn draw_toggle(
     frame: &mut Frame<'_>,
     p: &Palette,
@@ -587,9 +593,11 @@ pub(in crate::view) fn draw_toggle(
     on: bool,
 ) {
     if on {
-        frame.rect_clipped(rect, rect.h / 2.0, p.selected, clip);
+        frame.rect_clipped(rect, RADIUS_ROW, p.selected, clip);
     }
-    draw_button(frame, p, rect, clip, hovered, false);
+    if hovered {
+        frame.rect_clipped(rect, RADIUS_ROW, p.hover, clip);
+    }
 }
 
 /// 绘制查找选项的三个开关：区分大小写 `Aa`、全字匹配 `ab`、正则 `.*`。

@@ -97,8 +97,7 @@ impl TincApp {
                         field.insert("");
                     }
                     match focus {
-                        Focus::SettingsSearch => self.settings.scroll = 0.0,
-                        Focus::SettingsAgentArgs => self.settings.command_preview_copied = false,
+                        Focus::SettingsField(field) => self.on_settings_field_edited(field),
                         Focus::Find => self.recompute_find(),
                         Focus::CommandPalette => self.recompute_command_palette(),
                         _ => {}
@@ -125,7 +124,8 @@ impl TincApp {
                 focus => {
                     let text = self.clipboard_mut().and_then(|cb| cb.get_text().ok());
                     if let Some(raw) = text {
-                        let text: std::borrow::Cow<'_, str> = if focus == Focus::SettingsAgentArgs
+                        let text: std::borrow::Cow<'_, str> = if focus
+                            == Focus::SettingsField(settings::SettingsTextField::AgentExtraArgs)
                             && (raw.contains('\n') || raw.contains('\r'))
                         {
                             let flat = raw
@@ -141,9 +141,8 @@ impl TincApp {
                         if let Some(field) = self.focused_field_mut() {
                             field.insert(&text);
                             match focus {
-                                Focus::SettingsSearch => self.settings.scroll = 0.0,
-                                Focus::SettingsAgentArgs if !text.is_empty() => {
-                                    self.settings.command_preview_copied = false;
+                                Focus::SettingsField(field) if !text.is_empty() => {
+                                    self.on_settings_field_edited(field);
                                 }
                                 Focus::Find => self.recompute_find(),
                                 Focus::CommandPalette => self.recompute_command_palette(),

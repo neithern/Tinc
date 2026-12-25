@@ -905,11 +905,7 @@ impl TincApp {
                 | Focus::CommandPalette
                 | Focus::Rename
                 | Focus::InlineAgent
-                | Focus::SettingsSearch
-                | Focus::SettingsHcPath
-                | Focus::SettingsAgentArgs
-                | Focus::SettingsCustomAgentName
-                | Focus::SettingsCustomAgentCommand => true,
+                | Focus::SettingsField(_) => true,
                 Focus::AgentPanel | Focus::ShortcutRecord => false,
             };
         let mut blink_redraw = false;

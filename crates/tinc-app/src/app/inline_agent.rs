@@ -1346,7 +1346,9 @@ impl TincApp {
         let mask = self.effective_installed_agents_mask();
         let kind = resolve_initial_target_agent(self.prefs_state.prefs.default_agent, mask)
             .unwrap_or(AgentKind::Claude);
-        let extra = if self.focus == Focus::SettingsAgentArgs {
+        let extra = if self.focus
+            == Focus::SettingsField(super::settings::SettingsTextField::AgentExtraArgs)
+        {
             self.settings.agent_extra_args.text()
         } else {
             self.prefs_state.prefs.inline_agent_extra_args.as_str()

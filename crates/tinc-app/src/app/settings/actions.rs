@@ -133,7 +133,7 @@ pub(crate) fn apply_hit(
             ui.close();
             HitEffect::None
         }
-        Hit::Search => HitEffect::FocusSearch,
+        Hit::Search => HitEffect::FocusField(SettingsTextField::Search),
         Hit::Page(page) => {
             let was_searching = ui.searching();
             ui.search.set_text("");
@@ -268,7 +268,7 @@ pub(crate) fn apply_hit(
         }
         Hit::DefaultShellMenu => HitEffect::OpenDefaultShellMenu,
         Hit::StartFolderMenu => HitEffect::OpenStartFolderMenu,
-        Hit::HcPathInput => HitEffect::FocusHcPath,
+        Hit::HcPathInput => HitEffect::FocusField(SettingsTextField::HcPath),
         Hit::RightClick(choice) => {
             config.terminal_right_click = (choice != TerminalRightClick::Menu).then_some(choice);
             HitEffect::ConfigChanged
@@ -441,7 +441,7 @@ pub(crate) fn apply_hit(
             HitEffect::PrefsChanged
         }
         Hit::DefaultAgentMenu => HitEffect::OpenDefaultAgentMenu,
-        Hit::AgentExtraArgsInput => HitEffect::FocusAgentExtraArgs,
+        Hit::AgentExtraArgsInput => HitEffect::FocusField(SettingsTextField::AgentExtraArgs),
         Hit::AddCustomAgent => {
             if ui.custom_agent_form.open {
                 ui.custom_agent_form.reset();
@@ -451,7 +451,7 @@ pub(crate) fn apply_hit(
             } else {
                 ui.custom_agent_form.open_add();
                 ui.scroll_to_bottom = true;
-                HitEffect::FocusCustomAgentName
+                HitEffect::FocusField(SettingsTextField::CustomAgentName)
             }
         }
         Hit::DeleteCustomAgent(idx) => {
@@ -463,8 +463,10 @@ pub(crate) fn apply_hit(
                 HitEffect::None
             }
         }
-        Hit::CustomAgentNameInput => HitEffect::FocusCustomAgentName,
-        Hit::CustomAgentCommandInput => HitEffect::FocusCustomAgentCommand,
+        Hit::CustomAgentNameInput => HitEffect::FocusField(SettingsTextField::CustomAgentName),
+        Hit::CustomAgentCommandInput => {
+            HitEffect::FocusField(SettingsTextField::CustomAgentCommand)
+        }
         Hit::CustomAgentCancel => {
             ui.custom_agent_form.reset();
             HitEffect::None
@@ -485,18 +487,18 @@ pub(crate) fn apply_hit(
             if name.is_empty() {
                 ui.custom_agent_form.error =
                     Some(tr("请输入 Agent 名称", "Please enter an Agent name").to_owned());
-                return HitEffect::FocusCustomAgentName;
+                return HitEffect::FocusField(SettingsTextField::CustomAgentName);
             }
             if name.chars().count() > prefs::MAX_CUSTOM_AGENT_NAME_CHARS {
                 ui.custom_agent_form.error = Some(
                     tr("名称最多 32 个字符", "Name must be at most 32 characters").to_owned(),
                 );
-                return HitEffect::FocusCustomAgentName;
+                return HitEffect::FocusField(SettingsTextField::CustomAgentName);
             }
             if command.is_empty() {
                 ui.custom_agent_form.error =
                     Some(tr("请输入启动命令", "Please enter a launch command").to_owned());
-                return HitEffect::FocusCustomAgentCommand;
+                return HitEffect::FocusField(SettingsTextField::CustomAgentCommand);
             }
             if prefs
                 .custom_agents
@@ -507,7 +509,7 @@ pub(crate) fn apply_hit(
                     tr("已存在同名自定义 Agent", "A custom Agent with this name already exists")
                         .to_owned(),
                 );
-                return HitEffect::FocusCustomAgentName;
+                return HitEffect::FocusField(SettingsTextField::CustomAgentName);
             }
             HitEffect::ProbeCustomAgent
         }
@@ -693,7 +695,6 @@ pub(crate) fn apply_hit(
             HitEffect::PrefsChanged
         }
         Hit::OpenConfig => HitEffect::OpenConfig,
-        Hit::CheckUpdates => HitEffect::CheckUpdates,
         Hit::UpdateAction => HitEffect::UpdateAction,
         Hit::ReleaseNotes => HitEffect::OpenReleaseNotes,
         Hit::AutoCheckUpdates => {
@@ -1265,7 +1266,7 @@ mod tests {
                 &mut prefs,
                 &themes,
             ),
-            HitEffect::FocusCustomAgentName
+            HitEffect::FocusField(SettingsTextField::CustomAgentName)
         ));
         assert!(ui.custom_agent_form.open);
         assert!(ui.scroll_to_bottom);

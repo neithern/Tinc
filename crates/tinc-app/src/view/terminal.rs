@@ -989,7 +989,7 @@ fn draw_inline_agent_capsule(
                 TextButton {
                     rect: pill,
                     text: toggle_tag,
-                    radius: pill.h / 2.0,
+                    radius: RADIUS_ROW,
                     bg: None,
                     fg: toggle_fg,
                 },
@@ -1165,7 +1165,7 @@ fn draw_fold(
     let pad = 8.0;
     let w = pad * 2.0 + widths.iter().sum::<f32>() + gaps.iter().sum::<f32>();
     let pill = Rect::new(row.x, row.y + 2.0, w, (row.h - 4.0).max(1.0));
-    frame.rect_clipped(pill, pill.h / 2.0, fill, clip);
+    frame.rect_clipped(pill, RADIUS_ROW, fill, clip);
     let mut x = row.x + pad;
     for ((part, width), gap) in parts.iter().zip(widths).zip(gaps) {
         ui_text(frame, app, x, row, part, color, clip);
@@ -1324,7 +1324,7 @@ fn draw_end_notice(
     );
     let hovered = is_active_pane && app.tabs_state.header_state.hover_state.hover == Some(HeaderHit::Restart);
     let fill = if hovered { p.hover } else { p.tab_fill };
-    frame.rect_clipped(button, button.h / 2.0, fill, clip);
+    frame.rect_clipped(button, RADIUS_ROW, fill, clip);
     let icon = (
         button.x + 6.0 + icons::RETURN_KEY_WIDTH / 2.0,
         button.y + button.h / 2.0,

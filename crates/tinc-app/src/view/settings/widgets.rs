@@ -162,33 +162,154 @@ pub(super) fn draw_theme_section(
 }
 
 
-/// 绘制动态宽度的分段控件行（供 Meta 键与右键单击共用）。
-pub(super) fn draw_segmented_row<T: Copy + PartialEq>(
+/// 通用单行文本输入设置行配置（供 `hc` 路径、附加 CLI 参数与自定义 Agent 表单共用）。
+pub(super) struct TextInputRow<'a> {
+    pub(super) field: SettingsTextField,
+    pub(super) label: &'a str,
+    pub(super) key: Option<SettingKey>,
+    pub(super) placeholder: &'a str,
+    pub(super) max_w: f32,
+    pub(super) width_ratio: f32,
+    pub(super) min_w: f32,
+}
+
+/// 绘制通用单行文本输入设置行（自动处理标题、重置链接、聚焦外框、IME 光标与点击命中）。
+pub(super) fn draw_text_input_row(
     app: &mut App,
     frame: &mut Frame<'_>,
-    meta: RowMeta<'_>,
+    row: Rect,
+    clip: Rect,
+    spec: TextInputRow<'_>,
+) {
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
+    let p = &*palette;
+    let ctrl_w = spec.max_w.min((row.w * spec.width_ratio).max(spec.min_w));
+    let rect = Rect::new(
+        (row.right() - SETTINGS_INSET - ctrl_w).round(),
+        (row.y + (row.h - SETTINGS_CONTROL_H) / 2.0).round(),
+        ctrl_w,
+        SETTINGS_CONTROL_H,
+    );
+    draw_label_with_reset(
+        app,
+        frame,
+        RowMeta::new(row, clip, spec.label, spec.key),
+        rect.x,
+    );
+    let focused = app.window_host.flags.focused && app.focus == Focus::SettingsField(spec.field);
+    field_box(app, frame, rect, p.editor_bg, focused, false);
+    let area = Rect::new(
+        rect.x + 8.0,
+        rect.y,
+        (rect.w - 16.0).max(0.0),
+        rect.h,
+    );
+    let mut field = app
+        .settings
+        .text_field_mut(spec.field)
+        .map(std::mem::take)
+        .unwrap_or_default();
+    let caret = draw_bar_field(app, frame, area, &mut field, spec.placeholder, focused);
+    if let Some(slot) = app.settings.text_field_mut(spec.field) {
+        *slot = field;
+    }
+    if caret.is_some() {
+        app.ime.cursor = caret;
+    }
+    push_clipped_hit(&mut app.settings.hits, rect, clip, spec.field.hit());
+}
+
+/// 带状态副标题与右侧操作按钮的设置行尾部配置（供集成页、Agent 页与关于页共用）。
+pub(super) struct ActionRowTail<'a> {
+    pub(super) hint: &'a str,
+    pub(super) hint_color: Color,
+    pub(super) btn_label: &'a str,
+    pub(super) hit: Hit,
+    pub(super) primary: bool,
+    pub(super) clickable: bool,
+}
+
+/// 绘制设置行的状态副标题（自动截断）与右侧操作按钮。
+pub(super) fn draw_action_row_tail(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    title_end: f32,
+    tail: ActionRowTail<'_>,
+    clip: Rect,
+) {
+    let bw = pill_button_width(frame, app, tail.btn_label, 20.0, 0.0);
+    let btn = Rect::new(
+        (row.right() - SETTINGS_INSET - bw).round(),
+        (row.y + (row.h - SETTINGS_CONTROL_H) / 2.0).round(),
+        bw,
+        SETTINGS_CONTROL_H,
+    );
+    let hint_x = title_end + 10.0;
+    let hint_max_w = (btn.x - 10.0 - hint_x).max(0.0);
+    if !tail.hint.is_empty() && hint_max_w > 12.0 {
+        let shown = truncate_end(frame, tail.hint, app.theme_state.fonts.ui_small, hint_max_w);
+        ui_text_small(frame, app, hint_x, row, &shown, tail.hint_color, clip);
+    }
+    let hovered = app.settings.hover == Some(tail.hit);
+    let role = if tail.primary {
+        PillButtonRole::Primary
+    } else {
+        PillButtonRole::Secondary
+    };
+    draw_pill_button(
+        app,
+        frame,
+        PillButton {
+            rect: btn,
+            label: tail.btn_label,
+            role,
+            hovered,
+            enabled: tail.clickable,
+        },
+        clip,
+    );
+    if tail.clickable {
+        push_clipped_hit(&mut app.settings.hits, btn, clip, tail.hit);
+    }
+}
+
+/// 绘制右对齐分段控件轨道与各分段（零堆分配，最多支持 8 档），返回轨道左边界 `track.x`。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_segment_track<T: Copy + PartialEq>(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    track_right: f32,
+    track_y: f32,
+    clip: Rect,
     current: T,
     choices: &[(T, &str)],
-    make_hit: fn(T) -> Hit,
-) {
-    let RowMeta { row, clip, .. } = meta;
+    hit_for: impl Fn(T) -> Hit,
+) -> f32 {
+    debug_assert!(choices.len() <= 8);
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
     let font = Font::ui(app.theme_state.fonts.ui_small);
-    let widths: Vec<f32> = choices
-        .iter()
-        .map(|(_, text)| (frame.measure(font, text) + 16.0).ceil().max(34.0))
-        .collect();
-    let track_w = widths.iter().sum::<f32>() + SEGMENT_SPACING * 2.0;
+    let mut widths = [0.0f32; 8];
+    let mut total_w = 0.0f32;
+    let count = choices.len().min(widths.len());
+    for (i, (_, text)) in choices.iter().take(count).enumerate() {
+        let w = (frame.measure(font, text) + 16.0).ceil().max(34.0);
+        widths[i] = w;
+        total_w += w;
+    }
+    let track_w = total_w + SEGMENT_SPACING * 2.0;
     let track = Rect::new(
-        row.right() - SETTINGS_INSET - track_w,
-        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
+        track_right - track_w,
+        track_y,
         track_w,
         SETTINGS_CONTROL_H,
     );
-    draw_label_with_reset(app, frame, meta, track.x);
     let seg_at = |i: usize| {
-        let offset: f32 = widths[..i].iter().sum();
+        let mut offset = 0.0f32;
+        for w in &widths[..i] {
+            offset += *w;
+        }
         Rect::new(
             track.x + SEGMENT_SPACING + offset,
             track.y + SEGMENT_SPACING,
@@ -196,7 +317,10 @@ pub(super) fn draw_segmented_row<T: Copy + PartialEq>(
             track.h - SEGMENT_SPACING * 2.0,
         )
     };
-    let active_idx = choices.iter().position(|(c, _)| *c == current);
+    let active_idx = choices
+        .iter()
+        .take(count)
+        .position(|(c, _)| *c == current);
     controls::segment_track(
         frame,
         p,
@@ -205,10 +329,10 @@ pub(super) fn draw_segmented_row<T: Copy + PartialEq>(
         active_idx.map(seg_at),
         clip,
     );
-    for (i, &(choice, text)) in choices.iter().enumerate() {
+    for (i, &(choice, text)) in choices.iter().take(count).enumerate() {
         let seg = seg_at(i);
         let selected = current == choice;
-        let hit = make_hit(choice);
+        let hit = hit_for(choice);
         let hovered = app.settings.hover == Some(hit);
         if hovered && !selected {
             frame.rect_clipped(seg, RADIUS_ROW, p.hover, clip);
@@ -223,6 +347,30 @@ pub(super) fn draw_segmented_row<T: Copy + PartialEq>(
         ui_text_small(frame, app, tx, seg, text, color, clip);
         push_clipped_hit(&mut app.settings.hits, seg, clip, hit);
     }
+    track.x
+}
+
+/// 绘制动态宽度的分段控件行（供 Meta 键与右键单击共用）。
+pub(super) fn draw_segmented_row<T: Copy + PartialEq>(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    meta: RowMeta<'_>,
+    current: T,
+    choices: &[(T, &str)],
+    make_hit: fn(T) -> Hit,
+) {
+    let RowMeta { row, clip, .. } = meta;
+    let track_x = draw_segment_track(
+        app,
+        frame,
+        row.right() - SETTINGS_INSET,
+        row.y + (row.h - SETTINGS_CONTROL_H) / 2.0,
+        clip,
+        current,
+        choices,
+        make_hit,
+    );
+    draw_label_with_reset(app, frame, meta, track_x);
 }
 
 
@@ -358,6 +506,28 @@ pub(super) fn draw_stepper_row(
     caps_label(frame, app, app.theme_state.fonts.ui, (tx, val_rect), value, p.text, clip);
 }
 
+/// 在设置行最右侧绘制开关控件并登记点击命中，返回轨道左边界 `track.x`。
+pub(super) fn draw_switch_control(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    row: Rect,
+    clip: Rect,
+    on: bool,
+    hit: Hit,
+) -> f32 {
+    let palette = std::sync::Arc::clone(&app.theme_state.palette);
+    let p = &*palette;
+    let track = Rect::new(
+        row.right() - SETTINGS_INSET - SETTINGS_SWITCH_W,
+        row.y + (row.h - SETTINGS_SWITCH_H) / 2.0,
+        SETTINGS_SWITCH_W,
+        SETTINGS_SWITCH_H,
+    );
+    controls::switch(frame, p, track, if on { 1.0 } else { 0.0 }, clip);
+    push_clipped_hit(&mut app.settings.hits, track.inset(-4.0, -4.0), clip, hit);
+    track.x
+}
+
 /// 开关控件行（复用 `controls::switch`）。
 pub(super) fn draw_switch_row(
     app: &mut App,
@@ -367,17 +537,8 @@ pub(super) fn draw_switch_row(
     hit: Hit,
 ) {
     let RowMeta { row, clip, .. } = meta;
-    let palette = std::sync::Arc::clone(&app.theme_state.palette);
-    let p = &*palette;
-    let track = Rect::new(
-        row.right() - SETTINGS_INSET - SETTINGS_SWITCH_W,
-        row.y + (row.h - SETTINGS_SWITCH_H) / 2.0,
-        SETTINGS_SWITCH_W,
-        SETTINGS_SWITCH_H,
-    );
-    draw_label_with_reset(app, frame, meta, track.x);
-    controls::switch(frame, p, track, if on { 1.0 } else { 0.0 }, clip);
-    push_clipped_hit(&mut app.settings.hits, track.inset(-4.0, -4.0), clip, hit);
+    let track_x = draw_switch_control(app, frame, row, clip, on, hit);
+    draw_label_with_reset(app, frame, meta, track_x);
 }
 
 /// 示意小窗口主题缩略图（原样移植自 `winc-app/src/view/settings.rs::mini_window`）。

@@ -112,7 +112,9 @@ impl TincShell {
                     if matches!(other, MenuCommand::Find)
                         && let Some(app) = self.target_window_mut()
                     {
-                        app.set_focus(crate::app::Focus::SettingsSearch);
+                        app.set_focus(crate::app::Focus::SettingsField(
+                            crate::app::settings::SettingsTextField::Search,
+                        ));
                         app.request_redraw();
                         return;
                     }

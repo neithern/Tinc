@@ -12,14 +12,7 @@ mod on_key;
 /// 设置页键盘导航是否应在当前焦点下让位给 IME：文本输入框正在组字时，
 /// Tab / 方向键 / Enter 等交给字段与输入法处理，避免导航抢键清空 `field_preedit`。
 fn settings_keyboard_nav_yields_to_ime(focus: Focus, field_preedit: &str) -> bool {
-    matches!(
-        focus,
-        Focus::SettingsSearch
-            | Focus::SettingsHcPath
-            | Focus::SettingsAgentArgs
-            | Focus::SettingsCustomAgentName
-            | Focus::SettingsCustomAgentCommand
-    ) && !field_preedit.is_empty()
+    matches!(focus, Focus::SettingsField(_)) && !field_preedit.is_empty()
 }
 
 /// 该设置命中项是否随正文滚动（导航栏 / 搜索框 / 配置按钮等固定 chrome 不参与）。
@@ -355,25 +348,13 @@ impl TincApp {
     fn settings_keyboard_nav_active(&self) -> bool {
         self.settings.open
             && self.settings.keyboard_hit.is_some()
-            && !matches!(
-                self.focus,
-                Focus::SettingsSearch
-                    | Focus::SettingsHcPath
-                    | Focus::SettingsAgentArgs
-                    | Focus::SettingsCustomAgentName
-                    | Focus::SettingsCustomAgentCommand
-                    | Focus::ShortcutRecord
-            )
+            && !matches!(self.focus, Focus::SettingsField(_) | Focus::ShortcutRecord)
     }
 
     /// 将文本字段焦点映射为对应的设置命中项，供 Tab 从输入框无缝进入键盘导航。
     fn settings_field_focus_hit(&self) -> Option<settings::Hit> {
         match self.focus {
-            Focus::SettingsSearch => Some(settings::Hit::Search),
-            Focus::SettingsHcPath => Some(settings::Hit::HcPathInput),
-            Focus::SettingsAgentArgs => Some(settings::Hit::AgentExtraArgsInput),
-            Focus::SettingsCustomAgentName => Some(settings::Hit::CustomAgentNameInput),
-            Focus::SettingsCustomAgentCommand => Some(settings::Hit::CustomAgentCommandInput),
+            Focus::SettingsField(field) => Some(field.hit()),
             _ => None,
         }
     }
@@ -708,7 +689,7 @@ impl TincApp {
         }
         self.open_settings();
         if open_search {
-            self.set_focus(Focus::SettingsSearch);
+            self.set_focus(Focus::SettingsField(settings::SettingsTextField::Search));
         }
         self.request_redraw();
     }
@@ -720,7 +701,10 @@ impl TincApp {
         self.settings.scroll_to_bottom = true;
         if self.prefs_state.prefs.custom_agents.len() < settings::prefs::MAX_CUSTOM_AGENTS {
             self.settings.custom_agent_form.open_add();
-            self.focus_settings_text_field(Focus::SettingsCustomAgentName, None);
+            self.focus_settings_text_field(
+                Focus::SettingsField(settings::SettingsTextField::CustomAgentName),
+                None,
+            );
         }
         self.request_redraw();
     }
@@ -1292,11 +1276,7 @@ impl TincApp {
             | Focus::CommandPalette
             | Focus::Rename
             | Focus::InlineAgent
-            | Focus::SettingsSearch
-            | Focus::SettingsHcPath
-            | Focus::SettingsAgentArgs
-            | Focus::SettingsCustomAgentName
-            | Focus::SettingsCustomAgentCommand => {
+            | Focus::SettingsField(_) => {
                 self.ime.field_preedit.clear();
                 self.ime.field_preedit.push_str(text);
             }
@@ -1307,6 +1287,21 @@ impl TincApp {
     }
 
     /// 处理输入法提交的文字（`Ime::Commit`）。
+    /// 设置页任意单行输入框文本发生实质修改后的统一联动副作用（重置搜索滚动、清除预览复制标记、标记表单已编辑）。
+    pub(super) fn on_settings_field_edited(&mut self, field: settings::SettingsTextField) {
+        match field {
+            settings::SettingsTextField::Search => self.settings.scroll = 0.0,
+            settings::SettingsTextField::AgentExtraArgs => {
+                self.settings.command_preview_copied = false;
+            }
+            settings::SettingsTextField::CustomAgentName
+            | settings::SettingsTextField::CustomAgentCommand => {
+                self.settings.custom_agent_form.mark_edited();
+            }
+            settings::SettingsTextField::HcPath => {}
+        }
+    }
+
     pub fn on_ime_commit(&mut self, text: &str) {
         if self.window_host.confirm.is_some() {
             return;
@@ -1315,34 +1310,13 @@ impl TincApp {
         self.ime.field_preedit.clear();
         self.ime.preedit_cursor = None;
         match self.focus {
-            Focus::SettingsSearch => {
-                self.settings.search.insert(text);
-                self.settings.scroll = 0.0;
-                self.reset_blink();
-                self.request_redraw();
-            }
-            Focus::SettingsHcPath => {
-                self.settings.hc_path.insert(text);
-                self.reset_blink();
-                self.request_redraw();
-            }
-            Focus::SettingsAgentArgs => {
-                self.settings.agent_extra_args.insert(text);
-                if !text.is_empty() {
-                    self.settings.command_preview_copied = false;
+            Focus::SettingsField(field_kind) => {
+                if let Some(field) = self.settings.text_field_mut(field_kind) {
+                    field.insert(text);
                 }
-                self.reset_blink();
-                self.request_redraw();
-            }
-            Focus::SettingsCustomAgentName => {
-                self.settings.custom_agent_form.name.insert(text);
-                self.settings.custom_agent_form.mark_edited();
-                self.reset_blink();
-                self.request_redraw();
-            }
-            Focus::SettingsCustomAgentCommand => {
-                self.settings.custom_agent_form.command.insert(text);
-                self.settings.custom_agent_form.mark_edited();
+                if !text.is_empty() {
+                    self.on_settings_field_edited(field_kind);
+                }
                 self.reset_blink();
                 self.request_redraw();
             }
@@ -1627,9 +1601,9 @@ mod settings_keyboard_ime_tests {
     #[test]
     fn settings_keyboard_nav_yields_to_ime_only_for_composing_text_fields() {
         for focus in [
-            Focus::SettingsSearch,
-            Focus::SettingsHcPath,
-            Focus::SettingsAgentArgs,
+            Focus::SettingsField(crate::app::settings::SettingsTextField::Search),
+            Focus::SettingsField(crate::app::settings::SettingsTextField::HcPath),
+            Focus::SettingsField(crate::app::settings::SettingsTextField::AgentExtraArgs),
         ] {
             assert!(settings_keyboard_nav_yields_to_ime(focus, "ni"));
             assert!(!settings_keyboard_nav_yields_to_ime(focus, ""));

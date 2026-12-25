@@ -72,7 +72,7 @@ pub(super) fn draw_header(app: &mut App, frame: &mut Frame<'_>) {
         let hovered = app.tabs_state.header_state.hover_state.hover == Some(HeaderHit::BroadcastInput);
         let fill = if hovered { p.warning } else { p.warning.alpha(0.24) };
         let fg = if hovered { p.editor_bg } else { p.warning };
-        frame.rect_clipped(pill, pill.h / 2.0, fill, header);
+        frame.rect_clipped(pill, RADIUS_ROW, fill, header);
         ui_text_small(frame, app, pill.x + 7.0, pill, &text, fg, header);
         hits.push((pill, HeaderHit::BroadcastInput));
     }

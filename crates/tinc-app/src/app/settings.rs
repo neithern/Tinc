@@ -642,11 +642,9 @@ pub(crate) enum Hit {
     ShiftEnterNewline,
     /// 打开全局配置文件（`config.json`）。
     OpenConfig,
-    /// 「关于」页点击版本号触发检查更新。
-    CheckUpdates,
     /// 「关于」页点击「软件更新」行右侧操作按钮。
     UpdateAction,
-    /// 「关于」页点击「更新日志」行右侧按钮。
+    /// 「关于」页点击 Logo 下方版本号查看更新日志。
     ReleaseNotes,
     /// 「关于」页切换「每日自动检查更新」。
     AutoCheckUpdates,
@@ -767,6 +765,39 @@ pub(crate) fn setting_key_for_hit(hit: Hit) -> Option<SettingKey> {
 }
 
 /// 设置浮层点击结果。
+/// 设置页内所有单行文本输入框的统一标识（收口 `Focus`、`HitEffect`、IME、键盘、剪贴板与绘制分发）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsTextField {
+    /// 左侧顶部的设置搜索框。
+    Search,
+    /// 「集成」页的自定义 `hc` 可执行文件路径输入框。
+    HcPath,
+    /// 「Agent」页的附加 CLI 参数输入框。
+    AgentExtraArgs,
+    /// 「Agent」页自定义 Agent 表单名称输入框。
+    CustomAgentName,
+    /// 「Agent」页自定义 Agent 表单启动命令输入框。
+    CustomAgentCommand,
+}
+
+impl SettingsTextField {
+    /// 对应的设置命中项（供 Tab 从输入框无缝进入键盘导航）。
+    pub(crate) const fn hit(self) -> Hit {
+        match self {
+            Self::Search => Hit::Search,
+            Self::HcPath => Hit::HcPathInput,
+            Self::AgentExtraArgs => Hit::AgentExtraArgsInput,
+            Self::CustomAgentName => Hit::CustomAgentNameInput,
+            Self::CustomAgentCommand => Hit::CustomAgentCommandInput,
+        }
+    }
+
+    /// 是否属于「添加自定义 Agent」内联表单中的字段。
+    pub(crate) const fn is_custom_agent_form(self) -> bool {
+        matches!(self, Self::CustomAgentName | Self::CustomAgentCommand)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HitEffect {
     /// 无配置变化。
@@ -777,8 +808,8 @@ pub(crate) enum HitEffect {
     HcConfigChanged,
     /// Tinc 独立偏好已修改，需要写回 `config.json` 的 `"tinc"` 节。
     PrefsChanged,
-    /// 点击了左侧搜索框，需要将焦点切到 `Focus::SettingsSearch`。
-    FocusSearch,
+    /// 聚焦指定的设置页单行文本输入框。
+    FocusField(SettingsTextField),
     /// 点击了「界面字体」选择框，需要弹出原生字体菜单。
     OpenUiFontMenu,
     /// 点击了「终端字体」选择框，需要弹出原生字体菜单。
@@ -787,15 +818,8 @@ pub(crate) enum HitEffect {
     OpenDefaultShellMenu,
     /// 点击了「启动目录」选择框，需要弹出原生菜单。
     OpenStartFolderMenu,
-    FocusHcPath,
     /// 点击了「默认 Agent」选择框，需要弹出原生菜单。
     OpenDefaultAgentMenu,
-    /// 点击了「附加 CLI 参数」输入框，需要将焦点切到 `Focus::SettingsAgentArgs`。
-    FocusAgentExtraArgs,
-    /// 点击了「自定义 Agent」表单名称输入框。
-    FocusCustomAgentName,
-    /// 点击了「自定义 Agent」表单启动命令输入框。
-    FocusCustomAgentCommand,
     /// 非 ACP 自定义 Agent 提交后，需在后台执行 `<command> --help` 验证并自动探测参数。
     ProbeCustomAgent,
     /// 点击了多选设置下拉框，需要弹出对应原生菜单。
@@ -820,11 +844,9 @@ pub(crate) enum HitEffect {
     CopyCommandPreview,
     /// 点击了「打开」打开全局配置文件 `config.json`。
     OpenConfig,
-    /// 点击了版本号，需要在主窗口触发检查更新。
-    CheckUpdates,
     /// 点击了「关于 → 软件更新」行右侧按钮。
     UpdateAction,
-    /// 点击了「关于 → 更新日志」行右侧按钮。
+    /// 点击了「关于」页版本号查看更新日志。
     OpenReleaseNotes,
     /// 需要异步刷新「集成」页的 `herdr-core` 与系统集成状态。
     RefreshIntegration { force: bool },
@@ -1102,6 +1124,36 @@ impl Default for SettingsUi {
 
 /// 后台 PTY 输出触发设置浮层背景快照重捕的最小间隔。
 const BACKDROP_PTY_THROTTLE: Duration = Duration::from_millis(300);
+
+impl SettingsUi {
+    /// 获取指定设置页文本输入框的只读引用（设置页关闭或自定义表单未展开时返回 `None`）。
+    pub(crate) fn text_field(&self, field: SettingsTextField) -> Option<&TextField> {
+        if !self.open || (field.is_custom_agent_form() && !self.custom_agent_form.open) {
+            return None;
+        }
+        Some(match field {
+            SettingsTextField::Search => &self.search,
+            SettingsTextField::HcPath => &self.hc_path,
+            SettingsTextField::AgentExtraArgs => &self.agent_extra_args,
+            SettingsTextField::CustomAgentName => &self.custom_agent_form.name,
+            SettingsTextField::CustomAgentCommand => &self.custom_agent_form.command,
+        })
+    }
+
+    /// 获取指定设置页文本输入框的可变引用（设置页关闭或自定义表单未展开时返回 `None`）。
+    pub(crate) fn text_field_mut(&mut self, field: SettingsTextField) -> Option<&mut TextField> {
+        if !self.open || (field.is_custom_agent_form() && !self.custom_agent_form.open) {
+            return None;
+        }
+        Some(match field {
+            SettingsTextField::Search => &mut self.search,
+            SettingsTextField::HcPath => &mut self.hc_path,
+            SettingsTextField::AgentExtraArgs => &mut self.agent_extra_args,
+            SettingsTextField::CustomAgentName => &mut self.custom_agent_form.name,
+            SettingsTextField::CustomAgentCommand => &mut self.custom_agent_form.command,
+        })
+    }
+}
 
 impl SettingsUi {
     /// 使已缓存的设置背景快照失效（主题、窗口尺寸或非 PTY 状态变化时调用）。

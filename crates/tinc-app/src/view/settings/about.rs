@@ -1,9 +1,8 @@
 //! 设置页「关于」页面（含版本更新状态行与动态 Tinc Logo 光栅化）。
 
 use super::*;
-use super::integration::{ActionRowTail, draw_action_row_tail};
 
-/// 关于页（对齐 Winc `draw_product` 居中图标 + 名称 + 点击复制版本号 + 信息卡片）。
+/// 关于页（对齐 Winc `draw_product` 居中图标 + 名称 + 点击版本号查看更新日志 + 信息卡片）。
 pub(super) fn draw_about_page(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -49,7 +48,7 @@ pub(super) fn draw_about_page(
         vw + 16.0,
         24.0,
     );
-    if app.settings.hover == Some(Hit::CheckUpdates) {
+    if app.settings.hover == Some(Hit::ReleaseNotes) {
         frame.rect_clipped(ver_area, RADIUS_ROW, p.hover, clip);
     }
     ui_text(
@@ -61,10 +60,7 @@ pub(super) fn draw_about_page(
         p.text_muted,
         clip,
     );
-    let hit = ver_area.intersect(clip);
-    if hit.h > 0.0 && hit.w > 0.0 {
-        app.settings.hits.push((hit, Hit::CheckUpdates));
-    }
+    push_clipped_hit(&mut app.settings.hits, ver_area, clip, Hit::ReleaseNotes);
 
     let draw_about_row = |app: &mut App, frame: &mut Frame<'_>, row: Rect, title: &str, desc: &str| {
         let title_end = ui_text(frame, app, row.x + SETTINGS_INSET, row, title, p.text, clip);
@@ -84,9 +80,9 @@ pub(super) fn draw_about_page(
         }
     };
 
-    // 简介、软件更新、更新日志与自动检查开关卡片。
+    // 简介与更新检查卡片。
     let card_y = ver_area.bottom() + 20.0;
-    let info = Rect::new(x, card_y, w, SETTINGS_ROW * 4.0);
+    let info = Rect::new(x, card_y, w, SETTINGS_ROW * 2.0);
     frame.rect_clipped(info, RADIUS_CARD, p.group_bg, clip);
     let r0 = Rect::new(x, card_y, w, SETTINGS_ROW);
     draw_about_row(
@@ -102,23 +98,6 @@ pub(super) fn draw_about_page(
     let r1 = Rect::new(x, card_y + SETTINGS_ROW, w, SETTINGS_ROW);
     draw_separator(frame, p, x, r1.y, w, clip);
     draw_update_status_row(app, frame, r1, clip);
-    let r2 = Rect::new(x, card_y + SETTINGS_ROW * 2.0, w, SETTINGS_ROW);
-    draw_separator(frame, p, x, r2.y, w, clip);
-    draw_release_notes_row(app, frame, r2, clip);
-    let r3 = Rect::new(x, card_y + SETTINGS_ROW * 3.0, w, SETTINGS_ROW);
-    draw_separator(frame, p, x, r3.y, w, clip);
-    draw_switch_row(
-        app,
-        frame,
-        RowMeta::new(
-            r3,
-            clip,
-            tr("每日自动检查更新", "Check for Updates Daily"),
-            None,
-        ),
-        app.prefs_state.prefs.auto_check_updates,
-        Hit::AutoCheckUpdates,
-    );
     let ai_y = info.bottom() + SETTINGS_GROUP_GAP;
     let ai_y = draw_heading(app, frame, x, ai_y, w, tr("Agent 支持", "Agent Support"), clip);
     let inline_cmd_desc: std::borrow::Cow<'static, str> = if let Some(chord) = app
@@ -209,8 +188,8 @@ pub(super) fn draw_about_page(
     feat_group.bottom()
 }
 
-/// 在「关于」页卡片内绘制「软件更新」实时状态与操作按钮。
-pub(super) fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
+/// 在「关于」页卡片内绘制整合后的「每日检查更新」行（右侧开关 + 开关左侧「立即检查」/ 实时更新操作按钮 + 状态文案 + 下载进度条）。
+fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
     use crate::app::update::UpdateUiState;
     use crate::i18n::is_en;
 
@@ -221,7 +200,7 @@ pub(super) fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: 
         app,
         row.x + SETTINGS_INSET,
         row,
-        tr("软件更新", "Software Update"),
+        tr("每日检查更新", "Check for Updates Daily"),
         p.text,
         clip,
     );
@@ -229,9 +208,9 @@ pub(super) fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: 
     let progress_ratio = state.download_progress_ratio();
     let (hint, hint_color, btn_label, primary, clickable) = match state {
         UpdateUiState::Idle => (
-            tr("点击右侧检查是否有新版本", "Click to check for updates").to_owned(),
+            String::new(),
             p.text_dim,
-            tr("检查更新", "Check"),
+            tr("立即检查", "Check Now"),
             false,
             true,
         ),
@@ -319,10 +298,18 @@ pub(super) fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: 
             true,
         ),
     };
+    let switch_x = row.right() - SETTINGS_INSET - SETTINGS_SWITCH_W;
+    let tail_row = Rect::new(
+        row.x,
+        row.y,
+        (switch_x - 10.0 - row.x + SETTINGS_INSET).max(0.0),
+        row.h,
+    );
+    // 先绘制按钮再绘制开关，确保键盘 Tab 导航按视觉从左到右顺序命中。
     draw_action_row_tail(
         app,
         frame,
-        row,
+        tail_row,
         end,
         ActionRowTail {
             hint: &hint,
@@ -334,6 +321,14 @@ pub(super) fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: 
         },
         clip,
     );
+    draw_switch_control(
+        app,
+        frame,
+        row,
+        clip,
+        app.prefs_state.prefs.auto_check_updates,
+        Hit::AutoCheckUpdates,
+    );
     if let Some(ratio) = progress_ratio {
         let track = Rect::new(
             row.x + SETTINGS_INSET,
@@ -343,47 +338,6 @@ pub(super) fn draw_update_status_row(app: &mut App, frame: &mut Frame<'_>, row: 
         );
         draw_progress_bar(frame, p, track, ratio, clip);
     }
-}
-
-/// 在「关于」页卡片内绘制「更新日志」快捷入口（有新版本时预览新版内容，否则查看当前版本日志）。
-fn draw_release_notes_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    use crate::app::update::UpdateUiState;
-
-    let palette = std::sync::Arc::clone(&app.theme_state.palette);
-    let p = &*palette;
-    let end = ui_text(
-        frame,
-        app,
-        row.x + SETTINGS_INSET,
-        row,
-        tr("更新日志", "Release Notes"),
-        p.text,
-        clip,
-    );
-    let hint = match &app.settings.update_state {
-        UpdateUiState::Available { latest, .. } => {
-            crate::i18n::tr_fmt!("查看 v{latest} 更新内容", "View v{latest} changelog")
-        }
-        _ => {
-            let ver = winc_version::VERSION;
-            crate::i18n::tr_fmt!("查看 v{ver} 更新内容", "View v{ver} changelog")
-        }
-    };
-    draw_action_row_tail(
-        app,
-        frame,
-        row,
-        end,
-        ActionRowTail {
-            hint: &hint,
-            hint_color: p.text_dim,
-            btn_label: tr("查看", "View"),
-            hit: Hit::ReleaseNotes,
-            primary: false,
-            clickable: true,
-        },
-        clip,
-    );
 }
 
 type LogoCache = std::sync::Mutex<Option<(u32, Vec<u8>)>>;

@@ -224,7 +224,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             draw_focus_ring(
                 frame,
                 confirm_rect,
-                confirm_rect.h / 2.0,
+                RADIUS_ROW,
                 ring_color,
                 p.editor_bg,
                 card,
@@ -253,7 +253,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             draw_focus_ring(
                 frame,
                 cancel_rect,
-                cancel_rect.h / 2.0,
+                RADIUS_ROW,
                 p.accent,
                 p.editor_bg,
                 card,
