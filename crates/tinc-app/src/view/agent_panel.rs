@@ -133,7 +133,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
             if entries.is_empty() {
                 let empty_row = Rect::new(list_rect.x + 4.0, list_rect.y, list_rect.w - 8.0, 32.0);
                 let msg = if picking_target {
-                    tr("暂无可用终端窗格", "No terminal panes")
+                    tr("暂无终端窗格", "No terminal panes")
                 } else {
                     tr("暂无运行中的 Agent", "No running Agents")
                 };

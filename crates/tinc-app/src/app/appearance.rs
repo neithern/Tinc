@@ -304,6 +304,14 @@ impl TincApp {
         if custom_agents_changed {
             self.runtime_caches.remote_collab.cache.clear();
             self.resync_stale_custom_inline_targets();
+            self.invalidate_agent_panel_cache();
+            if self.settings.custom_agent_rename_idx.is_some() {
+                self.settings.clear_custom_agent_rename();
+                if self.focus == Focus::SettingsField(settings::SettingsTextField::CustomAgentRename)
+                {
+                    self.set_focus(Focus::Terminal);
+                }
+            }
         }
         self.sync_remote_ipc_proxy_policies();
         if preview_prefs_changed {
@@ -553,13 +561,33 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 提交当前持有焦点的设置页单行输入框（`hc 路径` 或 `附加 CLI 参数`）。
+    /// 提交当前持有焦点的设置页单行输入框（`hc 路径`、`附加 CLI 参数` 或自定义 Agent 重命名）。
     pub(super) fn commit_active_settings_field(&mut self) {
         if self.focus == Focus::SettingsField(settings::SettingsTextField::HcPath) {
             self.commit_hc_path();
         } else if self.focus == Focus::SettingsField(settings::SettingsTextField::AgentExtraArgs) {
             self.commit_agent_extra_args();
+        } else if self.focus
+            == Focus::SettingsField(settings::SettingsTextField::CustomAgentRename)
+        {
+            self.commit_custom_agent_rename();
         }
+    }
+
+    /// 提交设置页自定义 Agent 行内重命名并同步刷新偏好与边栏快照。
+    pub(super) fn commit_custom_agent_rename(&mut self) {
+        if settings::commit_custom_agent_rename_in(
+            &mut self.settings,
+            &mut self.prefs_state.prefs,
+        ) {
+            self.invalidate_agent_panel_cache();
+            self.apply_prefs_change(true);
+        }
+    }
+
+    /// 取消设置页自定义 Agent 行内重命名。
+    pub(super) fn cancel_custom_agent_rename(&mut self) {
+        self.settings.clear_custom_agent_rename();
     }
 
     /// 提交设置页「附加 CLI 参数」输入框内容并防抖持久化到 `config.json`。

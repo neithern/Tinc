@@ -37,7 +37,7 @@ Tinc 基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 的终端与渲染
 - **行内 Agent 快捷指令**：空提示符输入 `?` 原位呼出输入条（支持连按 `??` 透传、Vi 模式 `Esc → ?` 自动避让，也可在快捷键设置中自定义呼出键如 `⌘/`），向 10 种内置核心 Agent（Claude Code、Codex、Antigravity、OpenCode、Copilot、DeepSeek、Qoder、Pi / Pig、Grok Build、Kimi）及自定义 CLI Agent 发送单次指令；支持 `Tab` 切换目标 Agent、`↑`/`↓` 历史翻阅、同窗格自动续接对话（`↩ / +` 一键切换）以及自动附带上一条失败命令块上下文。
 - **Agent 状态边栏（`⇧⌘A`）**：可停靠、可缩放的左侧边栏，实时识别内置核心 Agent 与用户自定义 Agent 的运行、等待审批与完成状态，支持一键批准；对 SSH / 容器 / `herdr-core` 远程窗格同时提供标题与屏幕特征兜底识别。
 - **窗格写入保护与联动**：支持 **写入锁定（`⇧⌘L`）**（拦截外部脚本/Agent 写入，保留人工输入）与 **一键发送给 Agent（`⇧⌘E`）**（发送选区或命令块并高亮外部写入）。
-- **独立 Agent 设置页与自定义 Agent**：集中配置总开关、默认 Agent、窗格续接、权限模式（默认安全 / 允许修改工作区 / 全部允许）、附加 CLI 参数、实时命令预览以及自定义 CLI Agent（只需填写名称与启动命令，添加时自动执行 `--help` 验证并识别 `-p` / `--continue`）。
+- **独立 Agent 设置页、自定义 Agent 与自动发现**：集中配置总开关、默认 Agent、窗格续接、权限模式（默认安全 / 允许修改工作区 / 全部允许）、附加 CLI 参数、实时命令预览与已添加的自定义 Agent 列表。当本机终端运行未配置的新交互式 CLI Agent 时，Tinc 会在后台静默执行 `--help` 语义自省（自动识别 `-p` / `--continue`），验证通过后弹出 Toast 一键添加。
 
 ### 2. 内置 MCP Server、自动化 CLI 与独立 `acp-tty`
 GUI 启动时自动创建仅当前用户可读写的本地 Unix Domain Socket，并向终端注入 `TERM_PROGRAM=tinc`、`TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE`：

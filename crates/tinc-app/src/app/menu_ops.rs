@@ -300,9 +300,6 @@ impl TincApp {
                     self.open_new_custom_agent_tab(&agent);
                 }
             }
-            MenuCommand::AddCustomAgent => {
-                self.window_host.shell.open_add_custom_agent();
-            }
             MenuCommand::SettingChoice(idx) => {
                 if let Some(key) = self.settings.active_popup_key.take() {
                     match settings::apply_setting_choice(
@@ -1030,14 +1027,13 @@ impl TincApp {
                 );
             }
         }
-        if !entries.is_empty() {
-            entries.push(crate::menu::PopupEntry::Separator);
+        if entries.is_empty() {
+            entries.push(crate::menu::PopupEntry::item(
+                tr("未检测到 Agent", "No agents detected"),
+                MenuCommand::NewTab,
+                false,
+            ));
         }
-        entries.push(crate::menu::PopupEntry::item(
-            tr("添加自定义 Agent…", "Add Custom Agent…"),
-            MenuCommand::AddCustomAgent,
-            true,
-        ));
         self.popup_menu_below_right(rect, &entries);
     }
 

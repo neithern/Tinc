@@ -205,9 +205,8 @@ impl TincApp {
                             self.request_redraw();
                             return;
                         }
-                        settings::SettingsTextField::CustomAgentName
-                        | settings::SettingsTextField::CustomAgentCommand => {
-                            self.settings.custom_agent_form.reset();
+                        settings::SettingsTextField::CustomAgentRename => {
+                            self.cancel_custom_agent_rename();
                             self.set_focus(Focus::Terminal);
                             self.request_redraw();
                             return;
@@ -249,9 +248,10 @@ impl TincApp {
                             self.request_redraw();
                             return;
                         }
-                        settings::SettingsTextField::CustomAgentName
-                        | settings::SettingsTextField::CustomAgentCommand => {
-                            self.apply_settings_hit_effect(settings::Hit::CustomAgentSave, None);
+                        settings::SettingsTextField::CustomAgentRename => {
+                            self.commit_custom_agent_rename();
+                            self.set_focus(Focus::Terminal);
+                            self.request_redraw();
                             return;
                         }
                         settings::SettingsTextField::Search => {}

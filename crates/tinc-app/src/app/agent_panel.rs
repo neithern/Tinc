@@ -297,6 +297,14 @@ pub(crate) struct AgentPanelUi {
     cached_tab_headers: HashMap<u16, TabHeaderMeta>,
     /// 状态指示动画的连续相位基准时刻。
     anim_epoch: Instant,
+    /// 本次运行已执行过 `--help` 自动发现探测的未知命令集合（每个命令至多探测一次）。
+    probed_unknown_cmds: std::collections::HashSet<String>,
+    /// 非 alt-screen 未知命令的首次观察时刻（持续运行 ≥2 秒才触发静默 `--help` 探测，避免短命命令误触）。
+    unknown_cmd_seen: Option<(String, Instant)>,
+    /// 后台静默 `--help` 自动发现新 Agent 的结果通道（验证通过后才弹 Toast）。
+    discovery_probe_rx: Option<
+        std::sync::mpsc::Receiver<Option<settings::prefs::CustomAgentConfig>>,
+    >,
 }
 
 impl Default for AgentPanelUi {
@@ -328,6 +336,9 @@ impl Default for AgentPanelUi {
             heuristic_states: HashMap::new(),
             cached_tab_headers: HashMap::new(),
             anim_epoch: Instant::now(),
+            probed_unknown_cmds: std::collections::HashSet::new(),
+            unknown_cmd_seen: None,
+            discovery_probe_rx: None,
         }
     }
 }
@@ -520,6 +531,10 @@ impl TincApp {
         live_ids.clear();
         let mut panel_changed = false;
         let mut newly_done_notifies: Vec<(Option<String>, String)> = Vec::new();
+        let mut probe_candidate: Option<(String, bool)> = None;
+        let can_probe_unknown = !self.window_host.flags.is_settings_window
+            && self.tabs_state.agent_panel.discovery_probe_rx.is_none()
+            && self.prefs_state.prefs.custom_agents.len() < settings::prefs::MAX_CUSTOM_AGENTS;
 
         for tab in &self.tabs_state.tabs {
             for pane in tab.split_order() {
@@ -545,6 +560,24 @@ impl TincApp {
                         Some((kind, name)) => (kind, Some(name.to_owned())),
                         None => (None, None),
                     };
+                // 零白名单自动发现：仅对本机窗格运行中的未知交互命令执行一次性静默 `--help` 自省。
+                if probe_candidate.is_none()
+                    && can_probe_unknown
+                    && agent_kind.is_none()
+                    && pane.remote_target.is_none()
+                    && !self.pane_has_ssh_control(pane.id)
+                    && let Some((cmd, immediate)) = ipc_ops::unknown_interactive_command_candidate(
+                        pane,
+                        &self.prefs_state.prefs.custom_agents,
+                    )
+                    && !self
+                        .tabs_state
+                        .agent_panel
+                        .probed_unknown_cmds
+                        .contains(&cmd.to_ascii_lowercase())
+                {
+                    probe_candidate = Some((cmd, immediate));
+                }
                 if transition.became_done_unread {
                     newly_done_notifies.push((agent_name.clone(), pane.label().to_owned()));
                 }
@@ -617,11 +650,144 @@ impl TincApp {
         for (agent_name, tab_label) in newly_done_notifies {
             self.notify_inferred_done(agent_name.as_deref(), &tab_label);
         }
+        self.maybe_start_discovered_agent_probe(probe_candidate, now);
 
         SnapshotSyncOutcome {
             panel_changed,
             header_changed,
         }
+    }
+
+    /// 按交互行为门控（alt-screen/鼠标上报/OSC 7501 立即触发，其余持续运行 ≥2s）静默启动后台 `--help` 自省。
+    fn maybe_start_discovered_agent_probe(
+        &mut self,
+        candidate: Option<(String, bool)>,
+        now: Instant,
+    ) {
+        const NON_TUI_DWELL: Duration = Duration::from_secs(2);
+        let Some((cmd, immediate)) = candidate else {
+            self.tabs_state.agent_panel.unknown_cmd_seen = None;
+            return;
+        };
+        if !immediate {
+            let due = match &self.tabs_state.agent_panel.unknown_cmd_seen {
+                Some((prev, since)) if prev.eq_ignore_ascii_case(&cmd) => *since + NON_TUI_DWELL,
+                _ => {
+                    self.tabs_state.agent_panel.unknown_cmd_seen = Some((cmd.clone(), now));
+                    now + NON_TUI_DWELL
+                }
+            };
+            if now < due {
+                self.runtime_caches.agent_panel_inval_due = Some(
+                    self.runtime_caches
+                        .agent_panel_inval_due
+                        .map_or(due, |d| d.min(due)),
+                );
+                return;
+            }
+        }
+        self.tabs_state.agent_panel.unknown_cmd_seen = None;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let probed_key = cmd.to_ascii_lowercase();
+        let wake = Arc::clone(&self.window_host.wake);
+        if crate::worker::run_blocking(move || {
+            let discovered = settings::prefs::probe_discovered_agent_cli(&cmd);
+            let _ = tx.send(discovered);
+            wake();
+        }) {
+            self.tabs_state
+                .agent_panel
+                .probed_unknown_cmds
+                .insert(probed_key);
+            self.tabs_state.agent_panel.discovery_probe_rx = Some(rx);
+        }
+    }
+
+    /// 轮询后台静默 `--help` 发现结果：仅当确认是 AI Agent CLI 时才弹出「一键添加」Toast。
+    pub(crate) fn poll_discovered_agent_probe(&mut self) -> bool {
+        let Some(rx) = self.tabs_state.agent_panel.discovery_probe_rx.as_ref() else {
+            return false;
+        };
+        match rx.try_recv() {
+            Ok(Some(config)) => {
+                self.tabs_state.agent_panel.discovery_probe_rx = None;
+                let blocking_toast = self.tabs_state.header_state.toast.error.is_some()
+                    && (self.tabs_state.header_state.toast.tag != NoticeTag::Default
+                        || matches!(
+                            self.tabs_state
+                                .header_state
+                                .toast
+                                .action
+                                .as_ref()
+                                .map(|a| &a.kind),
+                            Some(
+                                ToastActionKind::ShowUpdateNotes { .. }
+                                    | ToastActionKind::RelaunchApp(_)
+                                    | ToastActionKind::WriteClipboard(_)
+                            )
+                        ));
+                if !self.window_host.flags.is_settings_window
+                    && !blocking_toast
+                    && self.prefs_state.prefs.custom_agents.len()
+                        < settings::prefs::MAX_CUSTOM_AGENTS
+                    && !ipc_ops::has_custom_agent(
+                        &self.prefs_state.prefs.custom_agents,
+                        &config.name,
+                        &config.command,
+                    )
+                {
+                    let msg = crate::i18n::tr_fmt!(
+                        "检测到未配置的 Agent「{}」",
+                        "Detected unconfigured Agent \"{}\""
+                        ; config.name
+                    );
+                    self.show_notice_with_action(
+                        NoticeLevel::Info,
+                        msg,
+                        ToastAction {
+                            label: tr("一键添加", "Add").to_owned(),
+                            kind: ToastActionKind::AddDiscoveredAgent(config),
+                        },
+                        Duration::from_secs(10),
+                    );
+                }
+                true
+            }
+            Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.tabs_state.agent_panel.discovery_probe_rx = None;
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => false,
+        }
+    }
+
+    /// 响应 Toast「一键添加」：直接写入后台已验证通过的自定义 Agent 配置（零延迟）。
+    pub(crate) fn add_discovered_agent(&mut self, config: settings::prefs::CustomAgentConfig) {
+        if self.prefs_state.prefs.custom_agents.len() >= settings::prefs::MAX_CUSTOM_AGENTS {
+            self.show_notice_level(
+                NoticeLevel::Warning,
+                tr("自定义 Agent 数量已达上限", "Custom Agent limit reached").to_owned(),
+            );
+            return;
+        }
+        let name = config.name.clone();
+        if !ipc_ops::has_custom_agent(
+            &self.prefs_state.prefs.custom_agents,
+            &config.name,
+            &config.command,
+        ) {
+            self.prefs_state.prefs.custom_agents.push(config);
+            self.apply_prefs_change(true);
+            self.tabs_state.agent_panel.snapshots_dirty = true;
+            self.tabs_state.agent_panel.cache_dirty = true;
+        }
+        self.show_notice_level(
+            NoticeLevel::Success,
+            crate::i18n::tr_fmt!(
+                "已添加自定义 Agent「{name}」",
+                "Added custom Agent \"{name}\""
+            ),
+        );
     }
 
     /// 启发式 `Working -> DoneUnread` 跃迁时按 `prefs.agent_notify` 触发一次去重提醒。

@@ -775,7 +775,7 @@ fn custom_agents_prefs_json_roundtrip_and_limits() {
 
 #[test]
 fn parse_custom_agent_help_flags_detects_prompt_and_continue_without_false_positives() {
-    use super::prefs::{parse_custom_agent_help_flags, probe_custom_agent_cli_help};
+    use super::prefs::{parse_custom_agent_help_flags, probe_discovered_agent_cli};
 
     // 标准带颜色的 AI CLI 帮助输出
     let help = "\x1b[1mOptions:\x1b[0m\n  -p, --print <prompt>   Run non-interactive prompt\n  -c, --continue         Continue the latest session\n";
@@ -791,10 +791,10 @@ fn parse_custom_agent_help_flags_detects_prompt_and_continue_without_false_posit
         (String::new(), String::new())
     );
 
-    // 不存在或运行失败的命令应返回错误
-    assert!(probe_custom_agent_cli_help("definitely-nonexistent-agent-bin-xyz").is_err());
+    // 不存在或运行失败的命令应返回 None
+    assert!(probe_discovered_agent_cli("definitely-nonexistent-agent-bin-xyz").is_none());
     #[cfg(unix)]
-    assert!(probe_custom_agent_cli_help("/usr/bin/false").is_err());
+    assert!(probe_discovered_agent_cli("/usr/bin/false").is_none());
 }
 
 #[test]

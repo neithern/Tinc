@@ -992,26 +992,12 @@ impl TincApp {
         }
         let action_update = self.settings.poll_action();
         if action_update.changed {
-            let custom_agent_added = action_update.custom_agent_added.clone();
             if apply_agents_action_update(
                 action_update,
                 &mut self.runtime_caches.probes,
                 &self.settings.installed_agents,
             ) {
                 self.notify_settings_changed();
-            }
-            if let Some(cfg) = custom_agent_added
-                && self.prefs_state.prefs.custom_agents.len()
-                    < settings::prefs::MAX_CUSTOM_AGENTS
-                && !self
-                    .prefs_state
-                    .prefs
-                    .custom_agents
-                    .iter()
-                    .any(|a| a.name.eq_ignore_ascii_case(&cfg.name))
-            {
-                self.prefs_state.prefs.custom_agents.push(cfg);
-                self.apply_prefs_change(true);
             }
             changed = true;
         }
@@ -1029,6 +1015,9 @@ impl TincApp {
             changed = true;
         }
         if self.poll_release_notes() {
+            changed = true;
+        }
+        if self.poll_discovered_agent_probe() {
             changed = true;
         }
         if changed {

@@ -9,7 +9,7 @@
 **Tinc** 是基于 `DEEIX-AI/Winc` 终端与渲染底座构建的 **跨平台（macOS & Linux）、轻量、Agent-First 独立终端应用**，剥离编辑器、LSP、Markdown 解析、Git 与插件等重型模块，聚焦多终端协作与 AI Coding Agent 工作流：
 
 - **AI Agent 协作**：
-  - 终端行内快捷指令（空提示符 `?` 呼出，支持 10 种内置核心 Agent 与自定义 CLI Agent、窗格续接对话、Vi 模式 `Esc → ?` 避让、自定义快捷键、失败 OSC 133 上下文拼装与独立 `Page::Agent` 设置页）。
+  - 终端行内快捷指令（空提示符 `?` 呼出，支持 10 种内置核心 Agent 与自定义 CLI Agent、本机未知交互式 CLI Agent 静默 `--help` 语义自省与 Toast 一键添加、窗格续接对话、Vi 模式 `Esc → ?` 避让、自定义快捷键、失败 OSC 133 上下文拼装与独立 `Page::Agent` 设置页）。
   - 左侧可停靠/缩放 Agent 状态边栏（`⇧⌘A`，支持一键批准、写入锁定 `⇧⌘L`、发送选区/命令块 `⇧⌘E` 与远程 SSH/容器/Herdr 兜底识别）。
   - 内置零依赖 stdio MCP Server（`tinc mcp`，9 个带 `readOnlyHint`/`destructiveHint` 注解的工具）与本地 Unix Socket IPC/CLI（`$TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE`、`TERM_PROGRAM=tinc`）。
   - 语义协议：OSC 133（命令块/折叠/耗时）、OSC 7501（状态/进度/通知）、OSC 7502（远程行内 Agent 流式 Markdown 边界）、OSC 1337 / Kitty（内联图片）。

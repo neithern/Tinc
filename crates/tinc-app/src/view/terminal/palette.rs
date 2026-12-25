@@ -641,15 +641,15 @@ fn empty_message(pal: &CommandPaletteState) -> &'static str {
             if pal.dir_scanning {
                 tr("正在读取目录…", "Loading folder…")
             } else {
-                tr("当前目录没有匹配的子目录", "No matching subdirectories")
+                tr("无匹配子目录", "No matching subdirectories")
             }
         }
-        PaletteMode::Commands => tr("没有匹配的命令", "No matching commands"),
-        PaletteMode::Tabs => tr("没有匹配的标签或窗格", "No matching tabs or panes"),
-        PaletteMode::GlobalFind => tr("未在任何标签或窗格中找到匹配", "No matches across tabs or panes"),
-        PaletteMode::Blocks => tr("当前终端暂无匹配的命令块", "No matching command blocks"),
-        PaletteMode::Connect => tr("没有匹配的连接目标", "No matching targets"),
-        PaletteMode::SubPicker(_) => tr("没有匹配的选项", "No matching options"),
+        PaletteMode::Commands => tr("无匹配命令", "No matching commands"),
+        PaletteMode::Tabs => tr("无匹配标签或窗格", "No matching tabs or panes"),
+        PaletteMode::GlobalFind => tr("无匹配内容", "No matches"),
+        PaletteMode::Blocks => tr("无匹配命令块", "No matching command blocks"),
+        PaletteMode::Connect => tr("无匹配目标", "No matching targets"),
+        PaletteMode::SubPicker(_) => tr("无匹配选项", "No matching options"),
     }
 }
 

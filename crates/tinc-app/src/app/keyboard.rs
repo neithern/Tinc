@@ -694,21 +694,6 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 打开设置「Agent」页并展开「添加自定义 Agent」表单（未达数量上限时自动滚动到底部并聚焦名称输入框）。
-    pub(crate) fn open_add_custom_agent_form(&mut self) {
-        self.settings.search.set_text("");
-        self.open_settings_page(Some(settings::Page::Agent));
-        self.settings.scroll_to_bottom = true;
-        if self.prefs_state.prefs.custom_agents.len() < settings::prefs::MAX_CUSTOM_AGENTS {
-            self.settings.custom_agent_form.open_add();
-            self.focus_settings_text_field(
-                Focus::SettingsField(settings::SettingsTextField::CustomAgentName),
-                None,
-            );
-        }
-        self.request_redraw();
-    }
-
     /// 在后台线程异步刷新设置「集成」页所需的 `herdr-core`、系统集成与 AI Agent 状态。
     pub(super) fn spawn_settings_probe(&mut self, clear_notices: bool, force: bool) {
         self.settings.spawn_integration_probe(
@@ -1286,19 +1271,15 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 处理输入法提交的文字（`Ime::Commit`）。
-    /// 设置页任意单行输入框文本发生实质修改后的统一联动副作用（重置搜索滚动、清除预览复制标记、标记表单已编辑）。
+    /// 设置页任意单行输入框文本发生实质修改后的统一联动副作用（重置搜索滚动、清除预览复制标记）。
     pub(super) fn on_settings_field_edited(&mut self, field: settings::SettingsTextField) {
         match field {
             settings::SettingsTextField::Search => self.settings.scroll = 0.0,
             settings::SettingsTextField::AgentExtraArgs => {
                 self.settings.command_preview_copied = false;
             }
-            settings::SettingsTextField::CustomAgentName
-            | settings::SettingsTextField::CustomAgentCommand => {
-                self.settings.custom_agent_form.mark_edited();
-            }
-            settings::SettingsTextField::HcPath => {}
+            settings::SettingsTextField::HcPath
+            | settings::SettingsTextField::CustomAgentRename => {}
         }
     }
 

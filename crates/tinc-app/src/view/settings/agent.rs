@@ -104,9 +104,9 @@ pub(super) fn draw_agent_page(
     if installed.is_empty() {
         let empty_row = Rect::new(x, ry, w, SETTINGS_ROW);
         let empty_text = if app.runtime_caches.probes.agents_probe_started_at.is_some() {
-            tr("正在检测已安装的 AI Agent…", "Detecting installed AI Agents…")
+            tr("正在检测 Agent…", "Detecting Agents…")
         } else {
-            tr("未检测到已安装的 AI Agent", "No installed AI Agents detected")
+            tr("未检测到 Agent", "No Agents detected")
         };
         ui_text(
             frame,
@@ -130,7 +130,7 @@ pub(super) fn draw_agent_page(
     app.settings.installed_agents = installed;
     let y = ag.bottom() + SETTINGS_GROUP_GAP;
 
-    // 4. 自定义 Agent（手动添加轻量开源/自研 CLI 或 ACP Agent，联动新建终端、边栏、`?` 与远端 SSH 探测）。
+    // 4. 自定义 Agent（自动发现一键添加的轻量开源/自研 CLI Agent，联动新建终端、边栏、`?` 与远端 SSH 探测）。
     draw_custom_agents_section(app, frame, clip, x, w, y)
 }
 
@@ -171,7 +171,7 @@ fn draw_heading_with_action(
     (btn, heading_rect.bottom())
 }
 
-/// 绘制「自定义 Agent」分组卡片（标题右侧 `+` 图标按钮 + 列表 + 图标删除按钮 + 可展开内联新增表单，零逐帧堆分配）。
+/// 绘制「自定义 Agent」分组卡片（列表 + 图标删除按钮，零逐帧堆分配）。
 fn draw_custom_agents_section(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -182,44 +182,21 @@ fn draw_custom_agents_section(
 ) -> f32 {
     let palette = std::sync::Arc::clone(&app.theme_state.palette);
     let p = &*palette;
-    let (add_btn, y) = draw_heading_with_action(
-        app,
-        frame,
-        x,
-        y,
-        w,
-        tr("自定义 Agent", "Custom Agents"),
-        clip,
-    );
+    let y = draw_heading(app, frame, x, y, w, tr("自定义 Agent", "Custom Agents"), clip);
     let count = app.prefs_state.prefs.custom_agents.len();
-    let form_open = app.settings.custom_agent_form.open;
-    let can_add = count < crate::app::settings::prefs::MAX_CUSTOM_AGENTS;
-    let interactive = can_add || form_open;
-    let add_hovered = interactive && app.settings.hover == Some(Hit::AddCustomAgent);
-    draw_button(frame, p, add_btn, clip, add_hovered, form_open);
-    let add_color = if form_open || add_hovered {
-        p.text
-    } else if can_add {
-        p.text_dim
-    } else {
-        p.text_dim.alpha(0.45)
-    };
-    icons::plus(frame, center(add_btn), 9.0, add_color, clip);
-    push_clipped_hit(&mut app.settings.hits, add_btn, clip, Hit::AddCustomAgent);
-
-    let total_rows = if form_open { count + 3 } else { count.max(1) };
+    let total_rows = count.max(1);
     let card = Rect::new(x, y, w, SETTINGS_ROW * total_rows as f32);
     frame.rect_clipped(card, RADIUS_CARD, p.group_bg, clip);
 
     let mut ry = y;
-    if count == 0 && !form_open {
+    if count == 0 {
         let empty_row = Rect::new(x, ry, w, SETTINGS_ROW);
         ui_text(
             frame,
             app,
             empty_row.x + SETTINGS_INSET,
             empty_row,
-            tr("暂未添加自定义 Agent", "No custom Agents added"),
+            tr("暂无自定义 Agent", "No custom Agents"),
             p.text_muted,
             clip,
         );
@@ -234,112 +211,10 @@ fn draw_custom_agents_section(
         ry += SETTINGS_ROW;
     }
 
-    if form_open {
-        if count > 0 {
-            draw_separator(frame, p, x, ry, w, clip);
-        }
-        // 1. 名称
-        let r_name = Rect::new(x, ry, w, SETTINGS_ROW);
-        draw_text_input_row(
-            app,
-            frame,
-            r_name,
-            clip,
-            TextInputRow {
-                field: SettingsTextField::CustomAgentName,
-                label: tr("名称", "Name"),
-                key: None,
-                placeholder: tr("例如 Forge", "e.g. Forge"),
-                max_w: 260.0,
-                width_ratio: 0.54,
-                min_w: 140.0,
-            },
-        );
-        ry += SETTINGS_ROW;
-        draw_separator(frame, p, x, ry, w, clip);
-
-        // 2. 启动命令
-        let r_cmd = Rect::new(x, ry, w, SETTINGS_ROW);
-        draw_text_input_row(
-            app,
-            frame,
-            r_cmd,
-            clip,
-            TextInputRow {
-                field: SettingsTextField::CustomAgentCommand,
-                label: tr("启动命令", "Command"),
-                key: None,
-                placeholder: tr("例如 forge 或 kimi", "e.g. forge or kimi"),
-                max_w: 260.0,
-                width_ratio: 0.54,
-                min_w: 140.0,
-            },
-        );
-        ry += SETTINGS_ROW;
-        draw_separator(frame, p, x, ry, w, clip);
-
-        // 3. 错误/说明 + 取消/保存按钮
-        let r_act = Rect::new(x, ry, w, SETTINGS_ROW);
-        let probing = app.settings.custom_agent_form.probing;
-        let save_label = if probing {
-            tr("检测中…", "Checking…")
-        } else {
-            tr("保存", "Save")
-        };
-        let cancel_label = tr("取消", "Cancel");
-        let save_w = pill_button_width(frame, app, save_label, 20.0, 0.0);
-        let cancel_w = pill_button_width(frame, app, cancel_label, 20.0, 0.0);
-        let bh = 24.0;
-        let by = (r_act.y + (r_act.h - bh) * 0.5).round();
-        let save_btn = Rect::new((r_act.right() - SETTINGS_INSET - save_w).round(), by, save_w, bh);
-        let cancel_btn = Rect::new((save_btn.x - 8.0 - cancel_w).round(), by, cancel_w, bh);
-        let msg_max_w = (cancel_btn.x - 10.0 - (r_act.x + SETTINGS_INSET)).max(0.0);
-        if msg_max_w > 16.0 {
-            let err_opt = app.settings.custom_agent_form.error.take();
-            if let Some(ref err) = err_opt {
-                let shown = truncate_end(frame, err, app.theme_state.fonts.ui_small, msg_max_w);
-                ui_text_small(frame, app, r_act.x + SETTINGS_INSET, r_act, &shown, p.error, clip);
-            } else if probing {
-                let hint = tr("正在通过 --help 检测支持的参数…", "Probing supported flags via --help…");
-                let shown = truncate_end(frame, hint, app.theme_state.fonts.ui_small, msg_max_w);
-                ui_text_small(frame, app, r_act.x + SETTINGS_INSET, r_act, &shown, p.text_dim, clip);
-            }
-            app.settings.custom_agent_form.error = err_opt;
-        }
-        draw_pill_button(
-            app,
-            frame,
-            PillButton {
-                rect: cancel_btn,
-                label: cancel_label,
-                role: PillButtonRole::Secondary,
-                hovered: app.settings.hover == Some(Hit::CustomAgentCancel),
-                enabled: true,
-            },
-            clip,
-        );
-        push_clipped_hit(&mut app.settings.hits, cancel_btn, clip, Hit::CustomAgentCancel);
-        draw_pill_button(
-            app,
-            frame,
-            PillButton {
-                rect: save_btn,
-                label: save_label,
-                role: PillButtonRole::Primary,
-                hovered: !probing && app.settings.hover == Some(Hit::CustomAgentSave),
-                enabled: !probing,
-            },
-            clip,
-        );
-        if !probing {
-            push_clipped_hit(&mut app.settings.hits, save_btn, clip, Hit::CustomAgentSave);
-        }
-    }
-
     card.bottom()
 }
 
-/// 绘制单条已添加自定义 Agent 展示行（图标、名称、命令/ACP 标识与右侧图标删除按钮）。
+/// 绘制单条已添加自定义 Agent 展示行（图标、名称/行内重命名输入框、命令与右侧重命名/删除图标按钮）。
 fn draw_custom_agent_item_row(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -356,12 +231,23 @@ fn draw_custom_agent_item_row(
         icon_size,
         icon_size,
     );
-    let badge_name = app
+    let renaming = app.settings.custom_agent_rename_idx == Some(idx);
+    let saved_name = app
         .prefs_state
         .prefs
         .custom_agents
         .get(idx)
         .map_or("", |a| a.name.as_str());
+    let badge_name = if renaming {
+        let editing = app.settings.custom_agent_rename.text().trim();
+        if editing.is_empty() {
+            saved_name
+        } else {
+            editing
+        }
+    } else {
+        saved_name
+    };
     super::super::agent_icons::draw_custom_badge(
         frame,
         app,
@@ -372,12 +258,13 @@ fn draw_custom_agent_item_row(
         clip,
     );
 
-    let del_size = (SETTINGS_ROW - 12.0).min(BUTTON);
+    let btn_size = (SETTINGS_ROW - 12.0).min(BUTTON);
+    let btn_y = (row.y + (row.h - btn_size) * 0.5).round();
     let del_btn = Rect::new(
-        (row.right() - SETTINGS_INSET - del_size).round(),
-        (row.y + (row.h - del_size) * 0.5).round(),
-        del_size,
-        del_size,
+        (row.right() - SETTINGS_INSET - btn_size).round(),
+        btn_y,
+        btn_size,
+        btn_size,
     );
     let del_hovered = app.settings.hover == Some(Hit::DeleteCustomAgent(idx));
     draw_button(frame, p, del_btn, clip, del_hovered, false);
@@ -385,8 +272,49 @@ fn draw_custom_agent_item_row(
     icons::trash(frame, center(del_btn), del_color, clip);
     push_clipped_hit(&mut app.settings.hits, del_btn, clip, Hit::DeleteCustomAgent(idx));
 
+    let rename_btn = Rect::new((del_btn.x - 4.0 - btn_size).round(), btn_y, btn_size, btn_size);
+    let rename_hovered = app.settings.hover == Some(Hit::RenameCustomAgent(idx));
+    draw_button(frame, p, rename_btn, clip, rename_hovered, renaming);
+    let rename_color = if renaming {
+        p.accent
+    } else if rename_hovered {
+        p.text
+    } else {
+        p.text_dim
+    };
+    if renaming {
+        icons::check(frame, center(rename_btn), 10.0, rename_color, clip);
+    } else {
+        icons::stroke(frame, icons::Icon::Edit, center(rename_btn), rename_color, clip);
+    }
+    push_clipped_hit(
+        &mut app.settings.hits,
+        rename_btn,
+        clip,
+        Hit::RenameCustomAgent(idx),
+    );
+
     let text_x = icon_rect.right() + 8.0;
-    let max_right = del_btn.x - 10.0;
+    let max_right = rename_btn.x - 10.0;
+    if renaming {
+        let input_w = (max_right - text_x).clamp(80.0, 220.0);
+        let input_rect = Rect::new(
+            text_x,
+            (row.y + (row.h - SETTINGS_CONTROL_H) * 0.5).round(),
+            input_w,
+            SETTINGS_CONTROL_H,
+        );
+        widgets::draw_settings_text_box(
+            app,
+            frame,
+            input_rect,
+            clip,
+            SettingsTextField::CustomAgentRename,
+            tr("输入名称", "Enter name"),
+        );
+        return;
+    }
+
     let mut name_buf =
         std::mem::take(&mut *app.runtime_caches.render_cache.scratch.text.borrow_mut());
     name_buf.clear();

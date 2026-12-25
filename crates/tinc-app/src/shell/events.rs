@@ -63,9 +63,6 @@ impl TincShell {
             MenuCommand::Shortcuts => {
                 self.open_settings_window(event_loop, Some(crate::app::settings::Page::Shortcuts));
             }
-            MenuCommand::AddCustomAgent => {
-                self.open_add_custom_agent_window(event_loop);
-            }
             MenuCommand::OpenGitHub => {
                 crate::app::open_url(&crate::app::update::repo_url());
             }
@@ -229,9 +226,6 @@ impl ApplicationHandler<TincEvent> for TincShell {
             TincEvent::NewWindow => self.spawn_and_raise_window(event_loop),
             TincEvent::OpenSettings(page) => {
                 self.open_settings_window(event_loop, page);
-            }
-            TincEvent::OpenAddCustomAgent => {
-                self.open_add_custom_agent_window(event_loop);
             }
             TincEvent::SettingsChanged(change) => {
                 self.sync_settings_change(*change);

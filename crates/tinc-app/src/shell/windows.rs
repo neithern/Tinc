@@ -443,17 +443,6 @@ impl TincShell {
         }
     }
 
-    /// 打开或聚焦独立设置窗口的「Agent」页并展开「添加自定义 Agent」内联表单。
-    pub(super) fn open_add_custom_agent_window(&mut self, event_loop: &ActiveEventLoop) {
-        self.open_settings_window(event_loop, Some(crate::app::settings::Page::Agent));
-        if let Some(key) = self.settings_key
-            && let Some(slot) = self.slot_mut(key)
-            && !slot.app.window_host.flags.should_close
-        {
-            slot.app.open_add_custom_agent_form();
-        }
-    }
-
     fn spawn_settings_window(
         &mut self,
         event_loop: &ActiveEventLoop,

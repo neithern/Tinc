@@ -169,8 +169,6 @@ pub enum MenuCommand {
     NewAgentTab(usize),
     /// 新建一个直接运行指定自定义 Agent 的终端标签。
     NewCustomAgentTab(usize),
-    /// 跳转到设置页「Agent」分类并展开添加自定义 Agent 表单。
-    AddCustomAgent,
     /// 将指定下标的标签页移动到新建的独立终端窗口。
     MoveTabToNewWindow(usize),
     /// 将当前窗口的活动标签页移动到指定窗口键对应的已打开窗口。
@@ -308,7 +306,6 @@ impl MenuCommand {
             Self::InlineCustomAgentTarget(i) => INLINE_CUSTOM_AGENT_BASE + i as isize,
             Self::NewAgentTab(i) => NEW_AGENT_TAB_BASE + i as isize,
             Self::NewCustomAgentTab(i) => NEW_CUSTOM_AGENT_TAB_BASE + i as isize,
-            Self::AddCustomAgent => 62,
             Self::MoveTabToNewWindow(i) => MOVE_TAB_NEW_WIN_BASE + i as isize,
             Self::MoveTabToWindow(key) => MOVE_TAB_WIN_BASE + key as isize,
             Self::ToggleFullScreen => 56,
@@ -509,7 +506,6 @@ impl MenuCommand {
             59 => Self::Quit,
             60 => Self::ShowCommands,
             61 => Self::QuickOpenDir,
-            62 => Self::AddCustomAgent,
             _ => return None,
         })
     }

@@ -256,10 +256,8 @@ fn line_advertises_prompt_short_flag(lower_line: &str) -> bool {
         || lower_line.contains("message")
 }
 
-/// 在后台线程执行 `<command> --help` 验证自定义 CLI Agent 可运行，并自动探测 `-p` 与 `--continue`。
-///
-/// 启动失败、超时（8s）或非零退出均视为不支持并返回错误提示。
-pub(crate) fn probe_custom_agent_cli_help(command: &str) -> Result<(String, String), String> {
+/// 在后台线程执行 `<command> --help` 并返回合并后的 stdout/stderr 文本（上限 256 KiB，超时 8s）。
+fn run_cli_help_probe(command: &str) -> Option<String> {
     use std::io::Read;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
@@ -268,19 +266,13 @@ pub(crate) fn probe_custom_agent_cli_help(command: &str) -> Result<(String, Stri
     const MAX_HELP_BYTES: usize = 256 * 1024;
     const HELP_TIMEOUT: Duration = Duration::from_secs(8);
 
-    let Some((prog, args)) = crate::app::terminal::command_words(command.trim()) else {
-        return Err(tr("请输入有效的启动命令", "Please enter a valid launch command").to_owned());
-    };
+    let (prog, args) = crate::app::terminal::command_words(command.trim())?;
     let home = crate::agent::home_dir().ok();
     let dirs = crate::agent::search_path_dirs(home.as_deref());
     let resolved: PathBuf = if Path::new(&prog).components().count() > 1 {
         PathBuf::from(&prog)
-    } else if let Some(found) =
-        crate::paths::find_in_dirs(&prog, dirs.iter().map(PathBuf::as_path))
-    {
-        found
     } else {
-        return Err(tr("未找到可执行程序或不支持", "Command not found or unsupported").to_owned());
+        crate::paths::find_in_dirs(&prog, dirs.iter().map(PathBuf::as_path))?
     };
 
     let mut path_dirs = dirs;
@@ -301,9 +293,7 @@ pub(crate) fn probe_custom_agent_cli_help(command: &str) -> Result<(String, Stri
         cmd.env("PATH", joined);
     }
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|_| tr("命令运行失败或不支持", "Command failed or is unsupported").to_owned())?;
+    let mut child = cmd.spawn().ok()?;
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let out_reader = stdout.map(|mut r| {
@@ -341,12 +331,9 @@ pub(crate) fn probe_custom_agent_cli_help(command: &str) -> Result<(String, Stri
         }
     };
 
-    let Some(status) = status else {
-        // 超时强杀后不再阻塞等待可能被孙进程持有的管道读线程，避免拖死后台 worker。
-        return Err(tr("命令运行超时或不支持", "Command timed out or is unsupported").to_owned());
-    };
+    let status = status?;
     if !status.success() {
-        return Err(tr("命令运行失败或不支持", "Command failed or is unsupported").to_owned());
+        return None;
     }
     let mut combined = String::new();
     if let Some(handle) = out_reader
@@ -362,10 +349,84 @@ pub(crate) fn probe_custom_agent_cli_help(command: &str) -> Result<(String, Stri
         }
         combined.push_str(&String::from_utf8_lossy(&bytes));
     }
-    Ok(parse_custom_agent_help_flags(&combined))
+    Some(combined)
 }
 
-/// 用户手动添加的自定义 CLI Agent 配置。
+/// 根据 `--help` 输出的语义特征判断某个未知 CLI 是否为 AI Coding Agent（零白名单、与界面语言无关）。
+pub(crate) fn looks_like_agent_cli_help(help_text: &str) -> bool {
+    let lower = help_text.to_ascii_lowercase();
+    // 高置信度 AI Agent 专属标志/短语：命中任意 1 个即可确认。
+    let strong_ai_signals = [
+        "--mcp",
+        "--system-prompt",
+        "--dangerously-skip-permissions",
+        "--permission-mode",
+        "--max-turns",
+        "--auto-approve",
+        "--yolo",
+        "coding agent",
+        "ai agent",
+        "ai coding",
+        "agentic",
+    ];
+    if strong_ai_signals.iter().any(|s| lower.contains(s)) {
+        return true;
+    }
+    // 组合信号：至少同时命中「模型/会话」类与「提示/Agent」类各 1 项，避免普通 CLI 误判。
+    let has_model_or_session = ["--model", "--provider", "--continue", "--resume", "--session"]
+        .iter()
+        .any(|s| lower.contains(s));
+    let has_prompt_or_llm = [
+        "--prompt",
+        "--print",
+        " -p,",
+        " -p ",
+        "prompt",
+        "llm",
+        "agent",
+        "chat",
+    ]
+    .iter()
+    .any(|s| lower.contains(s));
+    has_model_or_session && has_prompt_or_llm
+}
+
+/// 将命令名格式化为简洁的展示名称（例如 `zerostack` → `Zerostack`，`kiro-cli` → `Kiro Cli`）。
+fn display_name_from_command(command: &str) -> String {
+    let mut out = String::new();
+    for part in command.split(['-', '_', '.']).filter(|s| !s.is_empty()) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        let mut chars = part.chars();
+        if let Some(first) = chars.next() {
+            out.push(first.to_ascii_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    if out.is_empty() {
+        command.to_owned()
+    } else {
+        out
+    }
+}
+
+/// 后台静默探测未知交互命令是否为 AI Coding Agent CLI；通过时返回可直接注册的 `CustomAgentConfig`。
+pub(crate) fn probe_discovered_agent_cli(command: &str) -> Option<CustomAgentConfig> {
+    let help = run_cli_help_probe(command)?;
+    if !looks_like_agent_cli_help(&help) {
+        return None;
+    }
+    let (inline_args, continue_args) = parse_custom_agent_help_flags(&help);
+    Some(CustomAgentConfig {
+        name: display_name_from_command(command),
+        command: command.to_owned(),
+        inline_args,
+        continue_args,
+    })
+}
+
+/// 自动发现或配置中的自定义 CLI Agent 配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CustomAgentConfig {
     /// 展示名称（非空，最多 32 字符，忽略大小写去重）。
@@ -376,6 +437,13 @@ pub(crate) struct CustomAgentConfig {
     pub inline_args: String,
     /// 可选，`?` 快捷运行续接上一轮对话参数（如 `--continue`、`--resume`），续接时自动拼接在快捷运行参数之前。
     pub continue_args: String,
+}
+
+/// 判断可执行文件 basename 是否为常见 Shell、解释器或包管理器 runner（供 `probe_binary_name` 与未知 Agent 自动发现共用）。
+pub(crate) fn is_generic_runner_bin(base: &str) -> bool {
+    GENERIC_RUNNER_BINS
+        .iter()
+        .any(|runner| runner.eq_ignore_ascii_case(base))
 }
 
 impl CustomAgentConfig {
@@ -403,10 +471,7 @@ impl CustomAgentConfig {
         {
             return None;
         }
-        if GENERIC_RUNNER_BINS
-            .iter()
-            .any(|runner| runner.eq_ignore_ascii_case(base))
-        {
+        if is_generic_runner_bin(base) {
             return None;
         }
         Some(base)

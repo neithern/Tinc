@@ -174,6 +174,40 @@ pub(super) struct TextInputRow<'a> {
 }
 
 /// 绘制通用单行文本输入设置行（自动处理标题、重置链接、聚焦外框、IME 光标与点击命中）。
+/// 在指定矩形内绘制设置页单行文本输入框并注册命中区域（供标准文本行与行内重命名共用）。
+pub(super) fn draw_settings_text_box(
+    app: &mut App,
+    frame: &mut Frame<'_>,
+    rect: Rect,
+    clip: Rect,
+    field_kind: SettingsTextField,
+    placeholder: &str,
+) {
+    let bg = app.theme_state.palette.editor_bg;
+    let focused =
+        app.window_host.flags.focused && app.focus == Focus::SettingsField(field_kind);
+    field_box(app, frame, rect, bg, focused, false);
+    let area = Rect::new(
+        rect.x + 8.0,
+        rect.y,
+        (rect.w - 16.0).max(0.0),
+        rect.h,
+    );
+    let mut field = app
+        .settings
+        .text_field_mut(field_kind)
+        .map(std::mem::take)
+        .unwrap_or_default();
+    let caret = draw_bar_field(app, frame, area, &mut field, placeholder, focused);
+    if let Some(slot) = app.settings.text_field_mut(field_kind) {
+        *slot = field;
+    }
+    if caret.is_some() {
+        app.ime.cursor = caret;
+    }
+    push_clipped_hit(&mut app.settings.hits, rect, clip, field_kind.hit());
+}
+
 pub(super) fn draw_text_input_row(
     app: &mut App,
     frame: &mut Frame<'_>,
@@ -181,8 +215,6 @@ pub(super) fn draw_text_input_row(
     clip: Rect,
     spec: TextInputRow<'_>,
 ) {
-    let palette = std::sync::Arc::clone(&app.theme_state.palette);
-    let p = &*palette;
     let ctrl_w = spec.max_w.min((row.w * spec.width_ratio).max(spec.min_w));
     let rect = Rect::new(
         (row.right() - SETTINGS_INSET - ctrl_w).round(),
@@ -196,27 +228,7 @@ pub(super) fn draw_text_input_row(
         RowMeta::new(row, clip, spec.label, spec.key),
         rect.x,
     );
-    let focused = app.window_host.flags.focused && app.focus == Focus::SettingsField(spec.field);
-    field_box(app, frame, rect, p.editor_bg, focused, false);
-    let area = Rect::new(
-        rect.x + 8.0,
-        rect.y,
-        (rect.w - 16.0).max(0.0),
-        rect.h,
-    );
-    let mut field = app
-        .settings
-        .text_field_mut(spec.field)
-        .map(std::mem::take)
-        .unwrap_or_default();
-    let caret = draw_bar_field(app, frame, area, &mut field, spec.placeholder, focused);
-    if let Some(slot) = app.settings.text_field_mut(spec.field) {
-        *slot = field;
-    }
-    if caret.is_some() {
-        app.ime.cursor = caret;
-    }
-    push_clipped_hit(&mut app.settings.hits, rect, clip, spec.field.hit());
+    draw_settings_text_box(app, frame, rect, clip, spec.field, spec.placeholder);
 }
 
 /// 带状态副标题与右侧操作按钮的设置行尾部配置（供集成页、Agent 页与关于页共用）。
@@ -429,7 +441,7 @@ pub(super) fn draw_search_results(
 
     if !drew_any {
         let row = Rect::new(x + SETTINGS_INSET, y, w - SETTINGS_INSET, SETTINGS_ROW);
-        ui_text(frame, app, row.x, row, tr("未找到匹配的设置", "No matching settings found"), p.text_muted, clip);
+        ui_text(frame, app, row.x, row, tr("无匹配设置", "No matching settings"), p.text_muted, clip);
         return row.bottom();
     }
     y

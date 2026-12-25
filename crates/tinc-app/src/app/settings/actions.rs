@@ -143,7 +143,7 @@ pub(crate) fn apply_hit(
                 }
                 ui.page = page;
                 ui.scroll = 0.0;
-                ui.scroll_to_bottom = false;
+                ui.clear_custom_agent_rename();
                 ui.about_logo_at = (page == Page::About).then(Instant::now);
                 if page == Page::Agent {
                     ui.agent_notice = None;
@@ -442,76 +442,31 @@ pub(crate) fn apply_hit(
         }
         Hit::DefaultAgentMenu => HitEffect::OpenDefaultAgentMenu,
         Hit::AgentExtraArgsInput => HitEffect::FocusField(SettingsTextField::AgentExtraArgs),
-        Hit::AddCustomAgent => {
-            if ui.custom_agent_form.open {
-                ui.custom_agent_form.reset();
-                HitEffect::None
-            } else if prefs.custom_agents.len() >= prefs::MAX_CUSTOM_AGENTS {
-                HitEffect::None
+        Hit::RenameCustomAgent(idx) => {
+            if ui.custom_agent_rename_idx == Some(idx) {
+                if commit_custom_agent_rename_in(ui, prefs) {
+                    HitEffect::PrefsChanged
+                } else {
+                    HitEffect::None
+                }
+            } else if let Some(agent) = prefs.custom_agents.get(idx) {
+                ui.custom_agent_rename.set_text(&agent.name);
+                ui.custom_agent_rename.select_all();
+                ui.custom_agent_rename_idx = Some(idx);
+                HitEffect::FocusField(SettingsTextField::CustomAgentRename)
             } else {
-                ui.custom_agent_form.open_add();
-                ui.scroll_to_bottom = true;
-                HitEffect::FocusField(SettingsTextField::CustomAgentName)
+                HitEffect::None
             }
         }
+        Hit::CustomAgentRenameInput => HitEffect::FocusField(SettingsTextField::CustomAgentRename),
         Hit::DeleteCustomAgent(idx) => {
             if idx < prefs.custom_agents.len() {
+                ui.clear_custom_agent_rename();
                 prefs.custom_agents.remove(idx);
-                ui.custom_agent_form.error = None;
                 HitEffect::PrefsChanged
             } else {
                 HitEffect::None
             }
-        }
-        Hit::CustomAgentNameInput => HitEffect::FocusField(SettingsTextField::CustomAgentName),
-        Hit::CustomAgentCommandInput => {
-            HitEffect::FocusField(SettingsTextField::CustomAgentCommand)
-        }
-        Hit::CustomAgentCancel => {
-            ui.custom_agent_form.reset();
-            HitEffect::None
-        }
-        Hit::CustomAgentSave => {
-            if ui.custom_agent_form.probing {
-                return HitEffect::None;
-            }
-            if prefs.custom_agents.len() >= prefs::MAX_CUSTOM_AGENTS {
-                ui.custom_agent_form.error = Some(
-                    tr("最多支持添加 16 个自定义 Agent", "Up to 16 custom Agents are supported")
-                        .to_owned(),
-                );
-                return HitEffect::None;
-            }
-            let name = ui.custom_agent_form.name.text().trim();
-            let command = ui.custom_agent_form.command.text().trim();
-            if name.is_empty() {
-                ui.custom_agent_form.error =
-                    Some(tr("请输入 Agent 名称", "Please enter an Agent name").to_owned());
-                return HitEffect::FocusField(SettingsTextField::CustomAgentName);
-            }
-            if name.chars().count() > prefs::MAX_CUSTOM_AGENT_NAME_CHARS {
-                ui.custom_agent_form.error = Some(
-                    tr("名称最多 32 个字符", "Name must be at most 32 characters").to_owned(),
-                );
-                return HitEffect::FocusField(SettingsTextField::CustomAgentName);
-            }
-            if command.is_empty() {
-                ui.custom_agent_form.error =
-                    Some(tr("请输入启动命令", "Please enter a launch command").to_owned());
-                return HitEffect::FocusField(SettingsTextField::CustomAgentCommand);
-            }
-            if prefs
-                .custom_agents
-                .iter()
-                .any(|a| a.name.eq_ignore_ascii_case(name))
-            {
-                ui.custom_agent_form.error = Some(
-                    tr("已存在同名自定义 Agent", "A custom Agent with this name already exists")
-                        .to_owned(),
-                );
-                return HitEffect::FocusField(SettingsTextField::CustomAgentName);
-            }
-            HitEffect::ProbeCustomAgent
         }
         Hit::InlineAgentAttachErrorContext => {
             prefs.inline_agent_attach_error_context = !prefs.inline_agent_attach_error_context;
@@ -1173,6 +1128,40 @@ pub(crate) fn toggle_fallback_font(current: Option<&str>, name: &str) -> Option<
     Some(list.join(", "))
 }
 
+/// 提交正在进行的自定义 Agent 行内重命名（非空、不超过 32 字符且不与其他项忽略大小写重名时生效）。
+pub(crate) fn commit_custom_agent_rename_in(
+    ui: &mut SettingsUi,
+    prefs: &mut prefs::TincPrefs,
+) -> bool {
+    let Some(idx) = ui.custom_agent_rename_idx.take() else {
+        return false;
+    };
+    let next: String = ui
+        .custom_agent_rename
+        .text()
+        .trim()
+        .chars()
+        .take(prefs::MAX_CUSTOM_AGENT_NAME_CHARS)
+        .collect();
+    ui.custom_agent_rename.set_text("");
+    if next.is_empty() || idx >= prefs.custom_agents.len() {
+        return false;
+    }
+    if prefs.custom_agents[idx].name == next {
+        return false;
+    }
+    if prefs
+        .custom_agents
+        .iter()
+        .enumerate()
+        .any(|(i, a)| i != idx && a.name.eq_ignore_ascii_case(&next))
+    {
+        return false;
+    }
+    prefs.custom_agents[idx].name = next;
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1250,42 +1239,130 @@ mod tests {
     }
 
     #[test]
-    fn custom_agent_save_triggers_help_probe() {
+    fn delete_custom_agent_removes_entry_and_marks_prefs_changed() {
         let mut config = Config::default();
         let mut prefs = TincPrefs::default();
+        prefs.custom_agents.push(prefs::CustomAgentConfig {
+            name: "Forge".to_owned(),
+            command: "forge".to_owned(),
+            inline_args: "-p".to_owned(),
+            continue_args: "--continue".to_owned(),
+        });
         let mut ui = SettingsUi::default();
         let mut hc = HcConfig::default();
         let themes = crate::theme::Themes::built_in();
 
-        assert!(matches!(
+        assert_eq!(
             apply_hit(
                 &mut ui,
-                Hit::AddCustomAgent,
+                Hit::DeleteCustomAgent(0),
                 &mut config,
                 &mut hc,
                 &mut prefs,
                 &themes,
             ),
-            HitEffect::FocusField(SettingsTextField::CustomAgentName)
-        ));
-        assert!(ui.custom_agent_form.open);
-        assert!(ui.scroll_to_bottom);
-
-        // 保存时触发后台 --help 探测，未探测通过前不直接写入 prefs
-        ui.custom_agent_form.name.set_text("Forge");
-        ui.custom_agent_form.command.set_text("forge");
-        assert!(matches!(
-            apply_hit(
-                &mut ui,
-                Hit::CustomAgentSave,
-                &mut config,
-                &mut hc,
-                &mut prefs,
-                &themes,
-            ),
-            HitEffect::ProbeCustomAgent
-        ));
+            HitEffect::PrefsChanged
+        );
         assert!(prefs.custom_agents.is_empty());
+        assert_eq!(
+            apply_hit(
+                &mut ui,
+                Hit::DeleteCustomAgent(0),
+                &mut config,
+                &mut hc,
+                &mut prefs,
+                &themes,
+            ),
+            HitEffect::None
+        );
+    }
+
+    #[test]
+    fn rename_custom_agent_updates_name_and_rejects_duplicates_or_empty() {
+        let mut config = Config::default();
+        let mut prefs = TincPrefs::default();
+        prefs.custom_agents.push(prefs::CustomAgentConfig {
+            name: "Killi".to_owned(),
+            command: "killi".to_owned(),
+            inline_args: "-p".to_owned(),
+            continue_args: "--continue".to_owned(),
+        });
+        prefs.custom_agents.push(prefs::CustomAgentConfig {
+            name: "Zerostack".to_owned(),
+            command: "zerostack".to_owned(),
+            inline_args: "-p".to_owned(),
+            continue_args: "--continue".to_owned(),
+        });
+        let mut ui = SettingsUi::default();
+        let mut hc = HcConfig::default();
+        let themes = crate::theme::Themes::built_in();
+
+        // 点击重命名按钮进入编辑态并预填原名称
+        assert_eq!(
+            apply_hit(
+                &mut ui,
+                Hit::RenameCustomAgent(0),
+                &mut config,
+                &mut hc,
+                &mut prefs,
+                &themes,
+            ),
+            HitEffect::FocusField(SettingsTextField::CustomAgentRename)
+        );
+        assert_eq!(ui.custom_agent_rename_idx, Some(0));
+        assert_eq!(ui.custom_agent_rename.text(), "Killi");
+
+        // 合法新名称提交成功
+        ui.custom_agent_rename.set_text("  Killi Dev  ");
+        assert_eq!(
+            apply_hit(
+                &mut ui,
+                Hit::RenameCustomAgent(0),
+                &mut config,
+                &mut hc,
+                &mut prefs,
+                &themes,
+            ),
+            HitEffect::PrefsChanged
+        );
+        assert_eq!(ui.custom_agent_rename_idx, None);
+        assert_eq!(prefs.custom_agents[0].name, "Killi Dev");
+
+        // 与另一项忽略大小写重名时拒绝修改
+        apply_hit(
+            &mut ui,
+            Hit::RenameCustomAgent(0),
+            &mut config,
+            &mut hc,
+            &mut prefs,
+            &themes,
+        );
+        ui.custom_agent_rename.set_text("zerostack");
+        assert_eq!(
+            apply_hit(
+                &mut ui,
+                Hit::RenameCustomAgent(0),
+                &mut config,
+                &mut hc,
+                &mut prefs,
+                &themes,
+            ),
+            HitEffect::None
+        );
+        assert_eq!(prefs.custom_agents[0].name, "Killi Dev");
+
+        // 空白名称拒绝修改
+        apply_hit(
+            &mut ui,
+            Hit::RenameCustomAgent(0),
+            &mut config,
+            &mut hc,
+            &mut prefs,
+            &themes,
+        );
+        ui.custom_agent_rename.set_text("   ");
+        assert!(!commit_custom_agent_rename_in(&mut ui, &mut prefs));
+        assert_eq!(prefs.custom_agents[0].name, "Killi Dev");
     }
 }
 

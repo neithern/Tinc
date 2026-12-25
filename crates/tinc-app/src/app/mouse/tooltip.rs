@@ -152,6 +152,10 @@ impl TincApp {
                         "切换为 Herdr 后端以支持远程机器与跨端接管",
                         "Switch to Herdr for remote machines & cross-device sync",
                     ),
+                    Some(ToastActionKind::AddDiscoveredAgent(_)) => tr(
+                        "一键添加为自定义 Agent",
+                        "Add as a custom Agent",
+                    ),
                     Some(ToastActionKind::OpenUrl(_)) | None => {
                         tr("在浏览器中打开", "Open in Browser")
                     }
@@ -223,14 +227,11 @@ impl TincApp {
         Some(match hit {
             settings::Hit::Close => (tr("关闭", "Close"), Some(Cow::Borrowed("Esc"))),
             settings::Hit::RefreshAgents => (tr("重新检测", "Refresh"), None),
-            settings::Hit::AddCustomAgent => (
-                if !self.settings.custom_agent_form.open
-                    && self.prefs_state.prefs.custom_agents.len()
-                        >= settings::prefs::MAX_CUSTOM_AGENTS
-                {
-                    tr("已达上限（16）", "Limit reached (16)")
+            settings::Hit::RenameCustomAgent(idx) => (
+                if self.settings.custom_agent_rename_idx == Some(idx) {
+                    tr("保存", "Save")
                 } else {
-                    tr("添加 Agent", "Add Agent")
+                    tr("重命名", "Rename")
                 },
                 None,
             ),

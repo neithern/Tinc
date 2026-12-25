@@ -125,8 +125,8 @@ pub(super) fn draw_about_page(
         (
             tr("多 Agent 集成", "Multi-Agent Setup"),
             tr(
-                "内置与自定义 Agent，支持一键配置 Skill 与本地/远程 Hooks",
-                "Built-in & custom Agents with one-click Skill & local/remote Hooks",
+                "内置/自定义 Agent、自动发现一键添加及 Skill/Hooks 配置",
+                "Built-in & custom Agents, auto-discovery Toast & Skill/Hooks",
             ),
         ),
         (

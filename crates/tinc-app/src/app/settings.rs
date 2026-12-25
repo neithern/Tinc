@@ -644,18 +644,12 @@ pub(crate) enum Hit {
     CopyRemoteHooks,
     /// 复制「Agent」页无交互命令模板预览到剪贴板。
     CopyCommandPreview,
-    /// 展开「自定义 Agent」新增内联表单。
-    AddCustomAgent,
+    /// 重命名指定下标的用户自定义 Agent（编辑态下再次点击确认保存）。
+    RenameCustomAgent(usize),
+    /// 点击「自定义 Agent」行内重命名输入框。
+    CustomAgentRenameInput,
     /// 删除指定下标的用户自定义 Agent。
     DeleteCustomAgent(usize),
-    /// 点击「自定义 Agent」表单的名称输入框。
-    CustomAgentNameInput,
-    /// 点击「自定义 Agent」表单的启动命令输入框。
-    CustomAgentCommandInput,
-    /// 提交保存「自定义 Agent」表单。
-    CustomAgentSave,
-    /// 取消关闭「自定义 Agent」表单。
-    CustomAgentCancel,
     /// 切换在普通模式下 `Shift+Enter` 发送 `CSI 13;2u`。
     ShiftEnterNewline,
     /// 打开全局配置文件（`config.json`）。
@@ -792,10 +786,8 @@ pub(crate) enum SettingsTextField {
     HcPath,
     /// 「Agent」页的附加 CLI 参数输入框。
     AgentExtraArgs,
-    /// 「Agent」页自定义 Agent 表单名称输入框。
-    CustomAgentName,
-    /// 「Agent」页自定义 Agent 表单启动命令输入框。
-    CustomAgentCommand,
+    /// 「Agent」页自定义 Agent 行内重命名输入框。
+    CustomAgentRename,
 }
 
 impl SettingsTextField {
@@ -805,14 +797,8 @@ impl SettingsTextField {
             Self::Search => Hit::Search,
             Self::HcPath => Hit::HcPathInput,
             Self::AgentExtraArgs => Hit::AgentExtraArgsInput,
-            Self::CustomAgentName => Hit::CustomAgentNameInput,
-            Self::CustomAgentCommand => Hit::CustomAgentCommandInput,
+            Self::CustomAgentRename => Hit::CustomAgentRenameInput,
         }
-    }
-
-    /// 是否属于「添加自定义 Agent」内联表单中的字段。
-    pub(crate) const fn is_custom_agent_form(self) -> bool {
-        matches!(self, Self::CustomAgentName | Self::CustomAgentCommand)
     }
 }
 
@@ -838,8 +824,6 @@ pub(crate) enum HitEffect {
     OpenStartFolderMenu,
     /// 点击了「默认 Agent」选择框，需要弹出原生菜单。
     OpenDefaultAgentMenu,
-    /// 非 ACP 自定义 Agent 提交后，需在后台执行 `<command> --help` 验证并自动探测参数。
-    ProbeCustomAgent,
     /// 点击了多选设置下拉框，需要弹出对应原生菜单。
     OpenSettingMenu(SettingKey),
     /// 点击了「设为默认终端 / 恢复系统终端」。
@@ -905,12 +889,6 @@ pub(crate) enum SettingsActionResult {
     PtyDaemonPruned {
         result: Result<Option<tinc_pty::client::DaemonProbeInfo>, String>,
     },
-    CustomAgentProbed {
-        generation: u64,
-        name: String,
-        command: String,
-        result: Result<(String, String), String>,
-    },
     #[cfg(target_os = "macos")]
     DefaultTerminalToggled(bool),
 }
@@ -919,14 +897,12 @@ pub(crate) enum SettingsActionResult {
 ///
 /// `changed` 驱动通知/重绘；`agents_updated` 仅在 `AgentInstalled` 成功刷新
 /// `installed_agents` 时为 `true`，调用方据此决定是否标记 Agent 探测完成并广播。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SettingsActionUpdate {
     /// 是否有后台设置操作结果被处理（需要刷新提示与重绘）。
     pub(crate) changed: bool,
     /// 是否由成功的 Agent 安装刷新了 `installed_agents`。
     pub(crate) agents_updated: bool,
-    /// 后台 `--help` 探测通过后待写入偏好的自定义 Agent 配置。
-    pub(crate) custom_agent_added: Option<prefs::CustomAgentConfig>,
 }
 
 /// 「关于」页图标首次入场时长（毫秒）。
@@ -956,48 +932,6 @@ pub(crate) fn about_logo_next_delay_for(ms: f32) -> Duration {
 /// 设置「集成」页后台探测结果的缓存有效期（TTL），避免反复切页重复扫描。
 const INTEGRATION_PROBE_TTL: Duration = Duration::from_secs(30);
 
-/// 设置页「自定义 Agent」内联新增表单状态（位于 `Box<SettingsUi>` 内，不增加 `TincApp` 体积）。
-#[derive(Default)]
-pub(crate) struct CustomAgentForm {
-    /// 表单是否展开。
-    pub open: bool,
-    /// 展示名称输入框（最多 32 字符）。
-    pub name: TextField,
-    /// 交互式启动命令输入框。
-    pub command: TextField,
-    /// 是否正在后台执行 `<command> --help` 验证与参数探测。
-    pub probing: bool,
-    /// 探测代际号（取消、重置或重新提交时递增，丢弃过期回包）。
-    pub probe_gen: u64,
-    /// 表单校验或探测失败错误提示（双语）。
-    pub error: Option<String>,
-}
-
-impl CustomAgentForm {
-    pub(crate) fn reset(&mut self) {
-        self.open = false;
-        self.name.set_text("");
-        self.command.set_text("");
-        self.probing = false;
-        self.probe_gen = self.probe_gen.wrapping_add(1);
-        self.error = None;
-    }
-
-    pub(crate) fn open_add(&mut self) {
-        self.reset();
-        self.open = true;
-    }
-
-    /// 用户编辑表单文本时清除错误提示；若正处于后台 `--help` 探测中则自动递增代际号取消旧探测。
-    pub(crate) fn mark_edited(&mut self) {
-        self.error = None;
-        if self.probing {
-            self.probing = false;
-            self.probe_gen = self.probe_gen.wrapping_add(1);
-        }
-    }
-}
-
 /// 设置浮层状态。
 pub(crate) struct SettingsUi {
     /// 是否打开。
@@ -1010,14 +944,14 @@ pub(crate) struct SettingsUi {
     pub hc_path: TextField,
     /// 「Agent」页的附加 CLI 参数输入框（位于 `Box<SettingsUi>` 内，不增加 `TincApp` 内联体积）。
     pub agent_extra_args: TextField,
-    /// 「Agent」页自定义 Agent 内联表单状态。
-    pub custom_agent_form: CustomAgentForm,
+    /// 「Agent」页正在行内重命名的自定义 Agent 下标。
+    pub custom_agent_rename_idx: Option<usize>,
+    /// 「Agent」页自定义 Agent 行内重命名输入框。
+    pub custom_agent_rename: TextField,
     /// 右侧内容滚动偏移（逻辑像素）。
     pub scroll: f32,
     /// 上次绘制计算出的最大滚动量。
     pub max_scroll: f32,
-    /// 下一帧计算出最新 `max_scroll` 后自动滚动到最底部（用于展开底部「添加自定义 Agent」表单）。
-    pub scroll_to_bottom: bool,
     /// 鼠标悬停的部件。
     pub hover: Option<Hit>,
     /// 键盘导航当前聚焦的命中目标（用于 Tab/方向键 + Enter 操作设置页）。
@@ -1096,10 +1030,10 @@ impl Default for SettingsUi {
             search: TextField::default(),
             hc_path: TextField::default(),
             agent_extra_args: TextField::default(),
-            custom_agent_form: CustomAgentForm::default(),
+            custom_agent_rename_idx: None,
+            custom_agent_rename: TextField::default(),
             scroll: 0.0,
             max_scroll: 0.0,
-            scroll_to_bottom: false,
             hover: None,
             keyboard_hit: None,
             hits: Vec::new(),
@@ -1144,32 +1078,42 @@ impl Default for SettingsUi {
 const BACKDROP_PTY_THROTTLE: Duration = Duration::from_millis(300);
 
 impl SettingsUi {
-    /// 获取指定设置页文本输入框的只读引用（设置页关闭或自定义表单未展开时返回 `None`）。
+    /// 获取指定设置页文本输入框的只读引用（设置页关闭或重命名未激活时返回 `None`）。
     pub(crate) fn text_field(&self, field: SettingsTextField) -> Option<&TextField> {
-        if !self.open || (field.is_custom_agent_form() && !self.custom_agent_form.open) {
+        if !self.open
+            || (field == SettingsTextField::CustomAgentRename
+                && self.custom_agent_rename_idx.is_none())
+        {
             return None;
         }
         Some(match field {
             SettingsTextField::Search => &self.search,
             SettingsTextField::HcPath => &self.hc_path,
             SettingsTextField::AgentExtraArgs => &self.agent_extra_args,
-            SettingsTextField::CustomAgentName => &self.custom_agent_form.name,
-            SettingsTextField::CustomAgentCommand => &self.custom_agent_form.command,
+            SettingsTextField::CustomAgentRename => &self.custom_agent_rename,
         })
     }
 
-    /// 获取指定设置页文本输入框的可变引用（设置页关闭或自定义表单未展开时返回 `None`）。
+    /// 获取指定设置页文本输入框的可变引用（设置页关闭或重命名未激活时返回 `None`）。
     pub(crate) fn text_field_mut(&mut self, field: SettingsTextField) -> Option<&mut TextField> {
-        if !self.open || (field.is_custom_agent_form() && !self.custom_agent_form.open) {
+        if !self.open
+            || (field == SettingsTextField::CustomAgentRename
+                && self.custom_agent_rename_idx.is_none())
+        {
             return None;
         }
         Some(match field {
             SettingsTextField::Search => &mut self.search,
             SettingsTextField::HcPath => &mut self.hc_path,
             SettingsTextField::AgentExtraArgs => &mut self.agent_extra_args,
-            SettingsTextField::CustomAgentName => &mut self.custom_agent_form.name,
-            SettingsTextField::CustomAgentCommand => &mut self.custom_agent_form.command,
+            SettingsTextField::CustomAgentRename => &mut self.custom_agent_rename,
         })
+    }
+
+    /// 取消自定义 Agent 行内重命名并清空临时缓冲。
+    pub(crate) fn clear_custom_agent_rename(&mut self) {
+        self.custom_agent_rename_idx = None;
+        self.custom_agent_rename.set_text("");
     }
 }
 
@@ -1396,35 +1340,6 @@ impl SettingsUi {
         });
     }
 
-    /// 在后台线程执行 `<command> --help` 验证自定义 CLI Agent 并探测 `-p` / `--continue`。
-    pub(crate) fn spawn_probe_custom_agent(
-        &mut self,
-        name: String,
-        command: String,
-        wake: Arc<dyn Fn() + Send + Sync>,
-    ) {
-        self.custom_agent_form.probing = true;
-        self.custom_agent_form.error = None;
-        self.custom_agent_form.probe_gen = self.custom_agent_form.probe_gen.wrapping_add(1);
-        let generation = self.custom_agent_form.probe_gen;
-        let tx = self.action_tx.clone();
-        if !crate::worker::run_blocking(move || {
-            let result = prefs::probe_custom_agent_cli_help(&command);
-            let _ = tx.send(SettingsActionResult::CustomAgentProbed {
-                generation,
-                name,
-                command,
-                result,
-            });
-            wake();
-        }) {
-            self.custom_agent_form.probing = false;
-            self.custom_agent_form.error = Some(
-                tr("后台任务队列繁忙，请重试", "Background worker busy, please retry").to_owned(),
-            );
-        }
-    }
-
     /// 非阻塞消费后台设置操作结果，返回本次的 UI 更新摘要。
     pub(crate) fn poll_action(&mut self) -> SettingsActionUpdate {
         let mut items = Vec::new();
@@ -1434,7 +1349,6 @@ impl SettingsUi {
         let mut update = SettingsActionUpdate {
             changed: !items.is_empty(),
             agents_updated: false,
-            custom_agent_added: None,
         };
         for item in items {
             match item {
@@ -1484,33 +1398,6 @@ impl SettingsUi {
                         }
                     }
                 }
-                SettingsActionResult::CustomAgentProbed {
-                    generation,
-                    name,
-                    command,
-                    result,
-                } => {
-                    if generation != self.custom_agent_form.probe_gen
-                        || !self.custom_agent_form.open
-                    {
-                        continue;
-                    }
-                    self.custom_agent_form.probing = false;
-                    match result {
-                        Ok((inline_args, continue_args)) => {
-                            self.custom_agent_form.reset();
-                            update.custom_agent_added = Some(prefs::CustomAgentConfig {
-                                name,
-                                command,
-                                inline_args,
-                                continue_args,
-                            });
-                        }
-                        Err(err) => {
-                            self.custom_agent_form.error = Some(err);
-                        }
-                    }
-                }
                 #[cfg(target_os = "macos")]
                 SettingsActionResult::DefaultTerminalToggled(actual) => {
                     self.toggling_default_terminal = false;
@@ -1534,7 +1421,7 @@ impl SettingsUi {
         self.open = false;
         self.hover = None;
         self.keyboard_hit = None;
-        self.scroll_to_bottom = false;
+        self.clear_custom_agent_rename();
         self.hits.clear();
         self.search.set_text("");
         self.about_logo_at = None;
@@ -1594,8 +1481,9 @@ pub(crate) use actions::{
     setting_menu_entries, start_folder_menu_entries, term_font_menu_entries, ui_font_menu_entries,
 };
 pub(crate) use actions::{
-    apply_hit, apply_setting_choice, choose_primary_font, format_shell_command, is_changed,
-    is_setting_enabled, setting_choice_label, toggle_fallback_font,
+    apply_hit, apply_setting_choice, choose_primary_font, commit_custom_agent_rename_in,
+    format_shell_command, is_changed, is_setting_enabled, setting_choice_label,
+    toggle_fallback_font,
 };
 pub(crate) use prefs::{
     AgentNotifyMode, BellMode, Osc52Policy, QuickTerminalHotkey, QuickTerminalPosition, TincPrefs,

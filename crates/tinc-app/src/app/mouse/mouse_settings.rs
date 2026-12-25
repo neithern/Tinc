@@ -91,6 +91,14 @@ impl TincApp {
         hit: settings::Hit,
         pointer_click: Option<(f32, f32, u8)>,
     ) {
+        if let settings::Hit::RenameCustomAgent(idx) = hit
+            && self
+                .settings
+                .custom_agent_rename_idx
+                .is_some_and(|prev| prev != idx)
+        {
+            self.commit_custom_agent_rename();
+        }
         let effect = settings::apply_hit(
             &mut self.settings,
             hit,
@@ -114,6 +122,9 @@ impl TincApp {
                             != settings::Hit::Reset(settings::SettingKey::InlineAgentExtraArgs) =>
                     {
                         self.commit_agent_extra_args();
+                    }
+                    settings::SettingsTextField::CustomAgentRename => {
+                        self.commit_custom_agent_rename();
                     }
                     _ => {}
                 }
@@ -142,32 +153,28 @@ impl TincApp {
                 self.request_redraw();
             }
             settings::HitEffect::PrefsChanged => {
+                if matches!(
+                    hit,
+                    settings::Hit::RenameCustomAgent(_) | settings::Hit::DeleteCustomAgent(_)
+                ) {
+                    self.invalidate_agent_panel_cache();
+                }
                 self.apply_prefs_change(true);
             }
             settings::HitEffect::FocusField(field) => {
-                self.focus_settings_text_field(Focus::SettingsField(field), pointer_click);
+                if matches!(hit, settings::Hit::RenameCustomAgent(_)) {
+                    self.set_focus(Focus::SettingsField(field));
+                    self.settings.custom_agent_rename.select_all();
+                    self.reset_blink();
+                } else {
+                    self.focus_settings_text_field(Focus::SettingsField(field), pointer_click);
+                }
             }
             settings::HitEffect::OpenUiFontMenu => self.show_ui_font_menu(),
             settings::HitEffect::OpenTermFontMenu => self.show_term_font_menu(),
             settings::HitEffect::OpenDefaultShellMenu => self.show_default_shell_menu(),
             settings::HitEffect::OpenStartFolderMenu => self.show_start_folder_menu(),
             settings::HitEffect::OpenDefaultAgentMenu => self.show_default_agent_menu(),
-            settings::HitEffect::ProbeCustomAgent => {
-                let name = self.settings.custom_agent_form.name.text().trim().to_owned();
-                let command = self
-                    .settings
-                    .custom_agent_form
-                    .command
-                    .text()
-                    .trim()
-                    .to_owned();
-                self.settings.spawn_probe_custom_agent(
-                    name,
-                    command,
-                    Arc::clone(&self.window_host.wake),
-                );
-                self.request_redraw();
-            }
             settings::HitEffect::OpenSettingMenu(key) => self.show_setting_menu(key),
             #[cfg(target_os = "macos")]
             settings::HitEffect::ToggleDefaultTerminal => {

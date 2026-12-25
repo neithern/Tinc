@@ -826,11 +826,38 @@ pub(super) fn detect_agent_from_screen_lines(lines: &[&str]) -> Option<&'static 
     None
 }
 
-/// 当窗格处于 SSH / 容器 / `hc` 等远程或套壳环境时，抽取屏幕首尾非空行进行零分配特征识别兜底。
-fn detect_agent_from_screen(tab: &TermTab) -> Option<&'static str> {
-    if !is_remote_or_container_pane(tab) {
+/// 从正在运行的 OSC 133 命令块（`block.running()`）中提取实际执行命令的 basename（跳过前置 `KEY=VAL` 环境变量赋值）。
+fn active_block_command_name(tab: &TermTab) -> Option<&str> {
+    let block = tab.blocks.last()?;
+    if !block.running() || block.text.is_empty() {
         return None;
     }
+    extract_command_basename(&block.text)
+}
+
+/// 从单条命令行文本中提取跳过前置 `KEY=VAL` 后的首个命令 basename。
+fn extract_command_basename(cmdline: &str) -> Option<&str> {
+    for raw in cmdline.split_whitespace() {
+        let tok = raw.trim_matches(|c| matches!(c, '\'' | '"'));
+        if tok.is_empty() {
+            continue;
+        }
+        // 跳过形如 `FOO=bar` 的前置环境变量赋值（路径本身不含 `=`）。
+        if let Some((k, _)) = tok.split_once('=')
+            && !k.is_empty()
+            && k.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            continue;
+        }
+        let base = tok.rsplit(['/', '\\']).next().unwrap_or(tok);
+        return (!base.is_empty()).then_some(base);
+    }
+    None
+}
+
+/// 抽取终端屏幕首 8 行 + 尾 10 行非空逻辑文本。
+fn collect_screen_edge_lines(tab: &TermTab) -> Vec<&str> {
     let mut lines: Vec<&str> = Vec::with_capacity(18);
     let mut last_head_idx = None;
     for (idx, text) in tab
@@ -862,10 +889,139 @@ fn detect_agent_from_screen(tab: &TermTab) -> Option<&'static str> {
             break;
         }
     }
+    lines
+}
+
+/// 当窗格处于 SSH / 容器 / `hc` 等远程或套壳环境时，抽取屏幕首尾非空行进行零分配特征识别兜底。
+fn detect_agent_from_screen(tab: &TermTab) -> Option<&'static str> {
+    if !is_remote_or_container_pane(tab) {
+        return None;
+    }
+    let lines = collect_screen_edge_lines(tab);
     detect_agent_from_screen_lines(&lines)
 }
 
-/// 根据前台进程名、窗口标题或远程屏幕特征轻量识别当前运行中的常见 AI Agent CLI（按词边界匹配，避免 `pi`/`amp` 等短名误判）。
+/// 提取本机窗格当前正在运行的具体非通用/非远程命令名（优先 OSC 133 命令行首词，
+/// 若首词为 `env`/`npx`/`sudo` 等通用包装器则回退前台进程名）。
+fn concrete_local_command_name(tab: &TermTab) -> Option<&str> {
+    let is_concrete = |cmd: &str| {
+        let lower = cmd.to_ascii_lowercase();
+        !super::settings::prefs::is_generic_runner_bin(&lower)
+            && !is_remote_or_container_process(&lower)
+    };
+    active_block_command_name(tab)
+        .filter(|cmd| is_concrete(cmd))
+        .or_else(|| {
+            let p = tab.process.trim();
+            (!p.is_empty() && is_concrete(p)).then_some(p)
+        })
+}
+
+/// 是否允许用窗口标题关键字兜底识别 Agent：
+/// 仅在远程/容器窗格，或本机无法获知具体非通用二进制名（如 `node`/`python3` 运行脚本）时允许；
+/// 否则当本机已明确运行 `killi`/`vim`/`git` 等具体程序时，避免标题里的模型名或目录名造成误判。
+fn allow_title_fallback(tab: &TermTab) -> bool {
+    is_remote_or_container_pane(tab) || concrete_local_command_name(tab).is_none()
+}
+
+/// 当本机窗格运行了一个不在内置与已配置清单中的未知交互命令时，返回 `(命令名, 是否立即探测)`：
+/// - 进入 alt-screen、开启鼠标上报或主动发出 `OSC 7501` 时 `immediate = true`；
+/// - 普通行内 REPL 则 `immediate = false`（由调用方等待持续运行 ≥2 秒后再静默跑 `--help`，避免短命命令误触）。
+pub(crate) fn unknown_interactive_command_candidate(
+    tab: &TermTab,
+    custom_agents: &[super::settings::prefs::CustomAgentConfig],
+) -> Option<(String, bool)> {
+    if is_idle_shell_prompt(tab) {
+        return None;
+    }
+    let osc_app = tab
+        .status
+        .as_ref()
+        .and_then(|s| s.app.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    // 优先使用真实可执行命令名（避免 OSC 7501 `app` 携带含空格或大小写不同的展示名时导致 `--help` 探测失败）。
+    let raw = concrete_local_command_name(tab).or(osc_app)?;
+    let lower = raw.to_ascii_lowercase();
+    if raw.len() < 2
+        || raw.len() > 32
+        || !raw.bytes().next().is_some_and(|b| b.is_ascii_alphanumeric())
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        || crate::agent::AgentKind::from_name(&lower).is_some()
+        || has_custom_agent(custom_agents, raw, raw)
+        || is_common_non_agent_command(&lower)
+    {
+        return None;
+    }
+    let immediate = osc_app.is_some()
+        || tab.modes.has(winc_pty::protocol::Modes::ALT_SCREEN)
+        || winc_pty::input::wants_mouse(tab.modes);
+    Some((raw.to_owned(), immediate))
+}
+
+/// 常见 Shell、运行时、容器/远程复用器与系统/开发工具黑名单
+/// （复用 `prefs::is_generic_runner_bin` 与 `is_remote_or_container_process`，避免重复维护清单）。
+fn is_common_non_agent_command(cmd: &str) -> bool {
+    super::settings::prefs::is_generic_runner_bin(cmd)
+        || is_remote_or_container_process(cmd)
+        || matches!(
+            cmd,
+            "login"
+                | "go"
+                | "rustc"
+                | "brew"
+                | "apt"
+                | "dnf"
+                | "pacman"
+                | "git"
+                | "lazygit"
+                | "gh"
+                | "scp"
+                | "sftp"
+                | "rsync"
+                | "vim"
+                | "nvim"
+                | "vi"
+                | "nano"
+                | "emacs"
+                | "less"
+                | "more"
+                | "man"
+                | "top"
+                | "htop"
+                | "btop"
+                | "ls"
+                | "ll"
+                | "cat"
+                | "bat"
+                | "rg"
+                | "grep"
+                | "fd"
+                | "find"
+                | "fzf"
+                | "sed"
+                | "awk"
+                | "jq"
+                | "curl"
+                | "wget"
+                | "make"
+                | "cmake"
+                | "ninja"
+                | "k9s"
+                | "tail"
+                | "watch"
+                | "sleep"
+                | "ping"
+                | "tinc"
+                | "tinc-pty"
+                | "acp-tty"
+        )
+}
+
+/// 根据前台进程名、OSC 133 运行中命令、窗口标题或远程屏幕特征轻量识别当前运行中的常见 AI Agent CLI
+/// （按词边界匹配，避免 `pi`/`amp` 等短名误判）。
 pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
     if is_idle_shell_prompt(tab) {
         return None;
@@ -879,6 +1035,8 @@ pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
         "copilot",
         "grok",
         "cursor-agent",
+        "qodercli",
+        "qoder",
         "qwen",
         "kimi",
         "aider",
@@ -911,8 +1069,15 @@ pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
         }
         None
     };
-    match_text(&tab.process)
-        .or_else(|| match_text(&tab.title))
+    if let Some(hit) = match_text(&tab.process)
+        .or_else(|| active_block_command_name(tab).and_then(match_text))
+    {
+        return Some(hit);
+    }
+    if !allow_title_fallback(tab) {
+        return None;
+    }
+    match_text(&tab.title)
         .or_else(|| {
             let trimmed = tab.title.trim_start();
             trimmed
@@ -926,7 +1091,7 @@ pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
         .or_else(|| detect_agent_from_screen(tab))
 }
 
-/// 按用户自定义 Agent 的 `probe_binary_name()` 匹配前台进程名或窗口标题（词边界匹配，避免子串误判），
+/// 按用户自定义 Agent 的 `probe_binary_name()` 匹配前台进程名、OSC 133 运行中命令或窗口标题（词边界匹配，避免子串误判），
 /// 命中时返回对应自定义 Agent 的展示名称（本地与 SSH 远端均生效）。
 pub(super) fn detect_custom_agent_name<'a>(
     tab: &TermTab,
@@ -935,6 +1100,7 @@ pub(super) fn detect_custom_agent_name<'a>(
     if custom_agents.is_empty() || is_idle_shell_prompt(tab) {
         return None;
     }
+    let active_cmd = active_block_command_name(tab);
     let match_bin = |text: &str, bin: &str| -> bool {
         if bin.contains('-') || bin.contains('.') {
             contains_ci(text, bin)
@@ -943,11 +1109,15 @@ pub(super) fn detect_custom_agent_name<'a>(
                 .any(|tok| tok.eq_ignore_ascii_case(bin))
         }
     };
+    let allow_title = allow_title_fallback(tab);
     for custom in custom_agents {
         let Some(bin) = custom.probe_binary_name() else {
             continue;
         };
-        if match_bin(&tab.process, bin) || match_bin(&tab.title, bin) {
+        if match_bin(&tab.process, bin)
+            || active_cmd.is_some_and(|cmd| match_bin(cmd, bin))
+            || (allow_title && match_bin(&tab.title, bin))
+        {
             return Some(custom.name.as_str());
         }
     }
@@ -984,6 +1154,20 @@ pub(crate) fn pane_agent_info_with_custom<'a>(
     let kind = crate::agent::AgentKind::from_name(raw);
     let display = kind.map_or(raw, |k| k.display_name());
     Some((kind, display))
+}
+
+/// 判断 `custom_agents` 中是否已存在同名或同可执行命令的自定义 Agent（忽略大小写）。
+pub(crate) fn has_custom_agent(
+    custom_agents: &[super::settings::prefs::CustomAgentConfig],
+    name: &str,
+    command: &str,
+) -> bool {
+    custom_agents.iter().any(|agent| {
+        agent.name.eq_ignore_ascii_case(name)
+            || agent
+                .probe_binary_name()
+                .is_some_and(|bin| bin.eq_ignore_ascii_case(command))
+    })
 }
 
 /// 返回窗格当前有效状态 `(status, inferred)`：优先原生 OSC 7501，缺失时对已识别 Agent 做轻量屏幕启发式回退。
@@ -1333,5 +1517,72 @@ mod tests {
             ]),
             None
         );
+    }
+
+    #[test]
+    fn help_introspection_and_command_extraction_discover_arbitrary_agents() {
+        use super::super::settings::prefs::looks_like_agent_cli_help;
+        assert_eq!(
+            super::extract_command_basename("DEBUG=1 /usr/local/bin/zerostack --model auto"),
+            Some("zerostack")
+        );
+        // 任意未知 AI Agent 的 --help 输出（不依赖白名单）
+        assert!(looks_like_agent_cli_help(
+            "ZeroStack - AI Coding Agent\nUsage: zerostack [OPTIONS]\n  -p, --prompt <TEXT>  Run once\n  --model <NAME>  Select model\n"
+        ));
+        assert!(looks_like_agent_cli_help(
+            "killi CLI\n  --continue  Continue last session\n  --mcp <CFG>  Attach MCP server\n"
+        ));
+        // 普通系统/开发工具 --help 不应误判
+        assert!(!looks_like_agent_cli_help(
+            "usage: git [-v | --version] [-h | --help] <command> [<args>]"
+        ));
+        assert!(!looks_like_agent_cli_help(
+            "VIM - Vi IMproved 9.1\n  -p[N]  Open N tab pages\n  --clean  Skip vimrc"
+        ));
+
+        // 本机运行未知 Agent（如 `killi`）且标题带模型名（如 `deepseek`）时，不应被误判为 DeepSeek
+        let mut tab = crate::app::terminal::TermTab::new(
+            1,
+            winc_pty::protocol::Size {
+                cols: 80,
+                rows: 24,
+                width: 0,
+                height: 0,
+            },
+        );
+        tab.process = "killi".to_owned();
+        tab.title = "killi · deepseek/deepseek-chat".to_owned();
+        assert_eq!(super::detect_agent_name(&tab), None);
+        assert_eq!(
+            super::unknown_interactive_command_candidate(&tab, &[]),
+            Some(("killi".to_owned(), false))
+        );
+
+        // OSC 7501 `app` 携带含空格展示名时，仍优先取真实命令名 `killi` 且标记立即探测
+        tab.status = Some(winc_pty::protocol::ProgramStatus {
+            state: winc_pty::protocol::StatusState::Working,
+            kind: None,
+            progress: None,
+            app: Some("Killi Agent".to_owned()),
+            title: None,
+            msg: None,
+        });
+        assert_eq!(
+            super::unknown_interactive_command_candidate(&tab, &[]),
+            Some(("killi".to_owned(), true))
+        );
+
+        // 已注册自定义 Agent `killi` 后，本机运行 `vim` 编辑 `killi` 目录文件不应因标题含 `killi` 误判
+        let custom = [super::super::settings::prefs::CustomAgentConfig {
+            name: "Killi".to_owned(),
+            command: "killi".to_owned(),
+            inline_args: "-p".to_owned(),
+            continue_args: "--continue".to_owned(),
+        }];
+        tab.status = None;
+        tab.process = "vim".to_owned();
+        tab.title = "vim ~/code/killi/README.md".to_owned();
+        assert_eq!(super::detect_custom_agent_name(&tab, &custom), None);
     }
 }

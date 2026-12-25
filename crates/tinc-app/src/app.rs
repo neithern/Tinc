@@ -671,6 +671,8 @@ pub(crate) enum ToastActionKind {
     WriteClipboard(String),
     /// 一次性引导：将终端后端切换为 `herdr-core` 以便关窗/升级后保活。
     EnableHcBackend,
+    /// 一键将后台 `--help` 已验证通过的新 Agent 添加为自定义 Agent（零延迟写入）。
+    AddDiscoveredAgent(settings::prefs::CustomAgentConfig),
 }
 
 /// 右上角 Toast 附带的可选操作按钮。
