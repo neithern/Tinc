@@ -17,6 +17,8 @@ use winc_config::Json;
 const CONNECT_SOURCES_TTL: Duration = Duration::from_secs(15);
 /// 外部 CLI 列表探测单次超时上限（1.5 秒）。
 const PROBE_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Docker Engine HTTP 响应读取上限（2 MiB）。
+const MAX_DOCKER_HTTP_BYTES: u64 = 2 * 1024 * 1024;
 /// 列表展示上限，避免极端环境下菜单或面板过长。
 const MAX_ITEMS: usize = 32;
 
@@ -258,12 +260,130 @@ fn run_cmd_capture(bin: &Path, args: &[&str], timeout: Duration) -> Option<Strin
 }
 
 fn probe_docker_containers(bin: &Path) -> Option<Vec<DockerContainer>> {
+    #[cfg(unix)]
+    if let Some(items) = probe_docker_containers_socket() {
+        return Some(items);
+    }
     let out = run_cmd_capture(
         bin,
         &["ps", "--format", "{{.Names}}\t{{.Image}}"],
         PROBE_TIMEOUT,
     )?;
     Some(parse_docker_ps_output(&out))
+}
+
+/// 枚举本机 Docker Engine Unix Socket 候选路径（若设置了非 `unix://` 的 `DOCKER_HOST` 则返回空，交由 `docker ps` 回退）。
+#[cfg(unix)]
+fn docker_socket_candidates() -> Vec<PathBuf> {
+    if let Ok(host) = std::env::var("DOCKER_HOST") {
+        let trimmed = host.trim();
+        if !trimmed.is_empty() {
+            return trimmed
+                .strip_prefix("unix://")
+                .filter(|p| !p.is_empty())
+                .map(|p| vec![PathBuf::from(p)])
+                .unwrap_or_default();
+        }
+    }
+    let mut out = Vec::with_capacity(4);
+    if let Some(home) = crate::paths::cached_home() {
+        let h = Path::new(home);
+        out.push(h.join(".orbstack/run/docker.sock"));
+        out.push(h.join(".docker/run/docker.sock"));
+        out.push(h.join(".rd/docker.sock"));
+    }
+    out.push(PathBuf::from("/var/run/docker.sock"));
+    out
+}
+
+/// 通过本机 Docker Engine Unix Socket 直接请求 `GET /containers/json`（毫秒级、零子进程）；
+/// 若本机无可用已知 Socket（如自定义 `docker context`），返回 `None` 交由 `docker ps` 兜底。
+#[cfg(unix)]
+fn probe_docker_containers_socket() -> Option<Vec<DockerContainer>> {
+    use std::io::{Read as _, Write as _};
+    use std::os::unix::net::UnixStream;
+
+    for sock in docker_socket_candidates() {
+        if !sock.exists() {
+            continue;
+        }
+        let Ok(mut stream) = UnixStream::connect(&sock) else {
+            continue;
+        };
+        let _ = stream.set_read_timeout(Some(PROBE_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(PROBE_TIMEOUT));
+        if stream
+            .write_all(b"GET /containers/json HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .is_err()
+        {
+            continue;
+        }
+        let mut buf = Vec::new();
+        if stream
+            .take(MAX_DOCKER_HTTP_BYTES)
+            .read_to_end(&mut buf)
+            .is_err()
+        {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&buf);
+        if let Some(body) = extract_http_ok_body(&text)
+            && let Some(items) = parse_docker_api_containers_json(body)
+        {
+            return Some(items);
+        }
+    }
+    None
+}
+
+/// 校验 HTTP/1.x 200 响应头并返回正文切片。
+pub(crate) fn extract_http_ok_body(raw: &str) -> Option<&str> {
+    let (head, body) = raw.split_once("\r\n\r\n")?;
+    let status_line = head.lines().next()?;
+    let mut parts = status_line.split_whitespace();
+    let proto = parts.next()?;
+    let code = parts.next()?;
+    if proto.starts_with("HTTP/1.") && code == "200" {
+        Some(body)
+    } else {
+        None
+    }
+}
+
+/// 解析 Docker Engine API `GET /containers/json` 返回的 JSON 数组。
+pub(crate) fn parse_docker_api_containers_json(text: &str) -> Option<Vec<DockerContainer>> {
+    let json = Json::parse(text)?;
+    let arr = json.as_array()?;
+    let mut out = Vec::new();
+    for item in arr {
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let name = obj
+            .get("Names")
+            .and_then(Json::as_array)
+            .and_then(|names| names.first())
+            .and_then(Json::as_str)
+            .map(|s| s.trim().trim_start_matches('/'))
+            .unwrap_or("");
+        if name.is_empty() {
+            continue;
+        }
+        let image = obj
+            .get("Image")
+            .and_then(Json::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_owned();
+        out.push(DockerContainer {
+            name: name.to_owned(),
+            image,
+        });
+        if out.len() >= MAX_ITEMS {
+            break;
+        }
+    }
+    Some(out)
 }
 
 fn probe_hc_live(bin: &Path) -> Option<Vec<HcLiveItem>> {
@@ -431,6 +551,23 @@ mod tests {
 
         assert!(parse_hc_ls_json("not json").is_empty());
         assert!(parse_hc_machines_json("{}").is_empty());
+    }
+
+    #[test]
+    fn parse_docker_api_http_and_json_extract_running_containers() {
+        let http = "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n\
+            [{\"Names\":[\"/dev-api\",\"/alias\"],\"Image\":\"golang:1.24\"},\
+             {\"Names\":[\"postgres-local\"],\"Image\":\"postgres:16-alpine\"}]";
+        let body = extract_http_ok_body(http).expect("valid HTTP 200 body");
+        let items = parse_docker_api_containers_json(body).expect("valid JSON array");
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].name, "dev-api");
+        assert_eq!(items[0].image, "golang:1.24");
+        assert_eq!(items[1].name, "postgres-local");
+        assert_eq!(items[1].image, "postgres:16-alpine");
+
+        assert!(extract_http_ok_body("HTTP/1.0 500 Internal Server Error\r\n\r\n{}").is_none());
+        assert!(parse_docker_api_containers_json("not json").is_none());
     }
 
     #[test]

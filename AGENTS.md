@@ -21,7 +21,7 @@
   - 本地终端支持直连 `Pipe` 与内置 `tinc-pty --daemon` 后台保活（`Off` / `BusyOnly` / `All`）；统一标签标题优先级（`tab.name` > 活跃 Agent > OSC 0/2 > `tab.label()`）；外部会话环境（SSH / Docker / Herdr / Podman / kubectl 等）由 `ipc_ops::remote_or_container_env_name` 统一归类，标签背景按环境名 FNV-1a 哈希复用上游 `Palette.badges` 前 9 个彩色槽位柔和染色，并同步显示于 Tooltip。
   - 顶栏「连接到…」与命令面板 `~` 支持零配置按需探测运行中 Docker 容器与 `herdr-core`（`hc`）终端/远程机器（15s TTL、1.5s 超时，零冷启动开销，直接以普通标签启动）。
   - 统一多模式命令面板（`⇧⌘P` / `Ctrl+Shift+P`，拼音搜索 + `>`/`@`/`~`/`/`/`:`/无前缀与全角归一化）、精选 4 套深色 + 4 套浅色内置主题（兼容自定义与历史主题配置）、跨平台统一窗口透明度与不透明度控制。
-  - macOS 原生菜单栏/右键菜单、毛玻璃、`TrafficLights` 全屏适配、Quick Terminal 下拉终端、Quick Look 预览；Linux（Wayland & X11）自绘顶栏与真圆角、`wl_subsurface` 外阴影、GTK/GNOME `button-layout`/主题/字体实时监听、X11 XIM 输入法、D-Bus 单实例与 `xdg-activation-v1`、Wayland DnD / Primary 粘贴 / 剪贴板 PNG 直读、自绘弹出菜单。
+  - macOS 原生菜单栏/右键菜单、毛玻璃、`TrafficLights` 全屏适配、Quick Terminal 下拉终端、Quick Look 预览；Linux（Wayland & X11）自绘顶栏与真圆角、`wl_subsurface` 外阴影、GTK/GNOME `button-layout`/主题/字体实时监听、X11 XIM 输入法、基于 `$TINC_SOCKET` 的单实例唤醒与 `xdg-activation-v1`、Wayland DnD / Primary 粘贴 / 剪贴板 PNG 直读、自绘弹出菜单。
   - 自动隐藏/悬停加粗可拖动滚动条、统一卡片动效与悬停保活 Toast、跨窗口移动标签页、macOS / Linux 应用内带进度条升级与合并更新日志、剪贴板截图/文件粘贴与 SSH `ControlMaster` 分块上传、中/英双语实时切换（`zh-CN` / `en-US`）。
 
 ---
@@ -77,7 +77,7 @@
   - `app/settings.rs` & `app/settings/{actions,prefs}.rs` & `app/settings/prefs/{agent_probe,persist}.rs` / `app/palette.rs`（统一多模式命令面板与拼音索引）/ `app/popup_menu.rs`（非 macOS 自绘弹出菜单）/ `app/shortcuts.rs` / `app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs` / `app/update.rs` & `app/update/{macos,linux,tests}.rs`。
 - **视图与平台桥接**：
   - `view.rs` & `view/{terminal,agent_panel,agent_icons,settings,confirm,tooltip,popup_menu}`；所有水平进度条统一复用 `view::draw_progress_bar` / `draw_progress_bar_colored`（支持 `Some(ratio)` 确定进度与 `None` 不确定态滑动加载），设置页操作行统一复用 `view::settings::widgets::draw_settings_row_progress`，并在 `app/render_loop.rs` 的 `has_visible_probe_spinner` 中按可见性驱动不确定态动画帧。
-  - `ipc.rs`（复导出 `winc_json::JsonWriter`）、`mcp.rs`、`cli.rs`、`worker.rs`（进程级懒启动常驻 worker 封装）、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`linux.rs` & `linux/{chrome,dbus_instance,wayland_dnd,wayland_shadow,x11}.rs`、`paths.rs`、`i18n.rs`。
+  - `ipc.rs` & `ipc/{server,client,watch}.rs`（复导出 `winc_json::JsonWriter`，短请求线程池与独立单线程 `WatchBroadcaster` 隔离，统一承载 CLI / MCP / `tinc watch` / Linux 单实例唤醒）、`mcp.rs`、`cli.rs`、`worker.rs`（进程级懒启动常驻 worker 封装）、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`linux.rs` & `linux/{chrome,wayland_dnd,wayland_shadow,x11}.rs`、`paths.rs`、`i18n.rs`。
 
 ### `crates/tinc-pty/src/`
 - `server.rs`：`ServerConfig`、`DaemonServer` 调度与 `run_server` / `run_stdio_pipe` 主循环。

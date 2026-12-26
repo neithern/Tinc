@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::ipc::{
     DEFAULT_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS, SplitDirection, WaitCondition, WaitMode,
-    json_string, send_request, send_request_with_timeout,
+    json_string, send_request, send_request_with_timeout, stream_request,
 };
 
 /// 若命令行参数属于 CLI 控制子命令，则执行并返回退出码；否则返回 `None` 交由 GUI 启动。
@@ -21,6 +21,7 @@ pub fn try_run(args: &[String]) -> Option<ExitCode> {
         "split" => Some(cmd_split(&args[1..])),
         "send" => Some(cmd_send(&args[1..])),
         "wait" => Some(cmd_wait(&args[1..])),
+        "watch" => Some(cmd_watch(&args[1..])),
         "capture" => Some(cmd_capture(&args[1..])),
         "focus" => Some(cmd_focus(&args[1..])),
         "close" => Some(cmd_pane_op("close", &args[1..])),
@@ -61,6 +62,8 @@ Tinc 独立终端 CLI（面向 AI Coding Agent 与自动化脚本）
                                       向指定、当前或批量标签窗格发送输入（可选括号粘贴与原子化等待完成）
   tinc wait [--pane <id> | --panes <id,id> | --tag <t> | --tags <t,t>] [--mode any|all] [--until done|blocked|error|idle|any] [--timeout <ms>]
                                       事件驱动等待单个或多个窗格达到指定状态或命令结束
+  tinc watch [--pane <id> | --tag <t>]
+                                      长连接持续订阅终端与 Agent 语义事件流（NDJSON 输出）
   tinc capture [--pane <id> | --tag <t>] [--lines <n>] [--last-command] [--ansi] [--json]
                                       抓取窗格最近文本（可选保留 ANSI 颜色），或按 OSC 133 抓取上一条命令
   tinc focus [--pane <id> | --tag <t>]
@@ -101,6 +104,8 @@ Usage:
                                       Send input to one pane or batch tags (optional bracketed paste & atomic wait)
   tinc wait [--pane <id> | --panes <id,id> | --tag <t> | --tags <t,t>] [--mode any|all] [--until done|blocked|error|idle|any] [--timeout <ms>]
                                       Event-driven wait for one or more panes to reach a status or finish a command
+  tinc watch [--pane <id> | --tag <t>]
+                                      Stream live terminal & Agent semantic events as NDJSON over the local socket
   tinc capture [--pane <id> | --tag <t>] [--lines <n>] [--last-command] [--ansi] [--json]
                                       Capture recent pane output (with optional ANSI styles) or OSC 133 last command output
   tinc focus [--pane <id> | --tag <t>]
@@ -553,6 +558,69 @@ fn cmd_send(args: &[String]) -> ExitCode {
         }
         Err(err) => {
             eprintln!("tinc send: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn cmd_watch(args: &[String]) -> ExitCode {
+    use std::io::Write as _;
+
+    let mut pane: Option<u16> = None;
+    let mut tag: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--pane" => {
+                match parse_u16_flag("watch", "--pane", args.get(i + 1)) {
+                    Ok(id) => pane = Some(id),
+                    Err(code) => return code,
+                }
+                i += 2;
+            }
+            "--tag" => {
+                let Some(val) = args.get(i + 1).filter(|s| !s.trim().is_empty()) else {
+                    eprintln!(
+                        "{}",
+                        crate::i18n::tr(
+                            "tinc watch: --tag 需要非空标签名",
+                            "tinc watch: --tag requires a non-empty tag name",
+                        )
+                    );
+                    return ExitCode::FAILURE;
+                };
+                tag = Some(val.clone());
+                i += 2;
+            }
+            "-h" | "--help" => {
+                print_help();
+                return ExitCode::SUCCESS;
+            }
+            other => {
+                eprintln!(
+                    "{}",
+                    crate::i18n::tr_fmt!("tinc watch: 未知参数 `{other}`", "tinc watch: unknown argument `{other}`")
+                );
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
+    let mut w = crate::ipc::JsonWriter::with_capacity(64);
+    w.object(|w| {
+        w.field_str("op", "watch");
+        w.field_opt_display("pane", pane);
+        w.field_opt_str("tag", tag.as_deref());
+    });
+    let payload = w.into_string();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    match stream_request(&payload, |line| {
+        writeln!(out, "{line}").is_ok() && out.flush().is_ok()
+    }) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("tinc watch: {err}");
             ExitCode::FAILURE
         }
     }

@@ -504,6 +504,51 @@ impl TincShell {
                     let _ = reply.send(format!(r#"{{"ok":true,"count":{count}}}"#));
                 }
             }
+            IpcRequest::Activate {
+                uris,
+                activation_token,
+            } => {
+                let targets: Vec<crate::app::OpenTarget> = uris
+                    .iter()
+                    .filter_map(|u| crate::ipc::decode_open_target_uri(u))
+                    .collect();
+                self.activate_instance(targets, activation_token, event_loop);
+                let _ = reply.send(r#"{"ok":true}"#.to_owned());
+            }
+            IpcRequest::Watch { .. } => {}
+        }
+    }
+
+    /// 唤醒已有普通窗口（必要时新建）、打开目标列表并提升焦点（由本地 Unix Socket 单实例唤醒调用）。
+    pub(super) fn activate_instance(
+        &mut self,
+        targets: Vec<crate::app::OpenTarget>,
+        activation_token: Option<String>,
+        event_loop: &ActiveEventLoop,
+    ) {
+        if !self.windows.iter().any(super::WindowSlot::is_open_normal) {
+            self.spawn_window(event_loop);
+        }
+        if let Some(key) = self.active_normal_window_key() {
+            if !targets.is_empty()
+                && let Some(slot) = self.slot_mut(key)
+            {
+                slot.app.open_targets(&targets);
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(token) = activation_token
+                && let Some(slot) = self.slot(key)
+                && let Some(win) = slot.app.window_host.window.as_ref()
+                && crate::wayland::is_wayland(win)
+            {
+                let _ = crate::wayland::activate(
+                    win,
+                    winit::window::ActivationToken::from_raw(token),
+                );
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = activation_token;
+            self.raise_window(key);
         }
     }
 }

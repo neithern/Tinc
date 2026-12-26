@@ -98,6 +98,7 @@ hc machine add user@host
 | `tinc split [--tag T]` | 水平/垂直拆分窗格 |
 | `tinc send [--paste] [--tags t1,t2]` | 向指定窗格发送输入（自动遵守写入锁定） |
 | `tinc wait [--tags t1,t2]` | 等待窗格命令完成或状态变化 |
+| `tinc watch [--pane <id> \| --tag <t>]` | 长连接持续订阅终端与 Agent 语义事件流（NDJSON） |
 | `tinc capture [--last-command] [--ansi]` | 抓取最近输出或上一条命令块 |
 | `tinc preview [--close] <file...>` | macOS 进程内 Quick Look 速览（支持 `-` 标准输入） |
 | `tinc mcp [--print-config]` | 启动内置 stdio MCP Server 或打印客户端配置 |

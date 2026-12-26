@@ -275,11 +275,11 @@ impl TincShell {
             shared_state: self.shared_state.clone(),
             shells,
             prefs: self.prefs.clone(),
+            shortcuts: Arc::clone(&self.shortcuts),
             is_settings_window,
             prewarmed_client,
             prewarm_pending,
         });
-        app.adopt_shortcuts(Arc::clone(&self.shortcuts));
         #[cfg(not(target_os = "macos"))]
         app.adopt_window_controls(self.window_controls.clone());
         app.adopt_update_state(self.update_state.clone());
@@ -889,8 +889,9 @@ impl TincShell {
             return;
         }
         self.exit_prepared = true;
-        #[cfg(target_os = "linux")]
-        crate::dbus_instance::stop_service();
+        // 优先摘除本地 Unix Socket、`active.sock-path` 指针与 `watch` 订阅流，
+        // 避免更新重启（`RelaunchApp`）拉起的新进程将单实例唤醒转发给正在退出的旧进程。
+        self.ipc_guard.take();
         for slot in &mut self.windows {
             slot.app.cancel_upload();
             slot.app.flush_pending_config_saves();

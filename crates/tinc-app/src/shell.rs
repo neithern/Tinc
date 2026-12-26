@@ -207,12 +207,6 @@ pub(crate) enum TincEvent {
     NativeText(u32, String),
     /// 访达/桌面文件管理器「打开方式」、拖到程序坞、`ssh://` 链接或命令行位置参数交来的打开目标。
     OpenTargets(Vec<OpenTarget>),
-    /// Linux D-Bus 单实例（`org.freedesktop.Application`）转发来的激活请求、打开目标与 Wayland 激活令牌。
-    #[cfg(target_os = "linux")]
-    ActivateInstance {
-        targets: Vec<OpenTarget>,
-        activation_token: Option<String>,
-    },
     /// Wayland 原生 `wl_data_device` 拖放落入的文件/目录路径及表面内坐标。
     #[cfg(all(unix, not(target_os = "macos")))]
     WaylandDroppedFiles {
@@ -341,6 +335,7 @@ pub struct TincShell {
     show_welcome_help: bool,
     /// 已记录的最高运行版本号（保存 `state.json` 时沿用，防止旧版本退出时回退覆盖高版本）。
     recorded_version: String,
+    ipc_guard: Option<crate::ipc::IpcGuard>,
     running_marker: Option<crate::app::output::RunningMarkerGuard>,
     /// 退出收尾是否已执行（防止 `RelaunchApp` → `exiting()` 重复执行）。
     exit_prepared: bool,
@@ -352,6 +347,8 @@ pub struct TincShell {
     update_state: crate::app::update::UpdateUiState,
     /// 启动时通过命令行位置参数传入的待打开目标（首窗就绪后一次性派发）。
     initial_open_targets: Vec<OpenTarget>,
+    /// 延后到首窗显示完成后再触发的后台启动清理与孤儿对账（避免首帧期间与 `spawn_pty_prewarm` 争抢 `SpawnLockGuard`）。
+    deferred_hygiene: Option<DeferredStartupHygiene>,
     /// 非 macOS 自绘顶栏窗口按钮排布（跟随 GTK/GNOME `button-layout`）。
     #[cfg(not(target_os = "macos"))]
     window_controls: crate::linux_chrome::WindowControls,
@@ -361,6 +358,13 @@ pub struct TincShell {
     /// 进程启动时从环境读取的 `XDG_ACTIVATION_TOKEN` 是否已消费。
     #[cfg(all(unix, not(target_os = "macos")))]
     startup_token_consumed: bool,
+}
+
+/// 延后到首窗显示完成后执行的后台启动清理参数包。
+struct DeferredStartupHygiene {
+    restored_sessions: Vec<String>,
+    kill_busy_unclaimed: bool,
+    prune_outputs: Option<(PathBuf, std::collections::HashSet<String>)>,
 }
 
 /// 创建 [`TincShell`] 所需的冷启动初始化参数包。
@@ -374,6 +378,8 @@ struct TincShellInit {
     font_preload: Option<
         std::thread::JoinHandle<Result<cpui_render::FontPreload, cpui_render::Error>>,
     >,
+    state_preload: Option<std::sync::mpsc::Receiver<TincState>>,
+    ipc_guard: Option<crate::ipc::IpcGuard>,
     startup_trace: StartupTrace,
     initial_open_targets: Vec<OpenTarget>,
 }
@@ -388,13 +394,17 @@ impl TincShell {
             custom_themes_loaded,
             theme_preload,
             font_preload,
+            state_preload,
+            ipc_guard,
             startup_trace,
             initial_open_targets,
         } = init;
-        // 尽早启动 `tinc-pty` 后台预热，与 `TincState::load()`、running_marker 及主题/字体加载完全并行。
+        // 尽早启动 `tinc-pty` 后台预热，与 `state.json` 认领、running_marker 及主题/字体加载完全并行。
         let prewarmed_transport = spawn_pty_prewarm(&proxy, prefs.local_keep_alive);
         let next_key = if prewarmed_transport.is_some() { 1 } else { 0 };
-        let mut state = TincState::load();
+        let mut state = state_preload
+            .and_then(|rx| rx.recv().ok())
+            .unwrap_or_else(TincState::load);
         let (crashed_last_time, running_marker) =
             match crate::app::output::running_marker_path() {
                 Some(path) => crate::app::output::acquire_running_marker(&path),
@@ -420,17 +430,17 @@ impl TincShell {
                 .collect();
             state.focused = 0;
         }
-        if let Some(dir) = crate::app::state::state_path()
+        let prune_outputs = crate::app::state::state_path()
             .as_deref()
             .and_then(winc_config::terminal_outputs_dir)
-        {
-            let keep = if !restore_session || config.terminal_restore_output == Some(false) {
-                std::collections::HashSet::new()
-            } else {
-                state.output_names()
-            };
-            crate::app::output::prune_in_background(dir, keep);
-        }
+            .map(|dir| {
+                let keep = if !restore_session || config.terminal_restore_output == Some(false) {
+                    std::collections::HashSet::new()
+                } else {
+                    state.output_names()
+                };
+                (dir, keep)
+            });
         let show_welcome_help = state.last_version.is_none();
         let (upgraded, save_version) =
             check_version_upgrade(state.last_version.as_deref(), winc_version::VERSION);
@@ -457,30 +467,18 @@ impl TincShell {
             search_history: state.search_history,
             recent_remotes: state.recent_remotes,
         };
-        // 统一后台启动清理与孤儿会话对账（收口至通用阻塞池，零裸线程、零主线程等待）。
+        // 暂存后台启动清理与孤儿会话对账参数，延后到首窗显示完成后再触发，
+        // 避免冷启动瞬间与 `spawn_pty_prewarm` 争抢 `SpawnLockGuard` 及磁盘 I/O。
         let restored_sessions =
             collect_restored_daemon_sessions(restore_session, &pending_windows, quick_saved.as_ref());
         let kill_busy_unclaimed =
             prefs.local_keep_alive == crate::app::settings::prefs::LocalKeepAlive::Off;
-        spawn_startup_hygiene(restored_sessions, kill_busy_unclaimed);
+        let deferred_hygiene = Some(DeferredStartupHygiene {
+            restored_sessions,
+            kill_busy_unclaimed,
+            prune_outputs,
+        });
         let shortcuts = Arc::new(crate::app::shortcuts::ShortcutMap::from_prefs(&prefs));
-        #[cfg(not(target_os = "macos"))]
-        {
-            let ctrl_proxy = proxy.clone();
-            let font_proxy = proxy.clone();
-            let theme_proxy = proxy.clone();
-            crate::linux_chrome::watch_desktop_settings(
-                move |controls| {
-                    let _ = ctrl_proxy.send_event(TincEvent::WindowControlsChanged(controls));
-                },
-                move |_fonts| {
-                    let _ = font_proxy.send_event(TincEvent::SystemFontsChanged);
-                },
-                move |theme| {
-                    let _ = theme_proxy.send_event(TincEvent::SystemThemeChanged(theme));
-                },
-            );
-        }
         startup_trace.mark("shell_ready");
         Self {
             proxy,
@@ -517,18 +515,48 @@ impl TincShell {
             initial_focused,
             show_welcome_help,
             recorded_version,
+            ipc_guard,
             running_marker,
             exit_prepared: false,
             auto_update_not_before: std::time::Instant::now() + std::time::Duration::from_secs(3),
             pending_upgrade_notice: None,
             update_state: crate::app::update::UpdateUiState::default(),
             initial_open_targets,
+            deferred_hygiene,
             #[cfg(not(target_os = "macos"))]
             window_controls: crate::linux_chrome::WindowControls::default(),
             #[cfg(all(unix, not(target_os = "macos")))]
             pending_raise: None,
             #[cfg(all(unix, not(target_os = "macos")))]
             startup_token_consumed: false,
+        }
+    }
+
+    /// 在首窗完成渲染并显示后触发延后的后台启动清理、崩溃输出裁剪、守护进程孤儿对账与 Linux 桌面设置监听。
+    pub(super) fn trigger_deferred_startup_hygiene(&mut self) {
+        let Some(hygiene) = self.deferred_hygiene.take() else {
+            return;
+        };
+        if let Some((dir, keep)) = hygiene.prune_outputs {
+            crate::app::output::prune_in_background(dir, keep);
+        }
+        spawn_startup_hygiene(hygiene.restored_sessions, hygiene.kill_busy_unclaimed);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let ctrl_proxy = self.proxy.clone();
+            let font_proxy = self.proxy.clone();
+            let theme_proxy = self.proxy.clone();
+            crate::linux_chrome::watch_desktop_settings(
+                move |controls| {
+                    let _ = ctrl_proxy.send_event(TincEvent::WindowControlsChanged(controls));
+                },
+                move |_fonts| {
+                    let _ = font_proxy.send_event(TincEvent::SystemFontsChanged);
+                },
+                move |theme| {
+                    let _ = theme_proxy.send_event(TincEvent::SystemThemeChanged(theme));
+                },
+            );
         }
     }
 
@@ -825,14 +853,20 @@ pub fn run(initial_open_targets: Vec<OpenTarget>) {
             .as_ref()
             .unwrap_or(&winc_i18n::LocaleChoice::Auto),
     );
-    // 读完配置立即在后台线程预加载字体（`cpui_render::FontPreload` 为 `Send`），
-    // 与主题加载、`EventLoop::build()`、IPC 监听及 `tinc-pty` 预热并行。
+    // 读完配置立即在后台并行预加载字体与 `state.json`，与主题加载及 `EventLoop::build()` 重叠执行。
     let font_preload = {
         let set = crate::app::build_font_set(&config);
         std::thread::Builder::new()
             .name("tinc-fonts-load".to_owned())
             .spawn(move || cpui_render::FontPreload::new(&set))
             .ok()
+    };
+    let state_preload = {
+        let (tx, rx) = std::sync::mpsc::channel();
+        crate::worker::run_blocking(move || {
+            let _ = tx.send(TincState::load());
+        })
+        .then_some(rx)
     };
     let built_in = Themes::built_in();
     let (themes, custom_themes_loaded, theme_preload) =
@@ -872,9 +906,7 @@ pub fn run(initial_open_targets: Vec<OpenTarget>) {
             let _ = proxy.send_event(TincEvent::OpenTargets(targets));
         });
     }
-    #[cfg(target_os = "linux")]
-    crate::dbus_instance::start_service(event_loop.create_proxy());
-    let _ipc_guard = crate::ipc::start_server({
+    let ipc_guard = crate::ipc::start_server({
         let proxy = event_loop.create_proxy();
         move |req, reply| {
             let _ = proxy.send_event(TincEvent::Ipc(req, reply));
@@ -888,6 +920,8 @@ pub fn run(initial_open_targets: Vec<OpenTarget>) {
         custom_themes_loaded,
         theme_preload,
         font_preload,
+        state_preload,
+        ipc_guard,
         startup_trace,
         initial_open_targets,
     });

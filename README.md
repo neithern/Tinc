@@ -98,6 +98,7 @@ Once `hc` is installed, **Connect → Herdr** and Command Palette **`~`** automa
 | `tinc split [--tag T]` | Split the target or active pane |
 | `tinc send [--paste] [--tags t1,t2]` | Send input to target pane(s) (respects write lock) |
 | `tinc wait [--tags t1,t2]` | Wait for pane command completion or status change |
+| `tinc watch [--pane <id> \| --tag <t>]` | Stream live terminal & Agent semantic events as NDJSON |
 | `tinc capture [--last-command] [--ansi]` | Capture recent output or the last command block |
 | `tinc preview [--close] <file...>` | Quick Look preview on macOS (supports `-` stdin) |
 | `tinc mcp [--print-config]` | Run built-in stdio MCP Server or print client config |

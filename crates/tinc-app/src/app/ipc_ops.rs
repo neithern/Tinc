@@ -487,8 +487,11 @@ impl TincApp {
         });
     }
 
-    /// 当指定窗格发生状态、命令块或退出变化时，唤醒所有满足条件的等待者。
+    /// 当指定窗格发生状态、命令块或退出变化时，唤醒所有满足条件的等待者并广播给 `tinc watch` 订阅者。
     pub(super) fn notify_ipc_waiters(&mut self, pane_id: u16, event: WaitEvent) {
+        if crate::ipc::has_watchers() && !matches!(event, WaitEvent::Frame) {
+            self.publish_pane_watch_event(pane_id, event);
+        }
         if self.runtime_caches.request_state.ipc_waiters.is_empty() {
             return;
         }
@@ -1419,6 +1422,57 @@ fn wait_response_json(tab: &TermTab, event: &str) -> String {
 }
 
 impl TincApp {
+    fn publish_pane_watch_event(&self, pane_id: u16, event: WaitEvent) {
+        let tag = self
+            .tabs_state
+            .pane_ui
+            .pane_tags
+            .get(&pane_id)
+            .map(String::as_str);
+        if matches!(event, WaitEvent::Closed) {
+            let mut w = crate::ipc::JsonWriter::with_capacity(64);
+            w.object(|w| {
+                w.field_bool("ok", true);
+                w.field_display("pane", pane_id);
+                w.field_str("event", "closed");
+                w.field_opt_str("tag", tag);
+            });
+            crate::ipc::publish_watch_event(pane_id, tag, &w.into_string());
+            return;
+        }
+        let Some(tab) = self.pane_by_id(pane_id) else {
+            return;
+        };
+        let (event_name, exit_code) = match event {
+            WaitEvent::Exited => ("exited", None),
+            WaitEvent::Disconnected => ("disconnected", None),
+            WaitEvent::Status => ("status", None),
+            WaitEvent::Blocks => match tab.blocks.last() {
+                Some(b) => match b.exit {
+                    Some(0) => ("command_done", Some(0)),
+                    Some(code) => ("command_error", Some(code)),
+                    None => ("command_start", None),
+                },
+                None => return,
+            },
+            WaitEvent::Frame | WaitEvent::Closed => return,
+        };
+        let mut w = crate::ipc::JsonWriter::with_capacity(160);
+        w.object(|w| {
+            w.field_bool("ok", true);
+            w.field_display("pane", tab.id);
+            w.field_str("event", event_name);
+            w.field_opt_str("tag", tag);
+            w.field_opt_display("exit", exit_code);
+            w.field_bool("ended", tab.ended.is_some());
+            w.field_opt_str("agent", pane_agent_name(tab));
+            if let Some((status, inferred)) = effective_status(tab) {
+                w.field_object("status", |w| write_status_json(w, &status, inferred));
+            }
+        });
+        crate::ipc::publish_watch_event(pane_id, tag, &w.into_string());
+    }
+
     /// 返回标签所属的外部会话环境名（如 `"SSH"`、`"Docker"`、`"Herdr"` 等，供标签背景哈希染色与工具提示共用）。
     pub(crate) fn tab_session_env_name(&self, tab: &TermTab) -> Option<&'static str> {
         pane_session_env_name(tab).or_else(|| {

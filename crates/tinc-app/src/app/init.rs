@@ -18,6 +18,7 @@ impl TincApp {
             shared_state,
             shells,
             prefs,
+            shortcuts,
             is_settings_window,
             prewarmed_client,
             prewarm_pending,
@@ -232,7 +233,7 @@ impl TincApp {
                 agent_panel,
             }),
             prefs_state: Box::new(PreferenceState {
-                shortcuts: Arc::new(shortcuts::ShortcutMap::from_prefs(&prefs)),
+                shortcuts,
                 settings_sync: Box::new(SettingsSync {
                     saved_config: Box::new(saved_config),
                     applied_config: Box::new(applied_config),

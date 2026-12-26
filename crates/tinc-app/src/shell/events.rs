@@ -172,6 +172,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
             }
         }
         self.deliver_pending_upgrade_notice();
+        self.trigger_deferred_startup_hygiene();
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: TincEvent) {
@@ -258,33 +259,6 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 if let Some(key) = self.active_normal_window_key() {
                     if let Some(slot) = self.slot_mut(key) {
                         slot.app.open_targets(&targets);
-                    }
-                    self.raise_window(key);
-                }
-            }
-            #[cfg(target_os = "linux")]
-            TincEvent::ActivateInstance {
-                targets,
-                activation_token,
-            } => {
-                if !self.windows.iter().any(super::WindowSlot::is_open_normal) {
-                    self.spawn_window(event_loop);
-                }
-                if let Some(key) = self.active_normal_window_key() {
-                    if !targets.is_empty()
-                        && let Some(slot) = self.slot_mut(key)
-                    {
-                        slot.app.open_targets(&targets);
-                    }
-                    if let Some(token) = activation_token
-                        && let Some(slot) = self.slot(key)
-                        && let Some(win) = slot.app.window_host.window.as_ref()
-                        && crate::wayland::is_wayland(win)
-                    {
-                        let _ = crate::wayland::activate(
-                            win,
-                            winit::window::ActivationToken::from_raw(token),
-                        );
                     }
                     self.raise_window(key);
                 }

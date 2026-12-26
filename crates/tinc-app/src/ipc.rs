@@ -1,31 +1,34 @@
 //! 面向 AI Agent 与外部脚本的本地 Unix Socket 控制通道（借鉴 Rex CLI）。
 //!
-//! Tinc 启动 GUI 时在临时目录创建仅当前用户可读写的 Unix Domain Socket，
-//! 并将路径写入 `$TINC_SOCKET`（连同 `$TINC_WINDOW`、`$TINC_PANE`、`TERM_PROGRAM=tinc`）
-//! 注入到每个终端 PTY；外部脚本或 Coding Agent 通过 `tinc ls / split / send / capture / focus`
-//! 即可查询窗口状态、拆分窗格、注入命令或抓取终端输出。
+//! 模块职责划分：
+//! - `ipc.rs`：协议类型（`IpcRequest` / `WaitCondition` / `WaitMode`）、JSON 解析与门面导出；
+//! - `ipc/server.rs`：私有目录 Socket 监听、存活锁与惰性扩容短请求线程池；
+//! - `ipc/client.rs`：客户端连接发现、单次请求、流式读取与单实例 `activate` 转发；
+//! - `ipc/watch.rs`：独立懒启动单线程 `WatchBroadcaster`（与短请求线程池完全隔离）。
 
-#[cfg(unix)]
-use std::io::{BufRead, BufReader, Read as _, Write};
-#[cfg(unix)]
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
-#[cfg(unix)]
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{OnceLock, mpsc};
-use std::time::Duration;
+mod client;
+mod server;
+mod watch;
 
-/// IPC 服务器允许同时排队与处理的最大连接数（避免异常客户端风暴耗尽内存）。
-#[cfg(unix)]
-const MAX_CONCURRENT_IPC: usize = 32;
+pub(crate) use client::decode_open_target_uri;
+#[cfg(target_os = "linux")]
+pub(crate) use client::try_forward_activate;
+pub use client::{send_request, send_request_with_timeout, stream_request};
+pub(crate) use server::IpcGuard;
+pub use server::{current_socket_path, start_server, sweep_stale_ipc_sockets};
+pub(crate) use watch::{has_watchers, publish_watch_event};
 
-/// IPC 复用工作线程上限（按需惰性扩容，空闲时不创建，并发 `tinc wait` + `tinc ls` 时互不阻塞）。
-#[cfg(unix)]
-const IPC_MAX_WORKERS: usize = 8;
+pub(crate) use winc_json::JsonWriter;
+pub use winc_json::json_string;
 
 /// 单条 IPC 请求行的最大字节数（1 MiB），防止恶意或异常长行占满内存。
 #[cfg(unix)]
 const MAX_IPC_LINE_BYTES: usize = 1024 * 1024;
+
+/// 等待类请求的默认超时（毫秒：5 分钟）。
+pub const DEFAULT_WAIT_TIMEOUT_MS: u64 = 300_000;
+/// 等待类请求允许的最大超时（毫秒：1 小时）。
+pub const MAX_WAIT_TIMEOUT_MS: u64 = 3_600_000;
 
 /// `tinc wait` / `tinc send --wait` 的等待目标条件。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,43 +193,43 @@ pub enum IpcRequest {
         /// 等待超时（毫秒，默认 300000）。
         timeout_ms: Option<u64>,
     },
-    /// 抓取指定或活动窗格的可见屏幕、历史行或最后一条命令块（OSC 133）。
+    /// 抓取指定或活动窗格的屏幕与回滚文本，或上一条 OSC 133 命令块输出。
     Capture {
         /// 目标窗格编号（缺省时按 `tag` 或活动窗格定位）。
         pane: Option<u16>,
         /// 按语义标签定位目标窗格。
         tag: Option<String>,
-        /// 最多返回的行数（默认 200）。
+        /// 最多抓取末尾行数（1..=5000，默认 200）。
         lines: usize,
-        /// 若为 true 则按 OSC 133 命令块结构化抓取最后一条命令及退出码。
+        /// 是否仅抓取最近一条 OSC 133 命令块的输出。
         last_command: bool,
-        /// 是否保留并重建 ANSI SGR 样式/颜色转义序列。
+        /// 是否保留 ANSI SGR 样式转义序列。
         ansi: bool,
     },
-    /// 重命名指定窗格所在标签页（空字符串清除自定义名称）。
+    /// 重命名指定或活动窗格所在标签页（空字符串表示恢复自动标题）。
     Rename {
-        /// 目标窗格编号。
+        /// 目标窗格编号（缺省时按 `tag` 或活动窗格定位）。
         pane: Option<u16>,
         /// 按语义标签定位目标窗格。
         tag: Option<String>,
-        /// 新标签名（空字符串清除自定义名）。
+        /// 新标签名称（空串恢复默认标题）。
         name: String,
     },
-    /// 切换到并聚焦指定窗格。
+    /// 切换并聚焦到指定窗格。
     Focus {
-        /// 目标窗格编号。
+        /// 目标窗格编号（缺省时按 `tag` 定位）。
         pane: Option<u16>,
         /// 按语义标签定位目标窗格。
         tag: Option<String>,
     },
-    /// 关闭指定窗格（跳过交互确认框，供自动化编排清理一次性窗格）。
+    /// 关闭指定或活动窗格（程序化关闭，无需弹窗确认）。
     Close {
         /// 目标窗格编号（缺省时按 `tag` 或活动窗格定位）。
         pane: Option<u16>,
         /// 按语义标签定位目标窗格。
         tag: Option<String>,
     },
-    /// 清空指定窗格（或活动窗格）的屏幕与回滚历史。
+    /// 清空指定或活动窗格的屏幕与回滚历史。
     Clear {
         /// 目标窗格编号（缺省时按 `tag` 或活动窗格定位）。
         pane: Option<u16>,
@@ -260,421 +263,20 @@ pub enum IpcRequest {
         /// 兼容旧参数：若为 true 则直接返回成功。
         close: bool,
     },
-}
-
-/// 等待类请求的默认超时（毫秒：5 分钟）。
-pub const DEFAULT_WAIT_TIMEOUT_MS: u64 = 300_000;
-/// 等待类请求允许的最大超时（毫秒：1 小时）。
-pub const MAX_WAIT_TIMEOUT_MS: u64 = 3_600_000;
-
-/// 当前 GUI 实例监听的 Socket 路径（供 `local_env` 注入 `$TINC_SOCKET`）。
-static SOCKET_PATH: OnceLock<PathBuf> = OnceLock::new();
-/// 后台 `bind` / 目录安全校验失败标记（置位后不再对外暴露不可连接的 `$TINC_SOCKET`）。
-#[cfg(unix)]
-static SOCKET_FAILED: AtomicBool = AtomicBool::new(false);
-
-/// 返回当前 GUI 进程监听的 Socket 路径（若已启动且未绑定失败）。
-pub fn current_socket_path() -> Option<&'static PathBuf> {
-    #[cfg(unix)]
-    if SOCKET_FAILED.load(Ordering::Acquire) {
-        return None;
-    }
-    SOCKET_PATH.get()
-}
-
-/// 计算当前用户私有 IPC 目录的确定性路径（不做磁盘创建或权限校验，供主线程零阻塞生成 Socket 路径）。
-#[cfg(unix)]
-fn expected_ipc_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("tinc-ipc-{}", crate::paths::current_user_tag()))
-}
-
-/// 返回当前用户私有的 IPC 目录（`0700` 权限且校验非符号链接），消除共享临时目录的竞态窗口。
-#[cfg(unix)]
-fn secure_ipc_dir() -> Option<PathBuf> {
-    crate::paths::secure_private_temp_dir("tinc-ipc")
-}
-
-/// 记录当前活跃实例 Socket 路径的指针文件（供未在 Tinc 内运行的 CLI 查找活跃窗口）。
-fn pointer_path() -> PathBuf {
-    #[cfg(unix)]
-    if let Some(dir) = secure_ipc_dir() {
-        return dir.join("active.sock-path");
-    }
-    let dir = std::env::temp_dir();
-    let user = crate::paths::current_user_tag();
-    dir.join(format!("tinc-{user}.sock-path"))
-}
-
-/// 持有 IPC 监听资源，应用退出时自动清理本进程创建的 Socket 文件与存活锁。
-pub struct IpcGuard {
-    path: PathBuf,
-    #[cfg(unix)]
-    created: std::sync::Arc<AtomicBool>,
-    #[cfg(unix)]
-    proc_lock: std::sync::Arc<std::sync::Mutex<Option<tinc_pty::ProcessLockGuard>>>,
-}
-
-impl Drop for IpcGuard {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        let had_socket = self.created.load(Ordering::Acquire);
-        #[cfg(not(unix))]
-        let had_socket = true;
-
-        if had_socket {
-            let _ = std::fs::remove_file(&self.path);
-            let ptr = pointer_path();
-            if let Ok(saved) = std::fs::read_to_string(&ptr)
-                && Path::new(saved.trim()) == self.path
-            {
-                let _ = std::fs::remove_file(ptr);
-            }
-        }
-        #[cfg(unix)]
-        if let Some(lock) = self
-            .proc_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            lock.clean_exit();
-        }
-    }
-}
-
-/// 串行化本进程 `tinc-ipc` 绑定写指针与启动期 `sweep_stale_ipc_sockets`，防止删除刚写入的 `active.sock-path`。
-#[cfg(unix)]
-static IPC_POINTER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-/// 扫描私有 IPC 目录，基于内核 `flock` 零等待清理上次崩溃残留的 `tinc-<old_pid>.sock`，
-/// 并返回当前系统上其他存活 Tinc GUI 实例的数量。
-pub fn sweep_stale_ipc_sockets() -> tinc_pty::SweepSummary {
-    #[cfg(unix)]
-    {
-        let _guard = IPC_POINTER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(dir) = secure_ipc_dir() {
-            return tinc_pty::sweep_dead_socket_dir(&dir, "tinc-", Some(std::process::id()));
-        }
-    }
-    tinc_pty::SweepSummary::default()
-}
-
-/// 启动本地 Unix Socket 监听线程；主线程仅计算确定性 Socket 路径并写入 `SOCKET_PATH`，
-/// 目录安全校验、旧文件清理、`bind` 与指针落盘均在后台线程完成，避免阻塞冷启动首帧。
-#[cfg(unix)]
-pub fn start_server(
-    dispatch: impl Fn(IpcRequest, mpsc::Sender<String>) + Send + Sync + 'static,
-) -> Option<IpcGuard> {
-    use std::os::unix::fs::PermissionsExt;
-
-    let pid = std::process::id();
-    let expected_dir = expected_ipc_dir();
-    let path = expected_dir.join(format!("tinc-{pid}.sock"));
-    let _ = SOCKET_PATH.set(path.clone());
-
-    let dispatch = std::sync::Arc::new(dispatch);
-    let busy = std::sync::Arc::new(AtomicUsize::new(0));
-    let created = std::sync::Arc::new(AtomicBool::new(false));
-    let created_bg = std::sync::Arc::clone(&created);
-    let proc_lock = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let proc_lock_bg = std::sync::Arc::clone(&proc_lock);
-    let bg_path = path.clone();
-
-    std::thread::Builder::new()
-        .name("tinc-ipc".to_owned())
-        .spawn(move || {
-            let Some(dir) = secure_ipc_dir() else {
-                SOCKET_FAILED.store(true, Ordering::Release);
-                return;
-            };
-            if dir != expected_dir {
-                SOCKET_FAILED.store(true, Ordering::Release);
-                return;
-            }
-            let listener = {
-                let _ptr_guard = IPC_POINTER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(lock_guard) =
-                    tinc_pty::acquire_process_lock(&bg_path.with_extension("lock"))
-                else {
-                    SOCKET_FAILED.store(true, Ordering::Release);
-                    return;
-                };
-                *proc_lock_bg.lock().unwrap_or_else(|e| e.into_inner()) = Some(lock_guard);
-                let _ = std::fs::remove_file(&bg_path);
-                let Ok(listener) = UnixListener::bind(&bg_path) else {
-                    let _ = proc_lock_bg
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .take();
-                    SOCKET_FAILED.store(true, Ordering::Release);
-                    return;
-                };
-                created_bg.store(true, Ordering::Release);
-                let _ = std::fs::set_permissions(&bg_path, std::fs::Permissions::from_mode(0o600));
-                let _ = crate::paths::write_atomic(
-                    &dir.join("active.sock-path"),
-                    &bg_path.to_string_lossy(),
-                    true,
-                );
-                listener
-            };
-
-            // 有界队列 + 按需惰性扩容的复用工作线程池（0 → 最多 `IPC_MAX_WORKERS` 条，避免每次连接新建线程）。
-            // `busy` 统计排队中 + 处理中的总在途连接数，既严格限制总并发不超过 `MAX_CONCURRENT_IPC`，
-            // 也确保同时到达 `tinc wait` 与 `tinc ls` 时立即扩容、互不阻塞。
-            // `alive_workers` 追踪当前存活的 worker 数，避免某个 worker 意外 panic 后永不补拉导致连接滞留。
-            let (tx, rx) = mpsc::sync_channel::<UnixStream>(MAX_CONCURRENT_IPC);
-            let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
-            let alive_workers = std::sync::Arc::new(AtomicUsize::new(0));
-            let mut next_worker_id = 0usize;
-
-            for stream in listener.incoming().flatten() {
-                let mut cur = busy.load(Ordering::Acquire);
-                let in_flight = loop {
-                    if cur >= MAX_CONCURRENT_IPC {
-                        break None;
-                    }
-                    match busy.compare_exchange_weak(
-                        cur,
-                        cur + 1,
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    ) {
-                        Ok(_) => break Some(cur + 1),
-                        Err(next) => cur = next,
-                    }
-                };
-                let Some(in_flight) = in_flight else {
-                    reject_too_many(stream);
-                    continue;
-                };
-                if let Err(err) = tx.try_send(stream) {
-                    busy.fetch_sub(1, Ordering::AcqRel);
-                    let stream = match err {
-                        mpsc::TrySendError::Full(s) | mpsc::TrySendError::Disconnected(s) => s,
-                    };
-                    reject_too_many(stream);
-                    continue;
-                }
-                let alive = alive_workers.load(Ordering::Acquire);
-                if in_flight > alive && alive < IPC_MAX_WORKERS {
-                    let worker_id = next_worker_id;
-                    let worker_rx = std::sync::Arc::clone(&rx);
-                    let worker_busy = std::sync::Arc::clone(&busy);
-                    let worker_alive = std::sync::Arc::clone(&alive_workers);
-                    let worker_dispatch = std::sync::Arc::clone(&dispatch);
-                    alive_workers.fetch_add(1, Ordering::AcqRel);
-                    if std::thread::Builder::new()
-                        .name(format!("tinc-ipc-worker-{worker_id}"))
-                        .spawn(move || {
-                            let _alive_guard = DecOnDrop(&worker_alive);
-                            loop {
-                                let stream = {
-                                    let guard = worker_rx.lock().unwrap_or_else(|e| e.into_inner());
-                                    guard.recv()
-                                };
-                                let Ok(stream) = stream else {
-                                    break;
-                                };
-                                let _guard = DecOnDrop(&worker_busy);
-                                handle_connection(stream, &*worker_dispatch);
-                            }
-                        })
-                        .is_ok()
-                    {
-                        next_worker_id = next_worker_id.wrapping_add(1);
-                    } else {
-                        alive_workers.fetch_sub(1, Ordering::AcqRel);
-                        if alive_workers.load(Ordering::Acquire) == 0 {
-                            // 极端场景下无任何存活 worker 且线程创建失败：在 accept 线程内联处理，避免连接永久滞留通道。
-                            let queued = rx
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .try_recv()
-                                .ok();
-                            if let Some(stream) = queued {
-                                let _guard = DecOnDrop(&busy);
-                                handle_connection(stream, &*dispatch);
-                            }
-                        }
-                    }
-                }
-            }
-        })
-        .ok()?;
-
-    Some(IpcGuard {
-        path,
-        created,
-        proc_lock,
-    })
-}
-
-#[cfg(unix)]
-fn reject_too_many(mut stream: UnixStream) {
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-    let resp = json_error("too_many_connections");
-    let _ = stream.write_all(resp.as_bytes());
-    let _ = stream.write_all(b"\n");
-    let _ = stream.flush();
-}
-
-#[cfg(unix)]
-struct DecOnDrop<'a>(&'a AtomicUsize);
-
-#[cfg(unix)]
-impl Drop for DecOnDrop<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
-#[cfg(not(unix))]
-pub fn start_server(
-    _dispatch: impl Fn(IpcRequest, mpsc::Sender<String>) + Send + Sync + 'static,
-) -> Option<IpcGuard> {
-    None
-}
-
-#[cfg(unix)]
-fn handle_connection(
-    mut stream: UnixStream,
-    dispatch: &(dyn Fn(IpcRequest, mpsc::Sender<String>) + Send + Sync),
-) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-    let mut line = String::new();
-    {
-        let mut reader = BufReader::new((&stream).take((MAX_IPC_LINE_BYTES + 1) as u64));
-        if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
-            return;
-        }
-    }
-    if line.len() > MAX_IPC_LINE_BYTES {
-        let resp = json_error("request_too_large");
-        let _ = stream.write_all(resp.as_bytes());
-        let _ = stream.write_all(b"\n");
-        let _ = stream.flush();
-        return;
-    }
-    let response = match parse_request(line.trim()) {
-        Ok(req) => {
-            let wait_timeout = match &req {
-                IpcRequest::Wait { timeout_ms, .. }
-                | IpcRequest::Send {
-                    wait: Some(_),
-                    timeout_ms,
-                    ..
-                } => {
-                    let ms = timeout_ms
-                        .unwrap_or(DEFAULT_WAIT_TIMEOUT_MS)
-                        .clamp(100, MAX_WAIT_TIMEOUT_MS);
-                    Duration::from_millis(ms.saturating_add(1_500))
-                }
-                _ => Duration::from_secs(5),
-            };
-            let (tx, rx) = mpsc::channel();
-            dispatch(req, tx);
-            rx.recv_timeout(wait_timeout)
-                .unwrap_or_else(|_| json_error("wait_timeout"))
-        }
-        Err(err) => json_error(&err),
-    };
-    let _ = stream.write_all(response.as_bytes());
-    let _ = stream.write_all(b"\n");
-    let _ = stream.flush();
-}
-
-/// 客户端向运行中的 Tinc GUI 发送一条 JSON 请求并读取单行 JSON 响应（默认 5 秒超时）。
-///
-/// # Errors
-///
-/// 当未找到活跃 Tinc 实例、Socket 连接/收发失败或响应超出长度限制时返回错误描述。
-#[cfg(unix)]
-pub fn send_request(payload: &str) -> Result<String, String> {
-    send_request_with_timeout(payload, Duration::from_secs(5))
-}
-
-/// 客户端向运行中的 Tinc GUI 发送一条 JSON 请求并指定读取超时。
-///
-/// # Errors
-///
-/// 当未找到活跃 Tinc 实例、Socket 连接/收发超时或响应超出长度限制时返回错误描述。
-#[cfg(unix)]
-pub fn send_request_with_timeout(payload: &str, read_timeout: Duration) -> Result<String, String> {
-    let mut stream = connect_client_socket()?;
-    let _ = stream.set_read_timeout(Some(read_timeout));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-    stream
-        .write_all(payload.as_bytes())
-        .and_then(|_| stream.write_all(b"\n"))
-        .and_then(|_| stream.flush())
-        .map_err(|e| {
-            crate::i18n::tr_fmt!("发送请求失败：{e}", "Failed to send request: {e}")
-        })?;
-    let mut line = String::new();
-    let mut reader = BufReader::new((&stream).take((MAX_IPC_LINE_BYTES + 1) as u64));
-    reader.read_line(&mut line).map_err(|e| {
-        crate::i18n::tr_fmt!("读取响应失败：{e}", "Failed to read response: {e}")
-    })?;
-    if line.len() > MAX_IPC_LINE_BYTES {
-        return Err(crate::i18n::tr(
-            "IPC 响应超出最大长度限制",
-            "IPC response exceeded maximum line length",
-        )
-        .to_owned());
-    }
-    Ok(line.trim_end_matches(['\r', '\n']).to_owned())
-}
-
-#[cfg(not(unix))]
-pub fn send_request(_payload: &str) -> Result<String, String> {
-    Err(crate::i18n::tr(
-        "当前平台暂不支持本地 IPC 控制",
-        "Local IPC control is not supported on this platform",
-    )
-    .to_owned())
-}
-
-#[cfg(not(unix))]
-pub fn send_request_with_timeout(_payload: &str, _read_timeout: Duration) -> Result<String, String> {
-    Err(crate::i18n::tr(
-        "当前平台暂不支持本地 IPC 控制",
-        "Local IPC control is not supported on this platform",
-    )
-    .to_owned())
-}
-
-#[cfg(unix)]
-fn connect_client_socket() -> Result<UnixStream, String> {
-    let mut last_err: Option<(PathBuf, std::io::Error)> = None;
-    if let Some(env) = std::env::var_os("TINC_SOCKET") {
-        let p = PathBuf::from(env);
-        if p.exists() {
-            match UnixStream::connect(&p) {
-                Ok(stream) => return Ok(stream),
-                Err(err) => last_err = Some((p, err)),
-            }
-        }
-    }
-    let ptr = pointer_path();
-    if let Ok(saved) = std::fs::read_to_string(&ptr) {
-        let p = PathBuf::from(saved.trim());
-        if p.exists() {
-            match UnixStream::connect(&p) {
-                Ok(stream) => return Ok(stream),
-                Err(err) => last_err = Some((p, err)),
-            }
-        }
-    }
-    if let Some((sock, err)) = last_err {
-        return Err(crate::i18n::tr_fmt!("无法连接到 Tinc 实例（{}）：{err}", "Failed to connect to Tinc instance ({}): {err}"; sock.display()));
-    }
-    Err(crate::i18n::tr(
-        "未找到正在运行的 Tinc 实例（请先启动 Tinc，或在 Tinc 终端内运行）",
-        "No running Tinc instance found (launch Tinc first, or run inside a Tinc terminal)",
-    )
-    .to_owned())
+    /// 单实例唤醒：激活已有窗口并可选打开一批目标 URI（经本地 `$TINC_SOCKET` 转发）。
+    Activate {
+        /// 要打开的 `file://` 或 `ssh://` URI 列表（可为空，仅聚焦窗口）。
+        uris: Vec<String>,
+        /// 可选 Wayland `XDG_ACTIVATION_TOKEN`。
+        activation_token: Option<String>,
+    },
+    /// 长连接订阅终端与 Agent 语义事件流（NDJSON 持续推送）。
+    Watch {
+        /// 可选：仅订阅指定窗格编号的事件。
+        pane: Option<u16>,
+        /// 可选：仅订阅指定语义标签窗格的事件。
+        tag: Option<String>,
+    },
 }
 
 /// 构造错误 JSON 响应。
@@ -696,9 +298,6 @@ pub(crate) fn json_is_ok(resp: &str) -> bool {
         .any(|(k, v)| k == "ok" && matches!(v, winc_config::Json::Bool(true)))
 }
 
-pub use winc_json::json_string;
-pub(crate) use winc_json::JsonWriter;
-
 fn json_u64(val: &winc_config::Json) -> Option<u64> {
     val.as_number().and_then(|n| {
         (n.is_finite() && n >= 0.0 && n.fract() == 0.0 && n <= u64::MAX as f64)
@@ -717,7 +316,7 @@ fn json_str_array(val: &winc_config::Json) -> Option<Vec<String>> {
 }
 
 /// 解析客户端发来的 JSON 对象请求（复用 `winc_config::Json`）。
-fn parse_request(input: &str) -> Result<IpcRequest, String> {
+pub(crate) fn parse_request(input: &str) -> Result<IpcRequest, String> {
     let root = winc_config::Json::parse(input)
         .ok_or_else(|| "invalid JSON request".to_owned())?;
     let map = root
@@ -931,6 +530,17 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
                 close,
             })
         }
+        "activate" => Ok(IpcRequest::Activate {
+            uris: map
+                .get("uris")
+                .and_then(json_str_array)
+                .unwrap_or_default(),
+            activation_token: parse_str("activation_token"),
+        }),
+        "watch" => Ok(IpcRequest::Watch {
+            pane: parse_pane("pane"),
+            tag: parse_str("tag"),
+        }),
         other => Err(format!("unknown op '{other}'")),
     }
 }
@@ -938,6 +548,34 @@ fn parse_request(input: &str) -> Result<IpcRequest, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn activate_request_and_open_target_uris_roundtrip() {
+        let targets = vec![
+            crate::app::OpenTarget::SshUrl("ssh://alice@example.com:2222".to_owned()),
+            crate::app::OpenTarget::Path(PathBuf::from("/tmp/my project/测试.sh")),
+        ];
+        assert_eq!(
+            client::encode_file_uri(Path::new("/tmp/my project/测试.sh")),
+            "file:///tmp/my%20project/%E6%B5%8B%E8%AF%95.sh"
+        );
+        let payload = client::build_activate_request_json(&targets, Some("tok-123"));
+        match parse_request(&payload).expect("valid activate request") {
+            IpcRequest::Activate {
+                uris,
+                activation_token,
+            } => {
+                assert_eq!(activation_token.as_deref(), Some("tok-123"));
+                let decoded: Vec<_> = uris
+                    .iter()
+                    .filter_map(|u| decode_open_target_uri(u))
+                    .collect();
+                assert_eq!(decoded, targets);
+            }
+            other => panic!("unexpected variant: {other:?}"),
+        }
+    }
 
     #[test]
     fn json_string_escapes_controls_and_quotes() {
@@ -1000,7 +638,6 @@ mod tests {
             }
         ));
 
-        // 负数或浮点不应被当作有效整数。
         let cap = parse_request(r#"{"op":"capture","lines":-5}"#).unwrap();
         assert!(matches!(cap, IpcRequest::Capture { lines: 200, .. }));
 
@@ -1030,5 +667,13 @@ mod tests {
         assert!(matches!(cap_ansi, IpcRequest::Capture { ansi: true, .. }));
         let send_tags = parse_request(r#"{"op":"send","tags":["a","b"],"text":"pwd"}"#).unwrap();
         assert!(matches!(send_tags, IpcRequest::Send { tags, .. } if tags == ["a", "b"]));
+        let watch_req = parse_request(r#"{"op":"watch","pane":7,"tag":"worker"}"#).unwrap();
+        assert!(matches!(
+            watch_req,
+            IpcRequest::Watch {
+                pane: Some(7),
+                tag: Some(ref t)
+            } if t == "worker"
+        ));
     }
 }

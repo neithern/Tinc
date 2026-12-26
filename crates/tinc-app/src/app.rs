@@ -752,6 +752,7 @@ pub(crate) struct TincAppInit {
     pub(crate) shared_state: state::SharedUiState,
     pub(crate) shells: Vec<ShellChoice>,
     pub(crate) prefs: settings::TincPrefs,
+    pub(crate) shortcuts: Arc<shortcuts::ShortcutMap>,
     pub(crate) is_settings_window: bool,
     pub(crate) prewarmed_client: Option<helper::PtyTransport>,
     pub(crate) prewarm_pending: bool,

@@ -13,12 +13,10 @@ pub(crate) mod cli;
 pub(crate) mod i18n;
 /// 本地 Unix Socket IPC 通道。
 pub(crate) mod ipc;
-/// Linux / 非 macOS 平台集成（窗口控制、X11/XIM、Wayland 拖放与阴影、XDG 门户、D-Bus 单实例）。
+/// Linux / 非 macOS 平台集成（窗口控制、X11/XIM、Wayland 拖放与阴影、XDG 门户）。
 pub(crate) mod linux;
 #[cfg(not(target_os = "macos"))]
 pub(crate) use linux::chrome as linux_chrome;
-#[cfg(target_os = "linux")]
-pub(crate) use linux::dbus_instance;
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) use linux::{portal, wayland, wayland_dnd, wayland_shadow, x11};
 /// 内置 stdio JSON-RPC 2.0 MCP Server。
@@ -132,8 +130,13 @@ pub fn run() {
     }
     let initial_targets = parse_cli_open_targets(&args);
     #[cfg(target_os = "linux")]
-    if dbus_instance::try_forward_to_running(&initial_targets) {
-        return;
+    {
+        let token = std::env::var("XDG_ACTIVATION_TOKEN")
+            .ok()
+            .filter(|s| !s.is_empty());
+        if ipc::try_forward_activate(&initial_targets, token.as_deref()) {
+            return;
+        }
     }
     shell::run(initial_targets);
 }
