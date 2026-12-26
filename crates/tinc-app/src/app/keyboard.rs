@@ -1230,6 +1230,15 @@ impl TincApp {
         }
     }
 
+    /// 统一分发 winit 与 X11 XIM 的 IME 事件（组字与提交），忽略其余状态事件。
+    pub fn on_ime(&mut self, ime: winit::event::Ime) {
+        match ime {
+            winit::event::Ime::Preedit(text, cursor) => self.on_ime_preedit(&text, cursor),
+            winit::event::Ime::Commit(text) => self.on_ime_commit(&text),
+            _ => {}
+        }
+    }
+
     /// 处理输入法组字更新（`Ime::Preedit`）。
     pub fn on_ime_preedit(&mut self, text: &str, cursor: Option<(usize, usize)>) {
         if self.window_host.confirm.is_some() {

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use winit::application::ApplicationHandler;
-use winit::event::{Ime, WindowEvent};
+use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::window::WindowId;
 
@@ -546,28 +546,23 @@ impl ApplicationHandler<TincEvent> for TincShell {
             } => {
                 app.track_option_side(&event);
                 #[cfg(all(unix, not(target_os = "macos")))]
-                let forwarded = app
-                    .window_host
-                    .window
-                    .as_ref()
-                    .is_some_and(|window| crate::x11::xim::key(window, &event));
+                let forwarded = {
+                    let forwarded = app.window_host.window.as_ref().is_some_and(|window| {
+                        crate::x11::xim::key(window, &event, app.pointer.input_state.modifiers)
+                    });
+                    // xim::key 等待 X 原始按键时可能已泵入 IME 回包，与上游一致始终立即收取。
+                    app.poll_xim();
+                    forwarded
+                };
                 #[cfg(not(all(unix, not(target_os = "macos"))))]
                 let forwarded = false;
-                if forwarded {
-                    #[cfg(all(unix, not(target_os = "macos")))]
-                    app.poll_xim();
-                } else {
+                if !forwarded {
                     #[cfg(target_os = "macos")]
                     let event = crate::macos::with_inserted_text(event);
                     app.on_key(&event);
                 }
             }
-            WindowEvent::Ime(Ime::Preedit(text, cursor)) => {
-                app.on_ime_preedit(&text, cursor);
-            }
-            WindowEvent::Ime(Ime::Commit(text)) => {
-                app.on_ime_commit(&text);
-            }
+            WindowEvent::Ime(ime) => app.on_ime(ime),
             WindowEvent::CursorMoved { position, .. } => {
                 let scale = app.window_host.renderer.as_ref().map_or(1.0, |r| r.scale());
                 app.on_cursor_moved(position.x as f32 / scale, position.y as f32 / scale);
