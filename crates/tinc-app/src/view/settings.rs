@@ -20,7 +20,7 @@ use crate::app::settings::{
     is_changed,
 };
 use crate::app::terminal::command_words;
-use crate::app::hc::{LocalKeepAlive, TerminalBackend};
+use crate::app::settings::prefs::LocalKeepAlive;
 use crate::app::{App, Focus};
 use crate::icons::{self, Direction};
 use crate::theme::{
@@ -385,7 +385,7 @@ fn add_setting_row_hover_targets(app: &mut App, body: Rect, x: f32, w: f32) {
     let content_left = x + SETTINGS_INSET;
     let content_right = x + w - SETTINGS_INSET;
     let mut aliases: Vec<(Rect, Hit)> = Vec::new();
-    for key in ALL_SETTINGS {
+    for &key in ALL_SETTINGS {
         if setting_desc(key).is_none() {
             continue;
         }
@@ -484,7 +484,7 @@ fn setting_desc_for(app: &App, key: SettingKey) -> Option<std::borrow::Cow<'stat
                 setting_desc(key).map(Cow::Borrowed)
             }
         }
-        SettingKey::LocalKeepAlive => match app.transport_state.hc_runtime.config.local_keep_alive {
+        SettingKey::LocalKeepAlive => match app.prefs_state.prefs.local_keep_alive {
             LocalKeepAlive::Off => Some(Cow::Borrowed(tr(
                 "终端随窗口或应用退出",
                 "Terminals exit with the window",
@@ -496,20 +496,6 @@ fn setting_desc_for(app: &App, key: SettingKey) -> Option<std::borrow::Cow<'stat
             LocalKeepAlive::All => Some(Cow::Borrowed(tr(
                 "保活全部本地终端，重启后无损恢复",
                 "Keep all local terminals alive across restarts",
-            ))),
-        },
-        SettingKey::RemoteIpcPolicy => match app.prefs_state.prefs.remote_ipc_policy {
-            crate::app::settings::prefs::RemoteIpcPolicy::Off => Some(Cow::Borrowed(tr(
-                "不为 SSH 会话建立反向 $TINC_SOCKET 协作通道",
-                "Do not expose reverse $TINC_SOCKET proxy to SSH hosts",
-            ))),
-            crate::app::settings::prefs::RemoteIpcPolicy::ReadAndNotify => Some(Cow::Borrowed(tr(
-                "仅允许远端只读查询与桌面通知，拦截本地写入与分屏操作",
-                "Allow remote read-only queries & notifications; block local writes",
-            ))),
-            crate::app::settings::prefs::RemoteIpcPolicy::Full => Some(Cow::Borrowed(tr(
-                "允许远端 Agent 完整调用本地 Tinc（仅建议在可信主机环境开启）",
-                "Allow full remote Agent IPC access (trusted hosts only)",
             ))),
         },
         _ => setting_desc(key).map(Cow::Borrowed),
@@ -658,7 +644,7 @@ fn draw_label_with_reset(
     let enabled = meta.key.is_none_or(|k| crate::app::settings::is_setting_enabled(k, &app.prefs_state.prefs));
     let reset_hit = meta
         .key
-        .filter(|&k| enabled && is_changed(&app.config, &app.transport_state.hc_runtime.config, &app.prefs_state.prefs, k))
+        .filter(|&k| enabled && is_changed(&app.config, &app.prefs_state.prefs, k))
         .map(Hit::Reset);
     draw_row_label(
         app,
@@ -1182,14 +1168,6 @@ fn draw_setting_row(
         SettingKey::LocalKeepAlive => {
             integration::draw_local_keep_alive_row(app, frame, row, label, clip);
         }
-        SettingKey::TerminalBackend => draw_switch_row(
-            app,
-            frame,
-            meta,
-            app.transport_state.hc_runtime.config.backend == TerminalBackend::HerdrCore,
-            Hit::TerminalBackend,
-        ),
-        SettingKey::HcPath => draw_hc_path_row(app, frame, row, clip),
         SettingKey::InlineAgentEnabled => draw_switch_row(
             app,
             frame,
@@ -1197,16 +1175,6 @@ fn draw_setting_row(
             app.prefs_state.prefs.inline_agent_enabled,
             Hit::InlineAgentEnabled,
         ),
-        SettingKey::RemoteMdRender => draw_switch_row(
-            app,
-            frame,
-            meta,
-            app.prefs_state.prefs.remote_md_render,
-            Hit::RemoteMdRender,
-        ),
-        SettingKey::RemoteIpcPolicy => {
-            integration::draw_remote_ipc_policy_row(app, frame, row, label, clip);
-        }
         SettingKey::DefaultAgent => draw_default_agent_row(app, frame, row, clip),
         SettingKey::InlineAgentExtraArgs => draw_agent_extra_args_row(app, frame, row, clip),
         SettingKey::InlineAgentContinue => draw_switch_row(
@@ -1306,7 +1274,7 @@ pub(crate) use about::quantize_about_logo_frame;
 use about::draw_about_page;
 use agent::{draw_agent_extra_args_row, draw_agent_page, draw_default_agent_row};
 use integration::{
-    draw_default_shell_row, draw_hc_path_row, draw_integration_page, draw_start_folder_row,
+    draw_default_shell_row, draw_integration_page, draw_start_folder_row,
 };
 use shortcuts::{draw_shortcut_search_group, draw_shortcuts_page};
 use widgets::{
@@ -1348,7 +1316,7 @@ mod tests {
 
     #[test]
     fn row_hover_hits_map_to_settings_but_stay_out_of_keyboard_navigation() {
-        for key in ALL_SETTINGS {
+        for &key in ALL_SETTINGS {
             let hit = Hit::Row(key);
             assert_eq!(setting_key_for_hit(hit), Some(key));
             assert!(!is_keyboard_navigable(hit));
@@ -1365,13 +1333,11 @@ mod tests {
 
     #[test]
     fn row_hover_hit_has_no_click_side_effect() {
-        use crate::app::hc::HcConfig;
         use crate::app::settings::{HitEffect, SettingsUi, TincPrefs, apply_hit};
         use crate::app::settings::SettingKey;
 
         let mut ui = SettingsUi::default();
         let mut cfg = winc_config::Config::default();
-        let mut hc = HcConfig::default();
         let mut prefs = TincPrefs::default();
         let themes = crate::theme::Themes::built_in();
         assert_eq!(
@@ -1379,7 +1345,6 @@ mod tests {
                 &mut ui,
                 Hit::Row(SettingKey::LocalKeepAlive),
                 &mut cfg,
-                &mut hc,
                 &mut prefs,
                 &themes,
             ),

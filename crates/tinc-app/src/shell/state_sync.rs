@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use winc_config::{Config, Json};
 
-use crate::app::hc::HcConfig;
 use crate::app::settings::TincPrefs;
 
 #[cfg(target_os = "macos")]
@@ -122,10 +121,9 @@ impl TincShell {
             .find(|slot| slot.key == from_key)
             .map(|slot| (*slot.app.prefs_state.settings_sync.saved_config).clone())
             .unwrap_or_else(|| self.config.clone());
-        let (merged_config, merged_prefs, merged_hc, merged_shared) = merge_settings_into(
+        let (merged_config, merged_prefs, merged_shared) = merge_settings_into(
             &self.config,
             &self.prefs,
-            &self.hc_config,
             &self.shared_state,
             &change,
         );
@@ -135,7 +133,6 @@ impl TincShell {
             .last_update_check_secs
             .max(prefs.last_update_check_secs);
         prefs.last_update_check_secs = merged_check_secs;
-        let hc_config = merged_hc;
         let sync_agents = change.agents_ready
             && self.installed_agents.as_ref() != Some(&change.installed_agents);
         if sync_agents {
@@ -159,23 +156,13 @@ impl TincShell {
         let new_quick_chord = self
             .shortcuts
             .chord(crate::app::shortcuts::ShortcutAction::ToggleQuickTerminal);
-        let hc_config_changed = self.hc_config != hc_config;
-        self.hc_config = hc_config.clone();
-        if hc_config_changed {
-            self.hc_available = crate::app::hc::is_available(&self.hc_config);
-            self.hc_probed = true;
-        } else if change.hc_probed && (!self.hc_probed || self.hc_available != change.hc_available) {
-            self.hc_available = change.hc_available;
-            self.hc_probed = true;
-        }
-        let hc_avail_sync = self.hc_probed.then_some(self.hc_available);
         if auto_update_enabled_now {
             self.auto_update_not_before = std::time::Instant::now();
         }
         let new_rev = self.settings_rev.saturating_add(1);
         self.settings_rev = new_rev;
         self.settings_change_seq.insert(from_key, change.change_seq);
-        // 外壳是唯一持久化权威：同一修订的 config+prefs+hc 作为一份快照投递到单写者线程，
+        // 外壳是唯一持久化权威：同一修订的 config+prefs 作为一份快照投递到单写者线程，
         // 最新快照覆盖待写旧快照（按修订号合并），窗口本地整节写入已停用。
         if let Some(path) = crate::paths::config_path() {
             crate::app::settings::prefs::schedule_canonical_save(
@@ -183,7 +170,6 @@ impl TincShell {
                 self.config.clone(),
                 base_config_hint,
                 self.prefs.clone(),
-                self.hc_config.clone(),
                 new_rev,
             );
         }
@@ -227,11 +213,6 @@ impl TincShell {
             if slot.app.prefs_state.prefs != prefs {
                 slot.app.adopt_prefs(prefs.clone());
             }
-            if slot.app.transport_state.hc_runtime.config != hc_config
-                || hc_avail_sync.is_some_and(|available| slot.app.transport_state.hc_runtime.available != available)
-            {
-                slot.app.adopt_hc_config(hc_config.clone(), hc_avail_sync);
-            }
             if sync_agents {
                 slot.app.adopt_installed_agents(change.installed_agents.clone());
             }
@@ -244,7 +225,6 @@ impl TincShell {
                 new_rev,
                 &merged_config,
                 &prefs,
-                &hc_config,
                 &merged_shared,
             );
             if shortcuts_changed {
@@ -277,15 +257,14 @@ impl TincShell {
 
 /// 把一份设置变更事件（基准→当前快照）的各个组件独立合并到外壳权威设置；冲突字段采用源值。
 ///
-/// 单个组件（`Config` / `TincPrefs` / `HcConfig`）合并或解析失败时，只把该组件回退为当前外壳权威值
+/// 单个组件（`Config` / `TincPrefs`）合并或解析失败时，只把该组件回退为当前外壳权威值
 /// 并记录告警，不覆盖其他组件的合并结果；共享历史与这些组件无关，始终执行三路 MRU 合并。
 fn merge_settings_into(
     canonical_config: &Config,
     canonical_prefs: &TincPrefs,
-    canonical_hc: &HcConfig,
     canonical_shared: &SharedUiState,
     change: &crate::app::SettingsChange,
-) -> (Config, TincPrefs, HcConfig, SharedUiState) {
+) -> (Config, TincPrefs, SharedUiState) {
     let config = merge_config(&change.base_config, &change.config, canonical_config)
         .unwrap_or_else(|| {
             eprintln!("tinc: ignoring unmergeable config change; keeping canonical config");
@@ -295,16 +274,12 @@ fn merge_settings_into(
         eprintln!("tinc: ignoring unmergeable preference change; keeping canonical preferences");
         canonical_prefs.clone()
     });
-    let hc = merge_hc(&change.base_hc_config, &change.hc_config, canonical_hc).unwrap_or_else(|| {
-        eprintln!("tinc: ignoring unmergeable hc change; keeping canonical hc config");
-        canonical_hc.clone()
-    });
     let shared = crate::app::state::merge_shared_ui_state(
         &change.base_shared_history,
         &change.shared_history,
         canonical_shared,
     );
-    (config, prefs, hc, shared)
+    (config, prefs, shared)
 }
 
 /// 只接受同一窗口新的变更序号，且基准版本不能来自未来；旧事件即使晚到也不会回滚新版本。
@@ -332,27 +307,14 @@ fn merge_config(base: &Config, current: &Config, target: &Config) -> Option<Conf
     problems.is_empty().then_some(config)
 }
 
-/// 以 `base` 为基线，把 source `current` 的偏好改动按字段合并进 `target`（不含 `hc` 子节）。
+/// 以 `base` 为基线，把 source `current` 的偏好改动按字段合并进 `target`。
 fn merge_prefs(base: &TincPrefs, current: &TincPrefs, target: &TincPrefs) -> Option<TincPrefs> {
-    let base_json = Json::parse(&base.to_json_string_with_hc(&HcConfig::default()))?;
-    let current_json = Json::parse(&current.to_json_string_with_hc(&HcConfig::default()))?;
-    let target_json = Json::parse(&target.to_json_string_with_hc(&HcConfig::default()))?;
+    let base_json = Json::parse(&base.to_json_string())?;
+    let current_json = Json::parse(&current.to_json_string())?;
+    let target_json = Json::parse(&target.to_json_string())?;
     let merged = merge_json_value(Some(&base_json), Some(&current_json), Some(&target_json))?;
     let text = format!("{{\"tinc\":{}}}", merged.compact());
-    Some(TincPrefs::from_config_json_str_with_hc(&text).0)
-}
-
-/// 以 `base_hc` 为基线，把 source `current_hc` 的 `tinc.hc` 子节改动按字段合并进 `target_hc`。
-fn merge_hc(base: &HcConfig, current: &HcConfig, target: &HcConfig) -> Option<HcConfig> {
-    fn wrap(hc: &HcConfig) -> Option<Json> {
-        Json::parse(&TincPrefs::default().to_json_string_with_hc(hc))
-    }
-    let base_json = wrap(base)?;
-    let current_json = wrap(current)?;
-    let target_json = wrap(target)?;
-    let merged = merge_json_value(Some(&base_json), Some(&current_json), Some(&target_json))?;
-    let text = format!("{{\"tinc\":{}}}", merged.compact());
-    Some(TincPrefs::from_config_json_str_with_hc(&text).1)
+    Some(TincPrefs::from_config_json_str(&text))
 }
 
 fn merge_json_value(base: Option<&Json>, current: Option<&Json>, target: Option<&Json>) -> Option<Json> {
@@ -527,7 +489,6 @@ mod merge_tests {
         source_prefs.window_opacity = 90;
         let mut canonical_prefs = base_prefs.clone();
         canonical_prefs.quick_terminal_width = 80;
-        let base_hc = HcConfig::default();
         let base_shared = SharedUiState::default();
         let mut source_shared = base_shared.clone();
         source_shared.search_history = vec!["rust".to_owned()];
@@ -541,20 +502,16 @@ mod merge_tests {
             base_rev: 0,
             config: Box::new(source.clone()),
             prefs: source_prefs.clone(),
-            hc_config: base_hc.clone(),
             base_config: Box::new(base.clone()),
             base_prefs: base_prefs.clone(),
-            base_hc_config: base_hc.clone(),
             shared_history: source_shared.clone(),
             base_shared_history: base_shared.clone(),
-            hc_available: false,
-            hc_probed: false,
             installed_agents: Vec::new(),
             agents_ready: false,
             source_has_renderer: false,
         };
-        let (merged_config, merged_prefs, _merged_hc, merged_shared) =
-            merge_settings_into(&canonical, &canonical_prefs, &base_hc, &canonical_shared, &change);
+        let (merged_config, merged_prefs, merged_shared) =
+            merge_settings_into(&canonical, &canonical_prefs, &canonical_shared, &change);
         assert_eq!(merged_config.terminal_font.as_deref(), Some("Menlo"));
         assert_eq!(merged_config.terminal_size, Some(17.0));
         assert_eq!(merged_prefs.window_opacity, 90);
@@ -564,27 +521,13 @@ mod merge_tests {
     }
 
     #[test]
-    fn merge_hc_keeps_disjoint_fields_from_source_and_target() {
-        use crate::app::hc::TerminalBackend;
-        let base = HcConfig::default();
-        let mut source = base.clone();
-        source.backend = TerminalBackend::HerdrCore;
-        let mut target = base.clone();
-        target.hc_path = Some("/opt/bin/hc".to_owned());
-        let merged = merge_hc(&base, &source, &target).expect("valid merged hc");
-        assert_eq!(merged.backend, TerminalBackend::HerdrCore);
-        assert_eq!(merged.hc_path.as_deref(), Some("/opt/bin/hc"));
-    }
-
-    #[test]
     fn config_merge_failure_falls_back_only_config_and_keeps_other_components() {
-        use crate::app::hc::TerminalBackend;
         let base_config = Config::default();
         let mut canonical_config = base_config.clone();
         canonical_config.terminal_size = Some(17.0);
         let mut source_config = base_config.clone();
         // 超出 Config::EDITOR_SIZE_RANGE 的值会让合并后的 Config::parse 报告问题，从而触发
-        // 该组件的解析失败回退；它不应影响 prefs/hc 与共享历史各自的合并结果。
+        // 该组件的解析失败回退；它不应影响 prefs 与共享历史各自的合并结果。
         source_config.terminal_size = Some(999.0);
 
         let base_prefs = TincPrefs::default();
@@ -592,12 +535,6 @@ mod merge_tests {
         canonical_prefs.quick_terminal_width = 80;
         let mut source_prefs = base_prefs.clone();
         source_prefs.window_opacity = 90;
-
-        let base_hc = HcConfig::default();
-        let mut canonical_hc = base_hc.clone();
-        canonical_hc.hc_path = Some("/target/bin/hc".to_owned());
-        let mut source_hc = base_hc.clone();
-        source_hc.backend = TerminalBackend::HerdrCore;
 
         let base_shared = SharedUiState::default();
         let mut canonical_shared = base_shared.clone();
@@ -611,32 +548,25 @@ mod merge_tests {
             base_rev: 0,
             config: Box::new(source_config),
             prefs: source_prefs,
-            hc_config: source_hc,
             base_config: Box::new(base_config),
             base_prefs: base_prefs.clone(),
-            base_hc_config: base_hc.clone(),
             shared_history: source_shared,
             base_shared_history: base_shared,
-            hc_available: false,
-            hc_probed: false,
             installed_agents: Vec::new(),
             agents_ready: false,
             source_has_renderer: false,
         };
 
         assert!(merge_config(&change.base_config, &change.config, &canonical_config).is_none());
-        let (config, prefs, hc, shared) = merge_settings_into(
+        let (config, prefs, shared) = merge_settings_into(
             &canonical_config,
             &canonical_prefs,
-            &canonical_hc,
             &canonical_shared,
             &change,
         );
         assert_eq!(config.terminal_size, Some(17.0), "bad config keeps canonical config");
         assert_eq!(prefs.window_opacity, 90);
         assert_eq!(prefs.quick_terminal_width, 80);
-        assert_eq!(hc.backend, TerminalBackend::HerdrCore);
-        assert_eq!(hc.hc_path.as_deref(), Some("/target/bin/hc"));
         assert_eq!(shared.search_history, vec!["rust".to_owned()]);
         assert_eq!(shared.recent_remotes, vec!["prod".to_owned()]);
     }

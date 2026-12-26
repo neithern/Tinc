@@ -8,9 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use winc_json::Json;
-
-use crate::json_writer::JsonWriter;
+use winc_json::{Json, JsonWriter};
 use crate::registry::AcpServerSpec;
 
 use super::osc::{sanitize_multiline, sanitize_title};

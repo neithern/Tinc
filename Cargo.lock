@@ -2475,6 +2475,7 @@ dependencies = [
  "tinc-stub-preview",
  "tinc-version",
  "tinc-winc-config",
+ "tinc-winc-json",
  "tinc-winc-theme",
  "unicode-segmentation",
  "wayland-backend",

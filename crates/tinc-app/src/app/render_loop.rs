@@ -270,7 +270,7 @@ impl TincApp {
         let shell_cmd_busy = self.settings.shell_command_busy;
         #[cfg(not(target_os = "macos"))]
         let shell_cmd_busy = false;
-        let integration_busy = self.settings.hc_installing || shell_cmd_busy;
+        let integration_busy = shell_cmd_busy;
         let indeterminate_download = matches!(
             self.settings.update_state,
             update::UpdateUiState::Downloading {

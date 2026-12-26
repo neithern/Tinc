@@ -9,26 +9,18 @@ mod split;
 /// 后台标签页错峰拉起间隔（每 80ms 拉起 1 个后台标签页的全部窗格，避免 Login Shell 惊群）。
 pub(super) const DEFERRED_TAB_SPAWN_INTERVAL: Duration = Duration::from_millis(80);
 
-/// 后台标签页延迟拉起的单窗格描述（保留 UI 结构、CWD、layout、tag、lock 完整，仅推迟 PTY/`hc` 进程启动）。
-pub(crate) enum DeferredPaneSpawn {
-    Local {
-        pane_id: u16,
-        program: Option<Vec<u8>>,
-        args: Vec<Vec<u8>>,
-        cwd: Vec<u8>,
-        scrollback: u32,
-        integration: Option<Vec<u8>>,
-        output_saved: Option<String>,
-        daemon_session: Option<String>,
-        daemon_socket: Option<String>,
-        is_active_pane: bool,
-    },
-    Hc {
-        pane_id: u16,
-        generation: u64,
-        addr: String,
-        cwd_str: String,
-    },
+/// 后台标签页延迟拉起的单窗格描述（保留 UI 结构、CWD、layout、tag、lock 完整，仅推迟 PTY 进程启动）。
+pub(crate) struct DeferredPaneSpawn {
+    pub pane_id: u16,
+    pub program: Option<Vec<u8>>,
+    pub args: Vec<Vec<u8>>,
+    pub cwd: Vec<u8>,
+    pub scrollback: u32,
+    pub integration: Option<Vec<u8>>,
+    pub output_saved: Option<String>,
+    pub daemon_session: Option<String>,
+    pub daemon_socket: Option<String>,
+    pub is_active_pane: bool,
 }
 
 /// 待错峰或按需拉起的单个后台标签页。
@@ -118,12 +110,6 @@ impl TincApp {
                 .enumerate()
                 .filter(|&(i, _)| i != keep_index && !self.is_tab_pinned(i))
                 .flat_map(|(_, tab)| tab.panes())
-                .filter(|p| {
-                    !self
-                        .transport_state.hc_runtime.panes
-                        .get(&p.id)
-                        .is_some_and(|hp| hp.mode == hc::HcMode::Attached)
-                })
                 .filter_map(|p| self.busy_pane_confirm_title(p))
                 .collect()
         };
@@ -182,7 +168,6 @@ impl TincApp {
             self.pointer.rect_select = None;
         }
         self.transport_state.paste_state.pane_ssh.remove(&id);
-        self.release_remote_pane_resources(id);
         self.tabs_state.pane_ui.pane_tags.remove(&id);
         self.tabs_state.pane_ui.pane_shell_titles.remove(&id);
         self.tabs_state.pane_ui.pane_command_titles.remove(&id);
@@ -219,7 +204,6 @@ impl TincApp {
                 self.cleanup_pane_metadata(old_id);
             }
             self.clear_all_inline_agents();
-            self.transport_state.hc_runtime.panes.clear();
             self.tabs_state.tabs.clear();
             self.tabs_state.split_layouts.clear();
             self.tabs_state.session_lifecycle.deferred_tab_spawns.clear();
@@ -302,7 +286,6 @@ impl TincApp {
         if self.tabs_state.pane_ui.locked_panes.remove(&old_id) {
             self.tabs_state.pane_ui.locked_panes.insert(new_id);
         }
-        self.transport_state.hc_runtime.panes.remove(&old_id);
         self.discard_inline_agent_for_pane(old_id);
         self.cleanup_pane_metadata(old_id);
         self.invalidate_agent_panel_cache();
@@ -420,27 +403,11 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 在新标签中启动 SSH 会话并注入 `OpenSSH` `ControlMaster` 复用参数（及受限反向 `$TINC_SOCKET` 代理），
-    /// 供后续拖入/粘贴文件免密上传与安全远端协作。
+    /// 在新标签中启动 SSH 会话并注入 `OpenSSH` `ControlMaster` 复用参数，
+    /// 供后续拖入/粘贴文件免密上传与远端能力探测。
     pub(super) fn new_tab_with_ssh(&mut self, base_args: Vec<String>, display_host: String) {
-        let (mut launch_args, control_path) = paste::ssh_args_with_control(&base_args);
+        let (launch_args, control_path) = paste::ssh_args_with_control(&base_args);
         let pane_id = self.alloc_pane_id();
-        let ipc_policy = settings::prefs::effective_remote_ipc_policy(
-            self.prefs_state.prefs.remote_ipc_policy,
-            &self.prefs_state.prefs.trusted_remote_hosts,
-            &display_host,
-        );
-        if let Some(proxy_guard) = crate::ipc::remote_proxy::RemoteIpcProxyGuard::start(ipc_policy) {
-            paste::ssh_args_with_reverse_ipc(
-                &mut launch_args,
-                proxy_guard.remote_socket_path(),
-                proxy_guard.local_socket_path(),
-            );
-            self.runtime_caches
-                .remote_collab
-                .pane_ipc_proxies
-                .insert(pane_id, proxy_guard);
-        }
         let session = paste::SshSession {
             ssh_args: base_args,
             display_host,
@@ -508,11 +475,7 @@ impl TincApp {
                 }
                 OpenTarget::SshUrl(url) => {
                     if let Some(spec) = parse_ssh_url_spec(url) {
-                        if self.use_hc_backend() {
-                            self.open_hc_ssh_url(spec);
-                        } else {
-                            self.new_tab_with_ssh(spec.ssh_args, spec.host_name);
-                        }
+                        self.new_tab_with_ssh(spec.ssh_args, spec.host_name);
                     }
                 }
             }
@@ -636,10 +599,7 @@ impl TincApp {
             split_busy_panes(self.tabs_state.tabs.iter().flat_map(|t| t.panes()).map(|p| {
                 let kept_by_daemon = self.transport_state.daemon_pool.pane_sessions.contains_key(&p.id)
                     && self.should_keep_daemon_pane_on_close(p);
-                (
-                    self.transport_state.hc_runtime.panes.contains_key(&p.id) || kept_by_daemon,
-                    self.busy_pane_confirm_title(p),
-                )
+                (kept_by_daemon, self.busy_pane_confirm_title(p))
             }))
         };
         if !local_busy.is_empty() && self.config.terminal_confirm_close != Some(false) {
@@ -655,8 +615,8 @@ impl TincApp {
                     "另有 {kept_busy} 个保活终端将在后台继续运行。",
                     "{kept_busy} persistent terminal(s) will keep running in the background."
                 ));
-            } else if self.transport_state.hc_runtime.config.backend == hc::TerminalBackend::Local
-                && self.transport_state.hc_runtime.config.local_keep_alive == hc::LocalKeepAlive::Off
+            } else if self.prefs_state.prefs.local_keep_alive
+                == settings::prefs::LocalKeepAlive::Off
             {
                 detail.push(' ');
                 detail.push_str(crate::i18n::tr(
@@ -699,12 +659,7 @@ impl TincApp {
 
     /// 关闭指定终端窗格（有前台进程且未关闭二次确认时先弹出确认框）。
     pub(super) fn close_pane_with_confirm(&mut self, id: u16) {
-        let is_attached_hc = self
-            .transport_state.hc_runtime.panes
-            .get(&id)
-            .is_some_and(|hp| hp.mode == hc::HcMode::Attached);
         if !self.window_host.flags.crashed
-            && !is_attached_hc
             && self.config.terminal_confirm_close != Some(false)
             && let Some(name) = self
                 .pane_by_id(id)
@@ -733,12 +688,6 @@ impl TincApp {
             Vec::new()
         } else {
             tab.panes()
-                .filter(|p| {
-                    !self
-                        .transport_state.hc_runtime.panes
-                        .get(&p.id)
-                        .is_some_and(|hp| hp.mode == hc::HcMode::Attached)
-                })
                 .filter_map(|p| self.busy_pane_confirm_title(p))
                 .collect()
         };
@@ -762,19 +711,12 @@ impl TincApp {
         let Some(index) = self.tab_index_for_pane(id) else {
             // `!self.window_host.flags.ready` 期间通过 IPC 预分配但尚未落地的窗格：直接取消待启动项并回收代理。
             self.tabs_state.session_lifecycle.pending_spawns.retain(|req| req.id != Some(id));
-            self.release_remote_pane_resources(id);
             return;
         };
         let had_output = self.pane_by_id(id).is_some_and(|p| p.output.is_some());
         self.transport_state.paste_state.pane_ssh.remove(&id);
         self.tabs_state.pane_ui.dsh_seen_tool_blocks.retain(|&(pane, _)| pane != id);
         self.discard_inline_agent_for_pane(id);
-        if let Some(hp) = self.transport_state.hc_runtime.panes.remove(&id)
-            && hp.mode == hc::HcMode::Owned
-            && !hp.addr.is_empty()
-        {
-            hc::spawn_kill(self.transport_state.hc_runtime.config.clone(), hp.addr);
-        }
         // 先将窗格从 `self.tabs_state.tabs` 移除，再发关闭/清理并释放空闲传输，
         // 防止期间排空的 `SessionCreated` 看到窗格仍在 `self.tabs_state.tabs` 中而误写回 `pane_sessions`。
         let (mut all, at) = take_group(&mut self.tabs_state.tabs, index);
@@ -1153,12 +1095,7 @@ mod cwd_tests {
     }
 }
 
-/// 判断本次新建终端是否可交由 `herdr-core` 托管（指定自定义命令或附加环境变量时回退本地 PTY，避免参数被静默忽略）。
-pub(crate) fn should_use_hc_for_spawn(use_hc_backend: bool, has_shell: bool, has_env: bool) -> bool {
-    use_hc_backend && !has_shell && !has_env
-}
-
-/// 按窗格是否由 `herdr-core` 托管拆分忙碌窗格：返回（本地前台进程名列表, `hc` 忙碌窗格数）。
+/// 按窗格是否由后台守护进程保活拆分忙碌窗格：返回（本地前台进程名列表, 保活忙碌窗格数）。
 ///
 /// 仅本地窗格会在关窗时被终止；`hc` 窗格会在后台继续保活。
 pub(crate) fn split_busy_panes<T>(
@@ -1224,17 +1161,9 @@ mod close_window_tests {
     }
 
     #[test]
-    fn only_hc_busy_needs_no_confirm() {
-        let (local, hc) = split_busy_panes([(true, Some("a")), (true, Some("b"))]);
+    fn only_keep_alive_busy_needs_no_confirm() {
+        let (local, kept) = split_busy_panes([(true, Some("a")), (true, Some("b"))]);
         assert!(local.is_empty());
-        assert_eq!(hc, 2);
-    }
-
-    #[test]
-    fn spawn_with_custom_env_or_shell_bypasses_hc() {
-        assert!(super::should_use_hc_for_spawn(true, false, false));
-        assert!(!super::should_use_hc_for_spawn(false, false, false));
-        assert!(!super::should_use_hc_for_spawn(true, true, false));
-        assert!(!super::should_use_hc_for_spawn(true, false, true));
+        assert_eq!(kept, 2);
     }
 }

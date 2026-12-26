@@ -43,13 +43,6 @@ fn parse_ssh_command_extracts_control_path() {
 }
 
 #[test]
-fn ssh_session_for_target_parses_port() {
-    let s = ssh_session_for_target("ubuntu@10.0.0.5:2200", None);
-    assert_eq!(s.display_host, "10.0.0.5");
-    assert_eq!(s.ssh_args, vec!["-p", "2200", "--", "ubuntu@10.0.0.5"]);
-}
-
-#[test]
 fn shell_quote_path_escapes_spaces_and_single_quotes() {
     assert_eq!(crate::paths::shell_quote_path(Path::new("/tmp/a_b-1.txt")), "/tmp/a_b-1.txt");
     assert_eq!(crate::paths::shell_quote_path(Path::new("/tmp/my file's.txt")), "'/tmp/my file'\\''s.txt'");

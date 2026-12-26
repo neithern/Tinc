@@ -663,9 +663,6 @@ impl TincApp {
         self.stash_inline_agent_for_switch();
         self.settings.open();
         self.settings
-            .hc_path
-            .set_text(self.transport_state.hc_runtime.config.hc_path.as_deref().unwrap_or(""));
-        self.settings
             .agent_extra_args
             .set_text(&self.prefs_state.prefs.inline_agent_extra_args);
         match self.settings.page {
@@ -694,10 +691,9 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 在后台线程异步刷新设置「集成」页所需的 `herdr-core`、系统集成与 AI Agent 状态。
+    /// 在后台线程异步刷新设置「集成」页所需的守护进程与系统集成状态。
     pub(super) fn spawn_settings_probe(&mut self, clear_notices: bool, force: bool) {
         self.settings.spawn_integration_probe(
-            self.transport_state.hc_runtime.config.clone(),
             Arc::clone(&self.window_host.wake),
             clear_notices,
             force,
@@ -974,18 +970,6 @@ impl TincApp {
         });
         self.request_redraw();
     }
-
-    /// 在后台下载并安装（或更新）`herdr-core` 到 `~/.local/bin`。
-    pub(super) fn install_herdr_core(&mut self) {
-        if self.settings.hc_installing || !hc::can_install() {
-            return;
-        }
-        self.settings.hc_installing = true;
-        self.settings.hc_install_notice = None;
-        hc::spawn_install(self.transport_state.hc_runtime.config.clone(), self.transport_state.hc_runtime.tx.clone(), Arc::clone(&self.window_host.wake));
-        self.request_redraw();
-    }
-
 
     fn on_key_link_hints(&mut self, event: &KeyEvent, cmd: bool) -> bool {
         let Some(active_id) = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id) else {
@@ -1278,8 +1262,7 @@ impl TincApp {
             settings::SettingsTextField::AgentExtraArgs => {
                 self.settings.command_preview_copied = false;
             }
-            settings::SettingsTextField::HcPath
-            | settings::SettingsTextField::CustomAgentRename => {}
+            settings::SettingsTextField::CustomAgentRename => {}
         }
     }
 
@@ -1583,7 +1566,6 @@ mod settings_keyboard_ime_tests {
     fn settings_keyboard_nav_yields_to_ime_only_for_composing_text_fields() {
         for focus in [
             Focus::SettingsField(crate::app::settings::SettingsTextField::Search),
-            Focus::SettingsField(crate::app::settings::SettingsTextField::HcPath),
             Focus::SettingsField(crate::app::settings::SettingsTextField::AgentExtraArgs),
         ] {
             assert!(settings_keyboard_nav_yields_to_ime(focus, "ni"));

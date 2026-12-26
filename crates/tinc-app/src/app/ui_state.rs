@@ -133,32 +133,6 @@ pub(crate) struct PasteState {
 }
 
 
-/// `herdr-core`（`hc`）托管窗格、异步事件通道与菜单缓存等运行时状态。
-#[derive(Debug)]
-pub(crate) struct HcRuntime {
-    /// 由 `herdr-core` 托管的窗格旁路状态表（按窗格编号索引）。
-    pub(crate) panes: HashMap<u16, hc::HcPane>,
-    /// 递增的窗格代际号（用于丢弃已关闭/重建窗格的过期异步事件）。
-    pub(crate) next_gen: u64,
-    /// `hc ls` 菜单异步查询是否正在进行中。
-    pub(crate) live_in_flight: bool,
-    /// `hc machine ls` 菜单异步查询是否正在进行中。
-    pub(crate) machines_in_flight: bool,
-    /// 后台 `hc` 任务事件发送端。
-    pub(crate) tx: mpsc::Sender<hc::HcEvent>,
-    /// 后台 `hc` 任务事件接收端。
-    pub(crate) rx: mpsc::Receiver<hc::HcEvent>,
-    /// 最近一次 `hc ls --json` 缓存的运行中终端列表。
-    pub(crate) live_cache: Vec<hc::HcLiveItem>,
-    /// 最近一次 `hc machine ls --json` 缓存的远程机器列表。
-    pub(crate) machines_cache: Vec<hc::HcMachine>,
-    /// Tinc 独立 `herdr-core` 后端配置。
-    pub(crate) config: hc::HcConfig,
-    /// 当前环境是否检测到可用的 `hc` 可执行文件。
-    pub(crate) available: bool,
-}
-
-
 /// 浮层卡片出现动画时长（对齐 Winc `DIALOG_IN`）。
 pub(crate) const CARD_IN: Duration = Duration::from_millis(220);
 /// 浮层卡片关闭淡出动画时长（对齐 Winc `DIALOG_OUT`）。
@@ -501,8 +475,6 @@ pub(crate) struct TransportState {
     pub(crate) daemon_pool: Box<helper::DaemonPool>,
     /// 远端 SSH 上传会话、通道与当前进度状态。
     pub(crate) paste_state: Box<PasteState>,
-    /// `herdr-core` 托管窗格、异步事件通道与菜单缓存状态。
-    pub(crate) hc_runtime: Box<HcRuntime>,
 }
 
 
@@ -552,8 +524,6 @@ pub(crate) struct SettingsSync {
     pub(crate) base_config: Box<Config>,
     /// 本窗口最近一次收到外壳广播时的偏好快照。
     pub(crate) base_prefs: crate::app::settings::TincPrefs,
-    /// 本窗口最近一次收到外壳广播时的 `hc` 配置快照。
-    pub(crate) base_hc_config: crate::app::hc::HcConfig,
     /// 本窗口最近一次收到外壳广播时的搜索历史与最近远程主机快照。
     pub(crate) base_shared_history: crate::app::state::SharedUiState,
 }
@@ -571,18 +541,10 @@ pub(crate) struct SettingsChange {
     pub(crate) config: Box<Config>,
     /// 当前偏好。
     pub(crate) prefs: crate::app::settings::TincPrefs,
-    /// 当前 `hc` 配置。
-    pub(crate) hc_config: crate::app::hc::HcConfig,
     /// 当前配置改动前的基准配置。
     pub(crate) base_config: Box<Config>,
     /// 当前偏好改动前的基准偏好。
     pub(crate) base_prefs: crate::app::settings::TincPrefs,
-    /// 当前 `hc` 配置改动前的基准配置。
-    pub(crate) base_hc_config: crate::app::hc::HcConfig,
-    /// 当前环境是否检测到可用的 `hc` 可执行文件。
-    pub(crate) hc_available: bool,
-    /// `hc` 可用性是否已完成探测。
-    pub(crate) hc_probed: bool,
     /// 发起窗口的已安装 Agent 列表。
     pub(crate) installed_agents: Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>,
     /// 发起窗口的 Agent 探测是否完成且仍在进行中状态为否。

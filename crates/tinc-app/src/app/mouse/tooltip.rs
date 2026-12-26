@@ -13,15 +13,13 @@ impl TincApp {
         }
         let snap = self.pane_agent_snapshot(tab.id);
         let agent_name = snap.and_then(|s| s.agent_name.as_deref());
-        let is_hc_pane = self.transport_state.hc_runtime.panes.contains_key(&tab.id);
         let ended_text = tab.ended.and_then(|end| match end {
             TabEnd::Exited(0) => Some(tr("已退出", "Exited").to_owned()),
             TabEnd::Exited(code) => Some(crate::i18n::tr_fmt!(
                 "已退出（{code}）",
                 "Exited ({code})"
             )),
-            // Herdr 断线已由右侧副行显示为 "Herdr · 已断开"，仅本地断线在主行保留 "已断开"。
-            TabEnd::Disconnected => (!is_hc_pane).then(|| tr("已断开", "Disconnected").to_owned()),
+            TabEnd::Disconnected => Some(tr("已断开", "Disconnected").to_owned()),
         });
         let cwd = if tab.cwd.is_empty() {
             String::new()
@@ -148,10 +146,6 @@ impl TincApp {
                     Some(ToastActionKind::WriteClipboard(_)) => {
                         tr("将文本写入系统剪贴板", "Copy text to system clipboard")
                     }
-                    Some(ToastActionKind::EnableHcBackend) => tr(
-                        "切换为 Herdr 后端以支持远程机器与跨端接管",
-                        "Switch to Herdr for remote machines & cross-device sync",
-                    ),
                     Some(ToastActionKind::AddDiscoveredAgent(_)) => tr(
                         "一键添加为自定义 Agent",
                         "Add as a custom Agent",
@@ -309,7 +303,15 @@ impl TincApp {
         {
             let vis = rect.intersect(self.tabs_state.header_state.tab_area);
             if vis.w > 4.0 && vis.h > 4.0 {
-                let backend = self.pane_backend_tooltip_label(tab);
+                let backend = if self.transport_state.paste_state.pane_ssh.contains_key(&tab.id)
+                    || tab.remote_target.is_some()
+                {
+                    Cow::Borrowed("SSH")
+                } else if self.transport_state.daemon_pool.pane_sessions.contains_key(&tab.id) {
+                    Cow::Borrowed(tr("后台保活", "Keep-Alive"))
+                } else {
+                    Cow::Borrowed(tr("本地", "Local"))
+                };
                 return match self.single_pane_tab_tooltip(tab) {
                     Some(tip) => Some((vis, Cow::Owned(tip), Some(backend))),
                     None => Some((vis, backend, None)),

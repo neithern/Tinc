@@ -41,7 +41,6 @@ pub(super) struct Session {
     pub(super) record_save: bool,
     pub(super) record_buf: VecDeque<u8>,
     pub(super) last_process: Option<(libc::pid_t, String)>,
-    pub(super) md_filter: crate::md_filter::MdFilter,
 }
 
 fn append_record_buf(record_buf: &mut VecDeque<u8>, bytes: &[u8]) {
@@ -157,7 +156,11 @@ impl Session {
             let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), want) };
             if n > 0 {
                 let n = n as usize;
-                self.with_md_filter(|filter, sink| filter.feed(&buf[..n], sink));
+                let chunk = &buf[..n];
+                self.term.feed(chunk);
+                if self.record_path.is_some() && self.record_save {
+                    append_record_buf(&mut self.record_buf, chunk);
+                }
                 remaining = remaining.saturating_sub(n);
             } else if n == 0 {
                 self.eof = true;
@@ -267,37 +270,6 @@ impl Session {
         if self.record_path.is_some() && self.record_save {
             append_record_buf(&mut self.record_buf, bytes);
         }
-    }
-
-    fn with_md_filter(
-        &mut self,
-        op: impl FnOnce(&mut crate::md_filter::MdFilter, &mut dyn FnMut(&[u8])),
-    ) {
-        let term = &mut self.term;
-        let record_active = self.record_path.is_some() && self.record_save;
-        let record_buf = &mut self.record_buf;
-        let mut sink = |chunk: &[u8]| {
-            term.feed(chunk);
-            if record_active {
-                append_record_buf(record_buf, chunk);
-            }
-        };
-        op(&mut self.md_filter, &mut sink);
-    }
-
-    pub(super) fn drain_md_filter(&mut self) {
-        if self.md_filter.is_active() {
-            self.with_md_filter(|filter, sink| filter.drain_output(sink));
-            // 会话已 EOF 时，排队在 closing 之后的新一段没有后续字节来触发收尾；
-            // 逐帧补一次 finish，把可能重新生成的 active filter 转入非阻塞 closing。
-            if self.eof && self.md_filter.is_active() {
-                self.with_md_filter(|filter, sink| filter.finish(sink));
-            }
-        }
-    }
-
-    pub(super) fn finish_md_filter(&mut self) {
-        self.with_md_filter(|filter, sink| filter.finish(sink));
     }
 
     pub(super) fn flush_record(&self) {

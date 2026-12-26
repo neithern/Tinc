@@ -137,18 +137,6 @@ pub enum MenuCommand {
     StartFolderDefault,
     /// 弹出系统目录选择器以设置终端启动目录。
     StartFolderChoose,
-    /// 临时新建一个本地 `herdr-core` 托管终端标签（不改变默认终端后端）。
-    NewHcTab,
-    /// 弹出可附加的运行中 `herdr-core` 终端列表菜单。
-    AttachHcMenu,
-    /// 附加到最近一次列表缓存中指定下标的 `herdr-core` 终端。
-    AttachHcTerminal(usize),
-    /// 复制指定下标标签当前窗格的 `herdr-core` 终端地址。
-    CopyHcAddress(usize),
-    /// 弹出已配置的远程 `herdr-core` 机器列表菜单。
-    RemoteHcMachinesMenu,
-    /// 在最近一次远程机器列表缓存中指定下标的机器上新建终端。
-    NewHcTabOnMachine(usize),
     /// 连接到本机 SSH 配置缓存中指定下标的主机。
     ConnectSshHost(usize),
     /// 从查找条搜索历史下拉菜单选择指定下标的历史词。
@@ -196,9 +184,6 @@ mod nsmenu_tags {
     pub(super) const UI_FALLBACK_FONT_BASE: isize = 500_000;
     pub(super) const TERM_FONT_BASE: isize = 600_000;
     pub(super) const TERM_FALLBACK_FONT_BASE: isize = 700_000;
-    pub(super) const ATTACH_HC_BASE: isize = 800_000;
-    pub(super) const COPY_HC_ADDR_BASE: isize = 900_000;
-    pub(super) const REMOTE_HC_MACHINE_BASE: isize = 1_000_000;
     pub(super) const CONNECT_SSH_BASE: isize = 1_100_000;
     pub(super) const SEND_BLOCK_AGENT_BASE: isize = 1_200_000;
     pub(super) const PIN_TAB_BASE: isize = 1_300_000;
@@ -276,10 +261,7 @@ impl MenuCommand {
             Self::DefaultShellSystem => 28,
             Self::StartFolderDefault => 29,
             Self::StartFolderChoose => 30,
-            Self::AttachHcMenu => 31,
-            Self::RemoteHcMachinesMenu => 32,
             Self::DefaultAgentAuto => 53,
-            Self::NewHcTab => 54,
             Self::RenameTab(i) => RENAME_BASE + i as isize,
             Self::CloseTab(i) => CLOSE_BASE + i as isize,
             Self::NewTabWithShell(i) => SHELL_BASE + i as isize,
@@ -291,9 +273,6 @@ impl MenuCommand {
             Self::UiFallbackFont(i) => UI_FALLBACK_FONT_BASE + i as isize,
             Self::TermFont(i) => TERM_FONT_BASE + i as isize,
             Self::TermFallbackFont(i) => TERM_FALLBACK_FONT_BASE + i as isize,
-            Self::AttachHcTerminal(i) => ATTACH_HC_BASE + i as isize,
-            Self::CopyHcAddress(i) => COPY_HC_ADDR_BASE + i as isize,
-            Self::NewHcTabOnMachine(i) => REMOTE_HC_MACHINE_BASE + i as isize,
             Self::ConnectSshHost(i) => CONNECT_SSH_BASE + i as isize,
             Self::SendBlockToAgent(id) => SEND_BLOCK_AGENT_BASE + id as isize,
             Self::TogglePinTab(i) => PIN_TAB_BASE + i as isize,
@@ -398,17 +377,6 @@ impl MenuCommand {
         if tag >= CONNECT_SSH_BASE {
             return Some(Self::ConnectSshHost((tag - CONNECT_SSH_BASE) as usize));
         }
-        if tag >= REMOTE_HC_MACHINE_BASE {
-            return Some(Self::NewHcTabOnMachine(
-                (tag - REMOTE_HC_MACHINE_BASE) as usize,
-            ));
-        }
-        if tag >= COPY_HC_ADDR_BASE {
-            return Some(Self::CopyHcAddress((tag - COPY_HC_ADDR_BASE) as usize));
-        }
-        if tag >= ATTACH_HC_BASE {
-            return Some(Self::AttachHcTerminal((tag - ATTACH_HC_BASE) as usize));
-        }
         if tag >= TERM_FALLBACK_FONT_BASE {
             return Some(Self::TermFallbackFont(
                 (tag - TERM_FALLBACK_FONT_BASE) as usize,
@@ -475,8 +443,6 @@ impl MenuCommand {
             28 => Self::DefaultShellSystem,
             29 => Self::StartFolderDefault,
             30 => Self::StartFolderChoose,
-            31 => Self::AttachHcMenu,
-            32 => Self::RemoteHcMachinesMenu,
             33 => Self::SplitDown,
             34 => Self::ToggleZoomPane,
             35 => Self::FocusPaneLeft,
@@ -498,7 +464,6 @@ impl MenuCommand {
             51 => Self::DetachPane,
             52 => Self::GlobalFind,
             53 => Self::DefaultAgentAuto,
-            54 => Self::NewHcTab,
             55 => Self::ReleaseNotes,
             56 => Self::ToggleFullScreen,
             57 => Self::MinimizeWindow,

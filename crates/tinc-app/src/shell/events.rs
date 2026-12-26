@@ -411,14 +411,10 @@ impl ApplicationHandler<TincEvent> for TincShell {
             TincEvent::ProbeConnectMenu => {
                 self.trigger_connect_probe();
             }
-            TincEvent::ConnectMenuReady(hc_avail) => {
+            TincEvent::ConnectMenuReady => {
                 self.connect_probing = false;
-                if let Some(available) = hc_avail {
-                    self.hc_probed = true;
-                    self.hc_available = available;
-                }
                 for slot in &mut self.windows {
-                    slot.app.adopt_connect_ready(hc_avail);
+                    slot.app.adopt_connect_ready();
                 }
             }
             TincEvent::ThemesLoaded(themes) => {

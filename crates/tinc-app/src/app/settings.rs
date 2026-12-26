@@ -12,7 +12,7 @@ use winc_i18n::{Locale, LocaleChoice, t};
 
 use crate::i18n::tr;
 
-use crate::app::hc::{HcConfig, LocalKeepAlive, TerminalBackend};
+use crate::app::settings::prefs::LocalKeepAlive;
 use crate::app::terminal::ShellChoice;
 use crate::app::terminal::command_words;
 use crate::field::TextField;
@@ -274,14 +274,6 @@ impl Page {
                 title: SectionTitle::Tr("会话保活", "Session Keep-Alive"),
                 items: &[K::LocalKeepAlive],
             },
-            SettingSection {
-                title: SectionTitle::Tr("跨端与远程", "Cross-Device & Remote"),
-                items: &[K::TerminalBackend, K::HcPath],
-            },
-            SettingSection {
-                title: SectionTitle::Tr("MCP 与远程", "MCP & Remote"),
-                items: &[K::RemoteMdRender, K::RemoteIpcPolicy],
-            },
         ];
 
         match self {
@@ -418,10 +410,6 @@ pub(crate) enum SettingKey {
     AgentNotifySound,
     /// 本地终端内置后台保活策略（关闭 / 仅活跃 / 全部）。
     LocalKeepAlive,
-    /// 是否默认使用 `herdr-core` 作为新建终端后端。
-    TerminalBackend,
-    /// 自定义 `hc`（`herdr-core`）可执行文件路径。
-    HcPath,
     /// 窗口背景不透明度（40%–100%）。
     WindowOpacity,
     /// macOS 毛玻璃背景模式（关闭 / 仅外框 / 整窗）。
@@ -438,9 +426,6 @@ pub(crate) enum SettingKey {
     QuickTerminalHideOnBlur,
     /// 启用终端 `!` / `！` 行内 Agent 快捷指令。
     InlineAgentEnabled,
-    RemoteMdRender,
-    /// SSH 远端主机通过反向 `$TINC_SOCKET` 协作时的默认权限策略。
-    RemoteIpcPolicy,
     /// 行内快捷指令默认使用的 AI Agent。
     DefaultAgent,
     /// 行内快捷指令权限模式（默认安全 / 允许修改工作区 / 全部允许）。
@@ -458,7 +443,7 @@ pub(crate) enum SettingKey {
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 54] = [
+pub(crate) const ALL_SETTINGS: &[SettingKey] = &[
     SettingKey::Language,
     SettingKey::ThemeMode,
     SettingKey::Zoom,
@@ -472,8 +457,6 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 54] = [
     SettingKey::Prompt,
     SettingKey::ShellIntegration,
     SettingKey::LocalKeepAlive,
-    SettingKey::TerminalBackend,
-    SettingKey::HcPath,
     SettingKey::TermFont,
     SettingKey::TermSize,
     SettingKey::TermFontWeight,
@@ -504,8 +487,6 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 54] = [
     SettingKey::QuickTerminalAnimate,
     SettingKey::QuickTerminalHideOnBlur,
     SettingKey::InlineAgentEnabled,
-    SettingKey::RemoteMdRender,
-    SettingKey::RemoteIpcPolicy,
     SettingKey::DefaultAgent,
     SettingKey::InlineAgentPermissionMode,
     SettingKey::InlineAgentExtraArgs,
@@ -562,7 +543,6 @@ pub(crate) enum Hit {
     DefaultShellMenu,
     /// 打开启动目录选择菜单。
     StartFolderMenu,
-    HcPathInput,
     /// 切换终端右键单击行为。
     RightClick(TerminalRightClick),
     /// 选中即复制开关。
@@ -587,8 +567,6 @@ pub(crate) enum Hit {
     CloseOnCleanExit,
     /// 切换本地后台保活策略（关闭 / 仅活跃 / 全部）。
     LocalKeepAlive(LocalKeepAlive),
-    /// 切换是否默认使用 `herdr-core` 作为新建终端后端。
-    TerminalBackend,
     /// 清理内置保活守护进程中所有未附加的后台会话。
     PrunePtyDaemon,
     /// 调节窗口背景不透明度 `-` / `+`。
@@ -617,11 +595,6 @@ pub(crate) enum Hit {
     QuickTerminalHideOnBlur,
     /// 切换启用终端 `!` / `！` 快捷指令。
     InlineAgentEnabled,
-    RemoteMdRender,
-    /// 切换 SSH 远端主机反向 `$TINC_SOCKET` 协作权限策略（关闭 / 只读与通知 / 完全）。
-    RemoteIpcPolicy(prefs::RemoteIpcPolicy),
-    /// 清空已显式信任的远端主机列表。
-    ClearTrustedRemoteHosts,
     /// 打开「默认 Agent」选择菜单。
     DefaultAgentMenu,
     /// 点击「附加 CLI 参数」输入框。
@@ -638,8 +611,6 @@ pub(crate) enum Hit {
     /// 安装、更新或卸载 `/usr/local/bin/tinc` 命令行入口。
     #[cfg(target_os = "macos")]
     ToggleShellCommand,
-    /// 安装或更新 `herdr-core`（`hc`）命令行工具。
-    InstallHerdrCore,
     /// 一键安装或更新指定 AI Agent 的 Skill 与 Hooks。
     InstallAgent(crate::agent::AgentKind),
     /// 重新检测本机已安装的 AI Agent 及其集成状态。
@@ -746,7 +717,6 @@ pub(crate) fn setting_key_for_hit(hit: Hit) -> Option<SettingKey> {
         Hit::Contrast(_) => SettingKey::Contrast,
         Hit::DefaultShellMenu => SettingKey::DefaultShell,
         Hit::StartFolderMenu => SettingKey::StartFolder,
-        Hit::HcPathInput => SettingKey::HcPath,
         Hit::RightClick(_) => SettingKey::RightClick,
         Hit::CopyOnSelect => SettingKey::CopyOnSelect,
         Hit::ClickToMoveCursor => SettingKey::ClickToMoveCursor,
@@ -759,7 +729,6 @@ pub(crate) fn setting_key_for_hit(hit: Hit) -> Option<SettingKey> {
         Hit::ConfirmClose => SettingKey::ConfirmClose,
         Hit::CloseOnCleanExit => SettingKey::CloseOnCleanExit,
         Hit::LocalKeepAlive(_) => SettingKey::LocalKeepAlive,
-        Hit::TerminalBackend => SettingKey::TerminalBackend,
         Hit::WindowOpacity(_) => SettingKey::WindowOpacity,
         Hit::WindowVibrancy(_) => SettingKey::WindowVibrancy,
         Hit::CursorStyle(_) => SettingKey::CursorStyle,
@@ -772,8 +741,6 @@ pub(crate) fn setting_key_for_hit(hit: Hit) -> Option<SettingKey> {
         Hit::QuickTerminalAnimate => SettingKey::QuickTerminalAnimate,
         Hit::QuickTerminalHideOnBlur => SettingKey::QuickTerminalHideOnBlur,
         Hit::InlineAgentEnabled => SettingKey::InlineAgentEnabled,
-        Hit::RemoteMdRender => SettingKey::RemoteMdRender,
-        Hit::RemoteIpcPolicy(_) => SettingKey::RemoteIpcPolicy,
         Hit::DefaultAgentMenu => SettingKey::DefaultAgent,
         Hit::AgentExtraArgsInput => SettingKey::InlineAgentExtraArgs,
         Hit::InlineAgentContinue => SettingKey::InlineAgentContinue,
@@ -789,8 +756,6 @@ pub(crate) fn setting_key_for_hit(hit: Hit) -> Option<SettingKey> {
 pub(crate) enum SettingsTextField {
     /// 左侧顶部的设置搜索框。
     Search,
-    /// 「集成」页的自定义 `hc` 可执行文件路径输入框。
-    HcPath,
     /// 「Agent」页的附加 CLI 参数输入框。
     AgentExtraArgs,
     /// 「Agent」页自定义 Agent 行内重命名输入框。
@@ -802,7 +767,6 @@ impl SettingsTextField {
     pub(crate) const fn hit(self) -> Hit {
         match self {
             Self::Search => Hit::Search,
-            Self::HcPath => Hit::HcPathInput,
             Self::AgentExtraArgs => Hit::AgentExtraArgsInput,
             Self::CustomAgentRename => Hit::CustomAgentRenameInput,
         }
@@ -815,8 +779,6 @@ pub(crate) enum HitEffect {
     None,
     /// 配置已修改，需要保存并广播。
     ConfigChanged,
-    /// `herdr-core` 独立配置已修改，需要写回 `config.json` 的 `"tinc"."hc"` 子节。
-    HcConfigChanged,
     /// Tinc 独立偏好已修改，需要写回 `config.json` 的 `"tinc"` 节。
     PrefsChanged,
     /// 聚焦指定的设置页单行文本输入框。
@@ -839,8 +801,6 @@ pub(crate) enum HitEffect {
     /// 点击了「安装 / 更新 / 卸载 tinc 命令」。
     #[cfg(target_os = "macos")]
     ToggleShellCommand,
-    /// 点击了「安装 / 更新 herdr-core」。
-    InstallHerdrCore,
     /// 点击了「清理后台会话」清理内置保活守护进程中未附加的会话。
     PrunePtyDaemon,
     /// 点击了「一键配置 / 重新配置」安装指定 AI Agent 集成。
@@ -877,7 +837,6 @@ pub(crate) enum HitEffect {
 
 /// 设置「集成」页后台探测的结果快照（避免在 UI 线程同步阻塞文件系统 / PATH / `LaunchServices`）。
 pub(crate) struct SettingsProbeResult {
-    pub hc_bin_path: Option<String>,
     pub pty_daemon_status: Option<tinc_pty::client::DaemonProbeInfo>,
     #[cfg(target_os = "macos")]
     pub default_terminal: bool,
@@ -947,8 +906,6 @@ pub(crate) struct SettingsUi {
     pub page: Page,
     /// 左侧顶部的设置搜索输入框。
     pub search: TextField,
-    /// 「集成」页的自定义 `hc` 可执行文件路径输入框。
-    pub hc_path: TextField,
     /// 「Agent」页的附加 CLI 参数输入框（位于 `Box<SettingsUi>` 内，不增加 `TincApp` 内联体积）。
     pub agent_extra_args: TextField,
     /// 「Agent」页正在行内重命名的自定义 Agent 下标。
@@ -985,12 +942,6 @@ pub(crate) struct SettingsUi {
     /// 最近一次安装或卸载命令行入口的简短提示（文案，是否错误）。
     #[cfg(target_os = "macos")]
     pub shell_command_notice: Option<(String, bool)>,
-    /// 当前探测到的 `herdr-core`（`hc`）可执行文件路径；未安装时为 `None`。
-    pub hc_bin_path: Option<String>,
-    /// 是否正在后台下载并安装 `herdr-core`。
-    pub hc_installing: bool,
-    /// 最近一次安装 `herdr-core` 的结果提示（文案，是否错误）。
-    pub hc_install_notice: Option<(String, bool)>,
     /// 内置本地保活守护进程（`tinc pty-daemon`）的最近一次后台探测快照。
     pub pty_daemon_status: Option<tinc_pty::client::DaemonProbeInfo>,
     /// 是否正在后台执行「清理后台会话」。
@@ -1035,7 +986,6 @@ impl Default for SettingsUi {
             open: false,
             page: Page::Appearance,
             search: TextField::default(),
-            hc_path: TextField::default(),
             agent_extra_args: TextField::default(),
             custom_agent_rename_idx: None,
             custom_agent_rename: TextField::default(),
@@ -1055,9 +1005,6 @@ impl Default for SettingsUi {
             shell_command_busy: false,
             #[cfg(target_os = "macos")]
             shell_command_notice: None,
-            hc_bin_path: None,
-            hc_installing: false,
-            hc_install_notice: None,
             pty_daemon_status: None,
             pty_daemon_pruning: false,
             pty_daemon_notice: None,
@@ -1095,7 +1042,6 @@ impl SettingsUi {
         }
         Some(match field {
             SettingsTextField::Search => &self.search,
-            SettingsTextField::HcPath => &self.hc_path,
             SettingsTextField::AgentExtraArgs => &self.agent_extra_args,
             SettingsTextField::CustomAgentRename => &self.custom_agent_rename,
         })
@@ -1111,7 +1057,6 @@ impl SettingsUi {
         }
         Some(match field {
             SettingsTextField::Search => &mut self.search,
-            SettingsTextField::HcPath => &mut self.hc_path,
             SettingsTextField::AgentExtraArgs => &mut self.agent_extra_args,
             SettingsTextField::CustomAgentRename => &mut self.custom_agent_rename,
         })
@@ -1197,12 +1142,11 @@ impl SettingsUi {
         self.about_logo_at = (self.page == Page::About).then(Instant::now);
     }
 
-    /// 在后台线程异步探测 `herdr-core`、AI Agent 与系统集成状态，完成后唤醒主线程。
+    /// 在后台线程异步探测内置保活守护进程与系统集成状态，完成后唤醒主线程。
     ///
     /// `force` 为 `false` 且探测正在进行或结果仍在 TTL 有效期内时直接复用缓存。
     pub(crate) fn spawn_integration_probe(
         &mut self,
-        hc: HcConfig,
         wake: Arc<dyn Fn() + Send + Sync>,
         clear_notices: bool,
         force: bool,
@@ -1219,9 +1163,7 @@ impl SettingsUi {
         self.probe_rx = Some(rx);
         self.probe_in_flight = true;
         let _ = crate::worker::run_blocking(move || {
-            crate::app::hc::invalidate_hc_bin_cache();
             let result = SettingsProbeResult {
-                hc_bin_path: crate::app::hc::resolve_hc_bin(&hc),
                 pty_daemon_status: tinc_pty::client::DaemonClient::probe_active_info(),
                 #[cfg(target_os = "macos")]
                 default_terminal: crate::macos::is_default_terminal(),
@@ -1252,11 +1194,7 @@ impl SettingsUi {
             }
         }
         if let Some(res) = latest {
-            self.hc_bin_path = res.hc_bin_path;
             self.pty_daemon_status = res.pty_daemon_status;
-            if res.clear_notices && !self.hc_installing {
-                self.hc_install_notice = None;
-            }
             if res.clear_notices && !self.pty_daemon_pruning {
                 self.pty_daemon_notice = None;
             }
@@ -1413,14 +1351,6 @@ impl SettingsUi {
             }
         }
         update
-    }
-
-    /// 刷新 `herdr-core` 本地探测路径。
-    pub(crate) fn refresh_hc_status(&mut self, hc: &HcConfig, clear_notice: bool) {
-        self.hc_bin_path = crate::app::hc::resolve_hc_bin(hc);
-        if clear_notice && !self.hc_installing {
-            self.hc_install_notice = None;
-        }
     }
 
     /// 关闭设置浮层。

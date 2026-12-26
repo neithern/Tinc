@@ -60,7 +60,8 @@ fn settings_sections_cover_all_settings_consistently_on_all_platforms() {
         }
 
         let expected: Vec<SettingKey> = ALL_SETTINGS
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|&k| k.is_available_on(is_macos))
             .collect();
         assert_eq!(
@@ -239,20 +240,22 @@ fn window_vibrancy_mode_roundtrips_and_supports_legacy_fields() {
 }
 
 #[test]
-fn prefs_roundtrips_hc_guide_and_quick_terminal_fields() {
+fn prefs_roundtrips_quick_terminal_and_keep_alive_fields() {
+    use super::prefs::LocalKeepAlive;
+
     let mut prefs = TincPrefs::default();
-    assert!(!prefs.hc_guide_dismissed);
+    assert_eq!(prefs.local_keep_alive, LocalKeepAlive::BusyOnly);
     assert_eq!(prefs.quick_terminal_position, QuickTerminalPosition::Top);
     assert_eq!(prefs.quick_terminal_width, 100);
     assert!(prefs.quick_terminal_animate);
 
-    prefs.hc_guide_dismissed = true;
+    prefs.local_keep_alive = LocalKeepAlive::All;
     prefs.quick_terminal_position = QuickTerminalPosition::Right;
     prefs.quick_terminal_width = 55;
     prefs.quick_terminal_animate = false;
 
     let json = prefs.to_json_string();
-    assert!(json.contains("\"hcGuideDismissed\": true"));
+    assert!(json.contains("\"localKeepAlive\": \"all\""));
     assert!(json.contains("\"quickTerminalPosition\": \"right\""));
     assert!(json.contains("\"quickTerminalWidth\": 55"));
     assert!(json.contains("\"quickTerminalAnimate\": false"));
@@ -370,45 +373,10 @@ fn merge_tinc_section_preserves_other_sections_comments_and_roundtrips_with_winc
     assert!(with_tinc.contains("// 仅含注释"));
     assert_eq!(TincPrefs::from_config_json_str(&with_tinc), prefs);
 
-    // 3. hc 子节与 prefs 交替写入 config.json 互不覆盖，恢复全默认时自动移除
-    let mut hc = crate::app::hc::HcConfig {
-        backend: crate::app::hc::TerminalBackend::HerdrCore,
-        local_keep_alive: crate::app::hc::LocalKeepAlive::All,
-        hc_path: Some("/opt/bin/hc".to_owned()),
-        env: vec!["TOKEN=secret".to_owned()],
-    };
-    hc.save_to_config(&cfg_path).unwrap();
-    let after_hc = std::fs::read_to_string(&cfg_path).unwrap();
-    assert_eq!(TincPrefs::from_config_json_str(&after_hc), prefs);
-    assert_eq!(crate::app::hc::HcConfig::from_config_json_str(&after_hc), hc);
-    // 含 hc.env 时自动以 0600 私有权限落盘，后续 prefs.save_to_config 也保持 0600 不降级
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
-    prefs.window_opacity = 80;
-    prefs.save_to_config(&cfg_path).unwrap();
-    let after_prefs = std::fs::read_to_string(&cfg_path).unwrap();
-    assert_eq!(TincPrefs::from_config_json_str(&after_prefs), prefs);
-    assert_eq!(crate::app::hc::HcConfig::from_config_json_str(&after_prefs), hc);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
-    // 两者都恢复默认后，tinc 节整体移除
-    hc = crate::app::hc::HcConfig::default();
-    hc.save_to_config(&cfg_path).unwrap();
+    // 3. 恢复默认后，tinc 节整体移除
     TincPrefs::default().save_to_config(&cfg_path).unwrap();
     let after_reset = std::fs::read_to_string(&cfg_path).unwrap();
     assert!(!after_reset.contains("\"tinc\""));
-    assert_eq!(
-        crate::app::hc::HcConfig::from_config_json_str(&after_reset),
-        crate::app::hc::HcConfig::default()
-    );
 }
 
 #[test]
@@ -438,27 +406,23 @@ fn about_logo_next_delay_throttles_morph_and_sleeps_through_plateaus() {
 }
 
 #[test]
-fn local_keep_alive_and_herdr_backend_hit_reset_and_prune() {
+fn local_keep_alive_hit_reset_and_prune() {
+    use super::prefs::LocalKeepAlive;
     use super::{Hit, HitEffect, SettingKey, SettingsUi, apply_hit, is_changed};
-    use crate::app::hc::{HcConfig, LocalKeepAlive, TerminalBackend};
     use crate::app::settings::TincPrefs;
 
     let mut ui = SettingsUi::default();
     let mut cfg = winc_config::Config::default();
-    let mut hc = HcConfig::default();
     let mut prefs = TincPrefs::default();
     let themes = crate::theme::Themes::built_in();
 
-    assert_eq!(hc.local_keep_alive, LocalKeepAlive::BusyOnly);
-    assert_eq!(hc.backend, TerminalBackend::Local);
-    assert!(!is_changed(&cfg, &hc, &prefs, SettingKey::LocalKeepAlive));
-    assert!(!is_changed(&cfg, &hc, &prefs, SettingKey::TerminalBackend));
+    assert_eq!(prefs.local_keep_alive, LocalKeepAlive::BusyOnly);
+    assert!(!is_changed(&cfg, &prefs, SettingKey::LocalKeepAlive));
     assert_eq!(
         apply_hit(
             &mut ui,
             Hit::LocalKeepAlive(LocalKeepAlive::BusyOnly),
             &mut cfg,
-            &mut hc,
             &mut prefs,
             &themes,
         ),
@@ -470,77 +434,43 @@ fn local_keep_alive_and_herdr_backend_hit_reset_and_prune() {
             &mut ui,
             Hit::LocalKeepAlive(LocalKeepAlive::Off),
             &mut cfg,
-            &mut hc,
             &mut prefs,
             &themes,
         ),
-        HitEffect::HcConfigChanged
+        HitEffect::PrefsChanged
     );
-    assert_eq!(hc.local_keep_alive, LocalKeepAlive::Off);
-    assert!(is_changed(&cfg, &hc, &prefs, SettingKey::LocalKeepAlive));
-
-    // 切换 `herdr-core` 开关与 `local_keep_alive` 正交，不丢失原保活模式。
-    assert_eq!(
-        apply_hit(
-            &mut ui,
-            Hit::TerminalBackend,
-            &mut cfg,
-            &mut hc,
-            &mut prefs,
-            &themes,
-        ),
-        HitEffect::HcConfigChanged
-    );
-    assert_eq!(hc.backend, TerminalBackend::HerdrCore);
-    assert_eq!(hc.local_keep_alive, LocalKeepAlive::Off);
-    assert!(is_changed(&cfg, &hc, &prefs, SettingKey::TerminalBackend));
+    assert_eq!(prefs.local_keep_alive, LocalKeepAlive::Off);
+    assert!(is_changed(&cfg, &prefs, SettingKey::LocalKeepAlive));
 
     assert_eq!(
         apply_hit(
             &mut ui,
             Hit::LocalKeepAlive(LocalKeepAlive::All),
             &mut cfg,
-            &mut hc,
             &mut prefs,
             &themes,
         ),
-        HitEffect::HcConfigChanged
+        HitEffect::PrefsChanged
     );
-    assert_eq!(hc.local_keep_alive, LocalKeepAlive::All);
+    assert_eq!(prefs.local_keep_alive, LocalKeepAlive::All);
 
     assert_eq!(
         apply_hit(
             &mut ui,
             Hit::Reset(SettingKey::LocalKeepAlive),
             &mut cfg,
-            &mut hc,
             &mut prefs,
             &themes,
         ),
-        HitEffect::HcConfigChanged
+        HitEffect::PrefsChanged
     );
-    assert_eq!(hc.local_keep_alive, LocalKeepAlive::BusyOnly);
-    assert_eq!(hc.backend, TerminalBackend::HerdrCore);
-
-    assert_eq!(
-        apply_hit(
-            &mut ui,
-            Hit::Reset(SettingKey::TerminalBackend),
-            &mut cfg,
-            &mut hc,
-            &mut prefs,
-            &themes,
-        ),
-        HitEffect::HcConfigChanged
-    );
-    assert_eq!(hc.backend, TerminalBackend::Local);
+    assert_eq!(prefs.local_keep_alive, LocalKeepAlive::BusyOnly);
 
     assert_eq!(
         apply_hit(
             &mut ui,
             Hit::PrunePtyDaemon,
             &mut cfg,
-            &mut hc,
             &mut prefs,
             &themes,
         ),
@@ -575,8 +505,8 @@ fn disabled_sound_choice_cannot_mutate_prefs() {
 }
 
 #[test]
-fn from_config_json_str_with_hc_parses_both_sections_in_single_pass() {
-    use crate::app::hc::{LocalKeepAlive, TerminalBackend};
+fn from_config_json_str_parses_tinc_section_and_legacy_keep_alive() {
+    use super::prefs::LocalKeepAlive;
 
     let raw = r#"{
         // JSONC comment
@@ -584,21 +514,18 @@ fn from_config_json_str_with_hc_parses_both_sections_in_single_pass() {
             "bellMode": "sound",
             "bellSound": "Ping",
             "hc": {
-                "backend": "hc",
                 "localKeepAlive": "all"
             }
         }
     }"#;
-    let (prefs, hc) = TincPrefs::from_config_json_str_with_hc(raw);
+    let prefs = TincPrefs::from_config_json_str(raw);
     assert_eq!(prefs.bell_mode, BellMode::Sound);
     assert_eq!(prefs.bell_sound, "Ping");
-    assert_eq!(hc.backend, TerminalBackend::HerdrCore);
-    assert_eq!(hc.local_keep_alive, LocalKeepAlive::All);
+    assert_eq!(prefs.local_keep_alive, LocalKeepAlive::All);
 
     // 缺失或非法内容时回退默认值
-    let (empty_prefs, empty_hc) = TincPrefs::from_config_json_str_with_hc("");
+    let empty_prefs = TincPrefs::from_config_json_str("");
     assert_eq!(empty_prefs, TincPrefs::default());
-    assert_eq!(empty_hc, crate::app::hc::HcConfig::default());
 }
 
 #[test]
@@ -616,10 +543,6 @@ fn settings_cursor_icon_keeps_default_on_row_and_text_on_inputs() {
     );
     assert_eq!(
         settings_cursor_icon(Some(super::Hit::Search)),
-        CursorIcon::Text
-    );
-    assert_eq!(
-        settings_cursor_icon(Some(super::Hit::HcPathInput)),
         CursorIcon::Text
     );
     assert_eq!(

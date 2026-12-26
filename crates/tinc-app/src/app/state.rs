@@ -30,11 +30,7 @@ pub(crate) struct SavedPane {
     pub cwd: String,
     /// 在拆分标签中的宽度份额。
     pub share: f32,
-    /// 绑定的 `herdr-core` 终端地址（内置本地后端时为 `None`）。
-    pub hc: Option<String>,
-    /// 是否为外部附加（关闭窗格时不 kill 原进程）。
-    pub hc_attached: bool,
-    /// 绑定的本地保活守护进程会话 ID（与 `hc` 严格互斥）。
+    /// 绑定的本地保活守护进程会话 ID。
     pub daemon_session: Option<String>,
     /// 绑定的本地保活守护进程 Unix Socket 路径（支持跨版本升级共存回连旧 daemon）。
     pub daemon_socket: Option<String>,
@@ -611,34 +607,18 @@ fn parse_saved_window(obj: &BTreeMap<String, Json>) -> SavedWindow {
                         .get("share")
                         .and_then(Json::as_number)
                         .map_or(1.0, |s| (s as f32).clamp(0.1, 100.0));
-                    let hc = p_obj
-                        .get("hc")
+                    let daemon_session = p_obj
+                        .get("daemonSession")
                         .and_then(Json::as_str)
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned);
-                    let hc_attached = p_obj
-                        .get("hcAttached")
-                        .and_then(Json::as_bool)
-                        .unwrap_or(false);
-                    // 与 `hc` 严格互斥：若存在 `hc` 地址则强制丢弃任何 `daemonSession` / `daemonSocket`。
-                    let (daemon_session, daemon_socket) = if hc.is_some() {
-                        (None, None)
-                    } else {
-                        let sid = p_obj
-                            .get("daemonSession")
-                            .and_then(Json::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned);
-                        let sock = p_obj
-                            .get("daemonSocket")
-                            .and_then(Json::as_str)
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .map(str::to_owned);
-                        (sid, sock)
-                    };
+                    let daemon_socket = p_obj
+                        .get("daemonSocket")
+                        .and_then(Json::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
                     let output = p_obj
                         .get("output")
                         .and_then(Json::as_str)
@@ -671,8 +651,6 @@ fn parse_saved_window(obj: &BTreeMap<String, Json>) -> SavedWindow {
                     panes.push(SavedPane {
                         cwd,
                         share,
-                        hc,
-                        hc_attached,
                         daemon_session,
                         daemon_socket,
                         output,
@@ -844,18 +822,11 @@ fn write_saved_window_json(out: &mut String, win: &SavedWindow, indent: &str, tr
         for (pi, pane) in tab.panes.iter().enumerate() {
             let comma = if pi + 1 < tab.panes.len() { "," } else { "" };
             let mut extra = String::new();
-            if let Some(addr) = &pane.hc {
-                extra.push_str(&format!(", \"hc\": {}", json_string(addr)));
-                if pane.hc_attached {
-                    extra.push_str(", \"hcAttached\": true");
-                }
-            } else {
-                if let Some(sid) = pane.daemon_session.as_deref().filter(|s| !s.is_empty()) {
-                    extra.push_str(&format!(", \"daemonSession\": {}", json_string(sid)));
-                }
-                if let Some(sock) = pane.daemon_socket.as_deref().filter(|s| !s.is_empty()) {
-                    extra.push_str(&format!(", \"daemonSocket\": {}", json_string(sock)));
-                }
+            if let Some(sid) = pane.daemon_session.as_deref().filter(|s| !s.is_empty()) {
+                extra.push_str(&format!(", \"daemonSession\": {}", json_string(sid)));
+            }
+            if let Some(sock) = pane.daemon_socket.as_deref().filter(|s| !s.is_empty()) {
+                extra.push_str(&format!(", \"daemonSocket\": {}", json_string(sock)));
             }
             if let Some(output) = pane.output.as_deref().filter(|s| !s.is_empty()) {
                 extra.push_str(&format!(", \"output\": {}", json_string(output)));
@@ -944,8 +915,6 @@ mod tests {
                             SavedPane {
                                 cwd: "/tmp".to_owned(),
                                 share: 1.0,
-                                hc: None,
-                                hc_attached: false,
                                 daemon_session: Some("s-100-1".to_owned()),
                                 daemon_socket: Some("/tmp/tinc-pty-501/daemon-v1-100.sock".to_owned()),
                                 output: Some("abc-1-0".to_owned()),
@@ -958,8 +927,6 @@ mod tests {
                             SavedPane {
                                 cwd: "/var".to_owned(),
                                 share: 1.0,
-                                hc: None,
-                                hc_attached: false,
                                 daemon_session: None,
                                 daemon_socket: None,
                                 output: None,
@@ -987,8 +954,6 @@ mod tests {
                         panes: vec![SavedPane {
                             cwd: "/Users".to_owned(),
                             share: 1.0,
-                            hc: None,
-                            hc_attached: false,
                             daemon_session: None,
                             daemon_socket: None,
                             output: None,
@@ -1055,29 +1020,6 @@ mod tests {
         assert!(parsed.windows[0].tabs[0].panes[0].remote_target.is_none());
         assert!(parsed.windows[0].tabs[0].panes[0].ssh.is_none());
         assert!(parsed.search_history.is_empty());
-
-        // `hc` 与 `daemonSession`/`daemonSocket` 严格互斥：同时存在时丢弃 daemon 字段。
-        let mixed = r#"{
-            "windows": [{
-                "active": 0,
-                "tabs": [{
-                    "name": "hc-tab",
-                    "paneAt": 0,
-                    "panes": [{
-                        "cwd": "/tmp",
-                        "share": 1.0,
-                        "hc": "t1",
-                        "daemonSession": "s-1-1",
-                        "daemonSocket": "/tmp/stale.sock"
-                    }]
-                }]
-            }]
-        }"#;
-        let parsed_mixed = TincState::parse_str(mixed);
-        let p = &parsed_mixed.windows[0].tabs[0].panes[0];
-        assert_eq!(p.hc.as_deref(), Some("t1"));
-        assert!(p.daemon_session.is_none());
-        assert!(p.daemon_socket.is_none());
     }
 
     #[test]
@@ -1096,8 +1038,6 @@ mod tests {
                     panes: vec![SavedPane {
                         cwd: "/srv/app".to_owned(),
                         share: 1.0,
-                        hc: None,
-                        hc_attached: false,
                         daemon_session: None,
                         daemon_socket: None,
                         output: None,
@@ -1205,8 +1145,6 @@ mod tests {
                     panes: vec![SavedPane {
                         cwd: "/tmp".to_owned(),
                         share: 1.0,
-                        hc: None,
-                        hc_attached: false,
                         daemon_session: None,
                         daemon_socket: None,
                         output: None,
@@ -1234,8 +1172,6 @@ mod tests {
                         panes: vec![SavedPane {
                             cwd: "/Users".to_owned(),
                             share: 1.0,
-                            hc: None,
-                            hc_attached: false,
                             daemon_session: None,
                             daemon_socket: None,
                             output: Some("qt-out".to_owned()),
@@ -1256,8 +1192,6 @@ mod tests {
                         panes: vec![SavedPane {
                             cwd: "/var".to_owned(),
                             share: 1.0,
-                            hc: None,
-                            hc_attached: false,
                             daemon_session: None,
                             daemon_socket: None,
                             output: None,

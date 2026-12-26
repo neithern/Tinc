@@ -47,17 +47,12 @@ pub(crate) enum PaneRoute {
     Daemon { socket: Option<String> },
 }
 
-/// 纯函数判定单个窗格的传输路由（严格保证 `hc` 窗格永不嵌套进 `pty-daemon`）。
+/// 纯函数判定单个窗格的传输路由。
 pub(crate) fn resolve_pane_route(
-    backend: hc::TerminalBackend,
-    local_keep_alive: hc::LocalKeepAlive,
-    has_hc: bool,
+    local_keep_alive: settings::prefs::LocalKeepAlive,
     saved_daemon_session: Option<&str>,
     saved_daemon_socket: Option<&str>,
 ) -> PaneRoute {
-    if has_hc {
-        return PaneRoute::Pipe;
-    }
     if saved_daemon_session.is_some_and(|s| !s.is_empty()) {
         return PaneRoute::Daemon {
             socket: saved_daemon_socket
@@ -65,7 +60,7 @@ pub(crate) fn resolve_pane_route(
                 .map(str::to_owned),
         };
     }
-    if backend == hc::TerminalBackend::Local && local_keep_alive != hc::LocalKeepAlive::Off {
+    if local_keep_alive != settings::prefs::LocalKeepAlive::Off {
         return PaneRoute::Daemon { socket: None };
     }
     PaneRoute::Pipe
@@ -73,7 +68,7 @@ pub(crate) fn resolve_pane_route(
 
 /// 纯函数判定优雅关窗/退出时某个 `pty-daemon` 窗格是否应保留在后台（Detach）还是立即结束（Kill）。
 pub(crate) fn should_keep_daemon_session(
-    mode: hc::LocalKeepAlive,
+    mode: settings::prefs::LocalKeepAlive,
     is_busy: bool,
     is_ended: bool,
 ) -> bool {
@@ -81,9 +76,9 @@ pub(crate) fn should_keep_daemon_session(
         return false;
     }
     match mode {
-        hc::LocalKeepAlive::Off => false,
-        hc::LocalKeepAlive::BusyOnly => is_busy,
-        hc::LocalKeepAlive::All => true,
+        settings::prefs::LocalKeepAlive::Off => false,
+        settings::prefs::LocalKeepAlive::BusyOnly => is_busy,
+        settings::prefs::LocalKeepAlive::All => true,
     }
 }
 
@@ -216,8 +211,7 @@ impl TincApp {
             );
             return;
         };
-        if self.transport_state.hc_runtime.config.backend == hc::TerminalBackend::Local
-            && self.transport_state.hc_runtime.config.local_keep_alive != hc::LocalKeepAlive::Off
+        if self.prefs_state.prefs.local_keep_alive != settings::prefs::LocalKeepAlive::Off
             && let Ok(dc) =
                 DaemonClient::connect_or_spawn_with_wake(&path, Some(Arc::clone(&self.window_host.wake)))
         {
@@ -445,13 +439,7 @@ impl TincApp {
 
     /// 按路由决定将本地窗格 `Spawn` 发送到 `Daemon` 或 `Pipe`（`Daemon` 连接失败时自动回退 `Pipe`）。
     pub(super) fn spawn_local_on_routed_transport(&mut self, pane_id: u16, msg: &ToHelper) {
-        let route = resolve_pane_route(
-            self.transport_state.hc_runtime.config.backend,
-            self.transport_state.hc_runtime.config.local_keep_alive,
-            false,
-            None,
-            None,
-        );
+        let route = resolve_pane_route(self.prefs_state.prefs.local_keep_alive, None, None);
         if let PaneRoute::Daemon { socket } = route
             && let Some(sock_path) = self.ensure_daemon_transport(socket.as_deref())
         {
@@ -479,7 +467,7 @@ impl TincApp {
                 .is_some()
             || is_active_ssh;
         should_keep_daemon_session(
-            self.transport_state.hc_runtime.config.local_keep_alive,
+            self.prefs_state.prefs.local_keep_alive,
             is_busy,
             pane.ended.is_some(),
         )
@@ -580,8 +568,6 @@ impl TincApp {
             let keep = keep_by_sock.remove(&sock).unwrap_or_default();
             let _ = dc.release_client(keep, RELEASE_ACK_BUDGET);
         }
-        self.runtime_caches.remote_collab.daemon_forwards.clear();
-        self.runtime_caches.remote_collab.pane_ipc_proxies.clear();
     }
 
     /// 释放已不再持有任何保活会话或待创建路由的空闲 daemon 连接；连接断开后无会话的 `tinc-pty --daemon` 将自动退出。
@@ -600,31 +586,23 @@ impl TincApp {
         let has_deferred_on = |sock: Option<&Path>| {
             self.tabs_state.session_lifecycle.deferred_tab_spawns.iter().any(|batch| {
                 batch.panes.iter().any(|item| {
-                    let tabs::DeferredPaneSpawn::Local {
-                        pane_id,
-                        daemon_session,
-                        daemon_socket,
-                        ..
-                    } = item
-                    else {
-                        return false;
-                    };
                     let exists = self
                         .tabs_state.tabs
                         .iter()
                         .flat_map(|t| t.panes())
-                        .any(|p| p.id == *pane_id);
+                        .any(|p| p.id == item.pane_id);
                     if !exists {
                         return false;
                     }
                     match sock {
-                        Some(target) => daemon_socket
+                        Some(target) => item
+                            .daemon_socket
                             .as_deref()
                             .is_some_and(|s| Path::new(s) == target),
                         None => {
-                            daemon_session.is_some()
-                                || (self.transport_state.hc_runtime.config.backend == hc::TerminalBackend::Local
-                                    && self.transport_state.hc_runtime.config.local_keep_alive != hc::LocalKeepAlive::Off)
+                            item.daemon_session.is_some()
+                                || self.prefs_state.prefs.local_keep_alive
+                                    != settings::prefs::LocalKeepAlive::Off
                         }
                     }
                 })
@@ -633,7 +611,6 @@ impl TincApp {
         let has_route_on = |sock: Option<&Path>| {
             self.tabs_state.tabs.iter().flat_map(|t| t.panes()).any(|p| {
                 p.ended.is_none()
-                    && !self.transport_state.hc_runtime.panes.contains_key(&p.id)
                     && match (sock, self.transport_state.daemon_pool.pane_routes.get(&p.id)) {
                         (Some(target), Some(Some(r))) => r.as_path() == target,
                         (None, Some(Some(_))) => true,
@@ -745,7 +722,7 @@ impl TincApp {
                     });
                         }
                     }
-                    Some(pane) if pane.ended.is_none() && !self.transport_state.hc_runtime.panes.contains_key(&tab) => {
+                    Some(pane) if pane.ended.is_none() => {
                         self.transport_state.daemon_pool
                             .pane_sessions
                             .insert(tab, (session_id, sock));
@@ -769,7 +746,6 @@ impl TincApp {
         include_unrouted: bool,
     ) -> bool {
         let mut affected_local = Vec::new();
-        let mut affected_hc = Vec::new();
         for tab in &self.tabs_state.tabs {
             for pane in tab.panes() {
                 if pane.ended.is_some() {
@@ -780,14 +756,7 @@ impl TincApp {
                     Some(Some(sock)) => closed_sock.is_some_and(|s| s == sock.as_path()),
                     None => include_unrouted,
                 };
-                if !belongs {
-                    continue;
-                }
-                if self.transport_state.hc_runtime.panes.contains_key(&pane.id) {
-                    if was_pipe {
-                        affected_hc.push(pane.id);
-                    }
-                } else {
+                if belongs {
                     affected_local.push(pane.id);
                 }
             }
@@ -802,11 +771,6 @@ impl TincApp {
             }
             self.transport_state.daemon_pool.pane_sessions.remove(&pid);
             self.transport_state.daemon_pool.pane_routes.remove(&pid);
-        }
-        for pid in affected_hc {
-            self.transport_state.daemon_pool.pane_routes.remove(&pid);
-            self.on_hc_attach_exited(pid);
-            changed = true;
         }
         if !self.has_any_transport() {
             self.window_host.flags.crashed = true;
@@ -972,10 +936,6 @@ impl TincApp {
                 self.runtime_caches.agent_panel_inval_due = Some(last + PANEL_FRAME_INVAL_INTERVAL);
             }
         }
-        if self.poll_hc_events() {
-            self.invalidate_agent_panel_cache();
-            changed = true;
-        }
         if self.poll_paste_events() {
             changed = true;
         }
@@ -986,8 +946,6 @@ impl TincApp {
             changed = true;
         }
         if self.settings.poll_probe() {
-            self.transport_state.hc_runtime.available = self.settings.hc_bin_path.is_some();
-            self.notify_settings_changed();
             changed = true;
         }
         let action_update = self.settings.poll_action();
@@ -1035,7 +993,6 @@ impl TincApp {
                     self.tabs_state.pane_ui.dsh_seen_tool_blocks.clear();
                     self.restore_session_tabs();
                     self.flush_spawns();
-                    self.maybe_show_hc_guide_notice();
                 } else {
                     self.transport_state.client = None;
                     self.show_notice_level(
@@ -1438,14 +1395,6 @@ impl TincApp {
                 changed || restored
             }
             FromHelper::Exited { tab: id, code, .. } => {
-                if self
-                    .transport_state.hc_runtime.panes
-                    .get(&id)
-                    .is_some_and(|hp| !hp.starting && !hp.addr.is_empty())
-                {
-                    self.on_hc_attach_exited(id);
-                    return false;
-                }
                 let typed = self.pane_by_id_mut(id).is_some_and(|tab| {
                     tab.ended = Some(TabEnd::Exited(code));
                     tab.typed

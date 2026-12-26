@@ -258,21 +258,6 @@ impl SettingKey {
                 )),
                 "local keep alive persistent daemon busy active only all off 本地 后台 保活 守护进程 仅活跃 仅运行中 全部 关闭 集成",
             ),
-            SettingKey::TerminalBackend => (
-                Page::Integration,
-                tr("默认使用 Herdr", "Use Herdr by Default"),
-                Some(tr(
-                    "支持远程机器、外部附加与跨端协同",
-                    "For remote machines, external attach & cross-device sync",
-                )),
-                "default backend herdr core hc remote cross device 默认 后端 远程 跨端 集成",
-            ),
-            SettingKey::HcPath => (
-                Page::Integration,
-                tr("输入 hc 路径或自动检测", "hc Path (or Auto-detect)"),
-                None,
-                "hc path binary herdr core 路径 可执行文件 后端 集成",
-            ),
             SettingKey::WindowOpacity => (
                 Page::Appearance,
                 tr("背景不透明度", "Background Opacity"),
@@ -327,24 +312,6 @@ impl SettingKey {
                     "Start a line with ? to run a one-shot headless Agent",
                 )),
                 "agent inline command question prompt headless 快捷指令 问号 行内 指令 ? ？ 呼出",
-            ),
-            SettingKey::RemoteMdRender => (
-                Page::Integration,
-                tr("远程 Markdown 渲染", "Remote Markdown Render"),
-                Some(tr(
-                    "SSH/远程快捷指令经本机 acp-tty md-render 流式渲染",
-                    "Stream remote inline Agent output via local acp-tty md-render",
-                )),
-                "remote ssh markdown md-render acp-tty osc 7502 远程 渲染 表格 流式",
-            ),
-            SettingKey::RemoteIpcPolicy => (
-                Page::Integration,
-                tr("远端协作权限", "Remote Collaboration"),
-                Some(tr(
-                    "仅允许远端只读查询与桌面通知，拦截本地写入与分屏操作",
-                    "Allow remote read-only queries & notifications; block local writes",
-                )),
-                "remote ssh ipc socket proxy trust permission policy 远端 远程 协作 权限 反向 转发 信任 安全",
             ),
             SettingKey::DefaultAgent => (
                 Page::Agent,

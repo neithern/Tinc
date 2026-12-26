@@ -757,26 +757,6 @@ fn draw_pane(
         );
     }
 
-    // `herdr-core` 启动中 / 断线重连中轻量顶部提示胶囊（避免空白窗格无反馈）。
-    if tab.ended.is_none()
-        && let Some((msg, is_lost)) = app.hc_pane_status_banner(pane_id)
-    {
-        let pill_h = 24.0;
-        let max_w = (view.w - 16.0).max(80.0);
-        let text = truncate_end(frame, msg, app.theme_state.fonts.ui_small, (max_w - 20.0).max(40.0));
-        let tw = frame.measure(Font::ui(app.theme_state.fonts.ui_small), &text);
-        let pw = (tw + 20.0).min(max_w);
-        let pill = Rect::new(
-            (card.x + (card.w - pw) / 2.0).round(),
-            (card.y + 8.0).round(),
-            pw,
-            pill_h,
-        );
-        draw_popup_surface(frame, p, pill, RADIUS_BAR);
-        let fg = if is_lost { p.warning } else { p.text_muted };
-        ui_text_small(frame, app, pill.x + 10.0, pill, &text, fg, pill);
-    }
-
     // 终端已退出或断开时的底部提示 + 「重新启动」按钮。
     if tab.ended.is_some() || app.window_host.flags.crashed {
         if let Some(y) = cursor_y {

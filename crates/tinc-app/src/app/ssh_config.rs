@@ -198,8 +198,10 @@ fn ssh_config_hosts(text: &str) -> Vec<String> {
 
 /// 将 `ssh://` 链接解析为 `ssh` 命令行参数（支持用户名、IPv4/IPv6 主机与端口）。
 pub(super) struct SshUrlSpec {
+    #[allow(dead_code)]
     pub(super) target: String,
     pub(super) host_name: String,
+    #[allow(dead_code)]
     pub(super) cwd: String,
     pub(super) ssh_args: Vec<String>,
 }

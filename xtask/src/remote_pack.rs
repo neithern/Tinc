@@ -72,8 +72,7 @@ Tinc Headless Remote Toolkit (tinc-pty + acp-tty)
 Zero-GUI remote collaboration binaries for SSH hosts used with Tinc.
 
 Contents:
-- tinc-pty : Standalone PTY daemon (`tinc-pty --daemon`) for persistent remote
-             sessions over SSH forwarding and OSC 7502 Markdown filtering.
+- tinc-pty : Standalone PTY daemon (`tinc-pty --daemon`) for persistent sessions.
 - acp-tty  : Standalone universal ACP TUI bridge and streaming `md-render`.
 
 Install:

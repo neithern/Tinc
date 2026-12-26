@@ -1,6 +1,5 @@
 //! 鼠标悬停提示、指针图标、点击/拖选/分屏拖拽与滚轮/捏合缩放处理。
 
-use crate::i18n::tr;
 use super::*;
 
 mod mouse_settings;
@@ -12,7 +11,6 @@ pub(super) fn settings_cursor_icon(hover: Option<settings::Hit>) -> CursorIcon {
     match hover {
         Some(
             settings::Hit::Search
-            | settings::Hit::HcPathInput
             | settings::Hit::AgentExtraArgsInput
             | settings::Hit::CustomAgentRenameInput,
         ) => CursorIcon::Text,
@@ -674,21 +672,6 @@ impl TincApp {
                             if let Some(cb) = self.clipboard_mut() {
                                 let _ = cb.set_text(text);
                             }
-                        }
-                        ToastActionKind::EnableHcBackend => {
-                            self.transport_state.hc_runtime.config.backend = hc::TerminalBackend::HerdrCore;
-                            self.transport_state.hc_runtime.config.save();
-                            self.prefs_state.prefs.hc_guide_dismissed = true;
-                            self.prefs_state.prefs.save();
-                            self.notify_settings_changed();
-                            self.show_notice_level(
-                                NoticeLevel::Success,
-                                tr(
-                                    "已切换为 Herdr 后端，新开终端将支持远程与跨端接管",
-                                    "Switched to Herdr for remote & cross-device terminals",
-                                )
-                                .to_owned(),
-                            );
                         }
                         ToastActionKind::AddDiscoveredAgent(config) => {
                             self.add_discovered_agent(config);

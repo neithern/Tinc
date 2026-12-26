@@ -440,7 +440,8 @@ pub(super) fn draw_search_results(
             continue;
         }
         let keys: Vec<SettingKey> = ALL_SETTINGS
-            .into_iter()
+            .iter()
+            .copied()
             .filter(|&key| {
                 key.is_available()
                     && super::setting_is_visible(app, key)

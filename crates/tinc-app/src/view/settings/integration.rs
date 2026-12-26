@@ -40,67 +40,16 @@ pub(super) fn draw_integration_page(
     draw_pty_daemon_status_row(app, frame, r_daemon, clip);
     let y = keep_alive_group.bottom();
 
-    // 3. 跨端与远程分组：默认使用 herdr-core 开关、安装状态与 hc 路径（始终同步打标至 Herdr）。
-    let y = y + SETTINGS_GROUP_GAP;
-    let y = draw_heading(
-        app,
-        frame,
-        x,
-        y,
-        w,
-        tr("跨端与远程", "Cross-Device & Remote"),
-        clip,
-    );
-    let backend_h = setting_row_height(SettingKey::TerminalBackend);
-    let hc_path_h = setting_row_height(SettingKey::HcPath);
-    let herdr_group = Rect::new(x, y, w, backend_h + SETTINGS_ROW + hc_path_h);
-    frame.rect_clipped(herdr_group, RADIUS_CARD, p.group_bg, clip);
-
-    let mut ry = y;
-    let r_backend = Rect::new(x, ry, w, backend_h);
-    draw_setting_row(app, frame, r_backend, SettingKey::TerminalBackend, clip);
-    ry += backend_h;
-
-    draw_separator(frame, p, x, ry, w, clip);
-    let r_status = Rect::new(x, ry, w, SETTINGS_ROW);
-    draw_hc_status_row(app, frame, r_status, clip);
-    ry += SETTINGS_ROW;
-
-    draw_separator(frame, p, x, ry, w, clip);
-    let r_path = Rect::new(x, ry, w, hc_path_h);
-    draw_setting_row(app, frame, r_path, SettingKey::HcPath, clip);
-    let y = herdr_group.bottom();
-
-    // 3. MCP 与远程分组（内置 MCP Server、远程 SSH/tmux Hooks、远程 Markdown 渲染与远端协作权限）。
+    // 3. MCP 与 Hooks 分组（内置 MCP Server 与远程 SSH/tmux Hooks）。
     let y = y + SETTINGS_GROUP_GAP;
     let y = draw_heading(app, frame, x, y, w, tr("MCP 与 Hooks", "MCP & Hooks"), clip);
-    let remote_md_h = setting_row_height(SettingKey::RemoteMdRender);
-    let remote_ipc_h = setting_row_height(SettingKey::RemoteIpcPolicy);
-    let has_trusted_hosts = !app.prefs_state.prefs.trusted_remote_hosts.is_empty();
-    let trusted_h = if has_trusted_hosts { SETTINGS_ROW } else { 0.0 };
-    let mcp_group = Rect::new(
-        x,
-        y,
-        w,
-        SETTINGS_ROW * 2.0 + remote_md_h + remote_ipc_h + trusted_h,
-    );
+    let mcp_group = Rect::new(x, y, w, SETTINGS_ROW * 2.0);
     frame.rect_clipped(mcp_group, RADIUS_CARD, p.group_bg, clip);
     let r_mcp = Rect::new(x, y, w, SETTINGS_ROW);
     draw_mcp_server_row(app, frame, r_mcp, clip);
     draw_separator(frame, p, x, r_mcp.bottom(), w, clip);
     let r_remote = Rect::new(x, r_mcp.bottom(), w, SETTINGS_ROW);
     draw_remote_hooks_row(app, frame, r_remote, clip);
-    draw_separator(frame, p, x, r_remote.bottom(), w, clip);
-    let r_remote_md = Rect::new(x, r_remote.bottom(), w, remote_md_h);
-    draw_setting_row(app, frame, r_remote_md, SettingKey::RemoteMdRender, clip);
-    draw_separator(frame, p, x, r_remote_md.bottom(), w, clip);
-    let r_remote_ipc = Rect::new(x, r_remote_md.bottom(), w, remote_ipc_h);
-    draw_setting_row(app, frame, r_remote_ipc, SettingKey::RemoteIpcPolicy, clip);
-    if has_trusted_hosts {
-        draw_separator(frame, p, x, r_remote_ipc.bottom(), w, clip);
-        let r_trusted = Rect::new(x, r_remote_ipc.bottom(), w, SETTINGS_ROW);
-        draw_trusted_remote_hosts_row(app, frame, r_trusted, clip);
-    }
     let y = mcp_group.bottom();
 
     // 4. macOS 系统分组（设为默认终端与 `/usr/local/bin/tinc` 命令行入口）。
@@ -149,13 +98,7 @@ fn draw_three_segment_row<T: Copy + PartialEq>(
         &choices,
         hit_for,
     );
-    let reset_hit = is_changed(
-        &app.config,
-        &app.transport_state.hc_runtime.config,
-        &app.prefs_state.prefs,
-        key,
-    )
-    .then_some(Hit::Reset(key));
+    let reset_hit = is_changed(&app.config, &app.prefs_state.prefs, key).then_some(Hit::Reset(key));
     draw_row_label(
         app,
         frame,
@@ -187,7 +130,7 @@ pub(super) fn draw_local_keep_alive_row(
     label: &str,
     clip: Rect,
 ) {
-    let current = app.transport_state.hc_runtime.config.local_keep_alive;
+    let current = app.prefs_state.prefs.local_keep_alive;
     draw_three_segment_row(
         app,
         frame,
@@ -203,80 +146,6 @@ pub(super) fn draw_local_keep_alive_row(
         Hit::LocalKeepAlive,
         clip,
     );
-}
-
-/// 绘制「远端协作权限」三档单行分段设置行（关闭 / 只读与通知 / 完全）。
-pub(super) fn draw_remote_ipc_policy_row(
-    app: &mut App,
-    frame: &mut Frame<'_>,
-    row: Rect,
-    label: &str,
-    clip: Rect,
-) {
-    use crate::app::settings::prefs::RemoteIpcPolicy;
-    let current = app.prefs_state.prefs.remote_ipc_policy;
-    draw_three_segment_row(
-        app,
-        frame,
-        row,
-        label,
-        SettingKey::RemoteIpcPolicy,
-        current,
-        [
-            (RemoteIpcPolicy::Off, tr("关闭", "Off")),
-            (RemoteIpcPolicy::ReadAndNotify, tr("只读与通知", "Read & Notify")),
-            (RemoteIpcPolicy::Full, tr("完全", "Full")),
-        ],
-        Hit::RemoteIpcPolicy,
-        clip,
-    );
-}
-
-/// 存在已显式信任的远端主机时，展示主机数量与一键「清空」按钮（复用 `scratch_text` 零堆分配）。
-fn draw_trusted_remote_hosts_row(
-    app: &mut App,
-    frame: &mut Frame<'_>,
-    row: Rect,
-    clip: Rect,
-) {
-    use std::fmt::Write as _;
-
-    let palette = std::sync::Arc::clone(&app.theme_state.palette);
-    let p = &*palette;
-    let end = ui_text(
-        frame,
-        app,
-        row.x + SETTINGS_INSET,
-        row,
-        tr("已信任远端主机", "Trusted Remote Hosts"),
-        p.text,
-        clip,
-    );
-    let count = app.prefs_state.prefs.trusted_remote_hosts.len();
-    let mut hint_buf = std::mem::take(&mut *app.runtime_caches.render_cache.scratch.text.borrow_mut());
-    hint_buf.clear();
-    if crate::i18n::is_en() {
-        let noun = if count == 1 { "host" } else { "hosts" };
-        let _ = write!(hint_buf, "{count} trusted {noun}");
-    } else {
-        let _ = write!(hint_buf, "已信任 {count} 台主机");
-    }
-    draw_action_row_tail(
-        app,
-        frame,
-        row,
-        end,
-        ActionRowTail {
-            hint: &hint_buf,
-            hint_color: p.text_muted,
-            btn_label: tr("清空", "Clear"),
-            hit: Hit::ClearTrustedRemoteHosts,
-            primary: false,
-            clickable: true,
-        },
-        clip,
-    );
-    *app.runtime_caches.render_cache.scratch.text.borrow_mut() = hint_buf;
 }
 
 /// 绘制内置本地保活守护进程（`tinc pty-daemon`）实时状态与「清理后台会话」按钮（复用 `scratch_text` 零堆分配）。
@@ -364,58 +233,6 @@ pub(super) fn draw_pty_daemon_status_row(
         clip,
     );
     *app.runtime_caches.render_cache.scratch.text.borrow_mut() = hint_buf;
-}
-
-/// 绘制 `herdr-core` 安装状态与一键安装/更新按钮。
-pub(super) fn draw_hc_status_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    use crate::app::hc;
-
-    let palette = std::sync::Arc::clone(&app.theme_state.palette);
-    let p = &*palette;
-    let busy = app.settings.hc_installing;
-    let installed_path = app.settings.hc_bin_path.as_deref();
-    let installed = installed_path.is_some();
-    let can_install = hc::can_install();
-
-    let end = ui_text(frame, app, row.x + SETTINGS_INSET, row, "Herdr", p.text, clip);
-    let (hint, hint_color): (String, Color) = if busy {
-        (tr("正在下载并安装 Herdr…", "Downloading and installing Herdr…").to_owned(), p.accent)
-    } else if let Some((msg, is_err)) = &app.settings.hc_install_notice {
-        (msg.clone(), if *is_err { p.error } else { p.accent })
-    } else if installed {
-        (tr("已安装", "Installed").to_owned(), p.text_dim)
-    } else if can_install {
-        (tr("未安装，可一键安装至 ~/.local/bin", "Not installed; one-click install to ~/.local/bin").to_owned(), p.text_dim)
-    } else {
-        (tr("未安装（当前系统暂不支持一键安装）", "Not installed (one-click install unavailable on this OS)").to_owned(), p.text_dim)
-    };
-
-    let btn_label = if busy {
-        tr("安装中…", "Installing…")
-    } else if installed {
-        tr("更新 Herdr", "Update Herdr")
-    } else {
-        tr("安装 Herdr", "Install Herdr")
-    };
-    let clickable = !busy && can_install;
-    draw_action_row_tail(
-        app,
-        frame,
-        row,
-        end,
-        ActionRowTail {
-            hint: &hint,
-            hint_color,
-            btn_label,
-            hit: Hit::InstallHerdrCore,
-            primary: clickable && !installed,
-            clickable,
-        },
-        clip,
-    );
-    if busy {
-        widgets::draw_settings_row_progress(app, frame, p, row, None, clip);
-    }
 }
 
 #[cfg(target_os = "macos")]
@@ -562,31 +379,6 @@ pub(super) fn draw_start_folder_row(app: &mut App, frame: &mut Frame<'_>, row: R
         &display,
         "",
         Hit::StartFolderMenu,
-    );
-}
-
-/// 绘制「hc 路径」文本输入行（留空时显示「自动检测」占位符，Enter 或失焦自动保存）。
-pub(super) fn draw_hc_path_row(app: &mut App, frame: &mut Frame<'_>, row: Rect, clip: Rect) {
-    let placeholder = app
-        .settings
-        .hc_bin_path
-        .as_deref()
-        .map(crate::paths::shorten_home)
-        .unwrap_or_else(|| tr("自动检测", "Auto-detect").to_owned());
-    draw_text_input_row(
-        app,
-        frame,
-        row,
-        clip,
-        TextInputRow {
-            field: SettingsTextField::HcPath,
-            label: SettingKey::HcPath.spec().title,
-            key: Some(SettingKey::HcPath),
-            placeholder: &placeholder,
-            max_w: 220.0,
-            width_ratio: 0.44,
-            min_w: 120.0,
-        },
     );
 }
 

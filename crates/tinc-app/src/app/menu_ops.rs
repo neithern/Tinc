@@ -317,20 +317,6 @@ impl TincApp {
                     }
                 }
             }
-            MenuCommand::NewHcTab => self.new_hc_tab(),
-            MenuCommand::AttachHcMenu => self.open_hc_attach_picker(),
-            MenuCommand::AttachHcTerminal(i) => {
-                if let Some(item) = self.transport_state.hc_runtime.live_cache.get(i).cloned() {
-                    self.attach_hc_terminal(item.address, item.cwd);
-                }
-            }
-            MenuCommand::CopyHcAddress(i) => self.copy_tab_hc_address(i),
-            MenuCommand::RemoteHcMachinesMenu => self.open_hc_machines_picker(),
-            MenuCommand::NewHcTabOnMachine(i) => {
-                if let Some(machine) = self.transport_state.hc_runtime.machines_cache.get(i).cloned() {
-                    self.new_hc_tab_on_machine(machine.name);
-                }
-            }
             MenuCommand::ConnectSshHost(i) => {
                 if let Some(host) = self.runtime_caches.ssh_hosts_cache.get(i).cloned() {
                     self.connect_ssh_host(host);
@@ -389,16 +375,7 @@ impl TincApp {
     /// 在新标签中连接到本机 `~/.ssh/config` 中的指定 SSH 主机。
     pub(super) fn connect_ssh_host(&mut self, host: String) {
         self.record_recent_remote(&host);
-        if self.use_hc_backend() {
-            self.open_hc_ssh_url(SshUrlSpec {
-                target: host.clone(),
-                host_name: host.clone(),
-                cwd: String::new(),
-                ssh_args: vec![host],
-            });
-        } else {
-            self.new_tab_with_ssh(vec![host.clone()], host);
-        }
+        self.new_tab_with_ssh(vec![host.clone()], host);
     }
 
     pub(super) fn apply_ui_font(&mut self, value: Option<String>) {
@@ -492,16 +469,6 @@ impl TincApp {
         entries: &[crate::menu::PopupEntry],
     ) {
         self.popup_menu_placed(x, y, false, 0.0, false, entries);
-    }
-
-    /// 在界面逻辑坐标 `(x, y)` 右对齐弹出菜单（`(x, y)` 作为菜单右上角，向左展开）。
-    pub(super) fn popup_menu_right(
-        &mut self,
-        x: f32,
-        y: f32,
-        entries: &[crate::menu::PopupEntry],
-    ) {
-        self.popup_menu_placed(x, y, true, 0.0, false, entries);
     }
 
     /// 在右侧控件 `rect` 下方右对齐弹出下拉菜单（对齐 Winc 设置项下拉菜单：最小宽度等于控件宽度，超出时向左展开）。
@@ -627,27 +594,6 @@ impl TincApp {
             .as_ref()
             .is_some_and(|w| w.is_maximized());
 
-        let herdr_menu = PopupEntry::Submenu {
-            title: Cow::Borrowed("Herdr"),
-            items: vec![
-                PopupEntry::item(
-                    tr("新建 Herdr 终端", "New Herdr Terminal"),
-                    MenuCommand::NewHcTab,
-                    in_terminal,
-                ),
-                PopupEntry::item(
-                    tr("附加到运行中终端…", "Attach to Running Terminal…"),
-                    MenuCommand::AttachHcMenu,
-                    in_terminal,
-                ),
-                PopupEntry::item(
-                    tr("在远程机器新建终端…", "New Terminal on Remote Machine…"),
-                    MenuCommand::RemoteHcMachinesMenu,
-                    in_terminal,
-                ),
-            ],
-        };
-
         let shell_menu = PopupEntry::Submenu {
             title: Cow::Borrowed("Shell"),
             items: vec![
@@ -681,8 +627,6 @@ impl TincApp {
                     MenuCommand::SendToAgent,
                     in_terminal,
                 ),
-                PopupEntry::Separator,
-                herdr_menu,
                 PopupEntry::Separator,
                 PopupEntry::item(tr("关闭窗格", "Close Pane"), MenuCommand::ClosePane, true),
                 PopupEntry::item(tr("关闭窗口", "Close Window"), MenuCommand::CloseWindow, true),
@@ -1067,26 +1011,6 @@ impl TincApp {
                 false,
             ));
         }
-        if self.transport_state.hc_runtime.available {
-            if !entries.is_empty() {
-                entries.push(PopupEntry::Separator);
-            }
-            entries.push(PopupEntry::item(
-                tr("新建 Herdr 终端", "New Herdr Terminal"),
-                MenuCommand::NewHcTab,
-                true,
-            ));
-            entries.push(PopupEntry::item(
-                tr("附加到运行中终端…", "Attach to Running Terminal…"),
-                MenuCommand::AttachHcMenu,
-                true,
-            ));
-            entries.push(PopupEntry::item(
-                tr("在远程机器新建终端…", "New Terminal on Remote Machine…"),
-                MenuCommand::RemoteHcMachinesMenu,
-                true,
-            ));
-        }
         entries
     }
 
@@ -1144,7 +1068,6 @@ impl TincApp {
         }
         if !self.runtime_caches.probes.connect_probed {
             ssh_config::refresh_ssh_hosts_blocking();
-            self.transport_state.hc_runtime.available = hc::is_available(&self.transport_state.hc_runtime.config);
             self.runtime_caches.probes.connect_probed = true;
         }
         let can_reopen = !self.tabs_state.session_lifecycle.closed_tabs.is_empty();
@@ -1202,11 +1125,6 @@ impl TincApp {
                 .tabs_state.tabs
                 .get(i)
                 .is_some_and(|t| t.pane_count() > 1);
-            let has_hc_addr = self
-                .tabs_state.tabs
-                .get(i)
-                .and_then(|t| self.tab_hc_address(t))
-                .is_some();
             let mut entries = vec![
                 // 标签管理
                 PopupEntry::item(tr("重命名标签", "Rename Tab"), MenuCommand::RenameTab(i), true),
@@ -1267,14 +1185,6 @@ impl TincApp {
                     has_splits,
                 ),
             ]);
-            if has_hc_addr {
-                entries.push(PopupEntry::Separator);
-                entries.push(PopupEntry::item(
-                    tr("复制 Herdr 地址", "Copy Herdr Address"),
-                    MenuCommand::CopyHcAddress(i),
-                    true,
-                ));
-            }
             // 关闭操作
             entries.push(PopupEntry::Separator);
             entries.push(PopupEntry::item(

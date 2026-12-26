@@ -18,8 +18,6 @@ impl TincApp {
             shared_state,
             shells,
             prefs,
-            hc_config,
-            hc_available,
             is_settings_window,
             prewarmed_client,
             prewarm_pending,
@@ -69,7 +67,6 @@ impl TincApp {
             agent_panel.restore_layout(saved.agent_sidebar_open, saved.agent_sidebar_width);
         }
         let restore_state = has_restore.then_some(restore_state).flatten();
-        let (hc_tx, hc_rx) = mpsc::channel();
         let (paste_tx, paste_rx) = mpsc::channel();
         let window_geometry = Box::new(WindowGeometry {
                 window_size: (1024.0, 768.0),
@@ -98,7 +95,6 @@ impl TincApp {
             search_history: search_history.clone(),
             recent_remotes: recent_remotes.clone(),
         };
-        let initial_hc_config = hc_config.clone();
         Self {
             window_host: Box::new(WindowHost {
                 window_key,
@@ -179,18 +175,6 @@ impl TincApp {
                     upload_progress: None,
                     upload_seq: 0,
                 }),
-                hc_runtime: Box::new(HcRuntime {
-                    config: hc_config,
-                    available: hc_available,
-                    panes: HashMap::new(),
-                    next_gen: 1,
-                    live_in_flight: false,
-                    machines_in_flight: false,
-                    tx: hc_tx,
-                    rx: hc_rx,
-                    live_cache: Vec::new(),
-                    machines_cache: Vec::new(),
-                }),
             }),
             tabs_state: Box::new(TabsState {
                 tabs: Vec::new(),
@@ -256,7 +240,6 @@ impl TincApp {
                     change_seq: 0,
                     base_config: Box::new(config.clone()),
                     base_prefs: prefs.clone(),
-                    base_hc_config: initial_hc_config,
                     base_shared_history: initial_shared_history,
                 }),
                 prefs,

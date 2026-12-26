@@ -40,8 +40,6 @@ pub(crate) fn post_system_notification(title: &str, subtitle: &str, body: &str) 
     #[cfg(not(unix))]
     let _ = (title, subtitle, body);
 }
-/// `herdr-core`（`hc`）终端后端集成。
-pub mod hc;
 /// 轻量级渲染性能采样（由 `TINC_PERF` 环境变量启用）。
 mod perf;
 mod confirm;
@@ -54,8 +52,6 @@ mod render_loop;
 mod init;
 pub(crate) mod ui_state;
 pub(crate) mod tabs;
-#[path = "app/hc/ops.rs"]
-mod hc_ops;
 pub(crate) mod helper;
 use helper::{integration_dir, local_env, os_bytes};
 mod keyboard;
@@ -63,7 +59,7 @@ pub(crate) mod links;
 pub(crate) use links::{open_paths_with_system, open_url};
 pub(crate) mod ssh_config;
 use ssh_config::local_ssh_hosts_cached;
-use ssh_config::{SshUrlSpec, parse_ssh_url_spec};
+use ssh_config::parse_ssh_url_spec;
 pub(crate) mod agent_panel;
 pub(crate) mod inline_agent;
 pub(crate) mod ipc_ops;
@@ -670,8 +666,6 @@ pub(crate) enum ToastActionKind {
     OpenIntegrationSettings,
     /// 用户确认后将 OSC 52 请求的文本写入系统剪贴板。
     WriteClipboard(String),
-    /// 一次性引导：将终端后端切换为 `herdr-core` 以便关窗/升级后保活。
-    EnableHcBackend,
     /// 一键将后台 `--help` 已验证通过的新 Agent 添加为自定义 Agent（零延迟写入）。
     AddDiscoveredAgent(settings::prefs::CustomAgentConfig),
 }
@@ -757,8 +751,6 @@ pub(crate) struct TincAppInit {
     pub(crate) shared_state: state::SharedUiState,
     pub(crate) shells: Vec<ShellChoice>,
     pub(crate) prefs: settings::TincPrefs,
-    pub(crate) hc_config: hc::HcConfig,
-    pub(crate) hc_available: bool,
     pub(crate) is_settings_window: bool,
     pub(crate) prewarmed_client: Option<helper::PtyTransport>,
     pub(crate) prewarm_pending: bool,

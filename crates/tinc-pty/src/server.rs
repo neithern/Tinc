@@ -793,7 +793,6 @@ impl DaemonServer {
                                 record_save,
                                 record_buf: VecDeque::new(),
                                 last_process: None,
-                                md_filter: crate::md_filter::MdFilter::default(),
                             },
                         );
                         self.queue_client_ctrl(
@@ -973,7 +972,6 @@ impl DaemonServer {
                 continue;
             };
             sess.read_output_budget(&mut self.buf, READ_BUDGET);
-            sess.finish_md_filter();
             sess.term.process_exited();
             sess.child_pid = None;
             sess.master = None;
@@ -993,17 +991,14 @@ impl DaemonServer {
         let mut to_remove = Vec::new();
         for (sid, sess) in &mut self.sessions {
             if let Some(deadline) = sess.closing {
-                if sess.child_pid.is_none() && !sess.md_filter.is_active() {
+                if sess.child_pid.is_none() {
                     to_remove.push(sid.clone());
                 } else if now >= deadline {
                     sess.force_kill();
                     // 再给一个宽限轮次让 waitpid 回收，避免僵尸进程。
                     sess.closing = Some(now + Duration::from_millis(200));
                 }
-            } else if sess.exited_code.is_some()
-                && sess.attached.is_none()
-                && !sess.md_filter.is_active()
-            {
+            } else if sess.exited_code.is_some() && sess.attached.is_none() {
                 // 已退出且无人附加的空壳会话直接回收，避免阻止守护进程 60s 空闲自退。
                 to_remove.push(sid.clone());
             }
@@ -1016,7 +1011,6 @@ impl DaemonServer {
     fn dispatch_session_outputs(&mut self) {
         let mut outgoing: Vec<(u64, FromHelper)> = Vec::new();
         for sess in self.sessions.values_mut() {
-            sess.drain_md_filter();
             // 先处理终端自动回复（如 DA1/CPR 查询）写回 PTY。
             let responses = sess.term.take_responses();
             let reserved = sess.paste_reserved();
@@ -1164,11 +1158,7 @@ impl DaemonServer {
     }
 
     fn poll_timeout_ms(&self) -> libc::c_int {
-        // 只要有 md filter 在收发，就维持 16ms 节奏以便及时排水。
-        if self.sessions.values().any(|s| s.md_filter.is_active()) {
-            return 16;
-        }
-        // 否则按下一个真实期限睡眠：进程名轮询（200ms）或最近一个会话关闭期限。
+        // 按下一个真实期限睡眠：进程名轮询（200ms）或最近一个会话关闭期限。
         let now = Instant::now();
         let mut wait = PROCESS_POLL_INTERVAL;
         if let Some(at) = self.last_process_poll {
@@ -1193,19 +1183,10 @@ impl DaemonServer {
         self.poll_foreground_processes();
         self.dispatch_session_outputs();
         // `Exited` 必须排在最终 Frame/Event/Blocks 之后：客户端据此自动关窗，过早到达会丢弃末帧。
-        // md-render 过滤仍在收尾时继续延后，等过滤尾帧也发出后再通知。
         let mut pending = std::mem::take(&mut self.pending_exits);
         for (cid, tab, code) in pending.drain(..) {
-            let Some(sid) = self.find_session_by_tab(cid, tab) else {
+            if self.find_session_by_tab(cid, tab).is_none() {
                 // 会话已 Detach/断开或改挂到其他 tab：该客户端不再需要此通知。
-                continue;
-            };
-            if self
-                .sessions
-                .get(&sid)
-                .is_some_and(|sess| sess.md_filter.is_active())
-            {
-                self.pending_exits.push((cid, tab, code));
                 continue;
             }
             self.queue_client_pty(
@@ -1257,9 +1238,6 @@ impl DaemonServer {
         loop {
             let _ = self.reap_children();
             self.settle_closing();
-            for sess in self.sessions.values_mut() {
-                sess.drain_md_filter();
-            }
             if self.sessions.is_empty() || Instant::now() >= deadline {
                 break;
             }

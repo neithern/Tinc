@@ -193,12 +193,6 @@ impl TincApp {
                 }
                 if let Focus::SettingsField(field_kind) = self.focus {
                     match field_kind {
-                        settings::SettingsTextField::HcPath => {
-                            self.cancel_hc_path_edit();
-                            self.set_focus(Focus::Terminal);
-                            self.request_redraw();
-                            return;
-                        }
                         settings::SettingsTextField::AgentExtraArgs => {
                             self.cancel_agent_extra_args_edit();
                             self.set_focus(Focus::Terminal);
@@ -238,12 +232,6 @@ impl TincApp {
                     match field_kind {
                         settings::SettingsTextField::AgentExtraArgs => {
                             self.commit_agent_extra_args();
-                            self.set_focus(Focus::Terminal);
-                            self.request_redraw();
-                            return;
-                        }
-                        settings::SettingsTextField::HcPath => {
-                            self.commit_hc_path();
                             self.set_focus(Focus::Terminal);
                             self.request_redraw();
                             return;
@@ -431,18 +419,6 @@ impl TincApp {
         } else {
             super::inline_agent::ViEscAction::Keep
         };
-        // 拦截 `Ctrl+\`：避免 `hc attach` 将其解释为 detach，改用 `hc keys` 透传给目标终端。
-        if m.control_key()
-            && !m.super_key()
-            && !m.alt_key()
-            && !m.shift_key()
-            && key_base_char(event, m) == Some('\\')
-            && let Some(hp) = self.transport_state.hc_runtime.panes.get(&tab.id)
-            && !hp.addr.is_empty()
-        {
-            hc::spawn_send_ctrl_backslash(self.transport_state.hc_runtime.config.clone(), hp.addr.clone());
-            return;
-        }
         let option_meta = self.option_is_meta();
         let shift_enter_newline = self.prefs_state.prefs.shift_enter_newline;
         if self.active_tab_broadcast().is_some() {

@@ -91,8 +91,8 @@ pub(super) fn draw_about_page(
         r0,
         tr("架构", "Architecture"),
         tr(
-            "本地 PTY（内置保活）/ Herdr，基于 Winc 引擎",
-            "Local PTY (Keep-Alive) / Herdr on Winc engine",
+            "本地 PTY（内置保活），基于 Winc 引擎",
+            "Local PTY (Keep-Alive) on Winc engine",
         ),
     );
     let r1 = Rect::new(x, card_y + SETTINGS_ROW, w, SETTINGS_ROW);
@@ -155,7 +155,6 @@ pub(super) fn draw_about_page(
     let feat_rows = [
         (tr("后台保活", "Background Keep-Alive"), tr("内置守护进程，支持关闭 / 仅活跃 / 全部三档保活", "Built-in daemon: Off / Active Only / All keep-alive")),
         (tr("远端 Tinc 协作", "Remote Tinc Collab"), tr("静默探测远端组件、权限隔离反向 IPC 与 SSH 原生保活", "Silent remote probe, scoped reverse IPC & SSH keep-alive")),
-        (tr("Herdr 集成", "Herdr Integration"), tr("跨端接管、外部终端附加与远程机器托管", "Cross-device sync, external attach & remote machines")),
         (tr("标签与会话", "Tabs & Sessions"), tr("固定标签、拖拽排序与多窗口恢复", "Pinned tabs, drag reorder & session restore")),
         (tr("图像与文件粘贴", "Image & File Paste"), tr("粘贴截图自动落盘，SSH 下自动上传", "Paste saves screenshots; auto-uploads over SSH")),
         (

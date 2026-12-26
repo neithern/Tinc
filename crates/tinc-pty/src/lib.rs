@@ -10,7 +10,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod client;
-pub mod md_filter;
 pub mod protocol;
 pub mod server;
 

@@ -803,10 +803,7 @@ fn draw_popover_cell(
     } else {
         p.frame_bg
     };
-    let fill_color = app
-        .pane_backend_tint(pane)
-        .overlay_color(p, is_active_cell)
-        .map_or(base_fill, |overlay| over(base_fill, overlay));
+    let fill_color = base_fill;
     frame.rect_clipped(cell, PANE_CELL_RADIUS, fill_color, clip);
 
     let border_color = if is_active_cell {

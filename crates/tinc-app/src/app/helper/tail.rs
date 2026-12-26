@@ -174,16 +174,7 @@ impl TincApp {
     }
 
     pub(in crate::app) fn send_bytes_to_pane(&mut self, pane_id: u16, bytes: Vec<u8>) {
-        if bytes.is_empty() {
-            return;
-        }
-        if let Some(hp) = self.transport_state.hc_runtime.panes.get_mut(&pane_id)
-            && hp.starting
-        {
-            hp.buffer_input(&bytes);
-            return;
-        }
-        if !self.has_any_transport() {
+        if bytes.is_empty() || !self.has_any_transport() {
             return;
         }
         let submitted = bytes.contains(&b'\r') || bytes.contains(&b'\n');

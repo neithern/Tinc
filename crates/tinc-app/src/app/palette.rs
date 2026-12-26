@@ -64,8 +64,6 @@ pub(crate) enum PaletteMode {
 #[derive(Debug, Clone)]
 pub(crate) enum ConnectTarget {
     SshHost(String),
-    HcLive { address: String, cwd: String },
-    HcMachine(String),
     Agent(AgentKind),
     CustomAgent(usize),
 }
@@ -545,45 +543,15 @@ impl TincApp {
             return;
         }
         super::ssh_config::spawn_refresh_ssh_hosts();
-        if self.transport_state.hc_runtime.available {
-            if !self.transport_state.hc_runtime.live_in_flight {
-                self.transport_state.hc_runtime.live_in_flight = true;
-                super::hc::spawn_list_live(
-                    self.transport_state.hc_runtime.config.clone(),
-                    self.transport_state.hc_runtime.tx.clone(),
-                    Arc::clone(&self.window_host.wake),
-                );
-            }
-            if !self.transport_state.hc_runtime.machines_in_flight {
-                self.transport_state.hc_runtime.machines_in_flight = true;
-                super::hc::spawn_list_machines(
-                    self.transport_state.hc_runtime.config.clone(),
-                    self.transport_state.hc_runtime.tx.clone(),
-                    Arc::clone(&self.window_host.wake),
-                );
-            }
-        }
     }
 
-    /// 判断当前活动窗格是否为远端会话（SSH 或远程 `hc` 机器，避免目录模式向远端误注入本机路径）。
+    /// 判断当前活动窗格是否为远端会话（SSH，避免目录模式向远端误注入本机路径）。
     pub(crate) fn is_active_pane_remote_session(&self) -> bool {
         let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return false;
         };
         let pane_id = tab.id;
-        super::ipc_ops::is_remote_or_container_pane(tab)
-            || self
-                .transport_state
-                .hc_runtime
-                .panes
-                .get(&pane_id)
-                .is_some_and(|hp| {
-                    hp.addr
-                        .split('/')
-                        .next()
-                        .is_some_and(|m| !m.is_empty() && m != "local")
-                })
-            || self.is_pane_ssh(pane_id)
+        super::ipc_ops::is_remote_or_container_pane(tab) || self.is_pane_ssh(pane_id)
     }
 
     /// 打开命令面板并预填 `>`（对齐 Winc `⇧⌘P`）。
@@ -995,34 +963,6 @@ impl TincApp {
             ));
         }
 
-        let mut live_items = self.transport_state.hc_runtime.live_cache.clone();
-        super::state::order_with_recents(
-            &mut live_items,
-            |item| item.address.split('/').next().unwrap_or(&item.address),
-            recents,
-        );
-        for live in live_items {
-            candidates.push((
-                live.address.clone(),
-                live.cwd.clone(),
-                "Herdr",
-                ConnectTarget::HcLive {
-                    address: live.address,
-                    cwd: live.cwd,
-                },
-            ));
-        }
-
-        let mut machines = self.transport_state.hc_runtime.machines_cache.clone();
-        super::state::order_with_recents(&mut machines, |m| m.name.as_str(), recents);
-        for m in machines {
-            candidates.push((
-                m.name.clone(),
-                String::new(),
-                "Herdr",
-                ConnectTarget::HcMachine(m.name),
-            ));
-        }
         let tui_mask = self.effective_installed_agents_mask();
         for kind in AgentKind::ALL {
             if (tui_mask & kind.bit()) == 0 {
@@ -1342,14 +1282,6 @@ impl TincApp {
                         self.close_command_palette();
                         self.execute_menu_command(menu);
                     }
-                    PaletteCmd::ToggleTrustRemoteHost => {
-                        self.close_command_palette();
-                        self.toggle_trust_active_remote_host();
-                    }
-                    PaletteCmd::NewRemoteKeepAliveTab => {
-                        self.close_command_palette();
-                        self.open_remote_daemon_keep_alive_tab();
-                    }
                 }
             }
             PaletteRow::Tab {
@@ -1392,10 +1324,6 @@ impl TincApp {
                 self.close_command_palette();
                 match target {
                     ConnectTarget::SshHost(host) => self.connect_ssh_host(host),
-                    ConnectTarget::HcLive { address, cwd } => {
-                        self.attach_hc_terminal(address, cwd);
-                    }
-                    ConnectTarget::HcMachine(name) => self.new_hc_tab_on_machine(name),
                     ConnectTarget::Agent(kind) => self.open_new_agent_tab(kind),
                     ConnectTarget::CustomAgent(idx) => {
                         if let Some(agent) = self.prefs_state.prefs.custom_agents.get(idx).cloned() {

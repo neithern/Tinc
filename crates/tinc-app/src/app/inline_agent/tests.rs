@@ -442,12 +442,7 @@ fn wrap_inline_md_render_pipes_local_agents_and_skips_remote_acp_tty_and_json() 
     let (remote_on, piped) =
         wrap_inline_md_render("claude -p 'hi'", true, true, "", Some(exe));
     assert!(piped);
-    assert_eq!(
-        remote_on,
-        "printf '\\033]7502;md=start\\007'; claude -p 'hi'; printf '\\033]7502;md=end\\007'"
-    );
-    assert_eq!(tinc_pty::md_filter::START_MARKER, b"\x1b]7502;md=start\x07");
-    assert_eq!(tinc_pty::md_filter::END_MARKER, b"\x1b]7502;md=end\x07");
+    assert_eq!(remote_on, "claude -p 'hi' | acp-tty md-render");
 
     let (dsh, piped) = wrap_inline_md_render(
         "/Applications/Tinc.app/Contents/MacOS/acp-tty --agent dsh --once --quiet -- 'hi'",

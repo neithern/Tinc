@@ -12,13 +12,13 @@
   - 终端行内快捷指令（空提示符 `?` 呼出，支持 10 种内置核心 Agent 与自定义 CLI Agent、本机未知交互式 CLI Agent 静默 `--help` 语义自省与 Toast 一键添加、窗格续接对话、Vi 模式 `Esc → ?` 避让、自定义快捷键、失败 OSC 133 上下文拼装与独立 `Page::Agent` 设置页）。
   - 左侧可停靠/缩放 Agent 状态边栏（`⇧⌘A`，支持一键批准、写入锁定 `⇧⌘L`、发送选区/命令块 `⇧⌘E` 与远程 SSH/容器/Herdr 兜底识别）。
   - 内置零依赖 stdio MCP Server（`tinc mcp`，9 个带 `readOnlyHint`/`destructiveHint` 注解的工具）与本地 Unix Socket IPC/CLI（`$TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE`、`TERM_PROGRAM=tinc`）。
-  - 语义协议：OSC 133（命令块/折叠/耗时）、OSC 7501（状态/进度/通知）、OSC 7502（远程行内 Agent 流式 Markdown 边界）、OSC 1337 / Kitty（内联图片）。
+  - 语义协议：OSC 133（命令块/折叠/耗时）、OSC 7501（状态/进度/通知）、OSC 1337 / Kitty（内联图片）。
   - 独立零 GUI 辅助进程与远端协作：
-    - `crates/tinc-pty/`（`tinc-pty`）：直连 stdio 管道 + `--daemon` 单线程 `poll()` 本地后台保活守护进程（`LocalKeepAlive`: `Off` / `BusyOnly`（默认） / `All`，v4 协议支持 `ReleaseClient` 单帧退出移交、`ReconcileDetached` 启动孤儿对账与内核 `flock` 存活锁）+ OSC 7502 流式 Markdown 过滤器。
-    - `crates/acp-tty/`（`acp-tty`）：纯净通用 stdio ACP 桥接 TUI（`--cmd` 直连 + 自动补全子进程 `PATH` + 自动注入 `tinc mcp`）与 `md-render` 流式 Markdown 渲染器；`tinc-app` 主程序零 `pulldown-cmark` / Markdown 依赖。
-    - 远端 Tinc 协作：复用 SSH `ControlMaster` 静默探测远端组件与 Agent、SSH 窗格远端路径按需本地预览（≤10 MiB）、权限隔离反向 `$TINC_SOCKET` 代理（`RemoteIpcPolicy`：`Off` / `ReadAndNotify` / `Full` + `trusted_remote_hosts` 实时生效）、SSH 正向转发远端 `tinc-pty --daemon` 保活，以及 `cargo xtask remote-pack` Headless 远端工具包打包。
-- **双终端后端与原生桌面体验（macOS & Linux）**：
-  - 本地保活（`tinc-pty --daemon`）与 `herdr-core`（`hc`，严格直连 `Pipe` 不嵌套保活）正交配置、同窗混排；统一标签标题优先级（`tab.name` > 活跃 Agent > OSC 0/2 > `tab.label()`），克制语义微染色并收口后端归属至 Tooltip。
+    - `crates/tinc-pty/`（`tinc-pty`）：直连 stdio 管道 + `--daemon` 单线程 `poll()` 本地后台保活守护进程（`LocalKeepAlive`: `Off` / `BusyOnly`（默认） / `All`，v4 协议支持 `ReleaseClient` 单帧退出移交、`ReconcileDetached` 启动孤儿对账与内核 `flock` 存活锁）。
+    - `crates/acp-tty/`（`acp-tty`）：纯净通用 stdio ACP 桥接 TUI（`--cmd` 直连 + 自动补全子进程 `PATH` + 自动注入 `tinc mcp` + 整轮 OSC 133 折叠 + 运行中排队追问 + 中/英双语跟随 `TINC_LANG`）与 `md-render` 流式 Markdown 渲染器；`tinc-app` 主程序零 `pulldown-cmark` / Markdown 依赖。
+    - 远端 Tinc 协作：复用 SSH `ControlMaster` 静默探测远端组件与 Agent、SSH 窗格远端路径按需本地预览（≤10 MiB）、远端已安装 `acp-tty` 时行内 `?` 自动管道 `| acp-tty md-render`，以及 `cargo xtask remote-pack` Headless 远端工具包打包。
+- **后台保活与原生桌面体验（macOS & Linux）**：
+  - 本地终端支持直连 `Pipe` 与内置 `tinc-pty --daemon` 后台保活（`Off` / `BusyOnly` / `All`）；统一标签标题优先级（`tab.name` > 活跃 Agent > OSC 0/2 > `tab.label()`）并收口后端归属至 Tooltip。
   - 统一多模式命令面板（`⇧⌘P` / `Ctrl+Shift+P`，拼音搜索 + `>`/`@`/`~`/`/`/`:`/无前缀与全角归一化）、精选 4 套深色 + 4 套浅色内置主题（兼容自定义与历史主题配置）、跨平台统一窗口透明度与不透明度控制。
   - macOS 原生菜单栏/右键菜单、毛玻璃、`TrafficLights` 全屏适配、Quick Terminal 下拉终端、Quick Look 预览；Linux（Wayland & X11）自绘顶栏与真圆角、`wl_subsurface` 外阴影、GTK/GNOME `button-layout`/主题/字体实时监听、X11 XIM 输入法、D-Bus 单实例与 `xdg-activation-v1`、Wayland DnD / Primary 粘贴 / 剪贴板 PNG 直读、自绘弹出菜单。
   - 自动隐藏/悬停加粗可拖动滚动条、统一卡片动效与悬停保活 Toast、跨窗口移动标签页、macOS / Linux 应用内带进度条升级与合并更新日志、剪贴板截图/文件粘贴与 SSH `ControlMaster` 分块上传、中/英双语实时切换（`zh-CN` / `en-US`）。
@@ -46,7 +46,7 @@
 - **轻量封装与桩依赖（`shims/winc-*`）**：
   - 零拷贝封装：`shims/winc-config`、`shims/winc-theme` 直接指向 `vendor/winc/crates/winc-{config,theme}/src/lib.rs`，但链接 Tinc 精简桩依赖，截断编辑器/LSP/Markdown/Fluent 等重型依赖。
   - 轻量替代与桩：`shims/winc-i18n`（静态二分词条表）、`shims/winc-preview`（macOS ImageIO / Linux `gdk-pixbuf` 图片解码与缩放）、`shims/winc-version`（读取根目录 `VERSION`）、`shims/winc-{backend,editor,syntax}`。
-  - 独立 `acp-tty` 的依赖收口：`shims/winc-json` 与 `shims/winc-core-min` 用符号链接零拷贝只挂载 `winc-config::Json` 与 `winc-core::text::fence`，避免带入完整配置/终端核心依赖链。
+  - 独立 `acp-tty` 与共享 JSON 设施：`shims/winc-json`（挂载 `winc-config::Json` 并提供 `tinc-app` / `acp-tty` 共用的零分配 `JsonWriter`）与 `shims/winc-core-min`（仅挂载 `winc-core::text::fence`），避免带入完整配置/终端核心依赖链。
 - **源码级零拷贝挂载**：
   - **符号链接**（保留原目录 `tests.rs` 子模块解析）：`src/field`、`src/icons`、`src/macos/{accessibility,text_input}`、`src/app/terminal/{locate,tab}.rs` 等；`src/macos/{display_link,pasteboard,text_input}.rs` 为文件级链接。
   - **`#[path]` 挂载**：`src/macos.rs` 挂载上游 `macos/{files,window,tests}.rs`；`src/view.rs` 挂载上游 `view/{shaped,controls,fields}.rs` 与终端渲染核心（`grid.rs`、`powerline.rs`、`cursor.rs`、`images.rs`）；`crates/acp-tty` 零拷贝挂载上游 `winc-preview::markdown`。
@@ -65,23 +65,23 @@
   - `shell/windows.rs`：窗口定位、普通/设置/下拉终端创建与聚焦、`drop_closed` 与统一退出收尾 `prepare_app_exit`。
   - `shell/events.rs`：`ApplicationHandler<TincEvent>` 与菜单命令分发 `handle_menu_command`。
   - `shell/ipc_dispatch.rs`：Unix Socket IPC 路由与窗格定位。
-  - `shell/state_sync.rs`：多窗口状态快照落盘；配置/偏好/hc 与搜索历史/最近远程主机均以 `TincShell` 为权威，由自带基准快照与 `revision`/`change_seq` 的 `SettingsChange` 事件提交合并（丢弃陈旧/乱序提交；MRU 历史三路合并保留并发新增并传播清空）；`shell/tests.rs` 单元测试。
+  - `shell/state_sync.rs`：多窗口状态快照落盘；配置/偏好与搜索历史/最近远程主机均以 `TincShell` 为权威，由自带基准快照与 `revision`/`change_seq` 的 `SettingsChange` 事件提交合并（丢弃陈旧/乱序提交；MRU 历史三路合并保留并发新增并传播清空）；`shell/tests.rs` 单元测试。
 - **应用状态与业务（`app.rs` & `app/`）**：
   - `app.rs` / `app/init.rs` / `app/ui_state.rs` / `app/clipboard.rs` / `app/appearance.rs` / `app/state.rs`：`TincApp` 核心状态、窗口构造与挂载、装箱状态子结构、剪贴板系统句柄、主题调色板/字体/窗口外观与配置 `adopt_*` 同步、会话持久化；主题与体积守卫测试独立在 `app/palette_tests.rs`。
   - `app/render_loop.rs`：VSync `DisplayLink` 帧合并、光标闪烁 `damage_next_frame` 局部增量重绘、防抖刷盘与定时唤醒。
   - `app/tabs.rs` / `app/layout.rs` / `app/geometry.rs`：多标签与跨窗口移动标签、嵌套分屏树、命中区域计算与统一滚动条自动隐藏/悬停加粗状态机（`ScrollbarUiState`）。
   - `app/terminal.rs` & `app/terminal/` / `app/find.rs`：终端状态、OSC 133/7501、链接定位、单窗格与全局查找。
-  - `app/helper.rs` / `app/output.rs` / `app/hc.rs` / `app/hc_ops.rs`：`PtyTransport`（`Pipe` / `Daemon`）、`DaemonPool`、崩溃输出录制回放、`herdr-core` 集成与重连。
-  - `app/agent_panel.rs` / `app/inline_agent.rs` / `app/paste.rs` / `app/remote_collab.rs` & `app/remote_collab/daemon_fwd.rs` / `app/ssh_config.rs`：Agent 边栏、行内快捷指令、剪贴板与 SSH 上传、远端能力静默探测/文件预览/远端 daemon 转发保活。
-  - `app/settings.rs` & `app/settings/{actions,prefs}.rs` / `app/palette.rs`（统一多模式命令面板与拼音索引）/ `app/popup_menu.rs`（非 macOS 自绘弹出菜单）/ `app/shortcuts.rs` / `app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs` / `app/update.rs` & `app/update/{macos,linux,tests}.rs`。
+  - `app/helper.rs` / `app/output.rs`：`PtyTransport`（`Pipe` / `Daemon`）、`DaemonPool` 与崩溃输出录制回放。
+  - `app/agent_panel.rs` / `app/inline_agent.rs` / `app/paste.rs` & `app/paste/{ssh_control,ssh_upload}.rs` / `app/remote_collab.rs` / `app/ssh_config.rs`：Agent 边栏、行内快捷指令、剪贴板与 SSH 上传、远端能力静默探测与文件预览。
+  - `app/settings.rs` & `app/settings/{actions,prefs}.rs` & `app/settings/prefs/{agent_probe,persist}.rs` / `app/palette.rs`（统一多模式命令面板与拼音索引）/ `app/popup_menu.rs`（非 macOS 自绘弹出菜单）/ `app/shortcuts.rs` / `app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs` / `app/update.rs` & `app/update/{macos,linux,tests}.rs`。
 - **视图与平台桥接**：
   - `view.rs` & `view/{terminal,agent_panel,agent_icons,settings,confirm,tooltip,popup_menu}`；所有水平进度条统一复用 `view::draw_progress_bar` / `draw_progress_bar_colored`（支持 `Some(ratio)` 确定进度与 `None` 不确定态滑动加载），设置页操作行统一复用 `view::settings::widgets::draw_settings_row_progress`，并在 `app/render_loop.rs` 的 `has_visible_probe_spinner` 中按可见性驱动不确定态动画帧。
-  - `ipc.rs` & `ipc/remote_proxy.rs`（含零中间分配 `JsonWriter` 与 SSH 反向转发权限隔离代理）、`mcp.rs`、`cli.rs`、`worker.rs`（进程级懒启动常驻 worker 封装）、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`linux.rs` & `linux/{chrome,dbus_instance,wayland_dnd,wayland_shadow,x11}.rs`、`paths.rs`、`i18n.rs`。
+  - `ipc.rs`（复导出 `winc_json::JsonWriter`）、`mcp.rs`、`cli.rs`、`worker.rs`（进程级懒启动常驻 worker 封装）、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`linux.rs` & `linux/{chrome,dbus_instance,wayland_dnd,wayland_shadow,x11}.rs`、`paths.rs`、`i18n.rs`。
 
 ### `crates/tinc-pty/src/`
 - `server.rs`：`ServerConfig`、`DaemonServer` 调度与 `run_server` / `run_stdio_pipe` 主循环。
 - `server/{conn,session,spawn,tests}.rs`：Unix/stdio 连接层、受管会话与快照、Unix PTY 派生与 Shell 集成注入、集成/单元测试。
-- `client.rs`、`protocol.rs`、`md_filter.rs`（OSC 7502 流式 Markdown 过滤）。
+- `client.rs`、`protocol.rs`。
 
 ### `crates/acp-tty/src/`
 - 通用 ACP stdio 协议客户端、三层服务发现与探活、极简交互 TUI、工具/标题折叠格式化、`md-render` 流式 Markdown 渲染器。
@@ -98,23 +98,22 @@
 
 ### 内存紧凑度与启动优化
 - 冷状态装箱保持 `std::mem::size_of::<TincApp>() <= 4096 B`（由单测 `tinc_app_size_stays_compact` 守卫）；IPC/MCP 序列化统一使用 `ipc::JsonWriter`。
-- 首窗创建前 `spawn_pty_prewarm` 在 `worker::run_blocking` 后台并行拉起 `Daemon`（失败就地回退 `Pipe`）或 `Pipe` 传输，主窗经 `PrewarmSlot`（`Condvar` 120ms 有界认领）避免首帧空窗闪现；`tinc-pty --daemon` 仅在合法 `CtrlRequest::Hello` 后置 `had_client = true`，`cleanup_stale_sockets` 与 `connect_or_spawn_with_wake` 共用 `SpawnLockGuard` 串行化以杜绝冷启动探活竞态。自定义主题异步加载，字体列表、本地 Shell、`hc`、Agent 探活与 `~/.ssh/config` 均按需在首次触达对应入口时后台异步探测，不在启动阶段抢占主线程或拉起多余子进程；多窗口与多标签错峰恢复。
+- 首窗创建前 `spawn_pty_prewarm` 在 `worker::run_blocking` 后台并行拉起 `Daemon`（失败就地回退 `Pipe`）或 `Pipe` 传输，主窗经 `PrewarmSlot`（`Condvar` 120ms 有界认领）避免首帧空窗闪现；`tinc-pty --daemon` 仅在合法 `CtrlRequest::Hello` 后置 `had_client = true`，`cleanup_stale_sockets` 与 `connect_or_spawn_with_wake` 共用 `SpawnLockGuard` 串行化以杜绝冷启动探活竞态。自定义主题异步加载，字体列表、本地 Shell、Agent 探活与 `~/.ssh/config` 均按需在首次触达对应入口时后台异步探测，不在启动阶段抢占主线程或拉起多余子进程；多窗口与多标签错峰恢复。
 - 字体枚举、集成页探测（30s TTL）、`⌘+悬停` 路径探测（`tinc-link-probe`，5s TTL）、`~/.ssh/config`（30s TTL）、剪贴板 `TIFF → PNG` 编码与 SSH 上传全部下沉后台线程，主线程零阻塞。
 
 ### 线程模型与后台任务规范
 - **零外部 async 运行时（方案 B：统一 `async/.await` 编排 + 专用执行层）**：统一基于 `std::thread` / `std::sync` / `std::future`（不引入 Tokio 等外部运行时，保持冷启动与二进制体积紧凑），所有封装集中在 `crates/tinc-app/src/worker.rs`。
 - **异步编排层（`worker::spawn_async` + `TaskHandle`）**：懒启动单条 `tinc-async` 调度线程，负责多步异步流程编排、`OneshotRx` `.await` 与 `Drop` 自动取消；**严禁**在 `spawn_async` 内直接调用同步阻塞 I/O，必须下沉到专用 worker 或 `worker::spawn_blocking`。
 - **高频 / 专用域保留独立常驻单 worker（`crate::worker`）**：
-  - 顺序消费用 `worker::FifoWorker<T>`（支持同步 `send` 与异步 `call().await`，如 `output.rs` 的 `tinc-replay-worker`）；需要去重、最新覆盖或优先级调度用 `worker::QueueWorker<Q>`（内置 `worker::LatestSlot<T>`，支持 `update` 与 `call().await`，如 `links.rs` 的 `tinc-link-probe`、`hc.rs` 的 `tinc-hc-worker`）。
+  - 顺序消费用 `worker::FifoWorker<T>`（支持同步 `send` 与异步 `call().await`，如 `output.rs` 的 `tinc-replay-worker`）；需要去重、最新覆盖或优先级调度用 `worker::QueueWorker<Q>`（内置 `worker::LatestSlot<T>`，支持 `update` 与 `call().await`，如 `links.rs` 的 `tinc-link-probe`）。
   - 所有常驻 worker 均按首次投递**懒启动**，严禁冷启动预建空闲线程；需要批量合并且退出前可排空的写盘队列（`paths.rs` 的 `tinc-io-writer`）保留 `flush_async_writes()` 守卫。
-- **零散一次性阻塞任务收口到通用阻塞线程池（`worker::run_blocking` / `worker::spawn_blocking`）**：0 → 16 线程按需惰性扩容、空闲 30s 自动回收（`tinc-bg-N`），覆盖升级检查/下载、`hc` 启动/探测、设置探测、剪贴板转码/SSH 上传、系统通知与 `wait` 聚合等；**禁止**在业务代码里随手新增裸 `std::thread::spawn`（仅保留需同步 `.join()` 的子进程管道读取线程及 `ipc.rs` 独立连接池）。
+- **零散一次性阻塞任务收口到通用阻塞线程池（`worker::run_blocking` / `worker::spawn_blocking`）**：0 → 16 线程按需惰性扩容、空闲 30s 自动回收（`tinc-bg-N`），覆盖升级检查/下载、设置探测、剪贴板转码/SSH 上传、系统通知与 `wait` 聚合等；**禁止**在业务代码里随手新增裸 `std::thread::spawn`（仅保留需同步 `.join()` 的子进程管道读取线程及 `ipc.rs` 独立连接池）。
 - **并发长连接用独立受限惰性线程池**：如 `ipc.rs`（`tinc wait` 与 `tinc ls` 并发）采用有界队列 + 0 → `IPC_MAX_WORKERS` 按需扩容，并用 `AtomicUsize` + `Drop` guard 同时约束总在途数与存活 worker 数（异常退出自动补拉，全失败时内联降级）。
 - **锁与异常守卫**：禁止嵌套持锁；调用 `Condvar::notify_one()` 前先释放 `MutexGuard`；统一处理锁 poison（`unwrap_or_else(|e| e.into_inner())`）；异步回包带 `generation` / `revision` 过滤过期结果并通过 `wake()` / `EventLoopProxy` 唤醒主线程；外部子进程调用须设置超时并清理句柄。
 
 ### 磁盘 I/O 与并发安全
-- `$HOME` 与 `hc` 路径进程内缓存；`config.json` 与 `state.json` 采用防抖写盘 + 后台单写者队列（`paths::enqueue_write_atomic`），退出或打开配置前调用 `paths::flush_async_writes()`。
+- `$HOME` 路径进程内缓存；`config.json` 与 `state.json` 采用防抖写盘 + 后台单写者队列（`paths::enqueue_write_atomic`），退出或打开配置前调用 `paths::flush_async_writes()`。
 - **IPC 保护（`ipc.rs`）**：`0o700` 私有子目录、并发上限 `MAX_CONCURRENT_IPC = 32`、单行上限 `MAX_IPC_LINE_BYTES = 1 MiB`。
-- **`herdr-core` 容错**：`hc_run` 超时强杀（本地 15s / 远程 30s）、`generation` 代际过滤过期异步事件、不可达指数退避（2s → 30s）。
 
 ---
 

@@ -246,10 +246,10 @@ pub(crate) enum TincEvent {
     InstalledAgentsDetected(Vec<(crate::agent::AgentKind, crate::agent::AgentStatus)>),
     /// 窗口首次使用 Agent 相关入口或设置页点击刷新时，按需请求后台异步探测本机已安装 AI Agent（`force = true` 强制重扫）。
     ProbeInstalledAgents(bool),
-    /// 窗口首次点击顶栏「连接到…」按钮时按需请求后台探测 `~/.ssh/config` 与 `hc` 可用性。
+    /// 窗口首次点击顶栏「连接到…」按钮时按需请求后台探测 `~/.ssh/config`。
     ProbeConnectMenu,
-    /// 按需「连接到…」后台探测完成（附带本次探测到的 `hc` 可用性）。
-    ConnectMenuReady(Option<bool>),
+    /// 按需「连接到…」后台探测完成。
+    ConnectMenuReady,
     /// 后台异步加载完成后的完整主题列表（含自定义主题目录）。
     ThemesLoaded(Arc<Themes>),
     /// 后台 `tinc-pty` 预热完成（成功或失败），通知对应窗口非阻塞挂接或回退。
@@ -312,9 +312,6 @@ pub struct TincShell {
     settings_change_seq: std::collections::HashMap<u32, u64>,
     prefs: crate::app::settings::TincPrefs,
     shortcuts: Arc<crate::app::shortcuts::ShortcutMap>,
-    hc_config: crate::app::hc::HcConfig,
-    hc_available: bool,
-    hc_probed: bool,
     connect_probing: bool,
     shells: Option<Vec<crate::app::terminal::ShellChoice>>,
     shells_probing: bool,
@@ -371,7 +368,6 @@ struct TincShellInit {
     proxy: EventLoopProxy<TincEvent>,
     config: Config,
     prefs: crate::app::settings::TincPrefs,
-    hc_config: crate::app::hc::HcConfig,
     themes: Arc<Themes>,
     custom_themes_loaded: bool,
     theme_preload: Option<std::thread::JoinHandle<(Themes, Vec<String>)>>,
@@ -388,7 +384,6 @@ impl TincShell {
             proxy,
             config,
             prefs,
-            hc_config,
             themes,
             custom_themes_loaded,
             theme_preload,
@@ -397,7 +392,7 @@ impl TincShell {
             initial_open_targets,
         } = init;
         // 尽早启动 `tinc-pty` 后台预热，与 `TincState::load()`、running_marker 及主题/字体加载完全并行。
-        let prewarmed_transport = spawn_pty_prewarm(&proxy, &hc_config);
+        let prewarmed_transport = spawn_pty_prewarm(&proxy, prefs.local_keep_alive);
         let next_key = if prewarmed_transport.is_some() { 1 } else { 0 };
         let mut state = TincState::load();
         let (crashed_last_time, running_marker) =
@@ -466,15 +461,8 @@ impl TincShell {
         let restored_sessions =
             collect_restored_daemon_sessions(restore_session, &pending_windows, quick_saved.as_ref());
         let kill_busy_unclaimed =
-            hc_config.local_keep_alive == crate::app::hc::LocalKeepAlive::Off;
+            prefs.local_keep_alive == crate::app::settings::prefs::LocalKeepAlive::Off;
         spawn_startup_hygiene(restored_sessions, kill_busy_unclaimed);
-        let probe_hc_now =
-            should_probe_hc_on_startup(&hc_config, &pending_windows, quick_saved.as_ref());
-        let hc_available = if probe_hc_now {
-            crate::app::hc::is_available(&hc_config)
-        } else {
-            false
-        };
         let shortcuts = Arc::new(crate::app::shortcuts::ShortcutMap::from_prefs(&prefs));
         #[cfg(not(target_os = "macos"))]
         {
@@ -507,9 +495,6 @@ impl TincShell {
             settings_change_seq: std::collections::HashMap::new(),
             prefs,
             shortcuts,
-            hc_config,
-            hc_available,
-            hc_probed: probe_hc_now,
             connect_probing: false,
             shells: None,
             shells_probing: false,
@@ -668,24 +653,21 @@ impl TincShell {
             return;
         }
         let need_ssh = !crate::app::ssh_config::is_ssh_hosts_cached();
-        let need_hc = !self.hc_probed;
-        if !need_ssh && !need_hc {
+        if !need_ssh {
             for slot in &mut self.windows {
-                if !slot.app.runtime_caches.probes.connect_probed || slot.app.runtime_caches.probes.pending_connect_menu.is_some() {
-                    slot.app.adopt_connect_ready(Some(self.hc_available));
+                if !slot.app.runtime_caches.probes.connect_probed
+                    || slot.app.runtime_caches.probes.pending_connect_menu.is_some()
+                {
+                    slot.app.adopt_connect_ready();
                 }
             }
             return;
         }
         self.connect_probing = true;
         let proxy = self.proxy.clone();
-        let hc_config = need_hc.then(|| self.hc_config.clone());
         if !crate::worker::run_blocking(move || {
-            if need_ssh {
-                crate::app::ssh_config::refresh_ssh_hosts_blocking();
-            }
-            let hc_avail = hc_config.map(|cfg| crate::app::hc::is_available(&cfg));
-            let _ = proxy.send_event(TincEvent::ConnectMenuReady(hc_avail));
+            crate::app::ssh_config::refresh_ssh_hosts_blocking();
+            let _ = proxy.send_event(TincEvent::ConnectMenuReady);
         }) {
             self.connect_probing = false;
             for slot in &mut self.windows {
@@ -741,11 +723,11 @@ impl TincShell {
 /// - 其余模式后台拉起 `tinc-pty` 直连子进程，避免在主线程同步 fork/exec 与握手阻塞首帧。
 fn spawn_pty_prewarm(
     proxy: &EventLoopProxy<TincEvent>,
-    hc_config: &crate::app::hc::HcConfig,
+    local_keep_alive: crate::app::settings::prefs::LocalKeepAlive,
 ) -> Option<(u32, PrewarmSlot)> {
     let prewarmed_key = 0u32;
-    let use_daemon_prewarm = hc_config.backend == crate::app::hc::TerminalBackend::Local
-        && hc_config.local_keep_alive != crate::app::hc::LocalKeepAlive::Off;
+    let use_daemon_prewarm =
+        local_keep_alive != crate::app::settings::prefs::LocalKeepAlive::Off;
     let helper_bin = crate::app::helper::helper_path()?;
     let slot: PrewarmSlot = Arc::new((Mutex::new(None), std::sync::Condvar::new()));
     let worker_slot = Arc::clone(&slot);
@@ -820,12 +802,12 @@ fn spawn_post_upgrade_sync(proxy: EventLoopProxy<TincEvent>) {
 pub fn run(initial_open_targets: Vec<OpenTarget>) {
     let startup_trace = StartupTrace::from_env();
     crate::shell_command::enter_real_path();
-    // 单次读取 `config.json` 源码，同时解析 `Config`、`TincPrefs` 与 `HcConfig`，避免冷启动重复读盘。
-    let (config, prefs, hc_config) = crate::paths::config_path()
+    // 单次读取 `config.json` 源码，同时解析 `Config` 与 `TincPrefs`，避免冷启动重复读盘。
+    let (config, prefs) = crate::paths::config_path()
         .map(|path| {
             let (cfg, _problems, source) = Config::load_with_source(&path);
-            let (prefs, hc) = crate::app::settings::TincPrefs::from_config_json_str_with_hc(&source);
-            (cfg, prefs, hc)
+            let prefs = crate::app::settings::TincPrefs::from_config_json_str(&source);
+            (cfg, prefs)
         })
         .unwrap_or_default();
     startup_trace.mark("config_loaded");
@@ -896,7 +878,6 @@ pub fn run(initial_open_targets: Vec<OpenTarget>) {
         proxy: event_loop.create_proxy(),
         config,
         prefs,
-        hc_config,
         themes,
         custom_themes_loaded,
         theme_preload,
@@ -959,24 +940,6 @@ fn config_uses_only_builtin_themes(config: &Config, built_in: &Themes) -> bool {
     dark_ok && light_ok
 }
 
-/// 判断启动阶段是否需要同步探测 `herdr-core` (`hc`) 可执行文件：
-/// 仅当配置后端为 `HerdrCore` 或待恢复会话（含下拉终端）存在 `hc` 窗格时返回 `true`。
-fn should_probe_hc_on_startup(
-    hc_config: &crate::app::hc::HcConfig,
-    pending_windows: &[SavedWindow],
-    quick_saved: Option<&SavedWindow>,
-) -> bool {
-    if hc_config.backend == crate::app::hc::TerminalBackend::HerdrCore {
-        return true;
-    }
-    pending_windows
-        .iter()
-        .chain(quick_saved)
-        .flat_map(|w| w.tabs.iter())
-        .flat_map(|t| t.panes.iter())
-        .any(|p| p.hc.is_some())
-}
-
 /// 收集本次启动将恢复的全部本地保活会话 ID（包含普通窗口、错峰排队窗口与下拉终端快照）。
 pub(super) fn collect_restored_daemon_sessions(
     restore_session: bool,
@@ -992,7 +955,6 @@ pub(super) fn collect_restored_daemon_sessions(
         .chain(quick_saved)
         .flat_map(|w| w.tabs.iter())
         .flat_map(|t| t.panes.iter())
-        .filter(|p| p.hc.is_none())
         .filter_map(|p| p.daemon_session.as_deref())
         .filter(|s| !s.is_empty())
     {

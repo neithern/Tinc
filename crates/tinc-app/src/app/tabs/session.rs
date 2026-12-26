@@ -38,15 +38,10 @@ impl TincApp {
     fn deferred_daemon_session(&self, pane_id: u16) -> Option<(&str, Option<&str>)> {
         for batch in &self.tabs_state.session_lifecycle.deferred_tab_spawns {
             for item in &batch.panes {
-                if let DeferredPaneSpawn::Local {
-                    pane_id: id,
-                    daemon_session: Some(sid),
-                    daemon_socket,
-                    ..
-                } = item
-                    && *id == pane_id
+                if item.pane_id == pane_id
+                    && let Some(sid) = item.daemon_session.as_deref()
                 {
-                    return Some((sid.as_str(), daemon_socket.as_deref()));
+                    return Some((sid, item.daemon_socket.as_deref()));
                 }
             }
         }
@@ -55,53 +50,49 @@ impl TincApp {
 
     /// 采集单个窗格的持久化快照。
     fn snapshot_pane(&self, pane: &TermTab, mode: SnapshotMode) -> state::SavedPane {
-        let hp = self.transport_state.hc_runtime.panes.get(&pane.id);
-        let hc_addr = hp.filter(|h| !h.addr.is_empty()).map(|h| h.addr.clone());
-        let hc_attached = hp.is_some_and(|h| h.mode == hc::HcMode::Attached);
         // 跨窗口移动与重启恢复共用同一快照：保留 SSH 复用会话与显式启动命令，
         // 否则移动后的 SSH 标签会退化为本地路径粘贴/默认 Shell。
-        let ssh = if hc_addr.is_some() {
-            None
-        } else {
-            self.transport_state.paste_state.pane_ssh.get(&pane.id).map(|session| state::SavedSshSession {
+        let ssh = self
+            .transport_state
+            .paste_state
+            .pane_ssh
+            .get(&pane.id)
+            .map(|session| state::SavedSshSession {
                 ssh_args: session.ssh_args.clone(),
                 display_host: session.display_host.clone(),
                 control_path: session.control_path.clone(),
-            })
-        };
-        let (daemon_session, daemon_socket) = if hc_addr.is_some() {
-            (None, None)
-        } else if let Some((sid, sock)) = self.transport_state.daemon_pool.pane_sessions.get(&pane.id) {
-            let keep = match mode {
-                SnapshotMode::Runtime => pane.ended.is_none(),
-                SnapshotMode::Closing => self.should_keep_daemon_pane_on_close(pane),
-            };
-            if keep {
-                (Some(sid.clone()), Some(sock.clone()))
-            } else {
-                (None, None)
-            }
-        } else if let Some((sid, sock)) = self.deferred_daemon_session(pane.id) {
-            // 后台延迟标签页尚未附加回本窗口，退出时若未关闭保活则原样保留其会话指针避免丢失。
-            let keep = match mode {
-                SnapshotMode::Runtime => true,
-                SnapshotMode::Closing => {
-                    self.transport_state.hc_runtime.config.local_keep_alive != hc::LocalKeepAlive::Off
+            });
+        let (daemon_session, daemon_socket) =
+            if let Some((sid, sock)) = self.transport_state.daemon_pool.pane_sessions.get(&pane.id) {
+                let keep = match mode {
+                    SnapshotMode::Runtime => pane.ended.is_none(),
+                    SnapshotMode::Closing => self.should_keep_daemon_pane_on_close(pane),
+                };
+                if keep {
+                    (Some(sid.clone()), Some(sock.clone()))
+                } else {
+                    (None, None)
                 }
-            };
-            if keep {
-                (Some(sid.to_owned()), sock.map(str::to_owned))
+            } else if let Some((sid, sock)) = self.deferred_daemon_session(pane.id) {
+                // 后台延迟标签页尚未附加回本窗口，退出时若未关闭保活则原样保留其会话指针避免丢失。
+                let keep = match mode {
+                    SnapshotMode::Runtime => true,
+                    SnapshotMode::Closing => {
+                        self.prefs_state.prefs.local_keep_alive
+                            != settings::prefs::LocalKeepAlive::Off
+                    }
+                };
+                if keep {
+                    (Some(sid.to_owned()), sock.map(str::to_owned))
+                } else {
+                    (None, None)
+                }
             } else {
                 (None, None)
-            }
-        } else {
-            (None, None)
-        };
+            };
         state::SavedPane {
             cwd: String::from_utf8_lossy(&pane.cwd).into_owned(),
             share: 1.0,
-            hc: hc_addr,
-            hc_attached,
             daemon_session,
             daemon_socket,
             output: pane.output.clone(),
@@ -213,19 +204,6 @@ impl TincApp {
         let (program, args) = self.spawn_shell(None);
         let body = self.body_rect();
         let default_size = self.default_grid_size();
-        let needs_hc = self.transport_state.hc_runtime.config.backend == hc::TerminalBackend::HerdrCore
-            || saved
-                .tabs
-                .iter()
-                .flat_map(|t| t.panes.iter())
-                .any(|p| p.hc.is_some());
-        let hc_ready = if needs_hc {
-            let ready = hc::is_available(&self.transport_state.hc_runtime.config);
-            self.transport_state.hc_runtime.available = ready;
-            ready
-        } else {
-            self.transport_state.hc_runtime.available
-        };
         let active_tab_idx = saved.active.min(saved.tabs.len().saturating_sub(1));
         // 本次恢复的全部 daemon Attach 共享同一截止时刻（含活动标签内多个分屏窗格）。
         let attach_deadline = Some(Instant::now() + RESTORE_ATTACH_TOTAL_BUDGET);
@@ -236,7 +214,6 @@ impl TincApp {
                 is_active_tab,
                 true,
                 false,
-                hc_ready,
                 scrollback,
                 &integration,
                 &fallback_cwd,
@@ -270,7 +247,6 @@ impl TincApp {
         is_active_tab: bool,
         allow_defer: bool,
         respect_pin_order: bool,
-        hc_ready: bool,
         scrollback: u32,
         integration: &Option<Vec<u8>>,
         fallback_cwd: &[u8],
@@ -338,7 +314,6 @@ impl TincApp {
             }
             let is_active_pane = is_active_tab && pane_idx == active_pane_idx;
             let cwd = resolve_local_cwd(saved_pane.cwd.as_bytes(), fallback_cwd);
-            let cwd_str = String::from_utf8_lossy(&cwd).into_owned();
             let (pane_program, pane_args) = match saved_pane.shell.as_deref() {
                 Some(label) => self.spawn_shell(terminal::command_words(label)),
                 None => (program.clone(), args.to_vec()),
@@ -346,48 +321,12 @@ impl TincApp {
             let pane_shell = saved_pane.shell.clone();
             let pane_remote_target = saved_pane.remote_target.clone();
             let saved_ssh = saved_pane.ssh.clone();
-            let has_saved_hc = saved_pane.hc.is_some();
             let mut pane = TermTab::new(id, size);
             pane.cwd = cwd.clone();
             pane.name = saved_tab.name.clone();
             pane.shell = pane_shell;
             pane.remote_target = pane_remote_target.as_deref().map(winc_backend::Target::new);
-            if let Some(addr) = saved_pane.hc.as_deref()
-                && hc_ready
-            {
-                if allow_defer
-                    && is_active_pane
-                    && let Some((target, _)) = &mut self.tabs_state.session_lifecycle.welcome_replay
-                {
-                    *target = Some(id);
-                }
-                let mode = if saved_pane.hc_attached {
-                    hc::HcMode::Attached
-                } else {
-                    hc::HcMode::Owned
-                };
-                let generation = self.next_hc_generation();
-                self.transport_state.hc_runtime.panes
-                    .insert(id, hc::HcPane::restoring(addr.to_owned(), mode, generation));
-                if immediate {
-                    hc::spawn_restore_check(
-                        self.transport_state.hc_runtime.config.clone(),
-                        id,
-                        generation,
-                        addr.to_owned(),
-                        cwd_str,
-                        self.transport_state.hc_runtime.tx.clone(),
-                        Arc::clone(&self.window_host.wake),
-                    );
-                } else {
-                    tab_deferred.push(DeferredPaneSpawn::Hc {
-                        pane_id: id,
-                        generation,
-                        addr: addr.to_owned(),
-                        cwd_str,
-                    });
-                }
-            } else if immediate {
+            if immediate {
                 let output_name = self.restore_or_spawn_local_pane(
                     id,
                     size,
@@ -404,7 +343,7 @@ impl TincApp {
                 );
                 pane.output = output_name;
             } else {
-                tab_deferred.push(DeferredPaneSpawn::Local {
+                tab_deferred.push(DeferredPaneSpawn {
                     pane_id: id,
                     program: pane_program,
                     args: pane_args,
@@ -418,8 +357,7 @@ impl TincApp {
                 });
                 pane.output = saved_pane.output.clone();
             }
-            // 仅对非 hc 窗格恢复 SSH 复用会话；旧版 `state.json` 无该字段时为 `None`。
-            if !has_saved_hc && let Some(ssh) = saved_ssh {
+            if let Some(ssh) = saved_ssh {
                 self.transport_state.paste_state.pane_ssh.insert(
                     id,
                     paste::SshSession {
@@ -495,8 +433,7 @@ impl TincApp {
             } else {
                 false
             };
-            let had_hc = self.transport_state.hc_runtime.panes.remove(&id).is_some();
-            if !had_daemon && !had_hc {
+            if !had_daemon {
                 self.send_to_pane_transport(id, &ToHelper::Close { tab: id });
             }
             self.transport_state.daemon_pool.pane_routes.remove(&id);
@@ -534,19 +471,11 @@ impl TincApp {
         let (program, args) = self.spawn_shell(None);
         let body = self.body_rect();
         let default_size = self.default_grid_size();
-        let hc_ready = if saved_tab.panes.iter().any(|p| p.hc.is_some()) {
-            let ready = hc::is_available(&self.transport_state.hc_runtime.config);
-            self.transport_state.hc_runtime.available = ready;
-            ready
-        } else {
-            self.transport_state.hc_runtime.available
-        };
         if let Some(index) = self.restore_tab_from_saved(
             saved_tab,
             activate,
             false,
             true,
-            hc_ready,
             scrollback,
             &integration,
             &fallback_cwd,
@@ -633,64 +562,41 @@ impl TincApp {
         let attach_deadline = Some(Instant::now() + RESTORE_ATTACH_TOTAL_BUDGET);
         let mut spawned_any = false;
         for item in batch.panes {
-            match item {
-                DeferredPaneSpawn::Local {
-                    pane_id,
-                    program,
-                    args,
-                    cwd,
-                    scrollback,
-                    integration,
-                    output_saved,
-                    daemon_session,
-                    daemon_socket,
-                    is_active_pane,
-                } => {
-                    if self.pane_by_id(pane_id).is_none() {
-                        continue;
-                    }
-                    let size = self.grid_size_for_pane(pane_id);
-                    let output_name = self.restore_or_spawn_local_pane(
-                        pane_id,
-                        size,
-                        daemon_session.as_deref(),
-                        daemon_socket.as_deref(),
-                        output_saved.as_deref(),
-                        program,
-                        args,
-                        cwd,
-                        scrollback,
-                        integration,
-                        is_active_pane,
-                        attach_deadline,
-                    );
-                    if let Some(pane) = self.pane_by_id_mut(pane_id) {
-                        pane.size = size;
-                        pane.output = output_name;
-                    }
-                    spawned_any = true;
-                }
-                DeferredPaneSpawn::Hc {
-                    pane_id,
-                    generation,
-                    addr,
-                    cwd_str,
-                } => {
-                    if self.pane_by_id(pane_id).is_none() {
-                        continue;
-                    }
-                    hc::spawn_restore_check(
-                        self.transport_state.hc_runtime.config.clone(),
-                        pane_id,
-                        generation,
-                        addr,
-                        cwd_str,
-                        self.transport_state.hc_runtime.tx.clone(),
-                        Arc::clone(&self.window_host.wake),
-                    );
-                    spawned_any = true;
-                }
+            let DeferredPaneSpawn {
+                pane_id,
+                program,
+                args,
+                cwd,
+                scrollback,
+                integration,
+                output_saved,
+                daemon_session,
+                daemon_socket,
+                is_active_pane,
+            } = item;
+            if self.pane_by_id(pane_id).is_none() {
+                continue;
             }
+            let size = self.grid_size_for_pane(pane_id);
+            let output_name = self.restore_or_spawn_local_pane(
+                pane_id,
+                size,
+                daemon_session.as_deref(),
+                daemon_socket.as_deref(),
+                output_saved.as_deref(),
+                program,
+                args,
+                cwd,
+                scrollback,
+                integration,
+                is_active_pane,
+                attach_deadline,
+            );
+            if let Some(pane) = self.pane_by_id_mut(pane_id) {
+                pane.size = size;
+                pane.output = output_name;
+            }
+            spawned_any = true;
         }
         if spawned_any {
             self.sync_terminal_sizes();
@@ -793,35 +699,11 @@ impl TincApp {
             } else {
                 resolve_local_cwd(&req.cwd, &fallback_cwd)
             };
-            let use_hc = should_use_hc_for_spawn(
-                self.use_hc_backend(),
-                req.shell.is_some(),
-                !req.env.is_empty(),
-            );
             let explicit_label = req
                 .shell
                 .as_ref()
                 .map(|(p, args)| terminal::format_command_words(p, args));
-            let (output_name, remote_target) = if use_hc {
-                if let Some((target @ None, _)) = &mut self.tabs_state.session_lifecycle.welcome_replay {
-                    *target = Some(id);
-                }
-                let generation = self.next_hc_generation();
-                self.transport_state.hc_runtime.panes
-                    .insert(id, hc::HcPane::starting(hc::HcMode::Owned, generation));
-                hc::spawn_start(
-                    self.transport_state.hc_runtime.config.clone(),
-                    id,
-                    generation,
-                    String::from_utf8_lossy(&cwd).into_owned(),
-                    None,
-                    self.config.terminal_shell_integration != Some(false),
-                    self.window_host.window_key,
-                    self.transport_state.hc_runtime.tx.clone(),
-                    Arc::clone(&self.window_host.wake),
-                );
-                (None, None)
-            } else {
+            let (output_name, remote_target) = {
                 let output = self.start_pane_output(None);
                 let (output_name, mut replay, record) = match output {
                     Some(out) => (Some(out.name), out.replay, Some(out.record)),

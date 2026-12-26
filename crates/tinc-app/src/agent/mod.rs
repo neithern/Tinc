@@ -332,10 +332,27 @@ fn find_agent_binary_in_dirs(kind: AgentKind, dirs: &[PathBuf]) -> Option<(&'sta
 }
 
 /// 查找与当前 `tinc` 同目录（穿透符号链接）或位于 `$PATH` / 常见安装目录中的独立 `acp-tty` 可执行文件。
-///
-/// 直接复用 `tinc_pty::md_filter::resolve_acp_tty_binary`，避免与 `tinc-pty` 重复维护查找逻辑。
 pub(crate) fn resolve_acp_tty_binary() -> Option<PathBuf> {
-    tinc_pty::md_filter::resolve_acp_tty_binary()
+    static ACP_TTY_BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    if let Some(cached) = ACP_TTY_BINARY.get()
+        && crate::paths::is_executable_file(cached)
+    {
+        return Some(cached.clone());
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let real = std::fs::canonicalize(&exe).unwrap_or(exe);
+        if let Some(sibling) = real.parent().map(|d| d.join("acp-tty"))
+            && crate::paths::is_executable_file(&sibling)
+        {
+            let _ = ACP_TTY_BINARY.set(sibling.clone());
+            return Some(sibling);
+        }
+    }
+    let home = home_dir().ok();
+    let dirs = search_path_dirs(home.as_deref());
+    let resolved = crate::paths::find_in_dirs("acp-tty", dirs.iter().map(PathBuf::as_path))?;
+    let _ = ACP_TTY_BINARY.set(resolved.clone());
+    Some(resolved)
 }
 
 /// 使用预先构建好的 `dirs` 检测指定 Agent 是否已安装（供批量探测复用，避免重复切分 `$PATH`）。

@@ -103,7 +103,6 @@ impl TincApp {
             &mut self.settings,
             hit,
             &mut self.config,
-            &mut self.transport_state.hc_runtime.config,
             &mut self.prefs_state.prefs,
             &self.theme_state.themes,
         );
@@ -112,11 +111,6 @@ impl TincApp {
                 || (self.settings.open && hit == active_field.hit());
             if !staying {
                 match active_field {
-                    settings::SettingsTextField::HcPath
-                        if hit != settings::Hit::Reset(settings::SettingKey::HcPath) =>
-                    {
-                        self.commit_hc_path();
-                    }
                     settings::SettingsTextField::AgentExtraArgs
                         if hit
                             != settings::Hit::Reset(settings::SettingKey::InlineAgentExtraArgs) =>
@@ -136,13 +130,6 @@ impl TincApp {
         match effect {
             settings::HitEffect::ConfigChanged => {
                 self.save_config();
-            }
-            settings::HitEffect::HcConfigChanged => {
-                self.transport_state.hc_runtime.config.save();
-                self.release_idle_daemon_transports();
-                self.spawn_settings_probe(true, true);
-                self.notify_settings_changed();
-                self.request_redraw();
             }
             settings::HitEffect::RefreshIntegration { force } => {
                 self.spawn_settings_probe(true, force);
@@ -185,7 +172,6 @@ impl TincApp {
             }
             #[cfg(target_os = "macos")]
             settings::HitEffect::ToggleShellCommand => self.toggle_shell_command(),
-            settings::HitEffect::InstallHerdrCore => self.install_herdr_core(),
             settings::HitEffect::PrunePtyDaemon => {
                 self.settings
                     .spawn_prune_pty_daemon(Arc::clone(&self.window_host.wake));

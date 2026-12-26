@@ -906,33 +906,6 @@ unsafe fn build_main_menu(shortcuts: &ShortcutMap) {
                 delegate,
             );
 
-            // Herdr
-            add_separator(&menu);
-            if let Some(hc_menu) = new_menu("Herdr") {
-                add_mapped_cmd_item(
-                    &hc_menu,
-                    tr("新建 Herdr 终端", "New Herdr Terminal"),
-                    MenuCommand::NewHcTab,
-                    shortcuts,
-                    delegate,
-                );
-                add_mapped_cmd_item(
-                    &hc_menu,
-                    tr("附加到运行中终端…", "Attach to Running Terminal…"),
-                    MenuCommand::AttachHcMenu,
-                    shortcuts,
-                    delegate,
-                );
-                add_mapped_cmd_item(
-                    &hc_menu,
-                    tr("在远程机器新建终端…", "New Terminal on Remote Machine…"),
-                    MenuCommand::RemoteHcMachinesMenu,
-                    shortcuts,
-                    delegate,
-                );
-                append_submenu(&menu, "Herdr", &hc_menu);
-            }
-
             // 关闭
             add_separator(&menu);
             add_mapped_cmd_item(&menu, tr("关闭窗格", "Close Pane"), MenuCommand::ClosePane, shortcuts, delegate);

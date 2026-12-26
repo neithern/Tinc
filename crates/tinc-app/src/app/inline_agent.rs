@@ -593,14 +593,13 @@ fn extra_args_requests_machine_output(extra_args: &str) -> bool {
 
 /// 为行内 `?` Agent 无交互命令按需接入 `acp-tty md-render`（返回 `(最终命令, 是否已接入)`）。
 ///
-/// - 本地窗格：拼接 `| <acp-tty> md-render` 管道；
-/// - 远端 SSH/容器窗格：当启用 `remote_md_render` 且本机存在 `acp-tty` 时，使用私有 OSC 7502
-///   起止定界符包裹命令，由本地 `tinc-pty` 旁路拉起 `acp-tty md-render --tty` 流式渲染；
+/// - 本地窗格：本机存在 `acp-tty` 时拼接 `| <acp-tty> md-render` 管道；
+/// - 远端 SSH/容器窗格：已探测到远端安装 `acp-tty` 时直接拼接 `| acp-tty md-render`，否则原样透传；
 /// - 已经走独立 `acp-tty` 或用户 `extra_args` 指定 JSON 等机器格式时跳过。
 pub(crate) fn wrap_inline_md_render(
     cmd: &str,
     is_remote: bool,
-    remote_md_render: bool,
+    remote_has_acp_tty: bool,
     extra_args: &str,
     acp_tty_exe: Option<&std::path::Path>,
 ) -> (String, bool) {
@@ -610,20 +609,15 @@ pub(crate) fn wrap_inline_md_render(
     {
         return (cmd.to_owned(), false);
     }
+    if is_remote {
+        if !remote_has_acp_tty {
+            return (cmd.to_owned(), false);
+        }
+        return (format!("{cmd} | acp-tty md-render"), true);
+    }
     let Some(exe) = acp_tty_exe else {
         return (cmd.to_owned(), false);
     };
-    if is_remote {
-        if !remote_md_render {
-            return (cmd.to_owned(), false);
-        }
-        return (
-            format!(
-                "printf '\\033]7502;md=start\\007'; {cmd}; printf '\\033]7502;md=end\\007'"
-            ),
-            true,
-        );
-    }
     let exe_token = crate::paths::shell_quote_path(exe);
     (format!("{cmd} | {exe_token} md-render"), true)
 }
@@ -1414,6 +1408,7 @@ impl TincApp {
             .pane_by_id(pane_id)
             .map(|t| (t.cwd.clone(), t.modes.has(Modes::BRACKETED_PASTE)));
         let acp_tty_exe = crate::agent::resolve_acp_tty_binary();
+        let remote_has_acp_tty = is_remote && self.remote_has_acp_tty_for_pane(pane_id);
         let (cmd, record_session) = match &resolved_target {
             InlineAgentTarget::Builtin(kind) => {
                 let remote_bin = is_remote
@@ -1431,7 +1426,7 @@ impl TincApp {
                 let (wrapped, _) = wrap_inline_md_render(
                     &base_cmd,
                     is_remote,
-                    self.prefs_state.prefs.remote_md_render,
+                    remote_has_acp_tty,
                     &self.prefs_state.prefs.inline_agent_extra_args,
                     acp_tty_exe.as_deref(),
                 );
@@ -1455,7 +1450,7 @@ impl TincApp {
                 let final_cmd = wrap_inline_md_render(
                     &base_cmd,
                     is_remote,
-                    self.prefs_state.prefs.remote_md_render,
+                    remote_has_acp_tty,
                     &self.prefs_state.prefs.inline_agent_extra_args,
                     acp_tty_exe.as_deref(),
                 )

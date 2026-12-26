@@ -275,8 +275,6 @@ impl TincShell {
             shared_state: self.shared_state.clone(),
             shells,
             prefs: self.prefs.clone(),
-            hc_config: self.hc_config.clone(),
-            hc_available: self.hc_available,
             is_settings_window,
             prewarmed_client,
             prewarm_pending,
@@ -290,7 +288,7 @@ impl TincShell {
         } else if self.agents_probing {
             app.runtime_caches.probes.agents_probe_started_at = Some(std::time::Instant::now());
         }
-        if self.hc_probed && crate::app::ssh_config::is_ssh_hosts_cached() {
+        if crate::app::ssh_config::is_ssh_hosts_cached() {
             app.runtime_caches.probes.connect_probed = true;
         }
         app.runtime_caches.probes.shells_probed = self.shells.is_some();

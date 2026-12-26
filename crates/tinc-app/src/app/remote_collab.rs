@@ -5,8 +5,6 @@
 
 #![allow(unsafe_code)]
 
-pub(crate) mod daemon_fwd;
-
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
@@ -14,16 +12,11 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use winc_pty::protocol::ToHelper;
-
 use crate::agent::AgentKind;
 use crate::i18n::{tr, tr_fmt};
-use crate::ipc::remote_proxy::RemoteIpcProxyGuard;
 
-use super::layout::TabLayout;
 use super::paste::SshSession;
-use super::terminal::TermTab;
-use super::{LinkTarget, NoticeLevel, SCROLLBACK, TincApp, terminal};
+use super::{LinkTarget, NoticeLevel, TincApp, terminal};
 
 /// 远端能力探测结果缓存有效期（5 分钟）。
 pub(crate) const REMOTE_CAP_TTL: Duration = Duration::from_secs(5 * 60);
@@ -126,16 +119,6 @@ pub(crate) enum RemoteCollabEvent {
         remote_path: String,
         reason: String,
     },
-    DaemonForwardReady {
-        host: String,
-        session: SshSession,
-        guard: daemon_fwd::RemoteDaemonForwardGuard,
-        client: Box<tinc_pty::client::DaemonClient>,
-    },
-    DaemonForwardFailed {
-        host: String,
-        reason: String,
-    },
 }
 
 /// 远端协作运行时状态（装箱存放于 `RuntimeCaches`，不增加 `TincApp` 栈体积）。
@@ -143,9 +126,6 @@ pub(crate) struct RemoteCollabState {
     pub(crate) cache: HashMap<String, RemoteCapabilities>,
     pub(crate) in_flight: HashSet<String>,
     pub(crate) preview_in_flight: HashSet<(String, String)>,
-    pub(crate) pane_ipc_proxies: HashMap<u16, RemoteIpcProxyGuard>,
-    pub(crate) daemon_forwards: HashMap<PathBuf, daemon_fwd::RemoteDaemonForwardGuard>,
-    pub(crate) daemon_forward_in_flight: HashSet<String>,
     pub(crate) tx: mpsc::Sender<RemoteCollabEvent>,
     pub(crate) rx: mpsc::Receiver<RemoteCollabEvent>,
 }
@@ -157,9 +137,6 @@ impl Default for RemoteCollabState {
             cache: HashMap::new(),
             in_flight: HashSet::new(),
             preview_in_flight: HashSet::new(),
-            pane_ipc_proxies: HashMap::new(),
-            daemon_forwards: HashMap::new(),
-            daemon_forward_in_flight: HashSet::new(),
             tx,
             rx,
         }
@@ -668,6 +645,12 @@ impl TincApp {
             .and_then(|c| c.resolved_agent_bin(kind))
     }
 
+    /// 返回指定远端 SSH 窗格是否已探测到远端安装 `acp-tty`（用于行内 `?` 管道渲染 Markdown）。
+    pub(crate) fn remote_has_acp_tty_for_pane(&self, pane_id: u16) -> bool {
+        self.remote_capabilities_for_pane(pane_id)
+            .is_some_and(|c| c.has_acp_tty)
+    }
+
     /// 当 SSH 窗格收到有效远端输出/CWD/标题时，按需触发一次静默后台能力探测（带 5 分钟 TTL 与在途去重）。
     pub(crate) fn maybe_probe_remote_capabilities(&mut self, pane_id: u16) {
         let Some(session) = self.transport_state.paste_state.pane_ssh.get(&pane_id).cloned() else {
@@ -939,221 +922,9 @@ exec cat -- \"$p\"' _ {quoted}"
                     self.show_notice_level(NoticeLevel::Error, reason);
                     changed = true;
                 }
-                RemoteCollabEvent::DaemonForwardReady {
-                    host,
-                    session,
-                    guard,
-                    client,
-                } => {
-                    self.runtime_caches
-                        .remote_collab
-                        .daemon_forward_in_flight
-                        .remove(&host);
-                    let sock = guard.local_sock().to_path_buf();
-                    let _ = client.send(&ToHelper::Theme(super::helper::pty_theme(
-                        &self.theme_state.terminal_palette,
-                    )));
-                    self.runtime_caches
-                        .remote_collab
-                        .daemon_forwards
-                        .insert(sock.clone(), guard);
-                    self.transport_state
-                        .daemon_pool
-                        .aux_daemons
-                        .insert(sock.clone(), *client);
-                    let pane_id = self.alloc_pane_id();
-                    self.transport_state
-                        .paste_state
-                        .pane_ssh
-                        .insert(pane_id, session);
-                    self.transport_state
-                        .daemon_pool
-                        .pane_routes
-                        .insert(pane_id, Some(sock));
-                    let size = self.default_grid_size();
-                    let scrollback = self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
-                    let spawn_msg = ToHelper::Spawn {
-                        tab: pane_id,
-                        program: None,
-                        args: Vec::new(),
-                        login: true,
-                        cwd: Vec::new(),
-                        env: Vec::new(),
-                        scrollback,
-                        size,
-                        integration: None,
-                        banner: Vec::new(),
-                        replay: Vec::new(),
-                        record: None,
-                    };
-                    self.send_to_pane_transport(pane_id, &spawn_msg);
-                    let mut tab = TermTab::new(pane_id, size);
-                    tab.remote_target = Some(winc_backend::Target::new(host.clone()));
-                    self.tabs_state.tabs.push(tab);
-                    self.tabs_state.split_layouts.push(TabLayout::single(pane_id));
-                    self.tabs_state.active = self.tabs_state.tabs.len() - 1;
-                    self.invalidate_agent_panel_cache();
-                    self.show_notice_level(
-                        NoticeLevel::Info,
-                        tr_fmt!(
-                            "已通过远端 tinc-pty 保活打开 {host}",
-                            "Opened remote tinc-pty keep-alive tab on {host}"
-                        ),
-                    );
-                    changed = true;
-                }
-                RemoteCollabEvent::DaemonForwardFailed { host, reason } => {
-                    self.runtime_caches
-                        .remote_collab
-                        .daemon_forward_in_flight
-                        .remove(&host);
-                    self.show_notice_level(NoticeLevel::Warning, reason);
-                    changed = true;
-                }
             }
         }
         changed
-    }
-
-    /// 将最新的 `remote_ipc_policy` 与 `trusted_remote_hosts` 实时同步到所有已打开 SSH 窗格的反向 IPC 代理。
-    pub(crate) fn sync_remote_ipc_proxy_policies(&self) {
-        if self.runtime_caches.remote_collab.pane_ipc_proxies.is_empty() {
-            return;
-        }
-        for (&pid, proxy) in &self.runtime_caches.remote_collab.pane_ipc_proxies {
-            let host = self
-                .transport_state
-                .paste_state
-                .pane_ssh
-                .get(&pid)
-                .map_or("", |s| s.display_host.as_str());
-            let policy = super::settings::prefs::effective_remote_ipc_policy(
-                self.prefs_state.prefs.remote_ipc_policy,
-                &self.prefs_state.prefs.trusted_remote_hosts,
-                host,
-            );
-            proxy.set_policy(policy);
-        }
-    }
-
-    /// 切换当前活动 SSH 远端主机的完整协作信任状态，并触发权威配置持久化与双语提示。
-    pub(crate) fn toggle_trust_active_remote_host(&mut self) {
-        let Some(pane_id) = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id) else {
-            return;
-        };
-        let Some(host) = self
-            .transport_state
-            .paste_state
-            .pane_ssh
-            .get(&pane_id)
-            .map(|s| s.display_host.clone())
-        else {
-            self.show_notice_level(
-                NoticeLevel::Info,
-                tr("当前窗格不是 SSH 远端会话", "Current pane is not an SSH session").to_owned(),
-            );
-            return;
-        };
-        let list = &mut self.prefs_state.prefs.trusted_remote_hosts;
-        let now_trusted = if let Some(pos) = list.iter().position(|h| h.eq_ignore_ascii_case(&host)) {
-            list.remove(pos);
-            false
-        } else {
-            list.push(host.clone());
-            true
-        };
-        self.sync_remote_ipc_proxy_policies();
-        self.notify_settings_changed();
-        let msg = if now_trusted {
-            tr_fmt!(
-                "已信任远端主机 {host}（完整 IPC 协作已立即生效）",
-                "Trusted remote host {host} (full IPC collaboration active immediately)"
-            )
-        } else {
-            tr_fmt!(
-                "已取消信任远端主机 {host}（已立即恢复受限协作策略）",
-                "Untrusted remote host {host} (reverted to scoped IPC policy immediately)"
-            )
-        };
-        self.show_notice_level(NoticeLevel::Info, msg);
-    }
-
-    /// 基于当前活动 SSH 窗格拉起远端 `tinc-pty --daemon` 正向转发并新建原生保活标签。
-    pub(crate) fn open_remote_daemon_keep_alive_tab(&mut self) {
-        let Some(pane_id) = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id) else {
-            return;
-        };
-        let Some(session) = self.transport_state.paste_state.pane_ssh.get(&pane_id).cloned() else {
-            self.show_notice_level(
-                NoticeLevel::Info,
-                tr("当前窗格不是 SSH 远端会话", "Current pane is not an SSH session").to_owned(),
-            );
-            return;
-        };
-        let host = session.display_host.clone();
-        if !self
-            .runtime_caches
-            .remote_collab
-            .daemon_forward_in_flight
-            .insert(host.clone())
-        {
-            return;
-        }
-        let host_rollback = host.clone();
-        let tx = self.runtime_caches.remote_collab.tx.clone();
-        let wake = Arc::clone(&self.window_host.wake);
-        let client_wake: tinc_pty::client::WakeFn = Arc::clone(&self.window_host.wake);
-        if !crate::worker::run_blocking(move || {
-            let ev = match daemon_fwd::start_remote_daemon_forward(&session, client_wake) {
-                Ok((guard, client)) => RemoteCollabEvent::DaemonForwardReady {
-                    host,
-                    session,
-                    guard,
-                    client: Box::new(client),
-                },
-                Err(reason) => RemoteCollabEvent::DaemonForwardFailed { host, reason },
-            };
-            let _ = tx.send(ev);
-            wake();
-        }) {
-            self.runtime_caches
-                .remote_collab
-                .daemon_forward_in_flight
-                .remove(&host_rollback);
-        }
-    }
-
-    /// 窗格关闭或剥离时释放对应的远端反向 IPC 代理与无引用正向转发守卫。
-    pub(crate) fn release_remote_pane_resources(&mut self, pane_id: u16) {
-        self.runtime_caches
-            .remote_collab
-            .pane_ipc_proxies
-            .remove(&pane_id);
-        let orphan_socks: Vec<PathBuf> = self
-            .runtime_caches
-            .remote_collab
-            .daemon_forwards
-            .keys()
-            .filter(|sock| {
-                !self
-                    .transport_state
-                    .daemon_pool
-                    .pane_routes
-                    .iter()
-                    .any(|(&pid, route)| pid != pane_id && route.as_ref() == Some(*sock))
-            })
-            .cloned()
-            .collect();
-        for sock in orphan_socks {
-            self.runtime_caches
-                .remote_collab
-                .daemon_forwards
-                .remove(&sock);
-            self.transport_state
-                .daemon_pool
-                .aux_daemons
-                .remove(&sock);
-        }
     }
 
     /// 构造远端路径 `LinkTarget`（供 `links.rs` 悬停与 Hint 模式复用）。
@@ -1272,63 +1043,6 @@ AGENT=qoder\n";
         let a = sanitize_preview_filename("host", "/a/README.md");
         let b = sanitize_preview_filename("host", "/b/README.md");
         assert_ne!(a, b);
-    }
-
-    #[test]
-    fn effective_remote_ipc_policy_and_prefs_roundtrip() {
-        use crate::app::settings::prefs::{
-            RemoteIpcPolicy, TincPrefs, effective_remote_ipc_policy,
-        };
-
-        let trusted = vec!["prod-box".to_owned(), "dev.internal".to_owned()];
-        assert_eq!(
-            effective_remote_ipc_policy(RemoteIpcPolicy::ReadAndNotify, &trusted, "PROD-BOX"),
-            RemoteIpcPolicy::Full
-        );
-        assert_eq!(
-            effective_remote_ipc_policy(RemoteIpcPolicy::Off, &trusted, "dev.internal"),
-            RemoteIpcPolicy::Full
-        );
-        assert_eq!(
-            effective_remote_ipc_policy(RemoteIpcPolicy::ReadAndNotify, &trusted, "other"),
-            RemoteIpcPolicy::ReadAndNotify
-        );
-        assert_eq!(
-            effective_remote_ipc_policy(RemoteIpcPolicy::Off, &trusted, "other"),
-            RemoteIpcPolicy::Off
-        );
-
-        let mut prefs = TincPrefs::default();
-        prefs.remote_ipc_policy = RemoteIpcPolicy::Off;
-        prefs.trusted_remote_hosts = trusted.clone();
-        let json = prefs.to_json_string();
-        let parsed = TincPrefs::from_json_str(&json);
-        assert_eq!(parsed.remote_ipc_policy, RemoteIpcPolicy::Off);
-        assert_eq!(parsed.trusted_remote_hosts, trusted);
-    }
-
-    #[test]
-    fn ssh_args_with_reverse_ipc_prepends_unlink_and_forward_spec() {
-        let mut args = vec!["-p".to_owned(), "2222".to_owned(), "prod".to_owned()];
-        crate::app::paste::ssh_args_with_reverse_ipc(
-            &mut args,
-            "/tmp/tinc-remote-1-1.sock",
-            std::path::Path::new("/tmp/tinc-remote-ipc-1000/proxy-1-1.sock"),
-        );
-        assert_eq!(
-            &args[..8],
-            &[
-                "-o",
-                "StreamLocalBindUnlink=yes",
-                "-o",
-                "SetEnv=TINC_SOCKET=/tmp/tinc-remote-1-1.sock",
-                "-o",
-                "SetEnv=TERM_PROGRAM=tinc",
-                "-R",
-                "/tmp/tinc-remote-1-1.sock:/tmp/tinc-remote-ipc-1000/proxy-1-1.sock",
-            ]
-        );
-        assert_eq!(args.last().map(String::as_str), Some("prod"));
     }
 
     #[cfg(unix)]

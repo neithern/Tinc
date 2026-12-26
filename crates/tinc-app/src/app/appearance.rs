@@ -8,7 +8,7 @@ use winc_config::{Config, ThemeChoice, resolve_font_list};
 use winit::window::Theme;
 
 use super::{
-    CONFIG_SAVE_DELAY, Focus, TincApp, apply_terminal_line_height, hc, links,
+    CONFIG_SAVE_DELAY, Focus, TincApp, apply_terminal_line_height, links,
     settings, settings_window_min, shortcuts,
 };
 use crate::theme::{Palette, Themes, ViewFonts};
@@ -300,8 +300,12 @@ impl TincApp {
             || self.prefs_state.prefs.inline_agent_permission != prefs.inline_agent_permission
             || self.prefs_state.prefs.inline_agent_extra_args != prefs.inline_agent_extra_args;
         let custom_agents_changed = self.prefs_state.prefs.custom_agents != prefs.custom_agents;
+        let keep_alive_changed = self.prefs_state.prefs.local_keep_alive != prefs.local_keep_alive;
         let session_history_off = !prefs.session_history;
         self.prefs_state.prefs = prefs;
+        if keep_alive_changed {
+            self.release_idle_daemon_transports();
+        }
         if session_history_off {
             self.tabs_state.agent_panel.session_history.clear_hover();
         }
@@ -317,7 +321,6 @@ impl TincApp {
                 }
             }
         }
-        self.sync_remote_ipc_proxy_policies();
         if preview_prefs_changed {
             self.settings.command_preview_copied = false;
         }
@@ -367,48 +370,6 @@ impl TincApp {
         self.rebuild_view_fonts();
         self.measure_fonts();
         self.sync_terminal_sizes();
-    }
-
-    /// 采用同步过来的 `herdr-core` 后端配置（若外壳已探测到可用性则直接复用，避免无关配置同步重复扫描文件系统）。
-    pub(crate) fn adopt_hc_config(&mut self, hc_config: hc::HcConfig, hc_available: Option<bool>) {
-        let changed = self.transport_state.hc_runtime.config != hc_config;
-        self.transport_state.hc_runtime.config = hc_config;
-        if changed {
-            self.release_idle_daemon_transports();
-        }
-        if self.focus != Focus::SettingsField(settings::SettingsTextField::HcPath) {
-            self.settings
-                .hc_path
-                .set_text(self.transport_state.hc_runtime.config.hc_path.as_deref().unwrap_or(""));
-        }
-        if let Some(available) = hc_available {
-            self.transport_state.hc_runtime.available = available;
-        } else if changed {
-            self.transport_state.hc_runtime.available = hc::is_available(&self.transport_state.hc_runtime.config);
-        }
-        self.request_redraw();
-    }
-
-    /// 提交设置页「hc 路径」输入框内容并持久化到 `config.json`（空串恢复为自动检测）。
-    pub(super) fn commit_hc_path(&mut self) {
-        let trimmed = self.settings.hc_path.text().trim();
-        let next = (!trimmed.is_empty()).then(|| trimmed.to_owned());
-        self.settings
-            .hc_path
-            .set_text(next.as_deref().unwrap_or(""));
-        if self.transport_state.hc_runtime.config.hc_path != next {
-            self.transport_state.hc_runtime.config.hc_path = next;
-            self.spawn_settings_probe(true, true);
-            self.notify_settings_changed();
-            self.request_redraw();
-        }
-    }
-
-    /// 取消设置页「hc 路径」编辑并还原为当前已保存的路径。
-    pub(super) fn cancel_hc_path_edit(&mut self) {
-        self.settings
-            .hc_path
-            .set_text(self.transport_state.hc_runtime.config.hc_path.as_deref().unwrap_or(""));
     }
 
     /// 若本机已安装 AI Agent 尚未探测，向外壳发起按需后台异步探测（幂等去重）并开启触发按钮转菊花状态。
@@ -509,12 +470,9 @@ impl TincApp {
         }
     }
 
-    /// 采用外壳后台按需探测到的「连接到…」就绪结果（`~/.ssh/config` 缓存与 `hc` 可用性）。
-    pub(crate) fn adopt_connect_ready(&mut self, hc_avail: Option<bool>) {
+    /// 采用外壳后台按需探测到的「连接到…」就绪结果（`~/.ssh/config` 缓存）。
+    pub(crate) fn adopt_connect_ready(&mut self) {
         self.runtime_caches.probes.connect_probed = true;
-        if let Some(available) = hc_avail {
-            self.transport_state.hc_runtime.available = available;
-        }
         self.refresh_palette_after_connect_updated();
         if let Some(saved_rect) = self.runtime_caches.probes.pending_connect_menu.take() {
             if let Some(rect) =
@@ -522,8 +480,6 @@ impl TincApp {
             {
                 self.show_connect_menu(rect);
             }
-            self.request_redraw();
-        } else if hc_avail.is_some() && (self.window_host.flags.is_settings_window || self.settings.open) {
             self.request_redraw();
         }
     }
@@ -553,7 +509,12 @@ impl TincApp {
             self.runtime_caches.remote_collab.cache.clear();
             self.resync_stale_custom_inline_targets();
         }
-        self.sync_remote_ipc_proxy_policies();
+        if self.prefs_state.prefs.local_keep_alive
+            != self.prefs_state.settings_sync.base_prefs.local_keep_alive
+        {
+            self.release_idle_daemon_transports();
+            self.spawn_settings_probe(true, true);
+        }
         self.schedule_prefs_save();
         if refresh_appearance {
             self.settings.invalidate_backdrop();
@@ -565,11 +526,9 @@ impl TincApp {
         self.request_redraw();
     }
 
-    /// 提交当前持有焦点的设置页单行输入框（`hc 路径`、`附加 CLI 参数` 或自定义 Agent 重命名）。
+    /// 提交当前持有焦点的设置页单行输入框（`附加 CLI 参数` 或自定义 Agent 重命名）。
     pub(super) fn commit_active_settings_field(&mut self) {
-        if self.focus == Focus::SettingsField(settings::SettingsTextField::HcPath) {
-            self.commit_hc_path();
-        } else if self.focus == Focus::SettingsField(settings::SettingsTextField::AgentExtraArgs) {
+        if self.focus == Focus::SettingsField(settings::SettingsTextField::AgentExtraArgs) {
             self.commit_agent_extra_args();
         } else if self.focus
             == Focus::SettingsField(settings::SettingsTextField::CustomAgentRename)
@@ -632,17 +591,13 @@ impl TincApp {
             base_rev: self.prefs_state.settings_sync.base_rev,
             config: Box::new((*self.config).clone()),
             prefs: self.prefs_state.prefs.clone(),
-            hc_config: self.transport_state.hc_runtime.config.clone(),
             base_config: self.prefs_state.settings_sync.base_config.clone(),
             base_prefs: self.prefs_state.settings_sync.base_prefs.clone(),
-            base_hc_config: self.prefs_state.settings_sync.base_hc_config.clone(),
             shared_history: crate::app::state::SharedUiState {
                 search_history: self.tabs_state.search_state.shared_history.search_history.clone(),
                 recent_remotes: self.tabs_state.search_state.shared_history.recent_remotes.clone(),
             },
             base_shared_history: self.prefs_state.settings_sync.base_shared_history.clone(),
-            hc_available: self.transport_state.hc_runtime.available,
-            hc_probed: self.runtime_caches.probes.connect_probed || self.settings.hc_bin_path.is_some(),
             installed_agents: self.settings.installed_agents.clone(),
             agents_ready: self.runtime_caches.probes.agents_probed
                 && self.runtime_caches.probes.agents_probe_started_at.is_none(),
@@ -666,7 +621,6 @@ impl TincApp {
             let shared = &self.tabs_state.search_state.shared_history;
             self.config.as_ref() != sync.base_config.as_ref()
                 || self.prefs_state.prefs != sync.base_prefs
-                || self.transport_state.hc_runtime.config != sync.base_hc_config
                 || shared.search_history != sync.base_shared_history.search_history
                 || shared.recent_remotes != sync.base_shared_history.recent_remotes
         };
@@ -679,13 +633,11 @@ impl TincApp {
         rev: u64,
         config: &Config,
         prefs: &crate::app::settings::TincPrefs,
-        hc_config: &crate::app::hc::HcConfig,
         shared_history: &crate::app::state::SharedUiState,
     ) {
         self.prefs_state.settings_sync.base_rev = rev;
         *self.prefs_state.settings_sync.base_config = config.clone();
         self.prefs_state.settings_sync.base_prefs = prefs.clone();
-        self.prefs_state.settings_sync.base_hc_config = hc_config.clone();
         self.prefs_state.settings_sync.base_shared_history = shared_history.clone();
     }
 
@@ -717,7 +669,6 @@ impl TincApp {
                 &self.config,
                 &winc_config::Config::default(),
                 &self.prefs_state.prefs,
-                &self.transport_state.hc_runtime.config,
             )
             .is_err()
         {

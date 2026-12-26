@@ -360,28 +360,6 @@ pub(super) fn draw_header_tabs(
     (track.right() + bar_gap).min(area.right() + bar_gap)
 }
 
-/// 在顶部标签胶囊内叠加克制的主题语义微染色（普通本地与本地保活无叠层）。
-fn draw_tab_tint(
-    frame: &mut Frame<'_>,
-    p: &Palette,
-    rect: Rect,
-    tint: crate::app::hc::BackendTint,
-    active: bool,
-    clip: Rect,
-) {
-    let Some(overlay) = tint.overlay_color(p, active) else {
-        return;
-    };
-    let (tint_rect, tint_radius) = if active {
-        (rect.inset(0.5, 0.5), (TAB_CORNER_RADIUS - 0.5).max(0.0))
-    } else {
-        (rect, TAB_CORNER_RADIUS)
-    };
-    if tint_rect.w > 0.0 && tint_rect.h > 0.0 {
-        frame.rect_clipped(tint_rect, tint_radius, overlay, clip);
-    }
-}
-
 /// 单个终端标签：底色、状态点、名字、圆底关闭按钮或内联重命名输入框。
 pub(super) fn draw_terminal_tab(
     app: &App,
@@ -394,10 +372,8 @@ pub(super) fn draw_terminal_tab(
 ) -> Option<Rect> {
     let p = &*app.theme_state.palette;
     let tab = &app.tabs_state.tabs[i];
-    let tint = app.tab_backend_tint(tab);
     if let Some((_, field)) = rename.filter(|(id, _)| *id == tab.id) {
         draw_tab_fill(frame, p, rect, true, false, clip);
-        draw_tab_tint(frame, p, rect, tint, true, clip);
         let focused = app.focus == Focus::Rename;
         let field_rect = rect.inset(3.0, 3.0);
         let area = field_rect.inset(6.0, 0.0);
@@ -417,7 +393,6 @@ pub(super) fn draw_terminal_tab(
         Some(HeaderHit::Tab(j) | HeaderHit::Close(j) | HeaderHit::Unpin(j)) if j == i
     );
     draw_tab_fill(frame, p, rect, active, hovered, clip);
-    draw_tab_tint(frame, p, rect, tint, active, clip);
 
     let color = match (active, tab.ended.is_some()) {
         (_, true) => p.text_dim,
@@ -429,9 +404,7 @@ pub(super) fn draw_terminal_tab(
     let cutout_bg = if !active && app.per_pixel_transparent() {
         p.frame_bg.alpha(0.0)
     } else {
-        let base = tab_surface_bg(p, active, hovered);
-        tint.overlay_color(p, active)
-            .map_or(base, |overlay| over(base, overlay))
+        tab_surface_bg(p, active, hovered)
     };
 
     // 无 Agent 图标的普通终端标签：对齐 Winc，将状态圆点垂直居中放在名字左侧（左缘 x + 10.0，直径 6.0）。

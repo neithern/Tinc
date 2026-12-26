@@ -12,12 +12,7 @@ pub(crate) fn is_setting_enabled(key: SettingKey, prefs: &TincPrefs) -> bool {
     }
 }
 
-pub(crate) fn is_changed(
-    config: &Config,
-    hc: &HcConfig,
-    prefs: &TincPrefs,
-    key: SettingKey,
-) -> bool {
+pub(crate) fn is_changed(config: &Config, prefs: &TincPrefs, key: SettingKey) -> bool {
     match key {
         SettingKey::Language => config.language.as_ref().is_some_and(|v| *v != LocaleChoice::Auto),
         SettingKey::ThemeMode => config.theme.is_some_and(|v| v != ThemeChoice::Auto),
@@ -75,9 +70,7 @@ pub(crate) fn is_changed(
         SettingKey::BellMode => prefs.bell_mode != BellMode::Visual,
         SettingKey::BellSound | SettingKey::AgentNotifySound => sound_pref(key, prefs)
             .is_some_and(|s| !s.eq_ignore_ascii_case(prefs::DEFAULT_NOTIFICATION_SOUND)),
-        SettingKey::LocalKeepAlive => hc.local_keep_alive != LocalKeepAlive::BusyOnly,
-        SettingKey::TerminalBackend => hc.backend != TerminalBackend::Local,
-        SettingKey::HcPath => hc.hc_path.as_deref().is_some_and(|s| !s.trim().is_empty()),
+        SettingKey::LocalKeepAlive => prefs.local_keep_alive != LocalKeepAlive::BusyOnly,
         SettingKey::WindowOpacity => prefs.window_opacity != prefs::DEFAULT_WINDOW_OPACITY,
         SettingKey::WindowVibrancy => prefs.window_vibrancy != WindowVibrancyMode::Chrome,
         SettingKey::QuickTerminalPosition => {
@@ -88,11 +81,6 @@ pub(crate) fn is_changed(
         SettingKey::QuickTerminalAnimate => !prefs.quick_terminal_animate,
         SettingKey::QuickTerminalHideOnBlur => !prefs.quick_terminal_hide_on_blur,
         SettingKey::InlineAgentEnabled => !prefs.inline_agent_enabled,
-        SettingKey::RemoteMdRender => prefs.remote_md_render,
-        SettingKey::RemoteIpcPolicy => {
-            prefs.remote_ipc_policy != prefs::RemoteIpcPolicy::ReadAndNotify
-                || !prefs.trusted_remote_hosts.is_empty()
-        }
         SettingKey::DefaultAgent => prefs.default_agent.is_some(),
         SettingKey::InlineAgentPermissionMode => {
             prefs.inline_agent_permission != crate::agent::AgentPermissionMode::Safe
@@ -125,7 +113,6 @@ pub(crate) fn apply_hit(
     ui: &mut SettingsUi,
     hit: Hit,
     config: &mut Config,
-    hc: &mut HcConfig,
     prefs: &mut TincPrefs,
     themes: &Themes,
 ) -> HitEffect {
@@ -269,7 +256,6 @@ pub(crate) fn apply_hit(
         }
         Hit::DefaultShellMenu => HitEffect::OpenDefaultShellMenu,
         Hit::StartFolderMenu => HitEffect::OpenStartFolderMenu,
-        Hit::HcPathInput => HitEffect::FocusField(SettingsTextField::HcPath),
         Hit::RightClick(choice) => {
             config.terminal_right_click = (choice != TerminalRightClick::Menu).then_some(choice);
             HitEffect::ConfigChanged
@@ -321,19 +307,11 @@ pub(crate) fn apply_hit(
             HitEffect::PrefsChanged
         }
         Hit::LocalKeepAlive(mode) => {
-            if hc.local_keep_alive == mode {
+            if prefs.local_keep_alive == mode {
                 return HitEffect::None;
             }
-            hc.local_keep_alive = mode;
-            HitEffect::HcConfigChanged
-        }
-        Hit::TerminalBackend => {
-            hc.backend = if hc.backend == TerminalBackend::HerdrCore {
-                TerminalBackend::Local
-            } else {
-                TerminalBackend::HerdrCore
-            };
-            HitEffect::HcConfigChanged
+            prefs.local_keep_alive = mode;
+            HitEffect::PrefsChanged
         }
         Hit::PrunePtyDaemon => HitEffect::PrunePtyDaemon,
         Hit::WindowOpacity(inc) => {
@@ -428,24 +406,6 @@ pub(crate) fn apply_hit(
         }
         Hit::InlineAgentEnabled => {
             prefs.inline_agent_enabled = !prefs.inline_agent_enabled;
-            HitEffect::PrefsChanged
-        }
-        Hit::RemoteMdRender => {
-            prefs.remote_md_render = !prefs.remote_md_render;
-            HitEffect::PrefsChanged
-        }
-        Hit::RemoteIpcPolicy(policy) => {
-            if prefs.remote_ipc_policy == policy {
-                return HitEffect::None;
-            }
-            prefs.remote_ipc_policy = policy;
-            HitEffect::PrefsChanged
-        }
-        Hit::ClearTrustedRemoteHosts => {
-            if prefs.trusted_remote_hosts.is_empty() {
-                return HitEffect::None;
-            }
-            prefs.trusted_remote_hosts.clear();
             HitEffect::PrefsChanged
         }
         Hit::DefaultAgentMenu => HitEffect::OpenDefaultAgentMenu,
@@ -550,17 +510,8 @@ pub(crate) fn apply_hit(
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::LocalKeepAlive => {
-                    hc.local_keep_alive = LocalKeepAlive::BusyOnly;
-                    return HitEffect::HcConfigChanged;
-                }
-                SettingKey::TerminalBackend => {
-                    hc.backend = TerminalBackend::Local;
-                    return HitEffect::HcConfigChanged;
-                }
-                SettingKey::HcPath => {
-                    hc.hc_path = None;
-                    ui.hc_path.set_text("");
-                    return HitEffect::HcConfigChanged;
+                    prefs.local_keep_alive = LocalKeepAlive::BusyOnly;
+                    return HitEffect::PrefsChanged;
                 }
                 SettingKey::WindowOpacity => {
                     prefs.window_opacity = prefs::DEFAULT_WINDOW_OPACITY;
@@ -592,15 +543,6 @@ pub(crate) fn apply_hit(
                 }
                 SettingKey::InlineAgentEnabled => {
                     prefs.inline_agent_enabled = true;
-                    return HitEffect::PrefsChanged;
-                }
-                SettingKey::RemoteMdRender => {
-                    prefs.remote_md_render = false;
-                    return HitEffect::PrefsChanged;
-                }
-                SettingKey::RemoteIpcPolicy => {
-                    prefs.remote_ipc_policy = prefs::RemoteIpcPolicy::ReadAndNotify;
-                    prefs.trusted_remote_hosts.clear();
                     return HitEffect::PrefsChanged;
                 }
                 SettingKey::DefaultAgent => {
@@ -639,7 +581,6 @@ pub(crate) fn apply_hit(
         Hit::ToggleDefaultTerminal => HitEffect::ToggleDefaultTerminal,
         #[cfg(target_os = "macos")]
         Hit::ToggleShellCommand => HitEffect::ToggleShellCommand,
-        Hit::InstallHerdrCore => HitEffect::InstallHerdrCore,
         Hit::InstallAgent(kind) => HitEffect::InstallAgent(kind),
         Hit::RefreshAgents => {
             ui.agent_notice = None;
@@ -1261,7 +1202,6 @@ mod tests {
             continue_args: "--continue".to_owned(),
         });
         let mut ui = SettingsUi::default();
-        let mut hc = HcConfig::default();
         let themes = crate::theme::Themes::built_in();
 
         assert_eq!(
@@ -1269,7 +1209,6 @@ mod tests {
                 &mut ui,
                 Hit::DeleteCustomAgent(0),
                 &mut config,
-                &mut hc,
                 &mut prefs,
                 &themes,
             ),
@@ -1281,7 +1220,6 @@ mod tests {
                 &mut ui,
                 Hit::DeleteCustomAgent(0),
                 &mut config,
-                &mut hc,
                 &mut prefs,
                 &themes,
             ),
@@ -1306,7 +1244,6 @@ mod tests {
             continue_args: "--continue".to_owned(),
         });
         let mut ui = SettingsUi::default();
-        let mut hc = HcConfig::default();
         let themes = crate::theme::Themes::built_in();
 
         // 点击重命名按钮进入编辑态并预填原名称
@@ -1315,7 +1252,6 @@ mod tests {
                 &mut ui,
                 Hit::RenameCustomAgent(0),
                 &mut config,
-                &mut hc,
                 &mut prefs,
                 &themes,
             ),
@@ -1331,7 +1267,6 @@ mod tests {
                 &mut ui,
                 Hit::RenameCustomAgent(0),
                 &mut config,
-                &mut hc,
                 &mut prefs,
                 &themes,
             ),
@@ -1345,7 +1280,6 @@ mod tests {
             &mut ui,
             Hit::RenameCustomAgent(0),
             &mut config,
-            &mut hc,
             &mut prefs,
             &themes,
         );
@@ -1355,7 +1289,6 @@ mod tests {
                 &mut ui,
                 Hit::RenameCustomAgent(0),
                 &mut config,
-                &mut hc,
                 &mut prefs,
                 &themes,
             ),
@@ -1368,7 +1301,6 @@ mod tests {
             &mut ui,
             Hit::RenameCustomAgent(0),
             &mut config,
-            &mut hc,
             &mut prefs,
             &themes,
         );
