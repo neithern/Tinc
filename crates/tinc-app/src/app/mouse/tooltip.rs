@@ -362,9 +362,14 @@ impl TincApp {
         self.tabs_state.header_state.hover_state.tooltip.leaving = None;
     }
 
-    /// 清空主区域（顶栏/窗格/分隔线/色带/吸顶/链接）的所有悬停状态，返回是否有字段被清空。
+    /// 清空主区域（顶栏/窗格/分隔线/色带/吸顶/链接/会话历史提示）的所有悬停状态，返回是否有字段被清空。
     pub(in crate::app) fn clear_main_hover(&mut self) -> bool {
-        let had = self.tabs_state.header_state.hover_state.hover.is_some()
+        let had_session_history = self.tabs_state.agent_panel.session_history.hover.is_some();
+        if had_session_history {
+            self.tabs_state.agent_panel.session_history.clear_hover();
+        }
+        let had = had_session_history
+            || self.tabs_state.header_state.hover_state.hover.is_some()
             || self.tabs_state.header_state.hover_state.hover_split.is_some()
             || self.tabs_state.header_state.hover_state.hover_pane.is_some()
             || self.tabs_state.header_state.hover_state.hover_band.is_some()

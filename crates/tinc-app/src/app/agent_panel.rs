@@ -286,7 +286,7 @@ pub(crate) struct AgentPanelUi {
     snapshots_dirty: bool,
     /// 当前 `cached_snapshots` 是否已采集完整 `summary`（仅面板或浮窗展开时按需构建）。
     summaries_populated: bool,
-    cached_snapshots: HashMap<u16, PaneAgentSnapshot>,
+    pub(super) cached_snapshots: HashMap<u16, PaneAgentSnapshot>,
     /// `sync_agent_snapshots` 复用的存活窗格 ID 临时缓冲，避免每 150ms 重建 `HashSet`。
     scratch_live_ids: Vec<u16>,
     /// `sync_agent_snapshots` 复用的存活标签 ID 临时缓冲，避免每 150ms 重建 `HashMap`。
@@ -305,6 +305,8 @@ pub(crate) struct AgentPanelUi {
     discovery_probe_rx: Option<
         std::sync::mpsc::Receiver<Option<settings::prefs::CustomAgentConfig>>,
     >,
+    /// Agent 终端右侧会话历史大纲与悬停目录浮窗状态（装箱存储，不增加 `TincApp` 体积）。
+    pub(crate) session_history: Box<super::session_history::SessionHistoryUi>,
 }
 
 impl Default for AgentPanelUi {
@@ -339,6 +341,7 @@ impl Default for AgentPanelUi {
             probed_unknown_cmds: std::collections::HashSet::new(),
             unknown_cmd_seen: None,
             discovery_probe_rx: None,
+            session_history: Box::default(),
         }
     }
 }
@@ -627,6 +630,7 @@ impl TincApp {
             .heuristic_states
             .retain(|id, _| live_ids.contains(id));
         self.tabs_state.agent_panel.scratch_live_ids = live_ids;
+        self.sync_session_history_live_panes();
 
         let mut tab_ids = std::mem::take(&mut self.tabs_state.agent_panel.scratch_tab_ids);
         let header_changed = refresh_tab_header_map_in_place(

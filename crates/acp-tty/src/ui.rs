@@ -517,6 +517,7 @@ impl TerminalUI {
     pub(super) fn emit_prompt(&self) {
         if !self.is_tty {
             self.write_stdout("\x1b]133;A\x07❯ \x1b]133;B\x07");
+            self.emit_status("idle", None, None, None);
             return;
         }
         let cols = terminal_cols();
@@ -526,6 +527,8 @@ impl TerminalUI {
         self.write_stdout(&format!(
             "{rule}\n\x1b]133;A\x07\x1b[1;36m❯\x1b[0m \x1b]133;B\x07\x1b[2m{placeholder}\x1b[0m\n{rule}\n{footer}\x1b[2A\r\x1b[2C"
         ));
+        // `OSC 133;A` 会清空 `winc-pty` 的瞬态状态，提示符后补发 `idle` 保持 `app` 标识与远端存活识别。
+        self.emit_status("idle", None, None, None);
     }
 
     pub(super) fn print_line(&self, line: &str) {
@@ -1002,7 +1005,7 @@ impl TerminalUI {
                 },
                 None,
             );
-            match res {
+            let final_status: (&str, Option<&str>, Option<String>) = match res {
                 Ok(resp) => {
                     if let Some(err) = resp.get("error") {
                         let msg = err
@@ -1015,7 +1018,7 @@ impl TerminalUI {
                         self.print_line(&format!("\n[error] {msg}"));
                         self.finish_active_block(1);
                         let err_preview = preview_text(&msg, 180);
-                        self.emit_status("error", None, Some("Error"), Some(&err_preview));
+                        ("error", Some("Error"), Some(err_preview))
                     } else {
                         if let Some(result) = resp.get("result") {
                             self.update_usage_from_json(result);
@@ -1027,7 +1030,7 @@ impl TerminalUI {
                         if stop_reason == Some("cancelled") {
                             self.print_line("[cancelled]");
                             self.finish_active_block(130);
-                            self.emit_status("idle", None, None, None);
+                            ("idle", None, None)
                         } else {
                             if let Ok(mut st) = self.out.lock() {
                                 let mut stdout = io::stdout().lock();
@@ -1041,7 +1044,7 @@ impl TerminalUI {
                                 let _ = stdout.flush();
                             }
                             self.finish_active_block(0);
-                            self.emit_status("done", None, None, None);
+                            ("done", None, None)
                         }
                     }
                 }
@@ -1051,9 +1054,9 @@ impl TerminalUI {
                     self.print_line(&format!("\n[error] {err}"));
                     self.finish_active_block(1);
                     let err_preview = preview_text(&err, 180);
-                    self.emit_status("error", None, Some("Error"), Some(&err_preview));
+                    ("error", Some("Error"), Some(err_preview))
                 }
-            }
+            };
             self.busy.store(false, Ordering::SeqCst);
             if let Ok(mut st) = self.out.lock() {
                 if self.is_tty {
@@ -1064,8 +1067,20 @@ impl TerminalUI {
                 st.tool_started_at = None;
                 st.stream_mode = StreamMode::None;
             }
-            if self.interactive && self.queue.is_empty() && !self.stop.load(Ordering::SeqCst) {
+            let emitted_prompt =
+                self.interactive && self.queue.is_empty() && !self.stop.load(Ordering::SeqCst);
+            if emitted_prompt {
                 self.emit_prompt();
+            }
+            // 在 `emit_prompt`（含 `OSC 133;A`）之后发送最终状态，避免 `done`/`error` 被 `133;A` 清空；
+            // 若刚在 `emit_prompt` 里发过 `idle` 则避免重复发送。
+            if !(emitted_prompt && final_status.0 == "idle") {
+                self.emit_status(
+                    final_status.0,
+                    None,
+                    final_status.1,
+                    final_status.2.as_deref(),
+                );
             }
         }
     }

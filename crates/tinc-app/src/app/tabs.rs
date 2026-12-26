@@ -1023,7 +1023,7 @@ impl TincApp {
     }
 
 
-    pub(super) fn pane_by_id(&self, id: u16) -> Option<&TermTab> {
+    pub(crate) fn pane_by_id(&self, id: u16) -> Option<&TermTab> {
         self.tabs_state.tabs
             .iter()
             .flat_map(|t| t.panes())

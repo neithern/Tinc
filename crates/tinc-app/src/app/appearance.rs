@@ -300,7 +300,11 @@ impl TincApp {
             || self.prefs_state.prefs.inline_agent_permission != prefs.inline_agent_permission
             || self.prefs_state.prefs.inline_agent_extra_args != prefs.inline_agent_extra_args;
         let custom_agents_changed = self.prefs_state.prefs.custom_agents != prefs.custom_agents;
+        let session_history_off = !prefs.session_history;
         self.prefs_state.prefs = prefs;
+        if session_history_off {
+            self.tabs_state.agent_panel.session_history.clear_hover();
+        }
         if custom_agents_changed {
             self.runtime_caches.remote_collab.cache.clear();
             self.resync_stale_custom_inline_targets();

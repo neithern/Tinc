@@ -382,11 +382,17 @@ impl SettingKey {
                 None,
                 "agent error context osc 133 failed command 上下文 失败 命令 自动附带",
             ),
+            SettingKey::SessionHistory => (
+                Page::Agent,
+                tr("会话历史跳转条", "Session History Rail"),
+                None,
+                "agent session history rail jump outline minimap 会话 历史 跳转 竖条 大纲 目录",
+            ),
             SettingKey::AgentNotify => (
                 Page::Agent,
-                tr("Agent 完成、出错或等待确认时提醒", "Alert on Agent done, error, or input"),
+                tr("Agent 状态提醒", "Agent Alerts"),
                 None,
-                "agent notify notification sound alert mcp hooks skill 通知 提醒 提示音 系统通知 不通知 集成",
+                "agent notify notification sound alert mcp hooks skill 通知 提醒 状态 提示音 系统通知 不通知 集成",
             ),
         };
         SettingSpec {

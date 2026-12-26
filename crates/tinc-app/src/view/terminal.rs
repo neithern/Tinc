@@ -60,6 +60,7 @@ pub(super) fn spinner_turn(app: &App) -> f32 {
 /// 绘制 Tinc 主窗口的顶栏标签、终端窗格、查找条与浮动提示条。
 pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     app.tabs_state.header_state.header_hits.clear();
+    app.tabs_state.agent_panel.session_history.begin_frame();
     draw_header(app, frame);
     let frame_bg = app.chrome_frame_bg();
     let per_pixel_alpha = app.per_pixel_transparent();
@@ -67,6 +68,7 @@ pub(super) fn draw(app: &mut App, frame: &mut Frame<'_>) {
         draw_panes(app, frame, frame_bg, per_pixel_alpha);
         draw_find(app, frame);
     });
+    session_history::draw_session_history_tooltip(app, frame);
     palette::draw_command_palette(app, frame);
     let upload_rect = draw_upload_toast(app, frame);
     draw_error_toast(app, frame, upload_rect);
@@ -86,6 +88,7 @@ fn with_terminal_palette(app: &mut App, draw: impl FnOnce(&mut App)) {
 
 mod overlays;
 mod palette;
+mod session_history;
 mod tab_bar;
 
 use overlays::{draw_error_toast, draw_find, draw_find_marks, draw_upload_toast};
@@ -228,6 +231,7 @@ fn draw_panes(app: &mut App, frame: &mut Frame<'_>, frame_bg: Color, per_pixel_a
             let inline_card = pane_draw
                 .inline_anchor
                 .and_then(|anchor| draw_inline_agent_capsule(app, frame, rect, anchor));
+            session_history::draw_session_history_rail(app, frame, pane_id, rect);
             if broadcasting {
                 frame.rect_clipped(Rect::new(rect.x, rect.y, rect.w, 2.0), 0.0, p.warning, rect);
                 let border = p.warning.alpha(0.45);

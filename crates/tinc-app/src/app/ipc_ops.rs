@@ -644,7 +644,7 @@ pub(super) fn is_idle_shell_prompt(tab: &TermTab) -> bool {
         return true;
     }
     if tab.remote_target.is_some() {
-        return tab.blocks.last().is_some_and(|b| !b.running());
+        return tab.status.is_none() && tab.blocks.last().is_some_and(|b| !b.running());
     }
     tab.busy().is_none()
 }
@@ -902,11 +902,12 @@ fn detect_agent_from_screen(tab: &TermTab) -> Option<&'static str> {
 }
 
 /// 提取本机窗格当前正在运行的具体非通用/非远程命令名（优先 OSC 133 命令行首词，
-/// 若首词为 `env`/`npx`/`sudo` 等通用包装器则回退前台进程名）。
+/// 若首词为 `env`/`npx`/`sudo`/`acp-tty` 等通用包装器则回退前台进程名）。
 fn concrete_local_command_name(tab: &TermTab) -> Option<&str> {
     let is_concrete = |cmd: &str| {
         let lower = cmd.to_ascii_lowercase();
-        !super::settings::prefs::is_generic_runner_bin(&lower)
+        lower != "acp-tty"
+            && !super::settings::prefs::is_generic_runner_bin(&lower)
             && !is_remote_or_container_process(&lower)
     };
     active_block_command_name(tab)
@@ -1584,5 +1585,10 @@ mod tests {
         tab.process = "vim".to_owned();
         tab.title = "vim ~/code/killi/README.md".to_owned();
         assert_eq!(super::detect_custom_agent_name(&tab, &custom), None);
+
+        // `acp-tty` 作为桥接包装进程时，允许通过窗口标题识别底层 Agent（如 `dsh`），确保会话历史正常采集
+        tab.process = "acp-tty".to_owned();
+        tab.title = "dsh · Tinc".to_owned();
+        assert_eq!(super::detect_agent_name(&tab), Some("dsh"));
     }
 }

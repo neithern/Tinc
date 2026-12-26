@@ -673,6 +673,8 @@ pub(crate) struct TincPrefs {
     pub quick_terminal_hide_on_blur: bool,
     /// Agent 任务完成或需要关注时的通知方式（默认仅提示音）。
     pub agent_notify: AgentNotifyMode,
+    /// 可跳转的 Agent 窗格右侧是否显示会话历史跳转竖条（默认开启）。
+    pub session_history: bool,
     /// OSC 52 写入系统剪贴板权限策略（默认询问）。
     pub osc52_write: Osc52Policy,
     /// 终端响铃（BEL）提醒方式（默认视觉闪烁）。
@@ -735,6 +737,7 @@ impl Default for TincPrefs {
             quick_terminal_animate: true,
             quick_terminal_hide_on_blur: true,
             agent_notify: AgentNotifyMode::Sound,
+            session_history: true,
             osc52_write: Osc52Policy::Ask,
             bell_mode: BellMode::Visual,
             bell_sound: DEFAULT_NOTIFICATION_SOUND.to_owned(),
@@ -854,6 +857,13 @@ impl TincPrefs {
             .and_then(winc_config::Json::as_str)
             .map(AgentNotifyMode::parse)
             .unwrap_or(AgentNotifyMode::Sound);
+        let session_history = obj
+            .get("sessionHistory")
+            .and_then(|v| {
+                v.as_bool()
+                    .or_else(|| v.as_str().map(|s| s != "off"))
+            })
+            .unwrap_or(true);
         let osc52_write = obj
             .get("osc52Write")
             .and_then(winc_config::Json::as_str)
@@ -1055,6 +1065,7 @@ impl TincPrefs {
             quick_terminal_animate,
             quick_terminal_hide_on_blur,
             agent_notify,
+            session_history,
             osc52_write,
             bell_mode,
             bell_sound,
@@ -1130,6 +1141,9 @@ impl TincPrefs {
             }
             if self.agent_notify != def.agent_notify {
                 w.field_str("agentNotify", self.agent_notify.as_str());
+            }
+            if self.session_history != def.session_history {
+                w.field_bool("sessionHistory", self.session_history);
             }
             if self.osc52_write != def.osc52_write {
                 w.field_str("osc52Write", self.osc52_write.as_str());

@@ -258,6 +258,7 @@ impl Page {
                 items: &[
                     K::InlineAgentContinue,
                     K::InlineAgentAttachErrorContext,
+                    K::SessionHistory,
                     K::AgentNotify,
                     K::AgentNotifySound,
                 ],
@@ -452,10 +453,12 @@ pub(crate) enum SettingKey {
     InlineAgentContinue,
     /// Agent 任务完成或需要关注时的通知方式。
     AgentNotify,
+    /// Agent 终端右侧会话历史跳转竖条（不显示 / 可跳转时）。
+    SessionHistory,
 }
 
 /// 全部可搜索与可配置的设置项列表（按展示顺序排列）。
-pub(crate) const ALL_SETTINGS: [SettingKey; 53] = [
+pub(crate) const ALL_SETTINGS: [SettingKey; 54] = [
     SettingKey::Language,
     SettingKey::ThemeMode,
     SettingKey::Zoom,
@@ -508,6 +511,7 @@ pub(crate) const ALL_SETTINGS: [SettingKey; 53] = [
     SettingKey::InlineAgentExtraArgs,
     SettingKey::InlineAgentContinue,
     SettingKey::InlineAgentAttachErrorContext,
+    SettingKey::SessionHistory,
     SettingKey::AgentNotify,
 ];
 
@@ -601,6 +605,8 @@ pub(crate) enum Hit {
     InlineAgentPermissionMode(crate::agent::AgentPermissionMode),
     /// 切换 Agent 任务通知方式（不通知 / 系统通知 / 提示音）。
     AgentNotify(AgentNotifyMode),
+    /// 切换 Agent 终端右侧会话历史跳转竖条（不显示 / 可跳转时）。
+    SessionHistory(bool),
     /// 调节下拉终端宽度 `-` / `+`。
     QuickTerminalWidth(bool),
     /// 调节下拉终端高度 `-` / `+`。
@@ -760,6 +766,7 @@ pub(crate) fn setting_key_for_hit(hit: Hit) -> Option<SettingKey> {
         Hit::Osc52Write(_) => SettingKey::Osc52Write,
         Hit::InlineAgentPermissionMode(_) => SettingKey::InlineAgentPermissionMode,
         Hit::AgentNotify(_) => SettingKey::AgentNotify,
+        Hit::SessionHistory(_) => SettingKey::SessionHistory,
         Hit::QuickTerminalWidth(_) => SettingKey::QuickTerminalWidth,
         Hit::QuickTerminalHeight(_) => SettingKey::QuickTerminalHeight,
         Hit::QuickTerminalAnimate => SettingKey::QuickTerminalAnimate,

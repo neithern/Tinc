@@ -101,6 +101,7 @@ pub(crate) fn is_changed(
         SettingKey::InlineAgentAttachErrorContext => !prefs.inline_agent_attach_error_context,
         SettingKey::InlineAgentContinue => !prefs.inline_agent_continue,
         SettingKey::AgentNotify => prefs.agent_notify != AgentNotifyMode::Sound,
+        SettingKey::SessionHistory => !prefs.session_history,
     }
 }
 
@@ -392,6 +393,13 @@ pub(crate) fn apply_hit(
             prefs.agent_notify = mode;
             HitEffect::PrefsChanged
         }
+        Hit::SessionHistory(enabled) => {
+            if prefs.session_history == enabled {
+                return HitEffect::None;
+            }
+            prefs.session_history = enabled;
+            HitEffect::PrefsChanged
+        }
         Hit::QuickTerminalWidth(inc) => {
             let cur = prefs.quick_terminal_width;
             prefs.quick_terminal_width = if inc {
@@ -618,6 +626,10 @@ pub(crate) fn apply_hit(
                 }
                 SettingKey::AgentNotify => {
                     prefs.agent_notify = AgentNotifyMode::Sound;
+                    return HitEffect::PrefsChanged;
+                }
+                SettingKey::SessionHistory => {
+                    prefs.session_history = true;
                     return HitEffect::PrefsChanged;
                 }
             }

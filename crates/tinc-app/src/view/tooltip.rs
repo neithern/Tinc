@@ -68,16 +68,57 @@ pub(in crate::view) fn draw_card(
     shortcut: Option<&str>,
     opacity: f32,
 ) {
+    let (win_w, win_h) = app.window_host.window_geometry.window_size;
+    draw_card_with_placement(app, frame, label, shortcut, opacity, 420.0, 6, |width, height| {
+        let x = (button.x + (button.w - width) / 2.0).clamp(4.0, (win_w - width - 4.0).max(4.0));
+        let down = button.bottom() + 6.0;
+        let y = if down + height <= win_h {
+            down
+        } else {
+            (button.y - 6.0 - height).max(4.0)
+        };
+        (x, y)
+    });
+}
+
+/// 在锚点左侧绘制同款工具提示卡片（垂直居中对齐锚点，供 Agent 右侧会话历史跳转条悬停单条预览复用）。
+pub(in crate::view) fn draw_card_left_of(
+    app: &App,
+    frame: &mut Frame<'_>,
+    anchor: Rect,
+    label: &str,
+    opacity: f32,
+) {
+    let (_, win_h) = app.window_host.window_geometry.window_size;
+    let max_w = (anchor.x - 16.0).clamp(100.0, 320.0);
+    draw_card_with_placement(app, frame, label, None, opacity, max_w, 3, |width, height| {
+        let x = (anchor.x - 6.0 - width).max(6.0);
+        let y = (anchor.y + (anchor.h - height) * 0.5)
+            .clamp(6.0, (win_h - height - 6.0).max(6.0));
+        (x, y)
+    });
+}
+
+fn draw_card_with_placement(
+    app: &App,
+    frame: &mut Frame<'_>,
+    label: &str,
+    shortcut: Option<&str>,
+    opacity: f32,
+    max_width_cap: f32,
+    max_lines_cap: usize,
+    place: impl FnOnce(f32, f32) -> (f32, f32),
+) {
     let p = &*app.theme_state.palette;
     let font = Font::ui(app.theme_state.fonts.ui_small);
     let (win_w, win_h) = app.window_host.window_geometry.window_size;
     let shortcut_w = shortcut.map_or(0.0, |s| frame.measure(font, s));
     let extra = if shortcut.is_some() { 16.0 + shortcut_w } else { 0.0 };
-    let max_label_w = (win_w - 36.0 - extra).clamp(80.0, 420.0);
+    let max_label_w = (win_w - 36.0 - extra).clamp(80.0, max_width_cap);
     let lines: Vec<String> = if shortcut.is_none() && frame.measure(font, label) > max_label_w {
         let mut measure = |s: &str| frame.measure(font, s);
         let mut lines = wrap_tooltip_lines(label, max_label_w, &mut measure);
-        let max_lines = (((win_h - 16.0) / TIP_LINE).floor() as usize).clamp(1, 6);
+        let max_lines = (((win_h - 16.0) / TIP_LINE).floor() as usize).clamp(1, max_lines_cap);
         if lines.len() > max_lines {
             lines.truncate(max_lines);
             if let Some(last) = lines.last_mut() {
@@ -91,13 +132,7 @@ pub(in crate::view) fn draw_card(
     let label_w = lines.iter().map(|line| frame.measure(font, line)).fold(0.0_f32, f32::max);
     let width = (label_w + extra + 20.0).ceil();
     let height = 8.0 + TIP_LINE * lines.len() as f32;
-    let x = (button.x + (button.w - width) / 2.0).clamp(4.0, (win_w - width - 4.0).max(4.0));
-    let down = button.bottom() + 6.0;
-    let y = if down + height <= win_h {
-        down
-    } else {
-        (button.y - 6.0 - height).max(4.0)
-    };
+    let (x, y) = place(width, height);
     let rect = Rect::new(x.round(), y.round(), width, height);
 
     frame.with_opacity(opacity, |frame| {

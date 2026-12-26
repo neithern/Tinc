@@ -91,12 +91,14 @@ fn prefs_roundtrips_inline_agent_fields() {
     assert_eq!(prefs.inline_agent_permission, AgentPermissionMode::Safe);
     assert!(prefs.inline_agent_extra_args.is_empty());
     assert!(prefs.inline_agent_attach_error_context);
+    assert!(prefs.session_history);
 
     prefs.inline_agent_enabled = false;
     prefs.default_agent = Some(AgentKind::Agy);
     prefs.inline_agent_permission = AgentPermissionMode::AllowAll;
     prefs.inline_agent_extra_args = "--model gemini-2.5".to_owned();
     prefs.inline_agent_attach_error_context = false;
+    prefs.session_history = false;
 
     let json = prefs.to_json_string();
     assert!(json.contains("\"inlineAgentEnabled\": false"));
@@ -105,15 +107,17 @@ fn prefs_roundtrips_inline_agent_fields() {
     assert!(json.contains("\"inlineAgentPermissionMode\": \"allow_all\""));
     assert!(json.contains("\"inlineAgentExtraArgs\": \"--model gemini-2.5\""));
     assert!(json.contains("\"inlineAgentAttachErrorContext\": false"));
+    assert!(json.contains("\"sessionHistory\": false"));
 
     let parsed = TincPrefs::from_json_str(&json);
     assert_eq!(parsed, prefs);
 
     // 兼容旧配置里可能写入的 "gemini" 别名、"inlineAgentAllowWrite" 与已移除的 "inlineAgentSplit"
     let legacy = TincPrefs::from_json_str(
-        r#"{ "defaultAgent": "gemini", "inlineAgentSplit": true, "inlineAgentAllowWrite": true }"#,
+        r#"{ "defaultAgent": "gemini", "inlineAgentSplit": true, "inlineAgentAllowWrite": true, "sessionHistory": "off" }"#,
     );
     assert_eq!(legacy.default_agent, Some(AgentKind::Agy));
+    assert!(!legacy.session_history);
     assert_eq!(
         legacy.inline_agent_permission,
         AgentPermissionMode::WorkspaceWrite

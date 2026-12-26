@@ -183,6 +183,7 @@ impl TincApp {
             return;
         }
         let submitted = bytes.contains(&b'\r') || bytes.contains(&b'\n');
+        self.record_agent_pane_input(pane_id, &bytes);
         let credit_due = {
             let Some(pane) = self.pane_by_id_mut(pane_id) else {
                 return;

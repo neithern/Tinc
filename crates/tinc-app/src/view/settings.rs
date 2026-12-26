@@ -801,6 +801,20 @@ fn draw_setting_row(
                 Hit::InlineAgentPermissionMode,
             );
         }
+        SettingKey::SessionHistory => {
+            let choices = [
+                (false, tr("关闭", "Off")),
+                (true, tr("可跳转时", "When Jumpable")),
+            ];
+            draw_segmented_row(
+                app,
+                frame,
+                meta,
+                app.prefs_state.prefs.session_history,
+                &choices,
+                Hit::SessionHistory,
+            );
+        }
         SettingKey::AgentNotify => {
             use crate::app::settings::AgentNotifyMode;
             let choices = [

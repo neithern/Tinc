@@ -67,6 +67,7 @@ use ssh_config::{SshUrlSpec, parse_ssh_url_spec};
 pub(crate) mod agent_panel;
 pub(crate) mod inline_agent;
 pub(crate) mod ipc_ops;
+pub(crate) mod session_history;
 use ipc_ops::effective_status;
 /// 嵌套二叉分屏布局树与单窗格最大化。
 pub(crate) mod layout;

@@ -211,6 +211,7 @@ impl TincApp {
         let settle = Duration::from_millis(20);
         let entering = [
             self.tabs_state.agent_panel.popover_entered.map(|(_, at)| at),
+            self.tabs_state.agent_panel.session_history.entered_at,
             self.tabs_state.header_state.toast.error.is_some().then_some(self.tabs_state.header_state.toast.entered).flatten(),
             self.tabs_state.header_state.toolbar_entered.map(|(_, at)| at),
         ];

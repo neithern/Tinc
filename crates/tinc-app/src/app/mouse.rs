@@ -130,7 +130,7 @@ impl TincApp {
 
     /// 是否存在阻断底栏/边栏交互的模态搜索浮层（命令面板）。
     #[inline]
-    fn has_modal_search_overlay(&self) -> bool {
+    pub(crate) fn has_modal_search_overlay(&self) -> bool {
         self.tabs_state.search_state.command_palette.is_some()
     }
 
@@ -195,6 +195,8 @@ impl TincApp {
             || matches!(self.tabs_state.header_state.hover_state.hover, Some(HeaderHit::Tab(i)) if self.is_renaming_tab(i))
         {
             CursorIcon::Text
+        } else if self.tabs_state.agent_panel.session_history.hover.is_some() {
+            CursorIcon::Pointer
         } else if self.tabs_state.header_state.hover_state.hover.is_some()
             || self.tabs_state.header_state.hover_state.hover_band.is_some()
             || self.tabs_state.header_state.hover_state.hover_sticky
@@ -451,11 +453,24 @@ impl TincApp {
         let sb_changed = self.update_scrollbar_hover(sb);
 
         let hit = self
-            .tabs_state.header_state.header_hits
+            .tabs_state
+            .header_state
+            .header_hits
             .iter()
             .find(|(rect, _)| rect.contains(x, y))
             .map(|&(_, hit)| hit);
-        let split = if hit.is_none() {
+
+        let (sh_changed, sh_hit) =
+            if hit.is_none() && !self.has_modal_search_overlay() && sb.is_none() {
+                self.update_session_history_hover(x, y)
+            } else {
+                let had = self.tabs_state.agent_panel.session_history.hover.is_some();
+                if had {
+                    self.tabs_state.agent_panel.session_history.clear_hover();
+                }
+                (had, false)
+            };
+        let split = if hit.is_none() && !sh_hit {
             self.split_at(x, y)
         } else {
             None
@@ -485,13 +500,13 @@ impl TincApp {
         } else {
             None
         };
-        let sticky = hit.is_none() && split.is_none() && self.sticky_at(x, y);
-        let band = if hit.is_none() && split.is_none() && !sticky {
+        let sticky = hit.is_none() && !sh_hit && split.is_none() && self.sticky_at(x, y);
+        let band = if hit.is_none() && !sh_hit && split.is_none() && !sticky {
             self.band_at(x, y)
         } else {
             None
         };
-        let link = if hit.is_none() && split.is_none() && !sticky && band.is_none() {
+        let link = if hit.is_none() && !sh_hit && split.is_none() && !sticky && band.is_none() {
             self.link_at_cached(x, y)
         } else {
             self.tabs_state.header_state.hover_state.hover_link_key = None;
@@ -499,6 +514,7 @@ impl TincApp {
         };
         if sidebar_hover_cleared
             || sb_changed
+            || sh_changed
             || hit != self.tabs_state.header_state.hover_state.hover
             || split != self.tabs_state.header_state.hover_state.hover_split
             || pane != self.tabs_state.header_state.hover_state.hover_pane
@@ -520,6 +536,7 @@ impl TincApp {
             self.request_redraw_with(perf::RedrawCause::MouseMove);
         }
         if hit.is_none()
+            && !sh_hit
             && split.is_none()
             && self
                 .tabs_state.tabs
@@ -814,6 +831,18 @@ impl TincApp {
         }
         if !self.has_modal_search_overlay() && self.focus == Focus::AgentPanel {
             self.set_focus(Focus::Terminal);
+        }
+        if !self.has_modal_search_overlay()
+            && button == MouseButton::Left
+            && self
+                .tabs_state
+                .header_state
+                .header_hits
+                .iter()
+                .all(|(r, _)| !r.contains(x, y))
+            && self.try_click_session_history(x, y)
+        {
+            return;
         }
 
         self.on_mouse_pressed(button, x, y, count, now);
