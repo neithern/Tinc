@@ -13,7 +13,8 @@ use super::acp::{
     AcpBridge, PickerOption, create_session, format_model_label, list_effort_picker_options,
     list_model_picker_options, resolve_effort_value, resolve_model_value, set_acp_config_option,
 };
-use super::osc::{sanitize_inline, terminal_cols, truncate_display_width};
+use super::i18n::{tr, tr_fmt};
+use super::osc::{display_width, sanitize_inline, terminal_cols, truncate_display_width};
 use super::ui::{RemoteSlashCommand, TerminalUI};
 
 /// 交互式会话上下文（供 `/new` 重建会话、`/skills` 扫描与 `!cmd` 本地命令共用）。
@@ -30,49 +31,64 @@ const MAX_PICKER_ROWS: usize = 8;
 pub(super) struct SlashItem {
     pub(super) cmd: &'static str,
     pub(super) insert: &'static str,
-    pub(super) desc: &'static str,
+    pub(super) desc_zh: &'static str,
+    pub(super) desc_en: &'static str,
+}
+
+impl SlashItem {
+    pub(super) fn desc(&self) -> &'static str {
+        tr(self.desc_zh, self.desc_en)
+    }
 }
 
 pub(super) const SLASH_COMMANDS: &[SlashItem] = &[
     SlashItem {
         cmd: "/new",
         insert: "/new",
-        desc: "新建 ACP 会话（重置上下文）",
+        desc_zh: "新建 ACP 会话（重置上下文）",
+        desc_en: "Start a new ACP session (reset context)",
     },
     SlashItem {
         cmd: "/model [name]",
         insert: "/model ",
-        desc: "查看或切换当前 ACP 模型",
+        desc_zh: "查看或切换当前 ACP 模型",
+        desc_en: "View or switch the active ACP model",
     },
     SlashItem {
         cmd: "/thinking [level]",
         insert: "/thinking ",
-        desc: "查看或切换思考/推理强度",
+        desc_zh: "查看或切换思考/推理强度",
+        desc_en: "View or switch reasoning effort",
     },
     SlashItem {
         cmd: "/skills [name]",
         insert: "/skills",
-        desc: "浏览或调用本地 Skill",
+        desc_zh: "浏览或调用本地 Skill",
+        desc_en: "Browse or invoke a local Skill",
     },
     SlashItem {
         cmd: "/approve [on|off]",
         insert: "/approve",
-        desc: "切换会话内自动审批工具调用",
+        desc_zh: "切换会话内自动审批工具调用",
+        desc_en: "Toggle auto-approval for tool calls",
     },
     SlashItem {
         cmd: "/clear",
         insert: "/clear",
-        desc: "清屏并重绘输入区 (Ctrl-L)",
+        desc_zh: "清屏并重绘输入区 (Ctrl-L)",
+        desc_en: "Clear screen and redraw input (Ctrl-L)",
     },
     SlashItem {
         cmd: "/help",
         insert: "/help",
-        desc: "显示快捷键与命令速查",
+        desc_zh: "显示快捷键与命令速查",
+        desc_en: "Show shortcuts and command reference",
     },
     SlashItem {
         cmd: "/quit",
         insert: "/quit",
-        desc: "关闭 ACP 会话并退出 (Ctrl-D)",
+        desc_zh: "关闭 ACP 会话并退出 (Ctrl-D)",
+        desc_en: "Close ACP session and exit (Ctrl-D)",
     },
 ];
 
@@ -121,7 +137,7 @@ pub(super) fn filter_slash_commands(
         .map(|item| SlashEntry {
             cmd: item.cmd.to_owned(),
             insert: item.insert.to_owned(),
-            desc: item.desc.to_owned(),
+            desc: item.desc().to_owned(),
         })
         .collect();
 
@@ -146,7 +162,7 @@ pub(super) fn filter_slash_commands(
             full
         };
         let desc = if rc.desc.is_empty() {
-            "ACP 服务端命令".to_owned()
+            tr("ACP 服务端命令", "ACP server command").to_owned()
         } else {
             rc.desc.clone()
         };
@@ -193,7 +209,7 @@ impl ActivePicker {
     pub(super) fn new_skills(options: Vec<PickerOption>) -> Self {
         Self {
             kind: PickerKind::Skill,
-            title: "Skills",
+            title: tr("技能", "Skills"),
             options,
             selected: 0,
         }
@@ -230,7 +246,7 @@ impl ActivePicker {
             self.title,
             truncate_display_width(
                 &head_meta,
-                row_budget.saturating_sub(self.title.chars().count() + 2)
+                row_budget.saturating_sub(display_width(self.title) + 2)
             )
         );
 
@@ -238,7 +254,7 @@ impl ActivePicker {
         if start > 0 {
             down_lines += 1;
             let up_hint = truncate_display_width(
-                &format!("↑ 还有 {start} 项"),
+                &tr_fmt!("↑ 还有 {start} 项", "↑ {start} more"),
                 row_budget.saturating_sub(2),
             );
             let _ = write!(out, "\n  \x1b[2m{up_hint}\x1b[0m");
@@ -265,8 +281,9 @@ impl ActivePicker {
 
         if end < total {
             down_lines += 1;
+            let remain = total - end;
             let down_hint = truncate_display_width(
-                &format!("↓ 还有 {} 项", total - end),
+                &tr_fmt!("↓ 还有 {remain} 项", "↓ {remain} more"),
                 row_budget.saturating_sub(2),
             );
             let _ = write!(out, "\n  \x1b[2m{down_hint}\x1b[0m");
@@ -276,9 +293,11 @@ impl ActivePicker {
         out.push('\n');
         out.push_str(&TerminalUI::format_status_footer(
             "\x1b[36m",
-            "● Select",
-            8,
-            " · ↑↓/j/k 选择 · Enter 确认 · Esc 取消",
+            tr("● 选择", "● Select"),
+            tr(
+                " · ↑↓/j/k 选择 · Enter 确认 · Esc 取消",
+                " · ↑↓/j/k select · Enter confirm · Esc cancel",
+            ),
             cols,
         ));
         let _ = write!(out, "\x1b[{down_lines}A\r");
@@ -302,9 +321,10 @@ impl ActivePicker {
             } => {
                 if let Some(chosen) = chosen {
                     if chosen.is_current {
-                        ui.print_line(&format!(
-                            "\x1b[2m{kind_label} 保持为 {}\x1b[0m",
-                            sanitize_inline(&chosen.label)
+                        let shown = sanitize_inline(&chosen.label);
+                        ui.print_line(&tr_fmt!(
+                            "\x1b[2m{kind_label} 保持为 {shown}\x1b[0m",
+                            "\x1b[2m{kind_label} unchanged: {shown}\x1b[0m"
                         ));
                     } else {
                         apply_acp_config_option(
@@ -339,7 +359,10 @@ pub(super) enum SlashOutcome {
 }
 
 fn format_skill_prefill(name: &str, path: &str) -> String {
-    format!("使用 skill {name} ({path}): ")
+    tr_fmt!(
+        "使用 skill {name} ({path}): ",
+        "Use skill {name} ({path}): "
+    )
 }
 
 /// 按当前 Agent ID 返回其用户级 `skills` 相对 `$HOME` 路径段。
@@ -541,7 +564,10 @@ pub(super) fn handle_slash_command(
                     ui.emit_title(&ctx.default_title);
                     ui.write_stdout("\x1b[2J\x1b[H");
                     ui.emit_session_header(&ctx.cwd, false);
-                    ui.print_line("\x1b[32m✓ 已开启新会话\x1b[0m");
+                    ui.print_line(tr(
+                        "\x1b[32m✓ 已开启新会话\x1b[0m",
+                        "\x1b[32m✓ Started a new session\x1b[0m",
+                    ));
                 }
                 Err(err) => {
                     ui.print_line(&format!("\x1b[31m✗ {}\x1b[0m", sanitize_inline(&err)));
@@ -554,7 +580,10 @@ pub(super) fn handle_slash_command(
             echo_slash_cmd(ui, trimmed);
             let skills = discover_local_skills(&ctx.cwd, &ctx.agent_id);
             if skills.is_empty() {
-                ui.print_line("\x1b[2m未在当前项目或用户目录找到任何 SKILL.md。\x1b[0m");
+                ui.print_line(tr(
+                    "\x1b[2m未在当前项目或用户目录找到任何 SKILL.md。\x1b[0m",
+                    "\x1b[2mNo SKILL.md found in this project or user directory.\x1b[0m",
+                ));
                 ui.emit_prompt();
                 return SlashOutcome::Handled;
             }
@@ -574,8 +603,9 @@ pub(super) fn handle_slash_command(
                 ui.emit_prompt();
                 return SlashOutcome::Prefill(format_skill_prefill(&opt.label, &opt.value));
             }
-            ui.print_line(&format!(
+            ui.print_line(&tr_fmt!(
                 "\x1b[31m✗ 未找到 Skill: {}\x1b[0m",
+                "\x1b[31m✗ Skill not found: {}\x1b[0m";
                 sanitize_inline(arg)
             ));
             ui.emit_prompt();
@@ -593,21 +623,33 @@ pub(super) fn handle_slash_command(
                 Some(enabled) => {
                     ui.set_skip_permissions(enabled);
                     if enabled {
-                        ui.print_line("\x1b[32m✓ 自动审批已开启（本会话免确认）\x1b[0m");
+                        ui.print_line(tr(
+                            "\x1b[32m✓ 自动审批已开启（本会话免确认）\x1b[0m",
+                            "\x1b[32m✓ Auto-approve enabled for this session\x1b[0m",
+                        ));
                     } else {
-                        ui.print_line("\x1b[2m✓ 自动审批已关闭（工具调用恢复逐次确认）\x1b[0m");
+                        ui.print_line(tr(
+                            "\x1b[2m✓ 自动审批已关闭（工具调用恢复逐次确认）\x1b[0m",
+                            "\x1b[2m✓ Auto-approve disabled (confirm each tool call)\x1b[0m",
+                        ));
                     }
                 }
-                None => ui.print_line("\x1b[31m✗ 用法: /approve [on|off]\x1b[0m"),
+                None => ui.print_line(tr(
+                    "\x1b[31m✗ 用法: /approve [on|off]\x1b[0m",
+                    "\x1b[31m✗ Usage: /approve [on|off]\x1b[0m",
+                )),
             }
             ui.emit_prompt();
             SlashOutcome::Handled
         }
         "/help" | "/?" => {
             echo_slash_cmd(ui, trimmed);
-            let mut help = String::from("\x1b[1;36mCommands:\x1b[0m\n");
+            let mut help = String::from(tr(
+                "\x1b[1;36m命令:\x1b[0m\n",
+                "\x1b[1;36mCommands:\x1b[0m\n",
+            ));
             for item in SLASH_COMMANDS {
-                let _ = writeln!(help, "  {:<18} {}", item.cmd, item.desc);
+                let _ = writeln!(help, "  {:<18} {}", item.cmd, item.desc());
             }
             let remote = ui.remote_commands();
             let extra_remote: Vec<_> = remote
@@ -615,18 +657,24 @@ pub(super) fn handle_slash_command(
                 .filter(|rc| !is_builtin_slash_cmd(&format!("/{}", rc.name)))
                 .collect();
             if !extra_remote.is_empty() {
-                help.push_str("\x1b[1;36mACP Commands:\x1b[0m\n");
+                help.push_str(tr(
+                    "\x1b[1;36mACP 命令:\x1b[0m\n",
+                    "\x1b[1;36mACP Commands:\x1b[0m\n",
+                ));
                 for rc in extra_remote {
                     let full = format!("/{}", rc.name);
                     let label = format_remote_cmd_label(&full, rc.input_hint.as_deref());
                     let _ = writeln!(help, "  {label:<18} {}", rc.desc);
                 }
             }
-            help.push_str(
-                "\x1b[1;36mShortcuts:\x1b[0m\n  \
+            help.push_str(tr(
+                "\x1b[1;36m快捷键:\x1b[0m\n  \
                  !cmd 本地执行   @path Tab 路径补全   Shift/Opt+Enter 或行尾 \\ 换行\n  \
                  ←/→  Ctrl-A/E  Alt-←/→  ↑/↓ 历史/菜单  Ctrl-W/K/U  Ctrl-C 取消  权限 [y/a/n]",
-            );
+                "\x1b[1;36mShortcuts:\x1b[0m\n  \
+                 !cmd local shell   @path Tab path completion   Shift/Opt+Enter or trailing \\ newline\n  \
+                 ←/→  Ctrl-A/E  Alt-←/→  ↑/↓ history/menu  Ctrl-W/K/U  Ctrl-C cancel  approve [y/a/n]",
+            ));
             ui.print_line(&help);
             ui.emit_prompt();
             SlashOutcome::Handled
@@ -642,10 +690,13 @@ pub(super) fn handle_slash_command(
                 return open_picker_or_empty(
                     ui,
                     "model",
-                    "Model",
-                    "model",
+                    tr("模型", "Model"),
+                    tr("模型", "model"),
                     list_model_picker_options(config_opts),
-                    "No selectable models advertised by ACP session.",
+                    tr(
+                        "当前 ACP 会话未提供可切换的模型。",
+                        "No selectable models advertised by ACP session.",
+                    ),
                 );
             }
             match resolve_model_value(config_opts, arg) {
@@ -654,7 +705,7 @@ pub(super) fn handle_slash_command(
                     bridge,
                     &session_id,
                     "model",
-                    "model",
+                    tr("模型", "model"),
                     &val,
                     None,
                     config_opts,
@@ -672,10 +723,13 @@ pub(super) fn handle_slash_command(
                 return open_picker_or_empty(
                     ui,
                     "reasoning_effort",
-                    "Thinking",
-                    "thinking",
+                    tr("思考强度", "Thinking"),
+                    tr("思考强度", "thinking"),
                     list_effort_picker_options(config_opts),
-                    "Active model does not expose reasoning_effort.",
+                    tr(
+                        "当前模型未暴露思考强度（reasoning_effort）选项。",
+                        "Active model does not expose reasoning_effort.",
+                    ),
                 );
             }
             match resolve_effort_value(config_opts, arg) {
@@ -684,7 +738,7 @@ pub(super) fn handle_slash_command(
                     bridge,
                     &session_id,
                     "reasoning_effort",
-                    "thinking",
+                    tr("思考强度", "thinking"),
                     &val,
                     Some(&val),
                     config_opts,

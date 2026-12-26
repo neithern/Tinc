@@ -41,7 +41,7 @@ pub(crate) fn local_env(config: &Config, window_key: u32, pane_id: u16) -> Vec<(
         .filter(|(k, _)| {
             !matches!(
                 k.to_str(),
-                Some("TERM_PROGRAM" | "TINC_WINDOW" | "TINC_PANE" | "TINC_SOCKET")
+                Some("TERM_PROGRAM" | "TINC_WINDOW" | "TINC_PANE" | "TINC_SOCKET" | "TINC_LANG")
             )
         })
         .map(|(k, v)| (os_bytes(&k), os_bytes(&v)))
@@ -52,6 +52,10 @@ pub(crate) fn local_env(config: &Config, window_key: u32, pane_id: u16) -> Vec<(
     env.push((b"TERM_PROGRAM".to_vec(), b"tinc".to_vec()));
     env.push((b"TINC_WINDOW".to_vec(), window_key.to_string().into_bytes()));
     env.push((b"TINC_PANE".to_vec(), pane_id.to_string().into_bytes()));
+    env.push((
+        b"TINC_LANG".to_vec(),
+        crate::i18n::tr("zh-CN", "en-US").as_bytes().to_vec(),
+    ));
     if let Some(sock) = crate::ipc::current_socket_path() {
         env.push((b"TINC_SOCKET".to_vec(), os_bytes(sock.as_os_str())));
     }

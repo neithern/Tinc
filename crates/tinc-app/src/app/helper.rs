@@ -1158,12 +1158,15 @@ impl TincApp {
                         false
                     }
                     Some(ReqKind::View) => {
+                        let received_any = !lines.is_empty();
                         if let Some(tab) = self.pane_by_id_mut(id) {
                             tab.store_history(start, lines);
                         }
                         let active = self.is_pane_in_active_tab(id);
                         let folded = self.auto_fold_dsh_tool_blocks(id);
-                        if folded && active {
+                        // `TermTab::missing()` 每次仅返回第一段缺失区间（例如先取吸顶行或首段缺口）；
+                        // 当前请求收齐且确实写入了新行时继续拉取下一段缺口，避免快速跳转后视口留白。
+                        if active && (folded || (!more && received_any)) {
                             self.fetch_missing_history_for(id);
                         }
                         active || folded

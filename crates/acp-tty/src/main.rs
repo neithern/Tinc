@@ -8,6 +8,7 @@
 
 mod acp;
 mod format;
+mod i18n;
 mod json_writer;
 mod md_render;
 mod osc;

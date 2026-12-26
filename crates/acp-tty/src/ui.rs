@@ -13,8 +13,9 @@ use winc_json::Json;
 
 use super::acp::AcpBridge;
 use super::format::{format_tool_input_block, summarize_tool_input_plain};
+use super::i18n::{tr, tr_fmt};
 use super::osc::{
-    format_osc7_cwd, format_osc7501, hairline_rule, preview_text, sanitize_inline,
+    display_width, format_osc7_cwd, format_osc7501, hairline_rule, preview_text, sanitize_inline,
     sanitize_multiline, sanitize_title, terminal_cols, truncate_display_width,
 };
 
@@ -25,23 +26,40 @@ enum StreamMode {
     Message,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Osc133Block {
-    None,
-    Turn,
-    Tool,
-}
-
 struct OutputState {
     stream_mode: StreamMode,
     need_newline: bool,
     tool_started_at: Option<Instant>,
-    /// 当前打开的 `OSC 133` 区块类型（互斥状态，确保整轮块与分段工具块不会重叠嵌套）。
-    osc133_block: Osc133Block,
+    /// 当前是否打开着整轮对话的 `OSC 133` 可折叠区块（`emit_prompt` 发出 `133;A/B`，提交后 `133;C`，整轮结束统一 `133;D`）。
+    osc133_turn_open: bool,
+    /// 运行中（`busy`）用户正在键入的排队追问草稿；流式输出前先擦除底部草稿行，输出后再重绘，避免文字交错。
+    busy_draft: Option<String>,
+    /// 当前终端最底行是否正显示着 `busy_draft`。
+    busy_draft_shown: bool,
     md: crate::md_render::StreamAnsiRenderer,
 }
 
 impl OutputState {
+    fn suspend_busy_draft(&mut self, stdout: &mut impl Write) {
+        if self.busy_draft_shown {
+            let _ = stdout.write_all(b"\r\x1b[2K");
+            self.busy_draft_shown = false;
+        }
+    }
+
+    fn resume_busy_draft(&mut self, stdout: &mut impl Write, is_tty: bool) {
+        if !is_tty || self.busy_draft_shown || self.need_newline {
+            return;
+        }
+        if let Some(ref draft) = self.busy_draft {
+            let cols = terminal_cols().saturating_sub(4).max(10);
+            let single = draft.replace('\n', " ");
+            let shown = truncate_display_width(&single, cols);
+            let _ = write!(stdout, "\r\x1b[2m↳ {shown}\x1b[0m");
+            self.busy_draft_shown = true;
+        }
+    }
+
     fn flush_markdown(&mut self, stdout: &mut impl Write, reset_state: bool) {
         let tail = self.md.flush(reset_state);
         if !tail.is_empty() {
@@ -52,6 +70,7 @@ impl OutputState {
 
     /// 冲刷待输出的流式 Markdown 尾部并在需要时补齐换行，为新一行状态/工具/权限输出做准备。
     fn begin_block_line(&mut self, stdout: &mut impl Write, is_tty: bool) {
+        self.suspend_busy_draft(stdout);
         if is_tty {
             self.flush_markdown(stdout, false);
         }
@@ -61,20 +80,16 @@ impl OutputState {
         }
     }
 
-    /// 闭合当前打开的 `OSC 133` 区块（`only_tool` 为 `true` 时仅闭合独立工具分段块）。
-    fn close_osc133_block(&mut self, stdout: &mut impl Write, exit_code: i32, only_tool: bool) {
-        let should_close = match self.osc133_block {
-            Osc133Block::Tool => true,
-            Osc133Block::Turn => !only_tool,
-            Osc133Block::None => false,
-        };
-        if should_close {
+    /// 闭合当前整轮对话的 `OSC 133` 可折叠区块（保留尚未发送的 `busy_draft`，避免紧接着执行排队追问时丢失草稿显示）。
+    fn close_osc133_turn(&mut self, stdout: &mut impl Write, exit_code: i32) {
+        self.suspend_busy_draft(stdout);
+        if self.osc133_turn_open {
             if self.need_newline {
                 let _ = stdout.write_all(b"\n");
                 self.need_newline = false;
             }
             let _ = write!(stdout, "\x1b]133;D;{exit_code}\x07");
-            self.osc133_block = Osc133Block::None;
+            self.osc133_turn_open = false;
         }
     }
 }
@@ -83,8 +98,16 @@ struct PermPending {
     slot: Arc<(Mutex<Option<Option<String>>>, Condvar)>,
 }
 
+/// 待执行的提示词入队项。
+pub(super) struct QueuedPrompt {
+    pub(super) text: String,
+    /// 是否为运行中排队的追问：出队时由 `worker_loop` 补发 `❯ <text>` 与 `OSC 133;A/B`，
+    /// 确保每轮追问各自独立成块且视觉清晰。
+    pub(super) queued_followup: bool,
+}
+
 pub(super) struct PromptQueue {
-    items: Mutex<VecDeque<Option<String>>>,
+    items: Mutex<VecDeque<Option<QueuedPrompt>>>,
     cvar: Condvar,
 }
 
@@ -96,14 +119,29 @@ impl PromptQueue {
         }
     }
 
-    pub(super) fn push(&self, item: Option<String>) {
+    pub(super) fn push(&self, item: Option<QueuedPrompt>) -> usize {
         if let Ok(mut q) = self.items.lock() {
             q.push_back(item);
+            let len = q.iter().filter(|x| x.is_some()).count();
             self.cvar.notify_one();
+            len
+        } else {
+            0
         }
     }
 
-    fn pop_timeout(&self, timeout: Duration) -> Option<Option<String>> {
+    /// 清空尚未执行的排队追问（保留 `None` 退出哨兵），返回丢弃条数。
+    pub(super) fn clear_pending(&self) -> usize {
+        if let Ok(mut q) = self.items.lock() {
+            let before = q.len();
+            q.retain(Option::is_none);
+            before.saturating_sub(q.len())
+        } else {
+            0
+        }
+    }
+
+    fn pop_timeout(&self, timeout: Duration) -> Option<Option<QueuedPrompt>> {
         let mut q = self.items.lock().ok()?;
         if let Some(item) = q.pop_front() {
             return Some(item);
@@ -319,7 +357,9 @@ impl TerminalUI {
                 stream_mode: StreamMode::None,
                 need_newline: false,
                 tool_started_at: None,
-                osc133_block: Osc133Block::None,
+                osc133_turn_open: false,
+                busy_draft: None,
+                busy_draft_shown: false,
                 md: crate::md_render::StreamAnsiRenderer::default(),
             }),
             stop: AtomicBool::new(false),
@@ -387,7 +427,12 @@ impl TerminalUI {
         self.write_stdout(&format_osc7_cwd(path));
     }
 
-    pub(super) const INPUT_PLACEHOLDER: &'static str = "输入指令，或键入 / 打开命令面板…";
+    pub(super) fn input_placeholder() -> &'static str {
+        tr(
+            "输入指令，或键入 / 打开命令面板…",
+            "Enter a prompt, or type / for commands…",
+        )
+    }
 
     pub(super) fn skip_permissions(&self) -> bool {
         self.skip_permissions.load(Ordering::SeqCst)
@@ -462,15 +507,15 @@ impl TerminalUI {
             .unwrap_or_else(|_| "default".to_owned())
     }
 
-    /// 格式化任意底部 1 行微状态栏（按终端列宽截断，避免窄窗格折行导致光标错位；供 `● Ready`/`● Commands`/`● Select` 共用）。
+    /// 格式化任意底部 1 行微状态栏（按终端视觉列宽截断，避免窄窗格或宽字符折行导致光标错位；供就绪/命令/选择底栏共用）。
     pub(super) fn format_status_footer(
         color: &str,
         badge: &str,
-        badge_cols: usize,
         rest: &str,
         cols: usize,
     ) -> String {
         let max_cols = cols.saturating_sub(1);
+        let badge_cols = display_width(badge);
         if max_cols <= badge_cols {
             let short = truncate_display_width(badge, max_cols);
             return format!("{color}{short}\x1b[0m");
@@ -488,10 +533,13 @@ impl TerminalUI {
             meta.push_str(&usage);
         }
         if self.skip_permissions() {
-            meta.push_str(" · auto");
+            meta.push_str(tr(" · 自动审批", " · auto"));
         }
-        meta.push_str("   Enter 发送 · / 命令 · ! 本地 · @ 文件 · ^D 退出");
-        Self::format_status_footer("\x1b[32m", "● Ready", 7, &meta, cols)
+        meta.push_str(tr(
+            "   Enter 发送 · / 命令 · ! 本地 · @ 文件 · ^D 退出",
+            "   Enter send · / commands · ! local · @ files · ^D quit",
+        ));
+        Self::format_status_footer("\x1b[32m", tr("● 就绪", "● Ready"), &meta, cols)
     }
 
     /// 输出极简 1 行会话头；`with_rule` 为 `true` 时附带细分隔线（避免与紧随其后的 `emit_prompt` 叠出双横线）。
@@ -522,7 +570,8 @@ impl TerminalUI {
         }
         let cols = terminal_cols();
         let rule = hairline_rule(cols, true);
-        let placeholder = truncate_display_width(Self::INPUT_PLACEHOLDER, cols.saturating_sub(3));
+        let placeholder =
+            truncate_display_width(Self::input_placeholder(), cols.saturating_sub(3));
         let footer = self.format_ready_footer(cols);
         self.write_stdout(&format!(
             "{rule}\n\x1b]133;A\x07\x1b[1;36m❯\x1b[0m \x1b]133;B\x07\x1b[2m{placeholder}\x1b[0m\n{rule}\n{footer}\x1b[2A\r\x1b[2C"
@@ -564,13 +613,13 @@ impl TerminalUI {
                     .unwrap_or("");
                 let snip = preview_text(text, 160);
                 if !snip.is_empty() {
-                    st.close_osc133_block(&mut stdout, 0, true);
                     st.begin_block_line(&mut stdout, self.is_tty);
                     if self.is_tty {
                         let _ = writeln!(stdout, "\x1b[2m◌ {snip}\x1b[0m");
                     } else {
                         let _ = writeln!(stdout, "[thought] {snip}");
                     }
+                    st.resume_busy_draft(&mut stdout, self.is_tty);
                     let _ = stdout.flush();
                     st.stream_mode = StreamMode::Thought;
                 }
@@ -592,36 +641,12 @@ impl TerminalUI {
                 );
                 st.tool_started_at = Some(Instant::now());
                 if !self.quiet {
-                    st.close_osc133_block(&mut stdout, 0, true);
                     st.begin_block_line(&mut stdout, self.is_tty);
                     let marker = super::TOOL_BLOCK_PREFIX;
                     let block = raw_input
                         .map(|v| format_tool_input_block(v, self.is_tty))
                         .unwrap_or_default();
-                    if self.interactive && self.is_tty {
-                        // 先闭合外层整轮块再发出独立工具块 `OSC 133;A/B/C`，使每个工具（无论参数单行还是多行）
-                        // 均可独立折叠且不把后续正文卷入块内。
-                        st.close_osc133_block(&mut stdout, 0, false);
-                        if let Some((header_suffix, body)) = block.split_once('\n') {
-                            let fallback_preview = if header_suffix.trim().is_empty()
-                                && !osc_msg.is_empty()
-                            {
-                                format!(" \x1b[2m{}\x1b[0m", truncate_display_width(&osc_msg, 60))
-                            } else {
-                                String::new()
-                            };
-                            let _ = write!(
-                                stdout,
-                                "\x1b]133;A\x07\x1b[36m{marker}\x1b[0m \x1b[1;36m{title}\x1b[0m{header_suffix}{fallback_preview}\x1b]133;B\x07\n\x1b]133;C\x07{body}\n"
-                            );
-                        } else {
-                            let _ = write!(
-                                stdout,
-                                "\x1b]133;A\x07\x1b[36m{marker}\x1b[0m \x1b[1;36m{title}\x1b[0m{block}\x1b]133;B\x07\n\x1b]133;C\x07"
-                            );
-                        }
-                        st.osc133_block = Osc133Block::Tool;
-                    } else if self.is_tty {
+                    if self.is_tty {
                         let _ = writeln!(stdout, "\x1b[36m{marker}\x1b[0m \x1b[1;36m{title}\x1b[0m{block}");
                     } else {
                         let _ = writeln!(stdout, "{marker} {title}{block}");
@@ -632,8 +657,8 @@ impl TerminalUI {
                     st.begin_block_line(&mut stdout, self.is_tty);
                     st.stream_mode = StreamMode::None;
                 }
-                // 放在 `OSC 133;A` 之后发送，避免 `winc-pty` 收到 `133;A` 时清除 `working` 状态。
                 let _ = stdout.write_all(osc.as_bytes());
+                st.resume_busy_draft(&mut stdout, self.is_tty);
                 let _ = stdout.flush();
             }
             "tool_call_update" => {
@@ -678,10 +703,12 @@ impl TerminalUI {
                 if self.is_tty {
                     match status.as_str() {
                         "completed" => {
-                            let _ = writeln!(stdout, "\x1b[2;32m  ✓ completed{elapsed}\x1b[0m");
+                            let label = tr("完成", "completed");
+                            let _ = writeln!(stdout, "\x1b[2;32m  ✓ {label}{elapsed}\x1b[0m");
                         }
                         "failed" => {
-                            let _ = writeln!(stdout, "\x1b[31m  ✗ failed{elapsed}{extra}\x1b[0m");
+                            let label = tr("失败", "failed");
+                            let _ = writeln!(stdout, "\x1b[31m  ✗ {label}{elapsed}{extra}\x1b[0m");
                         }
                         _ => {
                             let _ = writeln!(stdout, "\x1b[2m  · {status}{extra}\x1b[0m");
@@ -690,10 +717,7 @@ impl TerminalUI {
                 } else {
                     let _ = writeln!(stdout, "[tool {status}]{elapsed}{extra}");
                 }
-                if matches!(status.as_str(), "completed" | "failed") {
-                    let code = if status == "failed" { 1 } else { 0 };
-                    st.close_osc133_block(&mut stdout, code, true);
-                }
+                st.resume_busy_draft(&mut stdout, self.is_tty);
                 let _ = stdout.flush();
                 st.need_newline = false;
                 st.stream_mode = StreamMode::None;
@@ -705,33 +729,19 @@ impl TerminalUI {
                     && !text.is_empty()
                 {
                     let text = sanitize_multiline(text);
-                    st.close_osc133_block(&mut stdout, 0, true);
+                    st.suspend_busy_draft(&mut stdout);
                     if st.stream_mode != StreamMode::Message && st.need_newline {
                         let _ = stdout.write_all(b"\n");
                         st.need_newline = false;
                     }
                     if self.is_tty {
-                        let (rendered, opened_heading) = if self.interactive {
-                            let mut block_open = st.osc133_block != Osc133Block::None;
-                            let res = st.md.push_with_osc133_headings(&text, &mut block_open);
-                            if res.1 {
-                                st.osc133_block = Osc133Block::Turn;
-                            }
-                            res
-                        } else {
-                            (st.md.push(&text), false)
-                        };
+                        let rendered = st.md.push(&text);
                         if !rendered.is_empty() {
                             let _ = stdout.write_all(rendered.as_bytes());
-                            if opened_heading {
-                                // `OSC 133;A` 会清除瞬态 `working` 状态，补发保持运行中指示。
-                                let osc = format_osc7501(&self.app_name, "working", None, None, None);
-                                let _ = stdout.write_all(osc.as_bytes());
-                            }
-                            let _ = stdout.flush();
-                            st.need_newline = !rendered.ends_with('\n')
-                                && !rendered.ends_with("\x1b]133;C\x07");
+                            st.need_newline = !rendered.ends_with('\n');
                         }
+                        st.resume_busy_draft(&mut stdout, self.is_tty);
+                        let _ = stdout.flush();
                     } else {
                         let _ = stdout.write_all(text.as_bytes());
                         let _ = stdout.flush();
@@ -747,9 +757,9 @@ impl TerminalUI {
                 {
                     st.begin_block_line(&mut stdout, self.is_tty);
                     if self.is_tty {
-                        let _ = writeln!(stdout, "\x1b[1;36m◆ Plan\x1b[0m");
+                        let _ = writeln!(stdout, "\x1b[1;36m{}\x1b[0m", tr("◆ 计划", "◆ Plan"));
                     } else {
-                        let _ = writeln!(stdout, "Plan:");
+                        let _ = writeln!(stdout, "{}", tr("计划:", "Plan:"));
                     }
                     for entry in entries {
                         let content = sanitize_inline(
@@ -782,9 +792,10 @@ impl TerminalUI {
                             let _ = writeln!(stdout, "  {icon} {content}");
                         }
                     }
-                    let _ = stdout.flush();
                     st.need_newline = false;
                     st.stream_mode = StreamMode::None;
+                    st.resume_busy_draft(&mut stdout, self.is_tty);
+                    let _ = stdout.flush();
                 }
             }
             "available_commands_update" => {
@@ -843,7 +854,7 @@ impl TerminalUI {
         let summary = sanitize_title(tc
             .and_then(|t| t.get("title").and_then(Json::as_str))
             .or_else(|| tc.and_then(|t| t.get("toolCallId").and_then(Json::as_str)))
-            .unwrap_or("tool permission"));
+            .unwrap_or_else(|| tr("工具权限", "tool permission")));
         let raw_block = tc
             .and_then(|t| t.get("rawInput"))
             .map(|v| format_tool_input_block(v, self.is_tty))
@@ -865,10 +876,15 @@ impl TerminalUI {
                 None,
             );
             let _ = stdout.write_all(osc.as_bytes());
-            let _ = writeln!(stdout, "\x1b[J\x1b[1;33m▲ Permission · {summary}\x1b[0m{raw_block}");
+            let perm_title = tr("▲ 权限确认", "▲ Permission");
+            let _ = writeln!(stdout, "\x1b[J\x1b[1;33m{perm_title} · {summary}\x1b[0m{raw_block}");
             let _ = write!(
                 stdout,
-                "\x1b[33m│\x1b[0m \x1b[1;32m[y]\x1b[0m Allow once   \x1b[1;36m[a]\x1b[0m Always allow   \x1b[1;31m[n]\x1b[0m Reject   \x1b[2m(单键确认 · ^C 取消)\x1b[0m "
+                "{}",
+                tr(
+                    "\x1b[33m│\x1b[0m \x1b[1;32m[y]\x1b[0m 允许一次   \x1b[1;36m[a]\x1b[0m 始终允许   \x1b[1;31m[n]\x1b[0m 拒绝   \x1b[2m(单键确认 · ^C 取消)\x1b[0m ",
+                    "\x1b[33m│\x1b[0m \x1b[1;32m[y]\x1b[0m Allow once   \x1b[1;36m[a]\x1b[0m Always allow   \x1b[1;31m[n]\x1b[0m Reject   \x1b[2m(single key · ^C cancel)\x1b[0m ",
+                )
             );
             let _ = stdout.flush();
             st.stream_mode = StreamMode::None;
@@ -896,12 +912,20 @@ impl TerminalUI {
         if let Some(choice) = choice.as_deref() {
             if option_id.is_some() {
                 match choice {
-                    "allow-once" => self.write_stdout("\x1b[32m✓ allowed\x1b[0m\n"),
-                    "allow-always" => self.write_stdout("\x1b[36m✓ always allowed\x1b[0m\n"),
-                    _ => self.write_stdout("\x1b[31m✗ rejected\x1b[0m\n"),
+                    "allow-once" => {
+                        self.write_stdout(tr("\x1b[32m✓ 已允许\x1b[0m\n", "\x1b[32m✓ allowed\x1b[0m\n"))
+                    }
+                    "allow-always" => self.write_stdout(tr(
+                        "\x1b[36m✓ 已始终允许\x1b[0m\n",
+                        "\x1b[36m✓ always allowed\x1b[0m\n",
+                    )),
+                    _ => self.write_stdout(tr("\x1b[31m✗ 已拒绝\x1b[0m\n", "\x1b[31m✗ rejected\x1b[0m\n")),
                 }
             } else {
-                self.write_stdout("\x1b[31m✗ rejected (option unavailable)\x1b[0m\n");
+                self.write_stdout(tr(
+                    "\x1b[31m✗ 已拒绝（无可用选项）\x1b[0m\n",
+                    "\x1b[31m✗ rejected (option unavailable)\x1b[0m\n",
+                ));
             }
         }
         let next_state = if self.busy.load(Ordering::SeqCst) {
@@ -957,8 +981,55 @@ impl TerminalUI {
     pub(super) fn submit(&self, text: &str) {
         let cleaned = text.trim();
         if !cleaned.is_empty() {
-            self.queue.push(Some(cleaned.to_owned()));
+            self.queue.push(Some(QueuedPrompt {
+                text: cleaned.to_owned(),
+                queued_followup: false,
+            }));
         }
+    }
+
+    /// 更新运行中（`busy`）底部实时显示的追问草稿；传空字符串时擦除草稿行。
+    pub(super) fn set_busy_draft(&self, text: &str) {
+        if !self.is_tty {
+            return;
+        }
+        if let Ok(mut st) = self.out.lock() {
+            let mut stdout = io::stdout().lock();
+            st.suspend_busy_draft(&mut stdout);
+            if text.is_empty() {
+                st.busy_draft = None;
+            } else {
+                st.busy_draft = Some(text.to_owned());
+                st.resume_busy_draft(&mut stdout, self.is_tty);
+            }
+            let _ = stdout.flush();
+        }
+    }
+
+    /// 运行中排队一条追问，返回当前队列中的位置（1-based）；空文本返回 0。
+    pub(super) fn enqueue_followup(&self, text: &str) -> usize {
+        self.set_busy_draft("");
+        let cleaned = text.trim();
+        if cleaned.is_empty() {
+            return 0;
+        }
+        let pos = self.queue.push(Some(QueuedPrompt {
+            text: cleaned.to_owned(),
+            queued_followup: true,
+        }));
+        let preview = preview_text(cleaned, 80);
+        if self.is_tty {
+            self.print_line(&tr_fmt!(
+                "\x1b[2m↳ [已排队 #{pos}] {preview}\x1b[0m",
+                "\x1b[2m↳ [queued #{pos}] {preview}\x1b[0m"
+            ));
+        } else {
+            self.print_line(&tr_fmt!(
+                "[已排队 #{pos}] {preview}",
+                "[queued #{pos}] {preview}"
+            ));
+        }
+        pos
     }
 
     pub(super) fn finish_active_block(&self, exit_code: i32) {
@@ -967,7 +1038,7 @@ impl TerminalUI {
         }
         if let Ok(mut st) = self.out.lock() {
             let mut stdout = io::stdout().lock();
-            st.close_osc133_block(&mut stdout, exit_code, false);
+            st.close_osc133_turn(&mut stdout, exit_code);
             let _ = stdout.flush();
         }
     }
@@ -977,7 +1048,11 @@ impl TerminalUI {
             let Some(item) = self.queue.pop_timeout(Duration::from_millis(200)) else {
                 continue;
             };
-            let Some(text) = item else {
+            let Some(QueuedPrompt {
+                text,
+                queued_followup,
+            }) = item
+            else {
                 break;
             };
             let session_id = self.current_session_id();
@@ -987,9 +1062,25 @@ impl TerminalUI {
                 && let Ok(mut st) = self.out.lock()
             {
                 let mut stdout = io::stdout().lock();
-                let _ = stdout.write_all(b"\x1b]133;C\x07");
+                if queued_followup {
+                    st.begin_block_line(&mut stdout, self.is_tty);
+                    let display = text.replace('\n', "\n  ");
+                    if self.is_tty {
+                        let _ = write!(
+                            stdout,
+                            "\x1b]133;A\x07\x1b[1;36m❯\x1b[0m {display}\x1b]133;B\x07\n\x1b]133;C\x07"
+                        );
+                    } else {
+                        let _ = write!(
+                            stdout,
+                            "\x1b]133;A\x07❯ {display}\x1b]133;B\x07\n\x1b]133;C\x07"
+                        );
+                    }
+                } else {
+                    let _ = stdout.write_all(b"\x1b]133;C\x07");
+                }
                 let _ = stdout.flush();
-                st.osc133_block = Osc133Block::Turn;
+                st.osc133_turn_open = true;
             }
             self.emit_status("working", None, Some(&prompt_preview), None);
             let res = bridge.request(
@@ -1015,10 +1106,10 @@ impl TerminalUI {
                             .unwrap_or_else(|| err.compact());
                         let msg = sanitize_multiline(&msg);
                         self.had_error.store(true, Ordering::SeqCst);
-                        self.print_line(&format!("\n[error] {msg}"));
+                        self.print_line(&tr_fmt!("\n[错误] {msg}", "\n[error] {msg}"));
                         self.finish_active_block(1);
                         let err_preview = preview_text(&msg, 180);
-                        ("error", Some("Error"), Some(err_preview))
+                        ("error", Some(tr("错误", "Error")), Some(err_preview))
                     } else {
                         if let Some(result) = resp.get("result") {
                             self.update_usage_from_json(result);
@@ -1028,7 +1119,7 @@ impl TerminalUI {
                             .and_then(|r| r.get("stopReason"))
                             .and_then(Json::as_str);
                         if stop_reason == Some("cancelled") {
-                            self.print_line("[cancelled]");
+                            self.print_line(tr("[已取消]", "[cancelled]"));
                             self.finish_active_block(130);
                             ("idle", None, None)
                         } else {
@@ -1051,10 +1142,10 @@ impl TerminalUI {
                 Err(err) => {
                     let err = sanitize_multiline(&err);
                     self.had_error.store(true, Ordering::SeqCst);
-                    self.print_line(&format!("\n[error] {err}"));
+                    self.print_line(&tr_fmt!("\n[错误] {err}", "\n[error] {err}"));
                     self.finish_active_block(1);
                     let err_preview = preview_text(&err, 180);
-                    ("error", Some("Error"), Some(err_preview))
+                    ("error", Some(tr("错误", "Error")), Some(err_preview))
                 }
             };
             self.busy.store(false, Ordering::SeqCst);
@@ -1070,7 +1161,13 @@ impl TerminalUI {
             let emitted_prompt =
                 self.interactive && self.queue.is_empty() && !self.stop.load(Ordering::SeqCst);
             if emitted_prompt {
+                if let Ok(mut st) = self.out.lock() {
+                    st.busy_draft = None;
+                    st.busy_draft_shown = false;
+                }
                 self.emit_prompt();
+                // 唤醒 TTY 输入循环：若用户在运行中已输入半截草稿，可立即回显到新的 `❯ ` 输入框中。
+                self.wake();
             }
             // 在 `emit_prompt`（含 `OSC 133;A`）之后发送最终状态，避免 `done`/`error` 被 `133;A` 清空；
             // 若刚在 `emit_prompt` 里发过 `idle` 则避免重复发送。
@@ -1201,6 +1298,34 @@ mod tests {
         let footer = ui.format_ready_footer(120);
         assert!(footer.contains("r1"));
         assert!(footer.contains("12.4k tok"));
-        assert!(footer.contains("auto"));
+        assert!(footer.contains(tr("自动审批", "auto")));
+        assert!(footer.contains(tr("● 就绪", "● Ready")));
+
+        let narrow = TerminalUI::format_status_footer("\x1b[32m", "● 就绪", " · model", 6);
+        assert!(narrow.contains("● 就"));
+    }
+
+    #[test]
+    fn prompt_queue_tracks_followups_and_clears_pending_without_dropping_shutdown() {
+        let q = PromptQueue::new();
+        assert_eq!(
+            q.push(Some(QueuedPrompt {
+                text: "first".to_owned(),
+                queued_followup: true,
+            })),
+            1
+        );
+        assert_eq!(
+            q.push(Some(QueuedPrompt {
+                text: "second".to_owned(),
+                queued_followup: true,
+            })),
+            2
+        );
+        assert_eq!(q.push(None), 2);
+        assert_eq!(q.clear_pending(), 2);
+        // Shutdown sentinel `None` is preserved
+        assert!(matches!(q.pop_timeout(Duration::from_millis(10)), Some(None)));
+        assert!(q.is_empty());
     }
 }

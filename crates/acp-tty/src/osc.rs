@@ -131,12 +131,17 @@ pub(super) fn hairline_rule(cols: usize, ansi: bool) -> String {
     }
 }
 
+/// 计算单行文本的终端视觉列宽（复用 `winc_pty::width::cells`）。
+pub(super) fn display_width(text: &str) -> usize {
+    winc_pty::width::cells(text).map(|(_, w)| w).sum()
+}
+
 /// 按终端视觉列宽（复用 `winc_pty::width::cells`）截断单行文本，防止窄窗格折行导致光标错位。
 pub(super) fn truncate_display_width(text: &str, max_cols: usize) -> String {
     if max_cols == 0 {
         return String::new();
     }
-    let total_cols: usize = winc_pty::width::cells(text).map(|(_, w)| w).sum();
+    let total_cols = display_width(text);
     if total_cols <= max_cols {
         return text.to_owned();
     }

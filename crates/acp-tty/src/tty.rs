@@ -18,6 +18,8 @@ use winc_json::Json;
 #[cfg(unix)]
 use super::acp::AcpBridge;
 #[cfg(unix)]
+use super::i18n::{tr, tr_fmt};
+#[cfg(unix)]
 use super::osc::{hairline_rule, terminal_cols, truncate_display_width};
 #[cfg(unix)]
 use super::slash::{
@@ -258,6 +260,7 @@ struct TtyEditor {
     draft: String,
     slash_selected: usize,
     slash_dismissed: bool,
+    busy_draft_pending: bool,
     picker: Option<ActivePicker>,
 }
 
@@ -279,6 +282,7 @@ impl TtyEditor {
             draft: String::new(),
             slash_selected: 0,
             slash_dismissed: false,
+            busy_draft_pending: false,
             picker: None,
         }
     }
@@ -299,6 +303,13 @@ impl TtyEditor {
         self.draft.clear();
         self.slash_selected = 0;
         self.slash_dismissed = false;
+        self.busy_draft_pending = false;
+    }
+
+    fn sync_busy_draft(&mut self, ui: &Arc<TerminalUI>) {
+        let text = self.line_text();
+        self.busy_draft_pending = !text.is_empty();
+        ui.set_busy_draft(&text);
     }
 
     fn is_single_line(&self) -> bool {
@@ -366,7 +377,8 @@ impl TtyEditor {
         let mut out = String::with_capacity(self.line_chars.len() * 2 + 256);
         out.push_str("\r\x1b[J\x1b[1;36m❯\x1b[0m ");
         if self.line_chars.is_empty() {
-            let ph = truncate_display_width(TerminalUI::INPUT_PLACEHOLDER, cols.saturating_sub(3));
+            let ph =
+                truncate_display_width(TerminalUI::input_placeholder(), cols.saturating_sub(3));
             let _ = write!(out, "\x1b[2m{ph}\x1b[0m");
         } else {
             for &ch in &self.line_chars {
@@ -411,9 +423,11 @@ impl TtyEditor {
             if !matches.is_empty() {
                 out.push_str(&TerminalUI::format_status_footer(
                     "\x1b[36m",
-                    "● Commands",
-                    10,
-                    " · ↑↓ 选择 · Tab/Enter 确认 · Esc 关闭",
+                    tr("● 命令", "● Commands"),
+                    tr(
+                        " · ↑↓ 选择 · Tab/Enter 确认 · Esc 关闭",
+                        " · ↑↓ select · Tab/Enter confirm · Esc close",
+                    ),
                     cols,
                 ));
             } else {
@@ -650,14 +664,19 @@ impl TtyEditor {
     }
 
     fn delete_prev_word(&mut self, ui: &Arc<TerminalUI>) {
-        if self.cursor == 0 || !self.is_single_line() {
+        let busy = ui.busy.load(Ordering::SeqCst);
+        if self.cursor == 0 || (!busy && !self.is_single_line()) {
             return;
         }
         let target = self.word_left_pos();
         self.line_chars.drain(target..self.cursor);
         self.cursor = target;
         self.slash_dismissed = false;
-        self.redraw_composer(ui);
+        if busy {
+            self.sync_busy_draft(ui);
+        } else {
+            self.redraw_composer(ui);
+        }
     }
 
     fn kill_to_end(&mut self, ui: &Arc<TerminalUI>) {
@@ -758,11 +777,13 @@ impl TtyEditor {
                         self.cursor = self.line_chars.len();
                     }
                     self.insert_chars(&text);
-                    let busy_or_perm =
-                        ui.has_pending_permission() || ui.busy.load(Ordering::SeqCst);
-                    if text.contains('\n') || busy_or_perm {
+                    let busy = ui.busy.load(Ordering::SeqCst);
+                    let in_perm = ui.has_pending_permission();
+                    if busy && !in_perm {
+                        self.sync_busy_draft(ui);
+                    } else if text.contains('\n') || in_perm {
                         let safe = text.replace('\x1b', "^[").replace('\n', "\n  ");
-                        if busy_or_perm {
+                        if in_perm {
                             ui.write_stdout(&safe);
                         } else {
                             ui.write_stdout(&format!("\x1b[J{safe}"));
@@ -873,8 +894,17 @@ impl TtyEditor {
                     let was_single = self.is_single_line();
                     self.clear_line_state();
                     if ui.busy.load(Ordering::SeqCst) {
+                        ui.set_busy_draft("");
                         let sid = ui.current_session_id();
-                        ui.write_stdout("^C\n");
+                        let dropped = ui.queue.clear_pending();
+                        if dropped > 0 {
+                            ui.print_line(&tr_fmt!(
+                                "\x1b[2m^C（已清空 {dropped} 条排队消息）\x1b[0m",
+                                "\x1b[2m^C (cleared {dropped} queued)\x1b[0m"
+                            ));
+                        } else {
+                            ui.write_stdout("^C\n");
+                        }
                         let _ = bridge.notify("session/cancel", |w| {
                             w.field_str("sessionId", &sid);
                         });
@@ -929,9 +959,7 @@ impl TtyEditor {
                 }
                 0x17 => {
                     self.raw_buf.drain(..1);
-                    if !ui.busy.load(Ordering::SeqCst) {
-                        self.delete_prev_word(ui);
-                    }
+                    self.delete_prev_word(ui);
                 }
                 0x09 => {
                     self.raw_buf.drain(..1);
@@ -949,7 +977,9 @@ impl TtyEditor {
                         }
                     }
                     self.insert_chars(" ");
-                    if ui.busy.load(Ordering::SeqCst) || !self.is_single_line() {
+                    if ui.busy.load(Ordering::SeqCst) {
+                        self.sync_busy_draft(ui);
+                    } else if !self.is_single_line() {
                         ui.write_stdout(" ");
                     } else {
                         self.redraw_composer(ui);
@@ -1033,7 +1063,10 @@ impl TtyEditor {
                                     }
                                 });
                                 if exit_code != 0 {
-                                    ui.print_line(&format!("\x1b[31m[exit {exit_code}]\x1b[0m"));
+                                    ui.print_line(&tr_fmt!(
+                                        "\x1b[31m[退出码 {exit_code}]\x1b[0m",
+                                        "\x1b[31m[exit {exit_code}]\x1b[0m"
+                                    ));
                                 }
                                 ui.emit_prompt();
                             }
@@ -1069,22 +1102,22 @@ impl TtyEditor {
                         }
                     } else if !text.trim().is_empty() {
                         self.push_history(&text);
-                        ui.write_stdout("\n");
-                        ui.submit(&text);
-                    } else {
-                        ui.write_stdout("\n");
+                        ui.enqueue_followup(&text);
                     }
                 }
                 0x7F | 0x08 => {
                     self.raw_buf.drain(..1);
                     self.utf8_pending.clear();
-                    if !ui.busy.load(Ordering::SeqCst) && self.cursor > 0 {
+                    if self.cursor > 0 {
+                        let busy = ui.busy.load(Ordering::SeqCst);
                         let ch = self.line_chars[self.cursor - 1];
-                        if ch != '\n' {
+                        if ch != '\n' || busy {
                             self.cursor -= 1;
                             self.line_chars.remove(self.cursor);
                             self.slash_dismissed = false;
-                            if !self.is_single_line() {
+                            if busy {
+                                self.sync_busy_draft(ui);
+                            } else if !self.is_single_line() {
                                 let w = char_display_width(ch);
                                 let mut erase = String::with_capacity(w * 3);
                                 for _ in 0..w {
@@ -1100,12 +1133,15 @@ impl TtyEditor {
                 0x15 => {
                     self.raw_buf.drain(..1);
                     self.utf8_pending.clear();
-                    if !ui.busy.load(Ordering::SeqCst) && self.is_single_line() {
+                    if ui.busy.load(Ordering::SeqCst) {
+                        self.clear_line_state();
+                        ui.set_busy_draft("");
+                    } else if self.is_single_line() {
                         self.line_chars.drain(..self.cursor);
                         self.cursor = 0;
                         self.slash_dismissed = false;
                         self.redraw_composer(ui);
-                    } else if !ui.busy.load(Ordering::SeqCst) {
+                    } else {
                         self.clear_line_state();
                         ui.write_stdout("\n");
                         ui.emit_prompt();
@@ -1126,9 +1162,11 @@ impl TtyEditor {
                     self.raw_buf.drain(..i);
                     let mut decoded = String::new();
                     decode_utf8_incremental(&mut self.utf8_pending, &mut decoded);
-                    if !decoded.is_empty() && !ui.busy.load(Ordering::SeqCst) {
+                    if !decoded.is_empty() {
                         self.insert_chars(&decoded);
-                        if !self.is_single_line() {
+                        if ui.busy.load(Ordering::SeqCst) {
+                            self.sync_busy_draft(ui);
+                        } else if !self.is_single_line() {
                             ui.write_stdout(&decoded);
                         } else {
                             self.redraw_composer(ui);
@@ -1269,6 +1307,21 @@ pub(super) fn run_tty_loop(
             }
             if ui.stop.load(Ordering::SeqCst) {
                 break;
+            }
+            if editor.busy_draft_pending
+                && !ui.busy.load(Ordering::SeqCst)
+                && !ui.has_pending_permission()
+                && editor.picker.is_none()
+            {
+                editor.busy_draft_pending = false;
+                if !editor.line_chars.is_empty() {
+                    if editor.is_single_line() {
+                        editor.redraw_composer(ui);
+                    } else {
+                        let display = editor.line_text().replace('\n', "\n  ");
+                        ui.write_stdout(&format!("\r\x1b[J\x1b[1;36m❯\x1b[0m {display}"));
+                    }
+                }
             }
         }
         // SAFETY: `fd` 为有效标准输入描述符，`rfds` 已由 `select` 填充。
