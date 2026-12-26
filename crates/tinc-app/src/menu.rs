@@ -139,6 +139,14 @@ pub enum MenuCommand {
     StartFolderChoose,
     /// 连接到本机 SSH 配置缓存中指定下标的主机。
     ConnectSshHost(usize),
+    /// 进入当前运行中 Docker 容器列表指定下标的容器 Shell。
+    ConnectDockerContainer(usize),
+    /// 新建一个 `herdr-core`（`hc`）本地终端并附加。
+    ConnectHcNew,
+    /// 附加到当前运行中 `hc` 终端列表指定下标的会话。
+    ConnectHcLive(usize),
+    /// 在 `hc` 远程机器列表指定下标的机器上新建终端。
+    ConnectHcMachine(usize),
     /// 从查找条搜索历史下拉菜单选择指定下标的历史词。
     PickSearchHistory(usize),
     /// 清空全部终端搜索历史。
@@ -184,6 +192,9 @@ mod nsmenu_tags {
     pub(super) const UI_FALLBACK_FONT_BASE: isize = 500_000;
     pub(super) const TERM_FONT_BASE: isize = 600_000;
     pub(super) const TERM_FALLBACK_FONT_BASE: isize = 700_000;
+    pub(super) const DOCKER_CONTAINER_BASE: isize = 800_000;
+    pub(super) const HC_LIVE_BASE: isize = 900_000;
+    pub(super) const HC_MACHINE_BASE: isize = 1_000_000;
     pub(super) const CONNECT_SSH_BASE: isize = 1_100_000;
     pub(super) const SEND_BLOCK_AGENT_BASE: isize = 1_200_000;
     pub(super) const PIN_TAB_BASE: isize = 1_300_000;
@@ -262,6 +273,7 @@ impl MenuCommand {
             Self::StartFolderDefault => 29,
             Self::StartFolderChoose => 30,
             Self::DefaultAgentAuto => 53,
+            Self::ConnectHcNew => 54,
             Self::RenameTab(i) => RENAME_BASE + i as isize,
             Self::CloseTab(i) => CLOSE_BASE + i as isize,
             Self::NewTabWithShell(i) => SHELL_BASE + i as isize,
@@ -273,6 +285,9 @@ impl MenuCommand {
             Self::UiFallbackFont(i) => UI_FALLBACK_FONT_BASE + i as isize,
             Self::TermFont(i) => TERM_FONT_BASE + i as isize,
             Self::TermFallbackFont(i) => TERM_FALLBACK_FONT_BASE + i as isize,
+            Self::ConnectDockerContainer(i) => DOCKER_CONTAINER_BASE + i as isize,
+            Self::ConnectHcLive(i) => HC_LIVE_BASE + i as isize,
+            Self::ConnectHcMachine(i) => HC_MACHINE_BASE + i as isize,
             Self::ConnectSshHost(i) => CONNECT_SSH_BASE + i as isize,
             Self::SendBlockToAgent(id) => SEND_BLOCK_AGENT_BASE + id as isize,
             Self::TogglePinTab(i) => PIN_TAB_BASE + i as isize,
@@ -377,6 +392,17 @@ impl MenuCommand {
         if tag >= CONNECT_SSH_BASE {
             return Some(Self::ConnectSshHost((tag - CONNECT_SSH_BASE) as usize));
         }
+        if tag >= HC_MACHINE_BASE {
+            return Some(Self::ConnectHcMachine((tag - HC_MACHINE_BASE) as usize));
+        }
+        if tag >= HC_LIVE_BASE {
+            return Some(Self::ConnectHcLive((tag - HC_LIVE_BASE) as usize));
+        }
+        if tag >= DOCKER_CONTAINER_BASE {
+            return Some(Self::ConnectDockerContainer(
+                (tag - DOCKER_CONTAINER_BASE) as usize,
+            ));
+        }
         if tag >= TERM_FALLBACK_FONT_BASE {
             return Some(Self::TermFallbackFont(
                 (tag - TERM_FALLBACK_FONT_BASE) as usize,
@@ -464,6 +490,7 @@ impl MenuCommand {
             51 => Self::DetachPane,
             52 => Self::GlobalFind,
             53 => Self::DefaultAgentAuto,
+            54 => Self::ConnectHcNew,
             55 => Self::ReleaseNotes,
             56 => Self::ToggleFullScreen,
             57 => Self::MinimizeWindow,
@@ -584,6 +611,11 @@ mod tests {
             MenuCommand::MoveTabToNewWindow(7),
             MenuCommand::MoveTabToWindow(1),
             MenuCommand::MoveTabToWindow(42),
+            MenuCommand::ConnectDockerContainer(0),
+            MenuCommand::ConnectDockerContainer(12),
+            MenuCommand::ConnectHcNew,
+            MenuCommand::ConnectHcLive(3),
+            MenuCommand::ConnectHcMachine(5),
         ] {
             assert_eq!(MenuCommand::from_tag(cmd.to_tag()), Some(cmd));
         }

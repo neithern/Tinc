@@ -64,6 +64,10 @@ pub(crate) enum PaletteMode {
 #[derive(Debug, Clone)]
 pub(crate) enum ConnectTarget {
     SshHost(String),
+    DockerContainer(String),
+    HcNew,
+    HcLive(String),
+    HcMachine(String),
     Agent(AgentKind),
     CustomAgent(usize),
 }
@@ -543,6 +547,9 @@ impl TincApp {
             return;
         }
         super::ssh_config::spawn_refresh_ssh_hosts();
+        if !super::connect_sources::is_cached_fresh() {
+            self.window_host.shell.request_connect_probe();
+        }
     }
 
     /// 判断当前活动窗格是否为远端会话（SSH，避免目录模式向远端误注入本机路径）。
@@ -963,6 +970,55 @@ impl TincApp {
             ));
         }
 
+        let snap = super::connect_sources::cached_snapshot();
+        let mut containers = snap.docker_containers;
+        super::state::order_with_recents(&mut containers, |c| c.name.as_str(), recents);
+        for c in containers {
+            let detail = if c.image.is_empty() {
+                format!("docker exec -it {}", c.name)
+            } else {
+                c.image
+            };
+            candidates.push((
+                c.name.clone(),
+                detail,
+                "Docker",
+                ConnectTarget::DockerContainer(c.name),
+            ));
+        }
+        if snap.hc_bin.is_some() {
+            candidates.push((
+                crate::i18n::tr("新建 Herdr 终端", "New Herdr Terminal").to_owned(),
+                "hc run".to_owned(),
+                "Herdr",
+                ConnectTarget::HcNew,
+            ));
+            let mut live_items = snap.hc_live;
+            super::state::order_with_recents(
+                &mut live_items,
+                |item| item.address.split('/').next().unwrap_or(&item.address),
+                recents,
+            );
+            for live in live_items {
+                candidates.push((
+                    live.address.clone(),
+                    live.cwd,
+                    "Herdr",
+                    ConnectTarget::HcLive(live.address),
+                ));
+            }
+            let mut machines = snap.hc_machines;
+            super::state::order_with_recents(&mut machines, |m| m.name.as_str(), recents);
+            for m in machines {
+                candidates.push((
+                    m.name.clone(),
+                    m.target,
+                    "Herdr",
+                    ConnectTarget::HcMachine(m.name),
+                ));
+            }
+        }
+
         let tui_mask = self.effective_installed_agents_mask();
         for kind in AgentKind::ALL {
             if (tui_mask & kind.bit()) == 0 {
@@ -1324,6 +1380,10 @@ impl TincApp {
                 self.close_command_palette();
                 match target {
                     ConnectTarget::SshHost(host) => self.connect_ssh_host(host),
+                    ConnectTarget::DockerContainer(name) => self.connect_docker_container(&name),
+                    ConnectTarget::HcNew => self.connect_hc_new(),
+                    ConnectTarget::HcLive(address) => self.connect_hc_live(&address),
+                    ConnectTarget::HcMachine(name) => self.connect_hc_machine(&name),
                     ConnectTarget::Agent(kind) => self.open_new_agent_tab(kind),
                     ConnectTarget::CustomAgent(idx) => {
                         if let Some(agent) = self.prefs_state.prefs.custom_agents.get(idx).cloned() {

@@ -25,7 +25,7 @@
 
 ## 概述
 
-Tinc 基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 的终端与渲染底座（`winc-pty`、`winc-config`、`winc-theme`、`winc-i18n`、`cpui-render`）构建，剥离编辑器、LSP、Markdown 解析与插件等重型模块，专注于多终端协作、Agent 状态感知、自动化控制与原生桌面体验。
+**Tinc** 是一款面向 **macOS & Linux** 的轻量级独立终端，基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 的终端与渲染引擎构建，围绕 **AI Coding Agent** 与现代命令行协作工作流打磨。
 
 > **关于名字**：**Tinc** 读音同 *tink*，摹拟金属轻碰时清脆、短促的「叮当」声——寄托了应用**清脆、干脆、轻快**的产品定位。
 
@@ -33,167 +33,112 @@ Tinc 基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/Winc) 的终端与渲染
 
 ## 核心特性
 
-### 1. AI Agent 协作闭环
-- **行内 Agent 快捷指令**：空提示符输入 `?` 原位呼出输入条（支持连按 `??` 透传、Vi 模式 `Esc → ?` 自动避让，也可在快捷键设置中自定义呼出键如 `⌘/`），向 10 种内置核心 Agent（Claude Code、Codex、Antigravity、OpenCode、Copilot、DeepSeek、Qoder、Pi / Pig、Grok Build、Kimi）及自定义 CLI Agent 发送单次指令；支持 `Tab` 切换目标 Agent、`↑`/`↓` 历史翻阅、同窗格自动续接对话（`↩ / +` 一键切换）以及自动附带上一条失败命令块上下文。
-- **Agent 状态边栏（`⇧⌘A`）**：可停靠、可缩放的左侧边栏，实时识别内置核心 Agent 与用户自定义 Agent 的运行、等待审批与完成状态，支持一键批准；对 SSH / 容器 / `herdr-core` 远程窗格同时提供标题与屏幕特征兜底识别。
-- **窗格写入保护与联动**：支持 **写入锁定（`⇧⌘L`）**（拦截外部脚本/Agent 写入，保留人工输入）与 **一键发送给 Agent（`⇧⌘E`）**（发送选区或命令块并高亮外部写入）。
-- **独立 Agent 设置页、自定义 Agent 与自动发现**：集中配置总开关、默认 Agent、窗格续接、权限模式（默认安全 / 允许修改工作区 / 全部允许）、附加 CLI 参数、实时命令预览与已添加的自定义 Agent 列表。当本机终端运行未配置的新交互式 CLI Agent 时，Tinc 会在后台静默执行 `--help` 语义自省（自动识别 `-p` / `--continue`），验证通过后弹出 Toast 一键添加。
+### AI Agent 协作
+- **行内快捷指令（`?`）**：空提示符按 `?`（或自定义快捷键）原位呼出输入条，向 10 种内置 Agent（Claude Code、Codex、Antigravity、OpenCode、Copilot、DeepSeek、Qoder、Pi / Pig、Grok Build、Kimi）及自定义 CLI Agent 发送单次指令；支持 `Tab` 切换目标、同窗格续接对话以及自动附带上一条失败命令上下文。
+- **自动发现与自定义 Agent**：在任意终端运行未配置的本机交互式 CLI Agent 时，Tinc 会在后台静默探测其参数能力并弹出 Toast 一键添加。
+- **Agent 状态边栏（`⇧⌘A`）**：实时监控本地、SSH、Docker 与 Herdr 窗格中的 Agent 运行/待审批/完成状态，支持一键批准、**窗格写入锁定（`⇧⌘L`）**与**一键发送给 Agent（`⇧⌘E`）**。
+- **内置 MCP、CLI 与独立 `acp-tty`**：内置 `tinc mcp`（9 个终端控制工具）、`tinc` 自动化 CLI、`tinc hooks` / `tinc skill` 一键配置，以及独立零 GUI 的通用 ACP 桥接与流式 Markdown 渲染工具 `acp-tty`。
 
-### 2. 内置 MCP Server、自动化 CLI 与独立 `acp-tty`
-GUI 启动时自动创建仅当前用户可读写的本地 Unix Domain Socket，并向终端注入 `TERM_PROGRAM=tinc`、`TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE`：
-- **零依赖 MCP Server**：通过 `tinc mcp` 提供标准 stdio JSON-RPC 2.0 服务（暴露 9 个终端控制工具，可用 `tinc mcp --print-config` 导出配置）。
-- **独立零 GUI 通用 ACP 桥接与流式 Markdown 渲染器（`acp-tty`）**：随 `Tinc.app/Contents/MacOS/acp-tty` 分发，不链接任何 GUI 框架，也可独立运行于任意终端或 Linux 远端机：
-  - **统一 `--cmd` 桥接**：通过 `acp-tty --app <name> --cmd <program> [args...]` 直接桥接 stdio ACP 服务（如内置 DeepSeek），自动补全 GUI `PATH` 并在 ACP `session/new` 注入 `tinc mcp`（`--no-tinc-mcp` 可关闭）。
-  - **极简 TUI 与 Tinc 联动**：内置 `/new`、`/model`、`/thinking`、`/skills`、`/approve`、`/clear`、`/help`、`/quit` 斜杠命令与内联选择器，原生输出状态/审批与可折叠工具块。
-  - **本地与远程流式 Markdown 渲染**：`acp-tty md-render` 零拷贝复用上游 `winc-preview::markdown`，自动识别 Markdown 并流式输出对齐框线表格、任务清单、GFM 提示块、CJK 强调与可点击链接；本地行内 `?` 与远程 SSH 行内 `?`（开启「设置 → 集成 → 远程 Markdown 渲染」）均通过本地 `acp-tty` 渲染，`tinc-app` 主程序零 Markdown 解析依赖。
-- **多 Agent Hooks & Skill 安装**：内置 `tinc hooks`（一键配置本地通知桥接，支持 `tmux` 透传与 `tinc hooks --print-remote | ssh <host> sh` 远端零依赖部署）与 `tinc skill`（覆盖 10 种内置核心 Agent）。
+### 现代终端与会话保活
+- **命令块与高效导航**：长输出命令吸顶、命令块折叠与一键复制、单窗格（`⌘F`）与全局（`⇧⌘F`）查找、`⌘/Ctrl+点击` 跳行/目录、键盘 Hint 模式（`⇧⌘U`）。
+- **统一多模式命令面板（`⇧⌘P` / `Ctrl+Shift+P`）**：支持中文拼音模糊搜索，一站式切换命令（`>`）、标签页（`@`）、快速连接 Agent / SSH / Docker / Herdr / 本地 Shell（`~`）、全局查找（`/`）、命令块（`:`）与目录快跳。
+- **本地后台保活**：内置保活守护进程，提供 `关闭`、`仅活跃`（默认：关窗或重启时自动保留运行中的命令与 Agent）与 `全部` 三档策略。
+- **SSH 远端增强**：自动探测远端工具与 Agent、远端文件按需预览（`⌘/Ctrl+点击`，≤10 MiB）、截图/文件粘贴自动上传，以及远端已安装 `acp-tty` 时的自动流式 Markdown 渲染。
+- **外部环境标签染色**：处于 SSH、Docker、Herdr、Podman、kubectl 等外部会话中的标签会自动按环境名稳定哈希叠绘柔和背景色，并在悬停提示中标明环境；退出回到本地 Shell 后自动恢复默认样式。
 
-### 3. 现代终端体验与会话保活
-- **命令块交互**：支持长输出 **命令吸顶（Sticky Header）**、单条命令输出 **折叠/展开与一键复制**、左侧状态色带与退出码/耗时标注。
-- **统一多模式命令面板（`⇧⌘P` / `Ctrl+Shift+P`）**：支持中文拼音首字母/全拼模糊搜索与全角前缀自动归一化，一站式切换命令（`>`）、标签页（`@`）、连接已安装 Agent / SSH 主机 / 本地 Shell（`~`，带真实 Agent 图标）、跨窗格全局查找（`/`）、命令块跳转（`:`）与目录快跳（无前缀）。
-- **高效导航与搜索**：单窗格查找条（`⌘F`，支持 `Aa` / `ab` / `.*` 与滚动条刻度）、跨标签/跨窗格全局查找面板（`⇧⌘F`）、跨行折行 URL 与 `path:line:col` / 本地目录 `⌘/Ctrl+点击` 直达，以及 `⇧⌘U` 键盘 Hint 模式。
-- **内联图片与剪贴板协同**：支持 Kitty 图形协议与 iTerm2 内联图片（macOS 由 `shims/winc-preview` 直连系统 **ImageIO / CoreGraphics** 解码缩放，Linux 支持 `gdk-pixbuf` 解码回退）；本地粘贴截图/文件（支持 macOS 从 VS Code 资源管理器复制的文件与 Linux Wayland 剪贴板/拖放）自动落盘插路径，SSH / `herdr-core` 窗格自动复用 OpenSSH `ControlMaster` 后台分块上传。
-- **岛屿式分屏与标签栏**：岛屿卡片分屏（单标签上限 25 窗格，同向拆分自动均分并按窗口尺寸自适应最小宽高）、右上角悬停浮动工具栏、自适应分段胶囊标签栏与 **跨窗口移动标签页**，统一标题优先级并清晰区分本地、保活与 Herdr 远程会话。
-- **本地保活与 Herdr 跨端后端**（同窗混排、正交配置）：
-  - **本地会话保活**（独立零 GUI `tinc-pty --daemon`）：提供 `关闭`（直连管道 + 崩溃输出录制回放）/ `仅活跃`（默认，仅保活运行中命令或 Agent）/ `全部`（无损保活全部本地终端与画面状态）三档策略，基于内核 `flock` 存活锁与 v4 单帧退出移交 / 启动孤儿对账机制，支持跨版本共存与零残留清理。
-  - **远端 Tinc 协作（SSH 原生增强）**：复用 OpenSSH `ControlMaster` 旁路静默探测远端 `tinc` / `tinc-pty` / `acp-tty` 与已安装 Agent（标签 Tooltip 轻提示 + SSH 行内 `?` 优先匹配远端 Agent），自动声明 `COLORTERM=truecolor`；支持 `⌘/Ctrl+点击` 远端文件路径流式拉取（≤10 MiB）并调起本地 Quick Look / 系统预览；内置权限隔离的反向 `$TINC_SOCKET` 代理（「设置 → 集成 → 远端协作权限」三档策略：`关闭` / `只读与通知`（默认） / `完全`，支持命令面板按主机一键信任并实时生效）；支持通过 SSH 正向转发远端 `tinc-pty --daemon` 建立原生可重连保活标签。
-  - **跨端与远程**（`herdr-core` / `hc`）：支持远程机器托管、外部终端附加与跨端协同。
+### 原生 macOS 与 Linux 体验
+- **高刷清晰渲染**：原生宽字符与 Emoji、矢量制表符与 Powerline 精准衔接、4 套深色 + 4 套浅色内置主题（支持自定义 JSON 主题）与窗口透明度调节。
+- **系统深度集成**：macOS 原生毛玻璃、下拉终端（Quick Terminal）与 Quick Look 速览；Linux Wayland & X11 自绘顶栏与 GTK/GNOME 主题/布局同步；应用内自动更新与中/英双语实时切换。
 
-### 4. 原生 macOS 与 Linux 桌面体验
-- **CPUI 高刷渲染**：原生支持宽字符与 Emoji 组合序列、像素对齐 Unicode 制表符与 Powerline 矢量符号精准衔接、最低对比度保护、精选 4 套深色 + 4 套浅色内置主题（完整兼容自定义主题）、硬件 `DisplayLink` 帧合并与光标闪烁局部增量重绘（`damage_next_frame`）。
-- **macOS 原生交互**：毛玻璃窗口背景与可调不透明度、全屏与按窗口红绿灯适配、原生菜单栏与带副标题右键菜单、全局下拉终端（Quick Terminal，支持多方位停靠与独立会话持久化）、进程内 Quick Look 预览、辅助功能（Accessibility）选区暴露。
-- **Linux 原生桌面（Wayland & X11）**：自绘顶栏与真圆角裁剪、`wl_subsurface` 客户端外阴影、跟随 GTK/GNOME 窗口按钮排布/系统主题/字体变化（`xdg-desktop-portal` + `gsettings`）、统一背景透明与不透明度控制、X11 XIM 输入法、D-Bus 单实例与 `xdg-activation-v1` 激活、自绘弹出菜单与外部编辑器直达。
-- **跨平台体验打磨**：自动隐藏且悬停/按住平滑加粗可拖动滚动条、统一卡片进出场动效与悬停保活 Toast、macOS / Linux 应用内带进度条自动更新与多版本合并更新日志、中/英双语实时切换与多窗口防抖持久化。
+---
+
+## 配合 Docker 与 Herdr-Core（`hc`）使用
+
+Tinc 以**零配置、零冷启动开销**的方式集成 **Docker 容器**与 **[Herdr-Core](https://herdr.dev/core/)（`hc`）**：仅在打开顶栏「**连接到…**」菜单或命令面板 **`~`** 模式时，才会在后台按需探测可用目标。
+
+### Docker 容器
+开箱兼容 Docker Desktop、OrbStack、Rancher Desktop 与 Linux Docker Engine：
+
+1. 正常启动本地 Docker 容器。
+2. 点击顶栏「**连接到… → Docker**」，或按 `⇧⌘P` / `Ctrl+Shift+P` 输入 `~` 模糊搜索运行中的容器。
+3. 选中容器即可在新标签中直接进入交互式登录 Shell（优先 `zsh`，自动回退 `bash` / `sh`）。
+
+- Docker 标签会自动获得柔和背景染色，悬停 Tooltip 显示 **`Docker`**。
+- 容器内运行的 AI Agent 同样会被左侧 Agent 边栏识别与追踪。
+
+### Herdr-Core（`hc`）
+[Herdr-Core](https://herdr.dev/core/)（命令行工具 `hc`）是一款开源无界面终端运行时，可将终端进程与 AI Coding Agent 持久化托管在后台及远端机器上。与 Tinc 搭配使用时，可在 Tinc 原生界面中无缝获得跨端持久化终端与多机编排能力。
+
+**1. 安装 `herdr-core`（官方脚本）：**
+```bash
+curl -fsSL https://releases.herdr.dev/core/install.sh | sh
+```
+如需管理远端机器，可通过 `hc` 添加 SSH 目标：
+```bash
+hc machine add user@host
+```
+
+**2. 在 Tinc 中直接使用：**
+安装 `hc` 后，顶栏「**连接到… → Herdr**」与命令面板 **`~`** 会自动展示：
+- **新建 Herdr 终端**：在本地新建受 `hc` 托管的终端并立即附加进入。
+- **运行中终端**：列出当前存活的 `hc` 终端（`hc ls`），选中即可带回卷历史附加（按 `Ctrl+\` 可随时断开，后台进程继续运行）。
+- **远程机器**：列出已配置的 `hc` 机器（`hc machine ls`），选中即可直接在该机器上新建并附加终端。
+
+> **提示**：附加到 `hc` 的标签会自动获得柔和背景染色并在 Tooltip 中标注 **`Herdr`**，其中运行的 AI Agent 也会自动接入左侧 Agent 状态边栏。
 
 ---
 
 ## CLI 与协议速查
 
-### `tinc` CLI 控制命令
+### `tinc` CLI 命令
 | 命令 | 说明 |
 | :--- | :--- |
 | `tinc ls [--json]` | 列出所有窗口、标签与窗格状态 |
-| `tinc new [--env K=V] [--tag T]` | 新建标签（可选注入环境变量与语义标签） |
+| `tinc new [--env K=V] [--tag T]` | 新建标签（可选环境变量与语义标签） |
 | `tinc split [--tag T]` | 水平/垂直拆分窗格 |
-| `tinc send [--paste] [--tags t1,t2]` | 向指定或批量标签窗格发送输入（阻塞时自动拒绝） |
-| `tinc wait [--tags t1,t2]` | 事件驱动等待窗格命令完成 |
-| `tinc capture [--last-command] [--ansi]` | 抓取最近输出或上一条 OSC 133 命令块输出 |
-| `tinc preview [--close] <file...>` | 进程内调起 macOS Quick Look 速览（支持 `-` 标准输入） |
+| `tinc send [--paste] [--tags t1,t2]` | 向指定窗格发送输入（自动遵守写入锁定） |
+| `tinc wait [--tags t1,t2]` | 等待窗格命令完成或状态变化 |
+| `tinc capture [--last-command] [--ansi]` | 抓取最近输出或上一条命令块 |
+| `tinc preview [--close] <file...>` | macOS 进程内 Quick Look 速览（支持 `-` 标准输入） |
 | `tinc mcp [--print-config]` | 启动内置 stdio MCP Server 或打印客户端配置 |
-| `tinc hooks` / `tinc skill` | 安装/同步本地与远端 Agent Hooks 与 Skill |
-| `tinc focus` / `close` / `clear` / `zoom` / `rename` / `tag` / `status` | 窗格焦点、开关、清屏、最大化、重命名、标签与状态管理 |
+| `tinc hooks` / `tinc skill` | 安装或导出本地与远端 Agent Hooks / Skill |
+| `tinc focus` / `close` / `clear` / `zoom` / `rename` / `tag` / `status` | 窗格焦点、生命周期、布局与标签状态控制 |
 
-### `acp-tty` 独立工具命令
+### `acp-tty` 独立工具
 | 命令 | 说明 |
 | :--- | :--- |
-| `acp-tty [--agent <id> \| --cmd <prog> [args]] [--model <m>] [--effort <e>] [--approve] [--no-tinc-mcp] [--once] [--quiet] [prompt]` | 连接任意 stdio ACP 服务，提供交互式 TUI 或单次执行 |
-| `acp-tty list [--json] [--probe]` | 列出本机 ACP 服务并可选并行握手探活 |
-| `acp-tty probe [<id> \| --cmd ...]` | 探活指定 ACP 服务并返回协商能力 |
-| `acp-tty md-render [--auto \| --force] [--tty]` | 自动识别 stdin 中的 Markdown 并流式渲染为 ANSI 与 OSC 8 链接 |
+| `acp-tty [--agent <id> \| --cmd <prog> [args]] [prompt]` | 连接任意 stdio ACP 服务，提供交互式 TUI 或单次执行 |
+| `acp-tty list [--json] [--probe]` | 列出本机 ACP 服务并可选探活能力 |
+| `acp-tty probe [<id> \| --cmd ...]` | 探活指定 ACP 服务 |
+| `acp-tty md-render [--auto \| --force] [--tty]` | 将 stdin 中的 Markdown 流式渲染为 ANSI 与可点击链接 |
 
 ### 语义终端协议
 | 协议 | 用途 |
 | :--- | :--- |
-| **OSC 133** | 命令块边界、工作目录、退出码、耗时与可折叠输出块 |
-| **OSC 7501** | Agent 运行/审批/完成状态、窗格顶部进度条与系统通知/提示音 |
-| **OSC 7502** | 远程行内 Agent 流式 Markdown 边界标记（由本地 `tinc-pty` 透明经 `acp-tty md-render --tty` 渲染） |
-| **OSC 1337 / Kitty** | 终端窗格内联图片渲染（PNG / JPEG / GIF / WebP / BMP / HEIC） |
-
----
-
-## 仓库结构
-
-Tinc 采用「独立主仓 + 只读上游子仓」架构，对上游 Winc 保持 **零侵入**：
-
-```text
-Tinc/
-├── Cargo.toml                  # 独立 Workspace（exclude vendor/winc）
-├── VERSION                     # Tinc 独立版本号
-├── crates/
-│   ├── tinc/                   # 二进制入口（GUI + CLI + MCP）
-│   ├── tinc-app/               # 核心桌面应用（零 Markdown 解析依赖）
-│   ├── tinc-pty/               # 独立零 GUI 终端辅助进程、--daemon 保活与 OSC 7502 过滤
-│   └── acp-tty/                # 独立零 GUI 通用 ACP 桥接器与流式 Markdown 渲染器
-├── shims/                      # 上游 winc-* 轻量替代与零拷贝封装层
-│   ├── winc-config/            # 零拷贝挂载 winc-config（链接精简版 shims）
-│   ├── winc-theme/             # 零拷贝挂载 winc-theme（链接精简版 shims）
-│   ├── winc-i18n/              # 静态有序词条表（免 Fluent 运行时开销）
-│   ├── winc-preview/           # 轻量图片解码/缩放（macOS ImageIO / Linux gdk-pixbuf）
-│   ├── winc-version/           # 读取根目录 VERSION
-│   ├── winc-backend/           # 纯本地路径桩
-│   ├── winc-editor/            # 轻量查找/行列解析桩
-│   ├── winc-syntax/            # 主题标记占位桩
-│   ├── winc-json/              # acp-tty 用 winc-config Json 零拷贝最小封装
-│   └── winc-core-min/          # acp-tty 用 winc-core fence 零拷贝最小封装
-├── xtask/                      # macOS 应用包/DMG、Linux 安装/卸载与 Headless 远端工具包打包
-└── vendor/
-    └── winc/                   # Git Submodule -> DEEIX-AI/Winc (dev)
-```
+| **OSC 133** | 命令块边界、工作目录、退出码、耗时与折叠 |
+| **OSC 7501** | Agent 运行/审批/完成状态、进度条与系统通知 |
+| **OSC 1337 / Kitty** | 终端内联图片渲染（PNG / JPEG / GIF / WebP / BMP / HEIC） |
 
 ---
 
 ## 本地构建与开发
 
-### 克隆仓库
+> 仓库目录结构、上游 `vendor/winc` 零侵入边界与内部架构说明请参阅 [AGENTS.md](./AGENTS.md)。
+
+### 克隆与测试
 ```bash
 git clone --recursive https://github.com/neithern/Tinc.git
 cd Tinc
-```
-如未加 `--recursive`，可补执行：
-```bash
-git submodule update --init --recursive
-```
 
-### 检查与测试
-```bash
-# 校验上游子仓挂载路径
 cargo xtask check-links
-
-# 构建与静态检查
 cargo build --offline -p tinc-pty -p tinc -p acp-tty
-cargo clippy --offline -p tinc-pty -p tinc-app -p acp-tty -p xtask -- -D warnings
-
-# 运行单元测试
 cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty -p xtask
-
-# 修改 `crates/tinc-app/assets/agents/*.svg` 后更新已入库的图标光栅化数据
-cargo xtask agent-icons
 ```
 
 ### 打包与安装
-
-**macOS（`.app` / `.dmg`）**：
-```bash
-# 构建并签名 Tinc.app（产物位于 target/release/bundle-tinc/Tinc.app）
-cargo xtask tinc-app
-
-# 生成安装镜像 DMG
-cargo xtask tinc-dmg
-```
-
-**Linux（本地安装 / 卸载）**：
-```bash
-# 安装到 ~/.local（二进制、.desktop 与图标）；加 --system 可安装到 /usr/local
-cargo xtask linux-install
-
-# 卸载
-cargo xtask linux-uninstall
-```
-> GitHub Releases 同时提供 Linux `x86_64` / `aarch64` 的 `.tar.gz`、`.rpm` 与 `.deb` 预构建包。
-
-**Headless 远端协作工具包（无桌面服务器）**：
-```bash
-# 打包零 GUI 的 tinc-pty + acp-tty 为 dist/tinc-remote-<os>-<arch>.tar.gz
-cargo xtask remote-pack
-```
-
-### 同步上游 Winc
-```bash
-git submodule update --remote vendor/winc
-cargo xtask check-links
-cargo build --offline -p tinc-pty -p tinc -p acp-tty
-cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty -p xtask
-```
+- **macOS**：`cargo xtask tinc-app`（`.app`） / `cargo xtask tinc-dmg`（`.dmg`）
+- **Linux**：`cargo xtask linux-install`（安装到 `~/.local`，加 `--system` 安装到 `/usr/local`） / `cargo xtask linux-uninstall`；[GitHub Releases](https://github.com/neithern/Tinc/releases) 亦提供 `x86_64` 与 `aarch64` 的 `.tar.gz`、`.rpm` 与 `.deb` 预构建包
+- **Headless 远端工具包**：`cargo xtask remote-pack`（打包零 GUI 的 `tinc-pty` + `acp-tty`，用于远端服务器）
 
 ---
 

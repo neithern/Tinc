@@ -439,7 +439,11 @@ fn draw_card_contents(
                             frame, app, label, icon_rect, p.accent, p.text, list_clip,
                         );
                     }
-                    ConnectTarget::SshHost(_) => {
+                    ConnectTarget::SshHost(_)
+                | ConnectTarget::DockerContainer(_)
+                | ConnectTarget::HcNew
+                | ConnectTarget::HcLive(_)
+                | ConnectTarget::HcMachine(_) => {
                         let ic_center = (text_x + 7.0, row.y + row.h * 0.5);
                         icons::remote(frame, ic_center, p.text_dim, list_clip);
                     }
@@ -628,7 +632,10 @@ fn mode_placeholder(mode: PaletteMode) -> &'static str {
         PaletteMode::Tabs => tr("搜索标签页或窗格…", "Search tabs or panes…"),
         PaletteMode::GlobalFind => tr("跨标签 / 窗格查找输出…", "Find across all tabs & panes…"),
         PaletteMode::Blocks => tr("搜索当前终端历史命令…", "Search command history blocks…"),
-        PaletteMode::Connect => tr("搜索 SSH 主机或 Agent…", "Search SSH hosts or Agents…"),
+        PaletteMode::Connect => tr(
+            "搜索 SSH 主机、Docker 容器、Herdr 或 Agent…",
+            "Search SSH, Docker, Herdr, or Agents…",
+        ),
         PaletteMode::SubPicker(_) => tr("输入筛选（Esc 返回）…", "Filter items (Esc to go back)…"),
     }
 }

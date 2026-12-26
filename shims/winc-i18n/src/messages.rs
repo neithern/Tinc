@@ -7,7 +7,6 @@ const MESSAGES: &[(&str, [&str; 2])] = &[
     ("common-close", ["关闭", "Close"]),
     ("config-ai-header-invalid", ["{ $name } 不是有效的请求头，已忽略", "{ $name } is not a valid request header; ignored"]),
     ("config-ai-protocol-invalid", ["{ $name } 的值只能是 chatCompletions、responses、messages 或 interactions，已忽略", "{ $name } must be chatCompletions, responses, messages, or interactions; ignored"]),
-    ("config-app-icon-invalid", ["{ $name } 不是已有的应用图标，已忽略", "{ $name } is not a known app icon and was ignored"]),
     ("config-auto-save-invalid", ["{ $name } 的值只能是 off、onFocusChange 或 afterDelay，已忽略", "{ $name } must be off, onFocusChange, or afterDelay; ignored"]),
     ("config-background-fit-invalid", ["{ $name } 的值只能是 fill、fit、stretch 或 tile，已忽略", "{ $name } must be fill, fit, stretch, or tile; ignored"]),
     ("config-bracket-guides-invalid", ["{ $name } 的值只能是 false、true 或 \"active\"，已忽略", "{ $name } must be false, true, or \"active\"; ignored"]),

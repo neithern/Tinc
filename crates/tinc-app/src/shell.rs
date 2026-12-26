@@ -653,7 +653,8 @@ impl TincShell {
             return;
         }
         let need_ssh = !crate::app::ssh_config::is_ssh_hosts_cached();
-        if !need_ssh {
+        let need_sources = !crate::app::connect_sources::is_cached_fresh();
+        if !need_ssh && !need_sources {
             for slot in &mut self.windows {
                 if !slot.app.runtime_caches.probes.connect_probed
                     || slot.app.runtime_caches.probes.pending_connect_menu.is_some()
@@ -666,7 +667,12 @@ impl TincShell {
         self.connect_probing = true;
         let proxy = self.proxy.clone();
         if !crate::worker::run_blocking(move || {
-            crate::app::ssh_config::refresh_ssh_hosts_blocking();
+            if need_ssh {
+                crate::app::ssh_config::refresh_ssh_hosts_blocking();
+            }
+            if need_sources {
+                let _ = crate::app::connect_sources::refresh_blocking();
+            }
             let _ = proxy.send_event(TincEvent::ConnectMenuReady);
         }) {
             self.connect_probing = false;

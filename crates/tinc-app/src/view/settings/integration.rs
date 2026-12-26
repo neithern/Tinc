@@ -1,8 +1,8 @@
-//! 设置页「集成」页面与各项外部集成行（Agent、MCP、远程 Hooks、herdr-core、默认终端、Shell 与启动目录）。
+//! 设置页「集成」页面与各项外部集成行（Agent、MCP、远程 Hooks、本地保活、默认终端、Shell 与启动目录）。
 
 use super::*;
 
-/// 绘制集成设置页：Shell 集成、后端配置（含 `herdr-core` 状态、路径与同步开关），以及 macOS 下的系统集成。
+/// 绘制集成设置页：Shell 集成、本地后台保活守护进程，以及 macOS 下的系统集成。
 pub(super) fn draw_integration_page(
     app: &mut App,
     frame: &mut Frame<'_>,

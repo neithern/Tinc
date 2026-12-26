@@ -286,7 +286,7 @@ pub(super) fn draw_action_row_tail(
     }
 }
 
-/// 在设置行底部绘制细进度条（供更新检查/下载、Herdr 安装、`tinc` 命令授权与 Agent 配置共用）：
+/// 在设置行底部绘制细进度条（供更新检查/下载、`tinc` 命令授权与 Agent 配置共用）：
 /// `Some(ratio)` 绘制确定进度，`None` 绘制不确定态滑动加载条。
 pub(super) fn draw_settings_row_progress(
     app: &App,

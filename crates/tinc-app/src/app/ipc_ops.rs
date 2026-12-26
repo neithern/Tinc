@@ -659,33 +659,43 @@ fn contains_ci(haystack: &str, needle: &str) -> bool {
     h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
 }
 
+/// 返回进程名所属的外部会话环境规范名（如 `"SSH"`、`"Docker"`、`"Herdr"` 等）；
+/// 既作为 `is_remote_or_container_process` 的单一来源，也用于标签背景哈希着色与工具提示。
+pub(crate) fn remote_or_container_env_name(process: &str) -> Option<&'static str> {
+    const TABLE: &[(&[&str], &str)] = &[
+        (&["ssh", "mosh", "mosh-client", "ssm-session-manager-plugin"], "SSH"),
+        (&["docker", "docker-cli", "com.docker.cli"], "Docker"),
+        (&["hc", "herdr", "herdr-core"], "Herdr"),
+        (&["podman"], "Podman"),
+        (&["nerdctl"], "nerdctl"),
+        (&["kubectl"], "kubectl"),
+        (&["tmux"], "tmux"),
+        (&["screen"], "screen"),
+        (&["vagrant"], "Vagrant"),
+        (&["limactl"], "Lima"),
+        (&["orb", "orbctl", "orbstack"], "OrbStack"),
+    ];
+    let base = process.trim().rsplit('/').next().unwrap_or("");
+    TABLE
+        .iter()
+        .find(|(bins, _)| bins.iter().any(|b| base.eq_ignore_ascii_case(b)))
+        .map(|(_, env)| *env)
+}
+
 /// 判断进程名是否属于远程连接、容器或终端复用器（用于启用远端屏幕指纹兜底识别）。
 pub(super) fn is_remote_or_container_process(process: &str) -> bool {
-    let base = process.trim().rsplit('/').next().unwrap_or("");
-    [
-        "ssh",
-        "mosh",
-        "mosh-client",
-        "docker",
-        "podman",
-        "kubectl",
-        "hc",
-        "herdr",
-        "tmux",
-        "screen",
-        "vagrant",
-        "limactl",
-        "orb",
-        "orbctl",
-        "ssm-session-manager-plugin",
-    ]
-    .iter()
-    .any(|cand| base.eq_ignore_ascii_case(cand))
+    remote_or_container_env_name(process).is_some()
+}
+
+/// 返回窗格所属的外部会话环境名（优先前台进程，回退 `remote_target` 归类为 `"SSH"`）。
+pub(crate) fn pane_session_env_name(tab: &TermTab) -> Option<&'static str> {
+    remote_or_container_env_name(&tab.process)
+        .or_else(|| tab.remote_target.as_ref().map(|_| "SSH"))
 }
 
 /// 判断窗格是否运行在 SSH / 容器 / `herdr-core` 等远程或套壳环境中。
 pub(super) fn is_remote_or_container_pane(tab: &TermTab) -> bool {
-    tab.remote_target.is_some() || is_remote_or_container_process(&tab.process)
+    pane_session_env_name(tab).is_some()
 }
 
 /// 根据可见终端首尾行文本中的 TUI 特征组合识别主流 Agent（要求界面横幅/底栏共现，避免普通文本误判）。
@@ -1408,6 +1418,19 @@ fn wait_response_json(tab: &TermTab, event: &str) -> String {
     w.into_string()
 }
 
+impl TincApp {
+    /// 返回标签所属的外部会话环境名（如 `"SSH"`、`"Docker"`、`"Herdr"` 等，供标签背景哈希染色与工具提示共用）。
+    pub(crate) fn tab_session_env_name(&self, tab: &TermTab) -> Option<&'static str> {
+        pane_session_env_name(tab).or_else(|| {
+            self.transport_state
+                .paste_state
+                .pane_ssh
+                .contains_key(&tab.id)
+                .then_some("SSH")
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{detect_agent_from_screen_lines, is_remote_or_container_process, line_to_ansi};
@@ -1446,7 +1469,19 @@ mod tests {
 
     #[test]
     fn detects_remote_or_container_processes() {
-        for proc_name in ["ssh", "/usr/bin/ssh", "docker", "podman", "hc", "tmux", "MOSH-CLIENT"] {
+        for proc_name in [
+            "ssh",
+            "/usr/bin/ssh",
+            "docker",
+            "com.docker.cli",
+            "podman",
+            "nerdctl",
+            "hc",
+            "herdr-core",
+            "orbstack",
+            "tmux",
+            "MOSH-CLIENT",
+        ] {
             assert!(
                 is_remote_or_container_process(proc_name),
                 "expected `{proc_name}` to be treated as remote/container process"

@@ -303,10 +303,8 @@ impl TincApp {
         {
             let vis = rect.intersect(self.tabs_state.header_state.tab_area);
             if vis.w > 4.0 && vis.h > 4.0 {
-                let backend = if self.transport_state.paste_state.pane_ssh.contains_key(&tab.id)
-                    || tab.remote_target.is_some()
-                {
-                    Cow::Borrowed("SSH")
+                let backend = if let Some(env_name) = self.tab_session_env_name(tab) {
+                    Cow::Borrowed(env_name)
                 } else if self.transport_state.daemon_pool.pane_sessions.contains_key(&tab.id) {
                     Cow::Borrowed(tr("后台保活", "Keep-Alive"))
                 } else {

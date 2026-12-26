@@ -1208,6 +1208,33 @@ pub(in crate::view) fn draw_raised_surface(
 /// 顶部标签页的圆角半径（与终端窗格 `RADIUS_ISLAND` 保持一致，外层标签轨道按 `+ TRACK_PAD` 同心放大）。
 pub(in crate::view) const TAB_CORNER_RADIUS: f32 = RADIUS_ISLAND;
 
+/// 按外部会话环境名（如 `"SSH"`、`"Docker"`、`"Herdr"`）的稳定 FNV-1a 哈希
+/// 从 `Palette.badges` 的彩色色槽中确定性选出柔和标签背景染色。
+pub(in crate::view) fn session_env_tint_index(env_name: &str, chromatic_slots: usize) -> usize {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in env_name.bytes() {
+        h ^= u32::from(b.to_ascii_lowercase());
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    (h as usize) % chromatic_slots.max(1)
+}
+
+/// 返回外部会话环境对应的柔和标签背景色（激活态略深、非激活态更克制，深浅主题自适应）。
+pub(in crate::view) fn session_env_tab_tint(p: &Palette, env_name: &str, active: bool) -> Color {
+    // 跳过最后一个中性灰槽位，使所有外部会话都能获得与本地普通标签有明显区分度的彩色染色。
+    let chromatic_slots = p.badges.len().saturating_sub(1).max(1);
+    let idx = session_env_tint_index(env_name, chromatic_slots);
+    let base = p.badges[idx].0;
+    let alpha = if p.dark {
+        if active { 0.14 } else { 0.08 }
+    } else if active {
+        0.12
+    } else {
+        0.07
+    };
+    base.alpha(alpha)
+}
+
 /// 分段标签的底：激活项在轨道内凸起成带 0.5px 细边的高亮卡片（圆角与外层轨道同心，
 /// 配色与描边厚度对齐设置页 `controls::segment_track`），悬停项叠柔和同心圆角高亮。
 pub(in crate::view) fn draw_tab_fill(
@@ -1635,5 +1662,18 @@ mod tests {
         });
         assert!(empty.is_empty());
         assert_eq!(compute_calls, 1);
+    }
+
+    #[test]
+    fn session_env_tint_hash_is_deterministic_and_separates_core_envs() {
+        let ssh = super::session_env_tint_index("SSH", 9);
+        let docker = super::session_env_tint_index("Docker", 9);
+        let herdr = super::session_env_tint_index("Herdr", 9);
+        assert_eq!(ssh, super::session_env_tint_index("ssh", 9));
+        assert_eq!(docker, super::session_env_tint_index("DOCKER", 9));
+        assert_eq!(herdr, super::session_env_tint_index("herdr", 9));
+        assert_ne!(ssh, docker);
+        assert_ne!(ssh, herdr);
+        assert_ne!(docker, herdr);
     }
 }

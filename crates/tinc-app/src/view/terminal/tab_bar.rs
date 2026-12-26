@@ -393,6 +393,19 @@ pub(super) fn draw_terminal_tab(
         Some(HeaderHit::Tab(j) | HeaderHit::Close(j) | HeaderHit::Unpin(j)) if j == i
     );
     draw_tab_fill(frame, p, rect, active, hovered, clip);
+    let env_tint = app
+        .tab_session_env_name(tab)
+        .map(|env_name| crate::view::session_env_tab_tint(p, env_name, active));
+    if let Some(tint) = env_tint {
+        let (tint_rect, tint_r) = if active {
+            (rect.inset(0.5, 0.5), (TAB_CORNER_RADIUS - 0.5).max(0.0))
+        } else {
+            (rect, TAB_CORNER_RADIUS)
+        };
+        if tint_rect.w > 0.0 && tint_rect.h > 0.0 {
+            frame.rect_clipped(tint_rect, tint_r, tint, clip);
+        }
+    }
 
     let color = match (active, tab.ended.is_some()) {
         (_, true) => p.text_dim,
@@ -401,10 +414,14 @@ pub(super) fn draw_terminal_tab(
     };
     let header_meta = app.tab_header_meta(tab.id);
     let agent_badges = header_meta.map_or(&[][..], |m| m.agent_badges.as_slice());
-    let cutout_bg = if !active && app.per_pixel_transparent() {
+    let base_surface = if !active && app.per_pixel_transparent() {
         p.frame_bg.alpha(0.0)
     } else {
         tab_surface_bg(p, active, hovered)
+    };
+    let cutout_bg = match env_tint {
+        Some(tint) if active || !app.per_pixel_transparent() => crate::view::over(base_surface, tint),
+        _ => base_surface,
     };
 
     // 无 Agent 图标的普通终端标签：对齐 Winc，将状态圆点垂直居中放在名字左侧（左缘 x + 10.0，直径 6.0）。

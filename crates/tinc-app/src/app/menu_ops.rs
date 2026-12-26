@@ -322,6 +322,22 @@ impl TincApp {
                     self.connect_ssh_host(host);
                 }
             }
+            MenuCommand::ConnectDockerContainer(i) => {
+                if let Some(c) = connect_sources::cached_snapshot().docker_containers.get(i) {
+                    self.connect_docker_container(&c.name);
+                }
+            }
+            MenuCommand::ConnectHcNew => self.connect_hc_new(),
+            MenuCommand::ConnectHcLive(i) => {
+                if let Some(item) = connect_sources::cached_snapshot().hc_live.get(i) {
+                    self.connect_hc_live(&item.address);
+                }
+            }
+            MenuCommand::ConnectHcMachine(i) => {
+                if let Some(m) = connect_sources::cached_snapshot().hc_machines.get(i) {
+                    self.connect_hc_machine(&m.name);
+                }
+            }
             MenuCommand::PickSearchHistory(i) => self.pick_search_history(i),
             MenuCommand::ClearSearchHistory => self.clear_search_history(),
             MenuCommand::ToggleFullScreen => {
@@ -376,6 +392,39 @@ impl TincApp {
     pub(super) fn connect_ssh_host(&mut self, host: String) {
         self.record_recent_remote(&host);
         self.new_tab_with_ssh(vec![host.clone()], host);
+    }
+
+    /// 在新标签中进入指定运行中 Docker 容器的交互式 Shell。
+    pub(super) fn connect_docker_container(&mut self, container_name: &str) {
+        self.record_recent_remote(container_name);
+        let snap = connect_sources::cached_snapshot();
+        let cmd = connect_sources::docker_exec_command(snap.docker_bin.as_deref(), container_name);
+        self.new_tab_with_shell(Vec::new(), Some(cmd));
+    }
+
+    /// 在新标签中新建并附加本地 `hc` 终端。
+    pub(super) fn connect_hc_new(&mut self) {
+        let snap = connect_sources::cached_snapshot();
+        let cmd = connect_sources::hc_new_command(snap.hc_bin.as_deref());
+        self.new_tab_with_shell(Vec::new(), Some(cmd));
+    }
+
+    /// 在新标签中附加到指定运行中 `hc` 终端。
+    pub(super) fn connect_hc_live(&mut self, address: &str) {
+        if let Some(host) = address.split('/').next().filter(|s| !s.is_empty()) {
+            self.record_recent_remote(host);
+        }
+        let snap = connect_sources::cached_snapshot();
+        let cmd = connect_sources::hc_attach_command(snap.hc_bin.as_deref(), address);
+        self.new_tab_with_shell(Vec::new(), Some(cmd));
+    }
+
+    /// 在新标签中于指定 `hc` 远程机器新建终端并附加。
+    pub(super) fn connect_hc_machine(&mut self, machine: &str) {
+        self.record_recent_remote(machine);
+        let snap = connect_sources::cached_snapshot();
+        let cmd = connect_sources::hc_machine_command(snap.hc_bin.as_deref(), machine);
+        self.new_tab_with_shell(Vec::new(), Some(cmd));
     }
 
     pub(super) fn apply_ui_font(&mut self, value: Option<String>) {
@@ -1004,9 +1053,61 @@ impl TincApp {
             &self.tabs_state.search_state.shared_history.recent_remotes,
             |i, host| PopupEntry::item(host.clone(), MenuCommand::ConnectSshHost(i), true),
         );
+        let item_with_opt_sub = |title: String, subtitle: &str, cmd: MenuCommand| {
+            let item = PopupEntry::item(title, cmd, true);
+            if subtitle.is_empty() {
+                item
+            } else {
+                item.with_subtitle(subtitle.to_owned())
+            }
+        };
+        let snap = connect_sources::cached_snapshot();
+        if !snap.docker_containers.is_empty() {
+            if !entries.is_empty() {
+                entries.push(PopupEntry::Separator);
+            }
+            let items = snap
+                .docker_containers
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    item_with_opt_sub(c.name.clone(), &c.image, MenuCommand::ConnectDockerContainer(i))
+                })
+                .collect();
+            entries.push(PopupEntry::Submenu {
+                title: Cow::Borrowed("Docker"),
+                items,
+            });
+        }
+        if snap.hc_bin.is_some() {
+            if !entries.is_empty() {
+                entries.push(PopupEntry::Separator);
+            }
+            let mut items = vec![PopupEntry::item(
+                tr("新建 Herdr 终端", "New Herdr Terminal"),
+                MenuCommand::ConnectHcNew,
+                true,
+            )];
+            if !snap.hc_live.is_empty() {
+                items.push(PopupEntry::Separator);
+                items.extend(snap.hc_live.iter().enumerate().map(|(i, live)| {
+                    item_with_opt_sub(live.address.clone(), &live.cwd, MenuCommand::ConnectHcLive(i))
+                }));
+            }
+            if !snap.hc_machines.is_empty() {
+                items.push(PopupEntry::Separator);
+                items.extend(snap.hc_machines.iter().enumerate().map(|(i, m)| {
+                    item_with_opt_sub(m.name.clone(), &m.target, MenuCommand::ConnectHcMachine(i))
+                }));
+            }
+            entries.push(PopupEntry::Submenu {
+                title: Cow::Borrowed("Herdr"),
+                items,
+            });
+        }
         if entries.is_empty() && include_empty_placeholder {
             entries.push(PopupEntry::item(
-                tr("未在 ~/.ssh/config 中找到 SSH 主机", "No SSH hosts found in ~/.ssh/config"),
+                tr("未找到可用的 SSH / Docker / Herdr 目标", "No SSH, Docker, or Herdr targets found"),
                 MenuCommand::NewTab,
                 false,
             ));
@@ -1015,7 +1116,7 @@ impl TincApp {
     }
 
     pub(super) fn show_connect_menu(&mut self, rect: Rect) {
-        if !self.runtime_caches.probes.connect_probed {
+        if !self.runtime_caches.probes.connect_probed || !connect_sources::is_cached_fresh() {
             self.runtime_caches.probes.pending_connect_menu = Some(rect);
             self.window_host.shell.request_connect_probe();
             self.request_redraw();

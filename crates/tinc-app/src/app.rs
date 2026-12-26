@@ -58,6 +58,7 @@ mod keyboard;
 pub(crate) mod links;
 pub(crate) use links::{open_paths_with_system, open_url};
 pub(crate) mod ssh_config;
+pub(crate) mod connect_sources;
 use ssh_config::local_ssh_hosts_cached;
 use ssh_config::parse_ssh_url_spec;
 pub(crate) mod agent_panel;

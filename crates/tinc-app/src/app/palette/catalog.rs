@@ -340,7 +340,7 @@ pub(crate) const PALETTE_ITEMS: &[PaletteItem] = &[
         pinyin: "qiehuandaoxiafangchuangge qhdxfcg xiafangchuangge xfcg",
         macos_only: false,
     },
-    // Agent 与 Herdr
+    // Agent 与协作
     PaletteItem {
         cmd: PaletteCmd::Shortcut(ShortcutAction::ToggleAgentPanel),
         zh: "切换 Agent 面板",
