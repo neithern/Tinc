@@ -13,13 +13,13 @@ impl TincApp {
         }
         let snap = self.pane_agent_snapshot(tab.id);
         let agent_name = snap.and_then(|s| s.agent_name.as_deref());
-        let ended_text = tab.ended.and_then(|end| match end {
-            TabEnd::Exited(0) => Some(tr("已退出", "Exited").to_owned()),
-            TabEnd::Exited(code) => Some(crate::i18n::tr_fmt!(
+        let ended_text = tab.ended.map(|end| match end {
+            TabEnd::Exited(0) => tr("已退出", "Exited").to_owned(),
+            TabEnd::Exited(code) => crate::i18n::tr_fmt!(
                 "已退出（{code}）",
                 "Exited ({code})"
-            )),
-            TabEnd::Disconnected => Some(tr("已断开", "Disconnected").to_owned()),
+            ),
+            TabEnd::Disconnected => tr("已断开", "Disconnected").to_owned(),
         });
         let cwd = if tab.cwd.is_empty() {
             String::new()

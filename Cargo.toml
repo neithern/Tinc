@@ -61,13 +61,26 @@ opt-level = 2
 debug = false
 
 [profile.release]
-opt-level = "s"
+# 可执行 crate 决定 LTO 流程，设为 2（设为 "s" 时最终二进制反而增大）；
+# 依赖包默认按 "s" 优化，应用/配置/主题层取 "z"，终端解析与渲染热路径保持 3。
+opt-level = 2
 lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
 
-# 保持终端流解析与渲染热路径为满速优化，其余代码按体积优先编译。
+[profile.release.package."*"]
+opt-level = "s"
+
+[profile.release.package.tinc-app]
+opt-level = "z"
+
+[profile.release.package.tinc-winc-config]
+opt-level = "z"
+
+[profile.release.package.tinc-winc-theme]
+opt-level = "z"
+
 [profile.release.package.winc-pty]
 opt-level = 3
 

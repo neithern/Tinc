@@ -193,9 +193,8 @@ impl TincApp {
             || matches!(self.tabs_state.header_state.hover_state.hover, Some(HeaderHit::Tab(i)) if self.is_renaming_tab(i))
         {
             CursorIcon::Text
-        } else if self.tabs_state.agent_panel.session_history.hover.is_some() {
-            CursorIcon::Pointer
-        } else if self.tabs_state.header_state.hover_state.hover.is_some()
+        } else if self.tabs_state.agent_panel.session_history.hover.is_some()
+            || self.tabs_state.header_state.hover_state.hover.is_some()
             || self.tabs_state.header_state.hover_state.hover_band.is_some()
             || self.tabs_state.header_state.hover_state.hover_sticky
             || self.tabs_state.header_state.hover_state.hover_link.is_some()

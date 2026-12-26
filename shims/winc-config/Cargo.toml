@@ -11,10 +11,14 @@ name = "winc_config"
 path = "../../vendor/winc/crates/winc-config/src/lib.rs"
 
 [dependencies]
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 regex = { version = "1", default-features = false, features = ["std"] }
 winc-backend = { path = "../../vendor/winc/crates/winc-backend" }
 winc-syntax = { package = "tinc-stub-syntax", path = "../winc-syntax" }
 winc-i18n = { package = "tinc-stub-i18n", path = "../winc-i18n" }
+
+[build-dependencies]
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 
 [lints]
 workspace = true

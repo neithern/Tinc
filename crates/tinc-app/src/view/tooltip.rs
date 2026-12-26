@@ -69,16 +69,27 @@ pub(in crate::view) fn draw_card(
     opacity: f32,
 ) {
     let (win_w, win_h) = app.window_host.window_geometry.window_size;
-    draw_card_with_placement(app, frame, label, shortcut, opacity, 420.0, 6, |width, height| {
-        let x = (button.x + (button.w - width) / 2.0).clamp(4.0, (win_w - width - 4.0).max(4.0));
-        let down = button.bottom() + 6.0;
-        let y = if down + height <= win_h {
-            down
-        } else {
-            (button.y - 6.0 - height).max(4.0)
-        };
-        (x, y)
-    });
+    draw_card_with_placement(
+        app,
+        frame,
+        TooltipCardSpec {
+            label,
+            shortcut,
+            opacity,
+            max_width_cap: 420.0,
+            max_lines_cap: 6,
+        },
+        |width, height| {
+            let x = (button.x + (button.w - width) / 2.0).clamp(4.0, (win_w - width - 4.0).max(4.0));
+            let down = button.bottom() + 6.0;
+            let y = if down + height <= win_h {
+                down
+            } else {
+                (button.y - 6.0 - height).max(4.0)
+            };
+            (x, y)
+        },
+    );
 }
 
 /// 在锚点左侧绘制同款工具提示卡片（垂直居中对齐锚点，供 Agent 右侧会话历史跳转条悬停单条预览复用）。
@@ -91,24 +102,46 @@ pub(in crate::view) fn draw_card_left_of(
 ) {
     let (_, win_h) = app.window_host.window_geometry.window_size;
     let max_w = (anchor.x - 16.0).clamp(100.0, 320.0);
-    draw_card_with_placement(app, frame, label, None, opacity, max_w, 3, |width, height| {
-        let x = (anchor.x - 6.0 - width).max(6.0);
-        let y = (anchor.y + (anchor.h - height) * 0.5)
-            .clamp(6.0, (win_h - height - 6.0).max(6.0));
-        (x, y)
-    });
+    draw_card_with_placement(
+        app,
+        frame,
+        TooltipCardSpec {
+            label,
+            shortcut: None,
+            opacity,
+            max_width_cap: max_w,
+            max_lines_cap: 3,
+        },
+        |width, height| {
+            let x = (anchor.x - 6.0 - width).max(6.0);
+            let y = (anchor.y + (anchor.h - height) * 0.5)
+                .clamp(6.0, (win_h - height - 6.0).max(6.0));
+            (x, y)
+        },
+    );
+}
+
+struct TooltipCardSpec<'a> {
+    label: &'a str,
+    shortcut: Option<&'a str>,
+    opacity: f32,
+    max_width_cap: f32,
+    max_lines_cap: usize,
 }
 
 fn draw_card_with_placement(
     app: &App,
     frame: &mut Frame<'_>,
-    label: &str,
-    shortcut: Option<&str>,
-    opacity: f32,
-    max_width_cap: f32,
-    max_lines_cap: usize,
+    spec: TooltipCardSpec<'_>,
     place: impl FnOnce(f32, f32) -> (f32, f32),
 ) {
+    let TooltipCardSpec {
+        label,
+        shortcut,
+        opacity,
+        max_width_cap,
+        max_lines_cap,
+    } = spec;
     let p = &*app.theme_state.palette;
     let font = Font::ui(app.theme_state.fonts.ui_small);
     let (win_w, win_h) = app.window_host.window_geometry.window_size;

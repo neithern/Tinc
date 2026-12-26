@@ -737,6 +737,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
+name = "fax"
+version = "0.2.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "caf1079563223d5d59d83c85886a56e586cfd5c1a26292e971a0fa266531ac5a"
+
+[[package]]
 name = "fdeflate"
 version = "0.3.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -992,6 +998,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
 dependencies = [
  "weezl",
+]
+
+[[package]]
+name = "half"
+version = "2.7.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
+dependencies = [
+ "cfg-if",
+ "crunchy",
+ "zerocopy",
 ]
 
 [[package]]
@@ -2448,6 +2465,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tiff"
+version = "0.11.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b63feaf3343d35b6ca4d50483f94843803b0f51634937cc2ec519fc32232bc52"
+dependencies = [
+ "fax",
+ "flate2",
+ "half",
+ "quick-error",
+ "weezl",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "tinc"
 version = "0.0.0"
 dependencies = [
@@ -2540,6 +2571,7 @@ version = "0.0.0"
 name = "tinc-winc-config"
 version = "0.0.0"
 dependencies = [
+ "miniz_oxide 0.8.9",
  "regex",
  "tinc-stub-i18n",
  "tinc-stub-syntax",
@@ -3108,6 +3140,7 @@ name = "winc-i18n"
 version = "0.0.0"
 dependencies = [
  "fluent-bundle",
+ "miniz_oxide 0.8.9",
  "sys-locale",
  "unic-langid",
 ]
@@ -3127,6 +3160,7 @@ dependencies = [
  "png",
  "pulldown-cmark",
  "roxmltree 0.20.0",
+ "tiff",
  "winc-backend",
  "winc-core",
  "winc-i18n",
