@@ -874,20 +874,26 @@ impl Emulator {
         if self.alt {
             return;
         }
+        let cursor = self.cursor();
+        let row = cursor.row;
+        // 标记所在行的绝对行号（与 `Frame::history` 同一起点）：行列滚入回滚缓冲后仍连续编号。
+        let line = self.history.range().1 + row as u64;
         let block = match flag {
-            Marks::PROMPT => self.blocks.prompt(),
+            Marks::PROMPT => self.blocks.prompt(line),
+            Marks::COMMAND => {
+                self.blocks.command(line);
+                0
+            }
             Marks::OUTPUT => {
-                self.blocks.output(text);
+                self.blocks.output(line, text);
                 0
             }
             Marks::DONE => {
-                self.blocks.done();
+                self.blocks.done(line, exit);
                 0
             }
             _ => 0,
         };
-        let cursor = self.cursor();
-        let row = cursor.row;
         // 提示符总是逻辑行的开头。上一行可能因 zsh 的 `PROMPT_SP` 写满而折行，不断开时重排会把它和
         // 提示符合成一行。
         if flag == Marks::PROMPT

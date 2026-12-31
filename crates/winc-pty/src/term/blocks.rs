@@ -33,6 +33,35 @@ struct Info {
     started: Option<Instant>,
     /// 运行时长（毫秒），结束时计算一次。
     duration: Option<u32>,
+    /// 提示符所在行（收到 `A`）。
+    prompt: u64,
+    /// 命令行所在行（收到 `B`，或用输出前一行）。
+    command: u64,
+    /// 是否收到过 `B`。
+    has_command: bool,
+    /// 输出第一行（收到 `C`）；尚未运行时为 `None`。
+    output: Option<u64>,
+    /// 结束行（收到 `D`）；尚未结束时为 `None`。
+    end: Option<u64>,
+    /// 退出码（收到 `D`）；未结束时为 `None`。
+    exit: Option<i32>,
+}
+
+impl Info {
+    /// 用记录下来的行号与状态拼出一个块（标记已滚出回滚缓冲时用）。
+    fn to_block(&self, id: u32) -> Block {
+        Block {
+            id,
+            prompt: self.prompt,
+            command: self.command,
+            output: self.output,
+            end: self.end,
+            exit: self.exit,
+            duration: self.duration,
+            text: self.text.clone(),
+            cwd: self.cwd.to_vec(),
+        }
+    }
 }
 
 /// 一个终端的命令块。
@@ -54,6 +83,10 @@ pub(super) struct Blocks {
     signature: u64,
     /// 上次发送的块，内容不变时不重复发送。
     sent: Vec<Block>,
+    /// 上次补回列表的块（标记已滚出回滚缓冲）；不参与裁剪判定，避免每轮重复计数。
+    tombstone: Option<u32>,
+    /// 最近一次结束（收到 `D`）的块编号。
+    last_finished: Option<u32>,
     /// shell 是否停在提示符上，即收到 `A` 之后、`C` 之前。
     pub at_prompt: bool,
     /// shell 在终端改宽度时自行重画提示符的哪些行，由 `A` 的 `redraw` 参数设置。这些行只调整
@@ -74,8 +107,8 @@ pub(super) enum Redraw {
 }
 
 impl Blocks {
-    /// 开始新提示符对应的块，返回块编号，编号记在提示符所在的行上。
-    pub fn prompt(&mut self) -> u32 {
+    /// 开始新提示符对应的块，`line` 为提示符所在行，返回块编号，编号记在提示符所在的行上。
+    pub fn prompt(&mut self, line: u64) -> u32 {
         self.next_id = self.next_id.wrapping_add(1).max(1);
         let id = self.next_id;
         self.current = Some(id);
@@ -84,6 +117,8 @@ impl Blocks {
             id,
             Info {
                 cwd: Rc::clone(&self.cwd),
+                prompt: line,
+                command: line,
                 ..Info::default()
             },
         );
@@ -91,10 +126,22 @@ impl Blocks {
         id
     }
 
+    /// 记录命令行所在行（`B`）。
+    pub fn command(&mut self, line: u64) {
+        if let Some(info) = self.current.and_then(|id| self.infos.get_mut(&id))
+            && info.output.is_none()
+        {
+            info.command = line;
+            info.has_command = true;
+        }
+        self.dirty = true;
+    }
+
     /// 记录命令开始运行（`C`）。
     ///
-    /// `text` 是 shell 报告的命令行，为 `None`（没有报告或不可信）时保留已记录的命令行。
-    pub fn output(&mut self, text: Option<String>) {
+    /// `line` 为输出开始所在行；`text` 是 shell 报告的命令行，为 `None`（没有报告或不可信）
+    /// 时保留已记录的命令行。
+    pub fn output(&mut self, line: u64, text: Option<String>) {
         if let Some(info) = self.current.and_then(|id| self.infos.get_mut(&id)) {
             if let Some(text) = text {
                 info.text = if text.len() <= MAX_TEXT {
@@ -105,6 +152,12 @@ impl Blocks {
             }
             info.cwd = Rc::clone(&self.cwd);
             info.started = Some(Instant::now());
+            if info.output.is_none() {
+                info.output = Some(line);
+                if !info.has_command {
+                    info.command = line.saturating_sub(1).max(info.prompt);
+                }
+            }
         }
         self.at_prompt = false;
         // 该参数只对发送它的提示符有效：命令运行期间可能进入其他 shell（如 ssh），它们不会重画。
@@ -118,12 +171,17 @@ impl Blocks {
         info.is_some_and(|info| info.started.is_some())
     }
 
-    /// 记录命令结束（`D`），并算出运行时长。
-    pub fn done(&mut self) {
-        if let Some(info) = self.current.and_then(|id| self.infos.get_mut(&id))
-            && let Some(started) = info.started.take()
-        {
-            info.duration = Some(started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32);
+    /// 记录命令结束（`D`），并算出运行时长；`line` 为结束标记所在行。
+    pub fn done(&mut self, line: u64, exit: Option<i32>) {
+        self.last_finished = self.current;
+        if let Some(info) = self.current.and_then(|id| self.infos.get_mut(&id)) {
+            if let Some(started) = info.started.take() {
+                info.duration = Some(started.elapsed().as_millis().min(u128::from(u32::MAX)) as u32);
+            }
+            info.exit = Some(exit.unwrap_or(0));
+            if info.end.is_none() {
+                info.end = Some(line);
+            }
         }
         self.dirty = true;
     }
@@ -132,10 +190,13 @@ impl Blocks {
     ///
     /// - `screen`：屏幕上带标记的行（绝对行号、标记），用于判断标记是否变化。
     /// - `history`：回滚缓冲中带标记的行，需要重新计数时才读取。
-    /// - `first`：回滚缓冲的第一行，已发送的最早的块滚出回滚缓冲后需要重新计数。
+    /// - `first_line`：回滚缓冲的第一行，已发送的最早的块滚出回滚缓冲后需要重新计数。
+    ///
+    /// 最近一次结束的命令，其标记随输出滚出回滚缓冲后会用记下的行号与退出码补回列表
+    /// （`tombstone`），因此本次结果里的块行号可能小于 `first_line`。
     pub fn take(
         &mut self,
-        first: u64,
+        first_line: u64,
         screen: &[(u64, Marks)],
         history: impl Iterator<Item = (u64, Marks)>,
     ) -> Option<Vec<Block>> {
@@ -150,7 +211,12 @@ impl Blocks {
                     ^ u64::from(m.exit as u32);
                 (hash ^ item).wrapping_mul(0x0100_0000_01b3)
             });
-        let trimmed = self.sent.first().is_some_and(|b| b.prompt < first);
+        // 补回来的块行号已不在回滚缓冲里，不能让它每轮都触发重新计数。
+        let trimmed = self
+            .sent
+            .iter()
+            .find(|b| Some(b.id) != self.tombstone)
+            .is_some_and(|b| b.prompt < first_line);
         if !self.dirty && !trimmed && signature == self.signature {
             return None;
         }
@@ -184,8 +250,25 @@ impl Blocks {
         // 提示符可能在绘制完成之前就被清屏。
         let current = self.current;
         let alive: HashSet<u32> = blocks.iter().map(|b| b.id).collect();
-        self.infos
-            .retain(|id, _| Some(*id) == current || alive.contains(id));
+        let finished = self.last_finished;
+        self.infos.retain(|id, _| {
+            Some(*id) == current || alive.contains(id) || Some(*id) == finished
+        });
+        // 最近一次结束的命令，其标记随输出滚出回滚缓冲后，`collect` 就再也数不出这一块，
+        // 下游会把「块被裁掉」误读成「没有命令在跑」：`wait` / `watch` 收不到 `command_done`，
+        // `--last-command` 报 `has_block: false`。用记下来的行号与退出码补回这一块（放在最前，
+        // 它的行号小于回滚缓冲第一行，仍在其余块之前）。
+        self.tombstone = None;
+        if let Some(id) = finished
+            && !alive.contains(&id)
+            && !blocks.iter().any(|b| b.id == id)
+            && let Some(info) = self.infos.get(&id)
+            && info.exit.is_some()
+            && info.prompt < first_line
+        {
+            blocks.insert(0, info.to_block(id));
+            self.tombstone = Some(id);
+        }
         if blocks == self.sent {
             return None;
         }

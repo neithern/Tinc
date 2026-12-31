@@ -124,3 +124,54 @@ fn an_endless_osc_is_cut_off_instead_of_buffered() {
             .all(|e| !matches!(e, Event::Clipboard(_)))
     );
 }
+
+/// 命令的输出把自身的标记都挤出回滚缓冲后，块仍要保留：
+/// 否则下游会把「块被裁掉」误读成「没有命令在跑」。
+#[test]
+fn a_block_survives_its_marks_scrolling_out_of_history() {
+    let mut t = Terminal::new(20, 4, 6);
+    t.set_nonce("0123456789abcdef".into());
+    t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07seq 1 200\r\n\x1b]133;C;nonce=0123456789abcdef;cmdline_url=seq%201%20200\x07");
+    let mut out = String::new();
+    for i in 0..200 {
+        out.push_str(&format!("{i}\r\n"));
+    }
+    t.feed(out.as_bytes());
+    t.feed(b"\x1b]133;D;0\x07");
+
+    // 结束后 shell 立刻画出下一个提示符，块列表不会为空。
+    t.feed(b"\x1b]133;A\x07$ ");
+    let blocks = t.take_blocks().expect("块被裁掉后仍应发出一次状态");
+    let done = blocks
+        .iter()
+        .find(|b| b.text == "seq 1 200")
+        .expect("已完成的块不应从列表里消失");
+    assert_eq!(done.exit, Some(0));
+    assert!(!done.running());
+    assert!(blocks.iter().any(|b| b.id != done.id), "新提示符的块仍要在");
+
+    // 补回的块不应让每轮都重新计数。
+    assert!(t.take_blocks().is_none());
+    assert!(t.take_blocks().is_none());
+}
+
+/// 补回的块不影响下一条命令：新命令结束后它正常替换旧块。
+#[test]
+fn a_restored_block_does_not_leak_into_the_next_command() {
+    let mut t = Terminal::new(20, 4, 6);
+    t.set_nonce("0123456789abcdef".into());
+    t.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07seq 1 200\r\n\x1b]133;C;nonce=0123456789abcdef;cmdline_url=seq%201%20200\x07");
+    let mut out = String::new();
+    for i in 0..200 {
+        out.push_str(&format!("{i}\r\n"));
+    }
+    t.feed(out.as_bytes());
+    t.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07$ ");
+    t.take_blocks();
+
+    t.feed(b"\x1b]133;B\x07echo hi\r\n\x1b]133;C;nonce=0123456789abcdef;cmdline_url=echo%20hi\x07hi\r\n\x1b]133;D;0\x07");
+    let blocks = t.take_blocks().unwrap();
+    let last = blocks.iter().rev().find(|b| b.exit.is_some()).unwrap();
+    assert_eq!(last.text, "echo hi");
+    assert_eq!(last.exit, Some(0));
+}
