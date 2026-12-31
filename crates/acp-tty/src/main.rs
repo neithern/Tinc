@@ -2,7 +2,7 @@
 //!
 //! 支持：
 //! - `acp-tty --cmd <program> [args...] [OPTIONS] [--] [PROMPT]`：交互式极简 TUI 或 `--once` 无交互执行；
-//! - `acp-tty md-render [--auto | --force]`：独立的流式 Markdown → ANSI + Unicode 表格管道渲染器。
+//! - `acp-tty md-render [--auto | --force] [--width <auto|N>]`：独立的流式 Markdown → ANSI + Unicode 表格管道渲染器。
 
 #![allow(unsafe_code)]
 
@@ -205,7 +205,7 @@ USAGE:
 
 COMMANDS:
   probe --cmd <program> [args...]           Probe ACP initialize handshake and exit
-  md-render [--auto | --force]              Stream Markdown from stdin to ANSI styles & Unicode tables
+  md-render [--auto | --force] [--width]    Stream Markdown from stdin to ANSI styles & Unicode tables
   help [md-render]                          Show general or subcommand help
   version                                   Show version
 

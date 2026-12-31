@@ -18,6 +18,31 @@ use winc_pty::width::cells;
 const INLINE_PREFIX: &str = "a ";
 const INLINE_PREFIX_LEN: usize = INLINE_PREFIX.len();
 
+/// GFM 表格宽度限制策略（单元格过长时自动换行，不破坏框线对齐）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum TableWidthMode {
+    /// 自动查询当前终端列宽；非 TTY 回退 72 列。
+    #[default]
+    Auto,
+    /// 固定可用终端列宽；`0` 等价于不限制。
+    Fixed(usize),
+    /// 不限制表格宽度（保留自然列宽）。
+    Unlimited,
+}
+
+impl TableWidthMode {
+    fn max_width(self) -> Option<usize> {
+        match self {
+            Self::Auto => Some(crate::osc::terminal_cols()),
+            Self::Fixed(0) | Self::Unlimited => None,
+            Self::Fixed(cols) => Some(cols),
+        }
+    }
+}
+
+const TABLE_COL_MIN_WIDTH: usize = 2;
+const TABLE_COL_DEFAULT_WIDTH: usize = 3;
+
 fn parse_alert_kind(tag: &str) -> Option<Alert> {
     if tag.eq_ignore_ascii_case("[!NOTE]") {
         Some(Alert::Note)
@@ -364,9 +389,18 @@ pub(crate) struct StreamAnsiRenderer {
     state: MdBlockState,
     pending: String,
     table_buf: Vec<String>,
+    table_width: TableWidthMode,
 }
 
 impl StreamAnsiRenderer {
+    /// 使用指定的表格宽度策略创建渲染器。
+    pub(crate) fn with_table_width(table_width: TableWidthMode) -> Self {
+        Self {
+            table_width,
+            ..Self::default()
+        }
+    }
+
     /// 喂入一段流式文本，返回所有已完整换行并渲染好的 ANSI 字符串。
     pub(crate) fn push(&mut self, chunk: &str) -> String {
         self.pending.push_str(chunk);
@@ -426,7 +460,7 @@ impl StreamAnsiRenderer {
         let lines = std::mem::take(&mut self.table_buf);
         if lines.len() >= 2 && lines.iter().any(|l| is_table_separator(l)) {
             let joined = lines.join("\n");
-            if render_gfm_table_ansi(&joined, out) {
+            if render_gfm_table_ansi(&joined, out, self.table_width) {
                 return;
             }
         }
@@ -531,8 +565,291 @@ fn render_ansi_line(state: &mut MdBlockState, line: &str, out: &mut String) {
     }
 }
 
+/// 表格单元格中一行渲染结果：带 ANSI/OSC 8 样式文本与可见显示列宽。
+struct TableCellLine {
+    text: String,
+    width: usize,
+}
+
+/// 单元格多行换行构造器：按列宽逐字符折行，并保持每行独立闭合 ANSI/OSC 8 与表头底色。
+struct TableCellBuilder<'a> {
+    base_sgr: &'a str,
+    max_width: usize,
+    lines: Vec<TableCellLine>,
+}
+
+impl<'a> TableCellBuilder<'a> {
+    fn new(base_sgr: &'a str, max_width: usize) -> Self {
+        let mut this = Self {
+            base_sgr,
+            max_width: max_width.max(1),
+            lines: Vec::new(),
+        };
+        this.new_line();
+        this
+    }
+
+    fn new_line(&mut self) {
+        let mut text = String::new();
+        if !self.base_sgr.is_empty() {
+            text.push_str(self.base_sgr);
+        }
+        self.lines.push(TableCellLine { text, width: 0 });
+    }
+
+    fn current_width(&self) -> usize {
+        self.lines.last().map_or(0, |line| line.width)
+    }
+
+    fn append_inline(&mut self, inline: &Inline, skip_bytes: usize) {
+        let mut img_idx = 0usize;
+        for (range, style) in inline.runs() {
+            if range.end <= skip_bytes {
+                img_idx += inline.text[range].matches(IMAGE_MARK).count();
+                continue;
+            }
+            let start = range.start.max(skip_bytes);
+            if start > range.start {
+                img_idx += inline.text[range.start..start].matches(IMAGE_MARK).count();
+            }
+            let slice = &inline.text[start..range.end];
+            if slice.is_empty() {
+                continue;
+            }
+            if slice.contains(IMAGE_MARK) {
+                let mut replaced = String::new();
+                for ch in slice.chars() {
+                    if ch == IMAGE_MARK {
+                        if let Some(img) = inline.images.get(img_idx)
+                            && !img.alt.is_empty()
+                        {
+                            replaced.push_str(&img.alt);
+                        }
+                        img_idx += 1;
+                    } else {
+                        replaced.push(ch);
+                    }
+                }
+                if !replaced.is_empty() {
+                    self.append_styled(&replaced, inline, style);
+                }
+            } else if style.has(MdStyle::NOTE) {
+                let mut decorated = String::with_capacity(slice.len() + 2);
+                decorated.push('[');
+                decorated.push_str(slice);
+                decorated.push(']');
+                self.append_styled(&decorated, inline, style);
+            } else if style.has(MdStyle::MATH) {
+                let mut decorated = String::with_capacity(slice.len() + 2);
+                decorated.push('$');
+                decorated.push_str(slice);
+                decorated.push('$');
+                self.append_styled(&decorated, inline, style);
+            } else {
+                self.append_styled(slice, inline, style);
+            }
+        }
+    }
+
+    fn append_styled(&mut self, text: &str, inline: &Inline, style: MdStyle) {
+        // Markdown 表格单元格里的 `<br>` 会变成 `Inline::text` 中的硬换行 `\n`，
+        // 必须在这里强制换行，不能把控制字符写进框线行。
+        let mut rest = text;
+        while let Some(nl) = rest.find('\n') {
+            let part = &rest[..nl];
+            if !part.is_empty() {
+                self.append_styled_inline(part, inline, style);
+            }
+            self.new_line();
+            rest = &rest[nl + 1..];
+        }
+        if !rest.is_empty() {
+            self.append_styled_inline(rest, inline, style);
+        }
+    }
+
+    fn append_styled_inline(&mut self, text: &str, inline: &Inline, style: MdStyle) {
+        let mut rest = text;
+        while !rest.is_empty() {
+            let remaining = self.max_width.saturating_sub(self.current_width());
+            if remaining == 0 {
+                self.new_line();
+                continue;
+            }
+            let (end, width) = split_by_display_width(rest, remaining);
+            if end == 0 {
+                if self.current_width() > 0 {
+                    self.new_line();
+                    continue;
+                }
+                let first_len = rest.chars().next().map_or(rest.len(), char::len_utf8);
+                let chunk = &rest[..first_len];
+                let width = display_width(chunk);
+                self.push_chunk(chunk, inline, style, width);
+                rest = &rest[first_len..];
+                if !rest.is_empty() {
+                    self.new_line();
+                }
+                continue;
+            }
+            let chunk = &rest[..end];
+            self.push_chunk(chunk, inline, style, width);
+            rest = &rest[end..];
+            if !rest.is_empty() && self.current_width() >= self.max_width {
+                self.new_line();
+            }
+        }
+    }
+
+    fn push_chunk(&mut self, chunk: &str, inline: &Inline, style: MdStyle, width: usize) {
+        let base_sgr = self.base_sgr;
+        if let Some(line) = self.lines.last_mut() {
+            write_styled_chunk(&mut line.text, chunk, inline, style, base_sgr);
+            line.width += width;
+        }
+    }
+
+    fn finish(mut self) -> Vec<TableCellLine> {
+        if self.lines.is_empty() {
+            self.new_line();
+        }
+        if !self.base_sgr.is_empty() {
+            for line in &mut self.lines {
+                line.text.push_str("\x1b[0m");
+            }
+        }
+        self.lines
+    }
+}
+
+/// 把文本按可见显示列宽切分为尽量填满 `max_width` 的一段，返回（字节边界，显示宽度）。
+fn split_by_display_width(text: &str, max_width: usize) -> (usize, usize) {
+    if max_width == 0 {
+        return (0, 0);
+    }
+    let mut used = 0usize;
+    let mut end = 0usize;
+    for (ch, w) in cells(text) {
+        if w > 0 && used + w > max_width {
+            break;
+        }
+        used += w;
+        end += ch.len_utf8();
+    }
+    (end, used)
+}
+
+/// 把一段文本的显示宽度累计到当前行，并把超过硬换行 `\n` 的部分按新行重新计数。
+fn add_inline_text_width(text: &str, current: &mut usize, max: &mut usize) {
+    let mut parts = text.split('\n');
+    if let Some(first) = parts.next() {
+        *current += display_width(first);
+    }
+    for part in parts {
+        *max = (*max).max(*current);
+        *current = display_width(part);
+    }
+}
+
+/// 计算单列自然宽度（所有行中该列单元格的最大可见宽度，含 `<br>` 硬换行）。
+fn inline_display_width(inline: &Inline, skip_bytes: usize) -> usize {
+    let mut current = 0usize;
+    let mut max = 0usize;
+    let mut img_idx = 0usize;
+    for (range, style) in inline.runs() {
+        if range.end <= skip_bytes {
+            img_idx += inline.text[range].matches(IMAGE_MARK).count();
+            continue;
+        }
+        let start = range.start.max(skip_bytes);
+        if start > range.start {
+            img_idx += inline.text[range.start..start].matches(IMAGE_MARK).count();
+        }
+        let slice = &inline.text[start..range.end];
+        if slice.is_empty() {
+            continue;
+        }
+        if slice.contains(IMAGE_MARK) {
+            for ch in slice.chars() {
+                if ch == IMAGE_MARK {
+                    if let Some(img) = inline.images.get(img_idx)
+                        && !img.alt.is_empty()
+                    {
+                        add_inline_text_width(&img.alt, &mut current, &mut max);
+                    }
+                    img_idx += 1;
+                } else {
+                    let mut b = [0u8; 4];
+                    let encoded = ch.encode_utf8(&mut b);
+                    if ch == '\n' {
+                        max = max.max(current);
+                        current = 0;
+                    } else {
+                        current += display_width(encoded);
+                    }
+                }
+            }
+        } else if style.has(MdStyle::NOTE) || style.has(MdStyle::MATH) {
+            let mut decorated = String::with_capacity(slice.len() + 2);
+            decorated.push(if style.has(MdStyle::NOTE) { '[' } else { '$' });
+            decorated.push_str(slice);
+            decorated.push(if style.has(MdStyle::NOTE) { ']' } else { '$' });
+            add_inline_text_width(&decorated, &mut current, &mut max);
+        } else {
+            add_inline_text_width(slice, &mut current, &mut max);
+        }
+    }
+    max.max(current)
+}
+
+/// 根据终端最大宽度分配各列宽度：优先保留窄列自然宽度，仅收缩长列；
+/// 放不下最小列宽时返回 `None`，让调用方退化为普通文本行。
+fn allocate_table_widths(natural: &[usize], max_width: Option<usize>) -> Option<Vec<usize>> {
+    let col_count = natural.len();
+    let Some(limit) = max_width else {
+        return Some(natural.to_vec());
+    };
+    let overhead = col_count.checked_mul(3)?.checked_add(1)?;
+    let budget = limit.saturating_sub(overhead);
+    if budget < col_count.checked_mul(TABLE_COL_MIN_WIDTH)? {
+        return None;
+    }
+    if natural.iter().sum::<usize>() <= budget {
+        return Some(natural.to_vec());
+    }
+
+    let mut widths = vec![TABLE_COL_MIN_WIDTH; col_count];
+    let mut remaining = budget - TABLE_COL_MIN_WIDTH * col_count;
+    let demands: Vec<usize> = natural
+        .iter()
+        .map(|&w| w.saturating_sub(TABLE_COL_MIN_WIDTH))
+        .collect();
+    let mut order: Vec<usize> = (0..col_count).collect();
+    order.sort_by_key(|&i| (demands[i], i));
+    for (pos, &i) in order.iter().enumerate() {
+        let active = col_count - pos;
+        let share = remaining / active;
+        if demands[i] <= share {
+            widths[i] += demands[i];
+            remaining -= demands[i];
+        } else {
+            for &j in &order[pos..] {
+                widths[j] += share;
+            }
+            let leftover = remaining - share * active;
+            for &j in order[pos..].iter().take(leftover) {
+                widths[j] += 1;
+            }
+            break;
+        }
+    }
+    Some(widths)
+}
+
 /// 直接复用上游 `winc_preview::markdown::parse` 解析 GFM 表格块并渲染为 Unicode 框线对齐表格。
-fn render_gfm_table_ansi(source: &str, out: &mut String) -> bool {
+///
+/// 当指定最大宽度时，按列宽对单元格内容多行换行，保持框线与 ANSI 样式连续。
+fn render_gfm_table_ansi(source: &str, out: &mut String, width_mode: TableWidthMode) -> bool {
     let doc = markdown::parse(source);
     let Some((alignments, rows, has_header)) = doc.blocks.into_iter().find_map(|b| match b {
         Block::Table(aligns, rows, has_header) => Some((aligns, rows, has_header)),
@@ -551,25 +868,28 @@ fn render_gfm_table_ansi(source: &str, out: &mut String) -> bool {
         return false;
     }
 
-    let mut rendered_rows: Vec<Vec<(String, usize)>> = Vec::with_capacity(rows.len());
-    let mut widths = vec![3usize; col_count];
+    let mut natural = vec![TABLE_COL_DEFAULT_WIDTH; col_count];
+    for row in &rows {
+        for (col_idx, cell) in row.iter().enumerate() {
+            if col_idx < col_count {
+                natural[col_idx] = natural[col_idx].max(inline_display_width(cell, 0));
+            }
+        }
+    }
+    let Some(widths) = allocate_table_widths(&natural, width_mode.max_width()) else {
+        return false;
+    };
+
+    let mut rendered_rows: Vec<Vec<Vec<TableCellLine>>> = Vec::with_capacity(rows.len());
     for (row_idx, row) in rows.iter().enumerate() {
         let is_head = has_header && row_idx == 0;
         let base = if is_head { "\x1b[1;36m" } else { "" };
         let mut rendered_cells = Vec::with_capacity(row.len());
         for (col_idx, cell) in row.iter().enumerate() {
-            let mut buf = String::new();
-            if !base.is_empty() {
-                buf.push_str(base);
-            }
-            let w = render_winc_inline_ansi(cell, 0, base, &mut buf);
-            if !base.is_empty() {
-                buf.push_str("\x1b[0m");
-            }
-            if col_idx < col_count {
-                widths[col_idx] = widths[col_idx].max(w);
-            }
-            rendered_cells.push((buf, w));
+            let col_w = widths.get(col_idx).copied().unwrap_or(TABLE_COL_DEFAULT_WIDTH);
+            let mut builder = TableCellBuilder::new(base, col_w);
+            builder.append_inline(cell, 0);
+            rendered_cells.push(builder.finish());
         }
         rendered_rows.push(rendered_cells);
     }
@@ -589,28 +909,34 @@ fn render_gfm_table_ansi(source: &str, out: &mut String) -> bool {
         out.push_str("\x1b[0m\n");
     };
 
-    let write_row = |out: &mut String, row: &[(String, usize)]| {
-        out.push_str("\x1b[2m│\x1b[0m");
-        for (i, &col_w) in widths.iter().enumerate() {
-            let (styled, w) = row.get(i).map_or(("", 0), |(s, w)| (s.as_str(), *w));
-            let pad = col_w.saturating_sub(w);
-            let align = alignments.get(i).copied().unwrap_or(Align::None);
-            let (left_pad, right_pad) = match align {
-                Align::Right => (pad, 0),
-                Align::Center => (pad / 2, pad - pad / 2),
-                Align::Left | Align::None => (0, pad),
-            };
-            out.push(' ');
-            for _ in 0..left_pad {
+    let write_row = |out: &mut String, row: &[Vec<TableCellLine>]| {
+        let row_height = row.iter().map(Vec::len).max().unwrap_or(0).max(1);
+        for line_idx in 0..row_height {
+            out.push_str("\x1b[2m│\x1b[0m");
+            for (i, &col_w) in widths.iter().enumerate() {
+                let (styled, w) = row
+                    .get(i)
+                    .and_then(|lines| lines.get(line_idx))
+                    .map_or(("", 0), |line| (line.text.as_str(), line.width));
+                let pad = col_w.saturating_sub(w);
+                let align = alignments.get(i).copied().unwrap_or(Align::None);
+                let (left_pad, right_pad) = match align {
+                    Align::Right => (pad, 0),
+                    Align::Center => (pad / 2, pad - pad / 2),
+                    Align::Left | Align::None => (0, pad),
+                };
                 out.push(' ');
+                for _ in 0..left_pad {
+                    out.push(' ');
+                }
+                out.push_str(styled);
+                for _ in 0..right_pad {
+                    out.push(' ');
+                }
+                out.push_str(" \x1b[2m│\x1b[0m");
             }
-            out.push_str(styled);
-            for _ in 0..right_pad {
-                out.push(' ');
-            }
-            out.push_str(" \x1b[2m│\x1b[0m");
+            out.push('\n');
         }
-        out.push('\n');
     };
 
     write_border(out, '┌', '┬', '┐');
@@ -630,6 +956,116 @@ fn render_inline_ansi(text: &str, base_sgr: &str, out: &mut String) {
     } else {
         out.push_str(text);
     }
+}
+
+fn style_link_url(inline: &Inline, style: MdStyle) -> Option<&str> {
+    (style.link > 0)
+        .then(|| inline.links.get(usize::from(style.link - 1)).map(String::as_str))
+        .flatten()
+        .filter(|url| is_safe_link_url(url))
+}
+
+/// 写入一段样式的链接打开与 SGR 起始序列，返回是否应用了 SGR。
+fn open_inline_style(
+    out: &mut String,
+    inline: &Inline,
+    style: MdStyle,
+    link_url: Option<&str>,
+) -> bool {
+    let is_plain = style.flags == 0
+        && link_url.is_none()
+        && style.color == 0
+        && style.background == 0;
+
+    if let Some(url) = link_url {
+        out.push_str("\x1b]8;;");
+        out.push_str(url);
+        out.push('\x07');
+    }
+
+    let mut sgr_applied = false;
+    if !is_plain {
+        let mut codes: Vec<&str> = Vec::new();
+        if style.has(MdStyle::STRONG) {
+            codes.push("1");
+        }
+        if style.has(MdStyle::EMPHASIS) {
+            codes.push("3");
+        }
+        if style.has(MdStyle::UNDERLINE) || link_url.is_some() {
+            codes.push("4");
+        }
+        if style.has(MdStyle::STRIKE) {
+            codes.push("9");
+        }
+        if style.has(MdStyle::NOTE) {
+            codes.push("2");
+        }
+        if style.has(MdStyle::MARK) {
+            codes.push("43");
+            codes.push("30");
+        } else if style.has(MdStyle::CODE) || style.has(MdStyle::MATH) {
+            codes.push("36");
+        } else if link_url.is_some() {
+            codes.push("34");
+        }
+        if !codes.is_empty() {
+            out.push_str("\x1b[");
+            for (i, code) in codes.iter().enumerate() {
+                if i > 0 {
+                    out.push(';');
+                }
+                out.push_str(code);
+            }
+            out.push('m');
+            sgr_applied = true;
+        }
+        if style.color > 0
+            && let Some(&[r, g, b, _]) = inline.colors.get(usize::from(style.color - 1))
+        {
+            use std::fmt::Write as _;
+            let _ = write!(out, "\x1b[38;2;{r};{g};{b}m");
+            sgr_applied = true;
+        }
+        if style.background > 0
+            && let Some(&[r, g, b, _]) = inline.colors.get(usize::from(style.background - 1))
+        {
+            use std::fmt::Write as _;
+            let _ = write!(out, "\x1b[48;2;{r};{g};{b}m");
+            sgr_applied = true;
+        }
+    }
+    sgr_applied
+}
+
+fn close_inline_style(
+    out: &mut String,
+    link_url: Option<&str>,
+    sgr_applied: bool,
+    base_sgr: &str,
+) {
+    if link_url.is_some() {
+        out.push_str("\x1b]8;;\x07");
+    }
+    if sgr_applied {
+        out.push_str("\x1b[0m");
+        if !base_sgr.is_empty() {
+            out.push_str(base_sgr);
+        }
+    }
+}
+
+fn write_styled_chunk(
+    out: &mut String,
+    text: &str,
+    inline: &Inline,
+    style: MdStyle,
+    base_sgr: &str,
+) {
+    let link_url = style_link_url(inline, style);
+    let sgr_applied = open_inline_style(out, inline, style, link_url);
+    out.push_str(text);
+    close_inline_style(out, link_url, sgr_applied, base_sgr);
 }
 
 /// 将上游 `winc_preview::markdown::Inline` 的扁平样式段渲染为 ANSI + OSC 8，返回可见显示列宽。
@@ -656,74 +1092,8 @@ fn render_winc_inline_ansi(
             continue;
         }
 
-        let link_url = (style.link > 0)
-            .then(|| inline.links.get(usize::from(style.link - 1)).map(String::as_str))
-            .flatten()
-            .filter(|url| is_safe_link_url(url));
-
-        let is_plain = style.flags == 0
-            && link_url.is_none()
-            && style.color == 0
-            && style.background == 0;
-
-        if let Some(url) = link_url {
-            out.push_str("\x1b]8;;");
-            out.push_str(url);
-            out.push('\x07');
-        }
-
-        let mut sgr_applied = false;
-        if !is_plain {
-            let mut codes: Vec<&str> = Vec::new();
-            if style.has(MdStyle::STRONG) {
-                codes.push("1");
-            }
-            if style.has(MdStyle::EMPHASIS) {
-                codes.push("3");
-            }
-            if style.has(MdStyle::UNDERLINE) || link_url.is_some() {
-                codes.push("4");
-            }
-            if style.has(MdStyle::STRIKE) {
-                codes.push("9");
-            }
-            if style.has(MdStyle::NOTE) {
-                codes.push("2");
-            }
-            if style.has(MdStyle::MARK) {
-                codes.push("43");
-                codes.push("30");
-            } else if style.has(MdStyle::CODE) || style.has(MdStyle::MATH) {
-                codes.push("36");
-            } else if link_url.is_some() {
-                codes.push("34");
-            }
-            if !codes.is_empty() {
-                out.push_str("\x1b[");
-                for (i, code) in codes.iter().enumerate() {
-                    if i > 0 {
-                        out.push(';');
-                    }
-                    out.push_str(code);
-                }
-                out.push('m');
-                sgr_applied = true;
-            }
-            if style.color > 0
-                && let Some(&[r, g, b, _]) = inline.colors.get(usize::from(style.color - 1))
-            {
-                use std::fmt::Write;
-                let _ = write!(out, "\x1b[38;2;{r};{g};{b}m");
-                sgr_applied = true;
-            }
-            if style.background > 0
-                && let Some(&[r, g, b, _]) = inline.colors.get(usize::from(style.background - 1))
-            {
-                use std::fmt::Write;
-                let _ = write!(out, "\x1b[48;2;{r};{g};{b}m");
-                sgr_applied = true;
-            }
-        }
+        let link_url = style_link_url(inline, style);
+        let sgr_applied = open_inline_style(out, inline, style, link_url);
 
         if slice.contains(IMAGE_MARK) {
             for ch in slice.chars() {
@@ -757,15 +1127,7 @@ fn render_winc_inline_ansi(
             width += display_width(slice);
         }
 
-        if link_url.is_some() {
-            out.push_str("\x1b]8;;\x07");
-        }
-        if sgr_applied {
-            out.push_str("\x1b[0m");
-            if !base_sgr.is_empty() {
-                out.push_str(base_sgr);
-            }
-        }
+        close_inline_style(out, link_url, sgr_applied, base_sgr);
     }
 
     width
@@ -796,20 +1158,24 @@ enum AutoMode {
 pub(crate) struct AutoMarkdownStream {
     mode: AutoMode,
     pending: String,
+    table_width: TableWidthMode,
 }
 
 impl Default for AutoMarkdownStream {
     fn default() -> Self {
-        Self::new(false)
+        Self::with_table_width(false, TableWidthMode::Auto)
     }
 }
 
 impl AutoMarkdownStream {
-    /// 创建流式探测渲染器；`force_markdown` 为真时跳过探测直接按 Markdown 渲染。
-    pub(crate) fn new(force_markdown: bool) -> Self {
+    /// 使用指定表格宽度策略创建流式探测渲染器。
+    pub(crate) fn with_table_width(
+        force_markdown: bool,
+        table_width: TableWidthMode,
+    ) -> Self {
         Self {
             mode: if force_markdown {
-                AutoMode::Markdown(StreamAnsiRenderer::default())
+                AutoMode::Markdown(StreamAnsiRenderer::with_table_width(table_width))
             } else {
                 AutoMode::Undecided {
                     buf: Vec::new(),
@@ -820,6 +1186,7 @@ impl AutoMarkdownStream {
                 }
             },
             pending: String::new(),
+            table_width,
         }
     }
 
@@ -963,9 +1330,10 @@ impl AutoMarkdownStream {
     }
 
     fn switch_to_markdown(&mut self) -> String {
+        let table_width = self.table_width;
         let prev = std::mem::replace(
             &mut self.mode,
-            AutoMode::Markdown(StreamAnsiRenderer::default()),
+            AutoMode::Markdown(StreamAnsiRenderer::with_table_width(table_width)),
         );
         let mut out = String::new();
         if let (AutoMode::Undecided { buf, .. }, AutoMode::Markdown(r)) = (prev, &mut self.mode) {
@@ -1057,36 +1425,74 @@ fn write_stdout_or_exit(writer: &mut impl Write, text: &str) -> Option<ExitCode>
     None
 }
 
-/// 运行 `acp-tty md-render [--auto | --force]` 子命令：从 stdin 流式读取文本并按自动探测或强制模式渲染到 stdout。
+fn parse_table_width(value: &str) -> Option<TableWidthMode> {
+    if value.eq_ignore_ascii_case("auto") {
+        return Some(TableWidthMode::Auto);
+    }
+    let cols = value.parse::<usize>().ok()?;
+    Some(if cols == 0 {
+        TableWidthMode::Unlimited
+    } else {
+        TableWidthMode::Fixed(cols)
+    })
+}
+
+/// 运行 `acp-tty md-render [--auto | --force] [--tty] [--width <auto|N>]` 子命令：
+/// 从 stdin 流式读取文本并按自动探测或强制模式渲染到 stdout。
 pub(crate) fn run_md_render_cli(args: &[String]) -> ExitCode {
     let mut force = false;
     let mut treat_as_tty = false;
-    for arg in args {
-        match arg.as_str() {
+    let mut width_override = None;
+    let mut i = 0usize;
+    while let Some(arg) = args.get(i).map(String::as_str) {
+        match arg {
             "-h" | "--help" => {
                 println!(
                     "acp-tty md-render — Stream Markdown from stdin to ANSI terminal output\n\n\
-                     Usage:\n  acp-tty md-render [--auto | --tty | --force]\n\n\
+                     Usage:\n  acp-tty md-render [--auto | --tty | --force] [--width <auto|N>]\n\n\
                      Options:\n  \
                        --auto    Auto-detect Markdown vs ANSI/JSON/plain text (default; passthrough if stdout is not a TTY)\n  \
                        --tty     Auto-detect Markdown even when stdout is piped (used by tinc-pty remote filter)\n  \
-                       --force   Force Markdown rendering even when stdout is not a TTY"
+                       --force   Force Markdown rendering even when stdout is not a TTY\n  \
+                       --width   Table width in columns: auto, N, or 0 for unlimited (default: auto on TTY)"
                 );
                 return ExitCode::SUCCESS;
             }
             "--force" => force = true,
             "--tty" => treat_as_tty = true,
             "--auto" => force = false,
+            "--width" => {
+                let Some(value) = args.get(i + 1).map(String::as_str) else {
+                    eprintln!("acp-tty md-render: --width requires a value");
+                    return ExitCode::FAILURE;
+                };
+                let Some(mode) = parse_table_width(value) else {
+                    eprintln!("acp-tty md-render: invalid --width value: {value}");
+                    return ExitCode::FAILURE;
+                };
+                width_override = Some(mode);
+                i += 1;
+            }
             other => {
-                eprintln!("acp-tty md-render: unknown option: {other}");
-                return ExitCode::FAILURE;
+                if let Some(value) = other.strip_prefix("--width=") {
+                    let Some(mode) = parse_table_width(value) else {
+                        eprintln!("acp-tty md-render: invalid --width value: {value}");
+                        return ExitCode::FAILURE;
+                    };
+                    width_override = Some(mode);
+                } else {
+                    eprintln!("acp-tty md-render: unknown option: {other}");
+                    return ExitCode::FAILURE;
+                }
             }
         }
+        i += 1;
     }
 
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let stdout_is_tty = treat_as_tty || stdout.is_terminal();
+    let stdout_is_terminal = stdout.is_terminal();
+    let stdout_is_tty = treat_as_tty || stdout_is_terminal;
 
     let mut reader = io::BufReader::new(stdin.lock());
     let mut writer = stdout.lock();
@@ -1102,7 +1508,12 @@ pub(crate) fn run_md_render_cli(args: &[String]) -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let mut stream = AutoMarkdownStream::new(force);
+    let table_width = width_override.unwrap_or(if stdout_is_terminal || treat_as_tty {
+        TableWidthMode::Auto
+    } else {
+        TableWidthMode::Unlimited
+    });
+    let mut stream = AutoMarkdownStream::with_table_width(force, table_width);
     let mut line_buf = Vec::new();
     loop {
         line_buf.clear();
@@ -1203,6 +1614,101 @@ mod tests {
         );
         assert!(sp_out.contains("$HOME/$\x1b[0mUSER"));
         assert!(sp_out.contains("\x1b[48;2;51;102;153mbg\x1b[0m"));
+    }
+
+    #[test]
+    fn gfm_table_wraps_cells_to_width_and_preserves_styles_and_links() {
+        let md = concat!(
+            "| 项目 | 说明 |\n",
+            "| :--- | :--- |\n",
+            "| **Tinc** | 这是一个很长的中文说明 with `cargo test` and [link](https://example.com) end |\n",
+        );
+        let mut r = StreamAnsiRenderer::with_table_width(TableWidthMode::Fixed(42));
+        let mut out = r.push(md);
+        out.push_str(&r.flush(true));
+
+        assert!(out.contains('┌') && out.contains('├') && out.contains('└'));
+        assert!(out.lines().count() > 5, "expected wrapped table:\n{out}");
+        for line in out.lines() {
+            let plain = winc_pty::strip_ansi(line);
+            let width = display_width(&plain);
+            assert!(width <= 42, "line width {width} > 42: {line:?}\n{out}");
+        }
+        let open_links = out.matches("\x1b]8;;https://example.com\x07").count();
+        let close_links = out.matches("\x1b]8;;\x07").count();
+        assert!(open_links > 0, "missing link open in:\n{out}");
+        assert_eq!(open_links, close_links, "unbalanced OSC 8 in:\n{out}");
+        assert!(out.contains("\x1b[1mTinc\x1b[0m"), "lost bold style in:\n{out}");
+        assert!(out.contains("\x1b[36m"), "lost code style in:\n{out}");
+        let plain = winc_pty::strip_ansi(&out);
+        assert!(plain.contains("Tinc"));
+        assert!(plain.contains("中文说明"));
+    }
+
+    #[test]
+    fn table_cell_wrap_preserves_cjk_width_and_closes_each_line_style() {
+        let doc = markdown::parse("| 中文ab |\n| --- |");
+        let Some((_, rows, _)) = doc.blocks.into_iter().find_map(|b| match b {
+            Block::Table(a, r, h) => Some((a, r, h)),
+            _ => None,
+        }) else {
+            panic!("expected table");
+        };
+        let cell = &rows[0][0];
+        let mut builder = TableCellBuilder::new("", 4);
+        builder.append_inline(cell, 0);
+        let lines = builder.finish();
+        assert_eq!(lines.iter().map(|l| l.width).collect::<Vec<_>>(), vec![4, 2]);
+        for line in &lines {
+            assert!(line.width <= 4);
+            assert_eq!(display_width(&winc_pty::strip_ansi(&line.text)), line.width);
+        }
+        let joined: String = lines
+            .iter()
+            .map(|l| winc_pty::strip_ansi(&l.text).into_owned())
+            .collect();
+        assert_eq!(joined, "中文ab");
+
+        // 表头 base_sgr 每行都应重新打开并在行尾关闭
+        let mut header = TableCellBuilder::new("\x1b[1;36m", 2);
+        header.append_inline(cell, 0);
+        let header_lines = header.finish();
+        assert_eq!(header_lines.len(), 3);
+        for line in &header_lines {
+            assert!(line.text.starts_with("\x1b[1;36m"), "line={:?}", line.text);
+            assert!(line.text.ends_with("\x1b[0m"), "line={:?}", line.text);
+            assert!(line.width <= 2);
+        }
+    }
+
+    #[test]
+    fn gfm_table_cell_hard_break_uses_multiline_row() {
+        let md = "| A | B |\n| --- | --- |\n| x<br>y | z |\n";
+        let mut r = StreamAnsiRenderer::with_table_width(TableWidthMode::Fixed(40));
+        let mut out = r.push(md);
+        out.push_str(&r.flush(true));
+        assert_eq!(out.lines().count(), 6, "header + two body lines: {out}");
+        assert!(out.contains('┌') && out.contains('└'));
+        for line in out.lines() {
+            assert!(!winc_pty::strip_ansi(line).is_empty());
+            let width = display_width(&winc_pty::strip_ansi(line));
+            assert!(width <= 40, "line width {width}: {line:?}");
+        }
+        let plain = winc_pty::strip_ansi(&out);
+        assert!(plain.contains(" x "), "out={out}");
+        assert!(plain.contains(" y "), "out={out}");
+        // 每一条物理行只能是框线或单元格行，硬换行已被转化为多行单元格。
+        assert!(out.lines().all(|line| line.starts_with("\x1b[2m│") || line.starts_with("\x1b[2m┌") || line.starts_with("\x1b[2m├") || line.starts_with("\x1b[2m└")));
+    }
+
+    #[test]
+    fn gfm_table_falls_back_when_width_cannot_fit_minimum_columns() {
+        let md = "| A | B | C | D | E | F |\n| --- | --- | --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 | 5 | 6 |\n";
+        let mut r = StreamAnsiRenderer::with_table_width(TableWidthMode::Fixed(20));
+        let mut out = r.push(md);
+        out.push_str(&r.flush(true));
+        assert!(!out.contains('┌'), "must not draw misaligned box:\n{out}");
+        assert!(out.contains("| A | B | C | D | E | F |"), "out={out}");
     }
 
     #[test]

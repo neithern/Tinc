@@ -113,7 +113,7 @@ Once `hc` is installed, **Connect → Herdr** and Command Palette **`~`** automa
 | `acp-tty [--agent <id> \| --cmd <prog> [args]] [prompt]` | Bridge any stdio ACP server into an interactive TUI or one-shot run |
 | `acp-tty list [--json] [--probe]` | List local ACP servers with optional capability probing |
 | `acp-tty probe [<id> \| --cmd ...]` | Probe a specific ACP server |
-| `acp-tty md-render [--auto \| --force] [--tty]` | Stream-render Markdown from stdin into ANSI + OSC 8 links |
+| `acp-tty md-render [--auto \| --force] [--tty] [--width <auto\|N>]` | Stream-render Markdown from stdin into ANSI + OSC 8 links |
 
 ### Semantic Terminal Protocols
 | Protocol | Purpose |

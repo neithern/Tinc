@@ -113,7 +113,7 @@ hc machine add user@host
 | `acp-tty [--agent <id> \| --cmd <prog> [args]] [prompt]` | 连接任意 stdio ACP 服务，提供交互式 TUI 或单次执行 |
 | `acp-tty list [--json] [--probe]` | 列出本机 ACP 服务并可选探活能力 |
 | `acp-tty probe [<id> \| --cmd ...]` | 探活指定 ACP 服务 |
-| `acp-tty md-render [--auto \| --force] [--tty]` | 将 stdin 中的 Markdown 流式渲染为 ANSI 与可点击链接 |
+| `acp-tty md-render [--auto \| --force] [--tty] [--width <auto\|N>]` | 将 stdin 中的 Markdown 流式渲染为 ANSI 与可点击链接 |
 
 ### 语义终端协议
 | 协议 | 用途 |

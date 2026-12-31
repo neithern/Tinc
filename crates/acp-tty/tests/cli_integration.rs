@@ -83,6 +83,7 @@ fn cli_version_and_help() {
     assert!(status.success(), "stderr={err}");
     assert!(out.contains("--force"), "stdout={out}");
     assert!(out.contains("--auto"), "stdout={out}");
+    assert!(out.contains("--width"), "stdout={out}");
 }
 
 #[test]
@@ -106,6 +107,28 @@ fn md_render_force_renders_markdown_and_auto_preserves_json() {
     assert!(status.success(), "stderr={err}");
     assert_eq!(out, json_input);
     assert!(!out.contains("\x1b["), "JSON must not be ANSI-escaped: {out:?}");
+}
+
+#[test]
+fn md_render_width_flag_wraps_table_and_rejects_invalid_value() {
+    let md_input = b"| A | B |\n| --- | --- |\n| alpha | beta gamma delta epsilon |\n";
+    let mut width_cmd = Command::new(BIN_PATH);
+    width_cmd.args(["md-render", "--force", "--width", "20"]);
+    let (status, out, err) = run_with_timeout(&mut width_cmd, Some(md_input), Duration::from_secs(5));
+    assert!(status.success(), "stderr={err}");
+    assert!(out.contains('┌'), "expected table:\n{out}");
+    assert!(out.lines().count() > 5, "expected wrapped rows:\n{out}");
+    for line in out.lines() {
+        let plain = winc_pty::strip_ansi(line);
+        let width: usize = winc_pty::width::cells(&plain).map(|(_, w)| w).sum();
+        assert!(width <= 20, "line width {width} > 20: {line:?}\n{out}");
+    }
+
+    let mut bad_cmd = Command::new(BIN_PATH);
+    bad_cmd.args(["md-render", "--force", "--width=abc"]);
+    let (status, out, err) = run_with_timeout(&mut bad_cmd, Some(b"x\n"), Duration::from_secs(5));
+    assert!(!status.success());
+    assert!(err.contains("invalid --width"), "stderr={err}, stdout={out}");
 }
 
 #[cfg(unix)]
