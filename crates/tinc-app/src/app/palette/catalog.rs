@@ -90,8 +90,8 @@ pub(crate) const PALETTE_ITEMS: &[PaletteItem] = &[
     },
     PaletteItem {
         cmd: PaletteCmd::SubPicker(SubPickerKind::RecentDirs),
-        zh: "终端：转到最近使用的目录…",
-        en: "Terminal: Go to Recent Directory…",
+        zh: "转到最近使用的目录…",
+        en: "Go to Recent Directory…",
         group_zh: "导航",
         group_en: "Navigation",
         pinyin: "zhongduanzhuandaozuijinshiyongdemulu zdzdzjsydml zuijinmulu zjml mulu cd recent",
