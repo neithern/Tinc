@@ -73,6 +73,18 @@ const MAX_TERMINAL_COLS: u16 = 1000;
 #[cfg(unix)]
 const MAX_TERMINAL_ROWS: u16 = 400;
 
+#[cfg(unix)]
+fn feed_initial_output(term: &mut Terminal, replay: &[u8], banner: &[u8]) {
+    if !replay.is_empty() {
+        term.feed(replay);
+        // 历史查询的应答不能写给新进程。只在回放边界丢弃，保留后续实时查询的应答。
+        let _ = term.take_responses();
+    }
+    if !banner.is_empty() {
+        term.feed(banner);
+    }
+}
+
 /// 新建会话的初始尺寸钳制到安全范围（至少 1x1）；合法终端尺寸保持不变。
 #[cfg(unix)]
 fn clamp_terminal_size(size: Size) -> Size {
@@ -758,12 +770,7 @@ impl DaemonServer {
                         }
                         term.resize(size);
                         term.set_theme(self.theme);
-                        if !replay.is_empty() {
-                            term.feed(&replay);
-                        }
-                        if !banner.is_empty() {
-                            term.feed(&banner);
-                        }
+                        feed_initial_output(&mut term, &replay, &banner);
                         let record_path = record
                             .filter(|r| !r.is_empty())
                             .map(|r| PathBuf::from(std::ffi::OsStr::from_bytes(&r)));

@@ -1155,6 +1155,15 @@ fn accept_error_backoff_classifies_transient_and_persistent_errors() {
 }
 
 #[test]
+fn replay_discards_only_historical_query_responses() {
+    let mut term = Terminal::new(80, 24, 100);
+    super::feed_initial_output(&mut term, b"old\x1b[6n\x1b[c\x1b[?u", b"\x1b[5n");
+    assert_eq!(term.take_responses(), b"\x1b[0n");
+    term.feed(b"\x1b[6n");
+    assert_eq!(term.take_responses(), b"\x1b[1;4R");
+}
+
+#[test]
 fn attach_snapshot_requires_credit_before_delta() {
     use super::conn::ClientConn;
 
@@ -1162,10 +1171,10 @@ fn attach_snapshot_requires_credit_before_delta() {
     s1.set_nonblocking(true).expect("server nonblocking");
     p1.set_nonblocking(true).expect("peer nonblocking");
     let mut srv = DaemonServer::new(Duration::from_secs(60));
-    srv.sessions.insert(
-        "credit-1".to_owned(),
-        make_test_session("credit-1", None, None, None),
-    );
+    let mut session = make_test_session("credit-1", None, None, None);
+    session.term.feed(b"\x1b[?1003;1004;1006;2004h");
+    let live_modes = session.term.modes();
+    srv.sessions.insert("credit-1".to_owned(), session);
     srv.clients.insert(1, ClientConn::new(s1));
 
     srv.handle_ctrl_request(
@@ -1197,6 +1206,9 @@ fn attach_snapshot_requires_credit_before_delta() {
         initial_frames, 1,
         "attach should emit exactly one initial full snapshot: {pty:?}"
     );
+    assert!(pty.iter().any(|msg| matches!(
+        msg, FromHelper::Frame { tab: 1, frame } if frame.modes == live_modes
+    )));
 
     // 客户端尚未处理快照并回发 Credit：之后的终端变化必须留在会话里，不能提前发增量帧。
     srv.sessions

@@ -253,10 +253,19 @@ pub(super) fn load_replay_bytes(path: &Path) -> Vec<u8> {
     let read = std::fs::File::open(path).and_then(|file| file.take(REPLAY_BYTES).read_to_end(&mut bytes));
     if read.is_ok_and(|n| n > 0) {
         let note = winc_i18n::t!("terminal-output-restored");
-        // 崩溃前可能处于备用屏幕或隐藏光标状态，先复位常见终端模式再打印提示。
-        bytes.extend_from_slice(
-            format!("\r\n\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[0m\x1b[0;2m{note}\x1b[0m\r\n").as_bytes(),
+        // CAN 中断截断的控制序列。用 47 切屏保留主屏光标，分别清空两屏的 Kitty
+        // 键盘栈和 modifyOtherKeys。DECSTR 软复位保留屏幕与回滚内容。
+        const RESET: &str = concat!(
+            "\x18\x1b[?47h\x1b[<65535u\x1b[>4m\x1b[!p",
+            "\x1b[?47l\x1b[<65535u\x1b[>4m\x1b[!p",
+            // DECSTR 未覆盖的光标样式、换行、反色、鼠标、焦点、粘贴、同步输出与主题通知。
+            "\x1b[0 q\x1b[20l\x1b[?5;1000;1002;1003;1004;1006;2004;2026;2031l",
+            "\x1b[?1007h", // 备用屏滚轮转换默认开启。
         );
+        bytes.extend_from_slice(RESET.as_bytes());
+        bytes.extend_from_slice(b"\r\n\x1b[2m");
+        bytes.extend_from_slice(note.as_bytes());
+        bytes.extend_from_slice(b"\x1b[0m\r\n");
     } else {
         bytes.clear();
     }
@@ -306,6 +315,56 @@ fn new_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use winc_pty::Terminal;
+    use winc_pty::input::{Button, Mods, MouseAction, mouse};
+
+    #[test]
+    fn replay_resets_input_modes_without_erasing_output() {
+        let path = std::env::temp_dir().join(format!("tinc-replay-{}", new_name()));
+        std::fs::write(
+            &path,
+            b"history\r\n1\r\n2\r\n3\r\n4\r\nprimary\
+              \x1b[>1u\x1b[>1u\x1b[>4;2m\x1b[?1049hTUI\
+              \x1b[>1u\x1b[>4;2m\x1b[?25;1007l\x1b[5 q\
+              \x1b[?1;5;66;1000;1002;1003;1004;1006;2004;2026;2031h\x1b[20h\
+              \x1b]2;unfinished",
+        )
+        .unwrap();
+        let replay = load_replay_bytes(&path);
+        std::fs::remove_file(path).unwrap();
+
+        let mut term = Terminal::new(80, 5, 100);
+        let defaults = term.modes();
+        term.feed(&replay);
+        let frame = term.take_frame().unwrap();
+        let mut input = Vec::new();
+        assert!(!mouse(
+            Button::None,
+            MouseAction::Motion,
+            (51, 3),
+            Mods::default(),
+            frame.modes,
+            &mut input,
+        ));
+        assert!(input.is_empty());
+        assert_eq!(frame.modes, defaults);
+        assert_eq!(frame.keyboard, 0);
+        assert!(frame.cursor.visible);
+        assert_eq!(frame.cursor.shape, None);
+        assert_eq!(frame.cursor.blink, None);
+        assert!(!term.syncing());
+        term.set_theme(Some(winc_pty::protocol::Theme::default()));
+        assert!(term.take_responses().is_empty());
+        assert_eq!(term.history(0, 1).1[0].trimmed(), "history");
+        let screen = term.screen_text();
+        assert!(screen.contains("primary"));
+        assert!(screen.contains(winc_i18n::t!("terminal-output-restored")));
+        assert!(!screen.contains("TUI"));
+
+        // 两个屏幕各有独立的键盘协议栈，后续全屏程序也应从默认状态开始。
+        term.feed(b"\x1b[?1049h");
+        assert_eq!(term.take_frame().unwrap().keyboard, 0);
+    }
 
     #[test]
     fn start_output_replays_saved_bytes_with_restored_notice() {
