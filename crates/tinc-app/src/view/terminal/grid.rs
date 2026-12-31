@@ -983,9 +983,11 @@ pub(super) fn draw_images(
         if full_source {
             let phys_w = (rect.w * scale).round().max(1.0) as u32;
             let phys_h = (rect.h * scale).round().max(1.0) as u32;
-            img.blit_scaled(phys_w, phys_h, |src| {
+            img.blit_scaled(phys_w, phys_h, |src, prepared| {
                 if phys_w == src.width && phys_h == src.height {
                     frame.pixels((rect.x, rect.y), src.width, src.height, &src.rgba, clip);
+                } else if let Some(bitmap) = prepared {
+                    frame.bitmap_scaled(rect, bitmap, clip);
                 } else {
                     frame.pixels_scaled(rect, src.width, src.height, &src.rgba, clip);
                 }
@@ -1006,13 +1008,17 @@ pub(super) fn draw_images(
             let ch = map(sh, orig_h, px.height)
                 .max(1)
                 .min(px.height.saturating_sub(cy));
-            let stride = px.width as usize * 4;
-            let mut crop = Vec::with_capacity(cw as usize * ch as usize * 4);
-            for row_i in cy..cy + ch {
-                let start = row_i as usize * stride + cx as usize * 4;
-                crop.extend_from_slice(&px.rgba[start..start + cw as usize * 4]);
+            if !img.draw_crop(cx, cy, cw, ch, |bitmap| {
+                frame.bitmap_scaled(rect, bitmap, clip);
+            }) {
+                let stride = px.width as usize * 4;
+                let mut crop = Vec::with_capacity(cw as usize * ch as usize * 4);
+                for row_i in cy..cy + ch {
+                    let start = row_i as usize * stride + cx as usize * 4;
+                    crop.extend_from_slice(&px.rgba[start..start + cw as usize * 4]);
+                }
+                frame.pixels_scaled(rect, cw, ch, &crop, clip);
             }
-            frame.pixels_scaled(rect, cw, ch, &crop, clip);
         }
     }
 }

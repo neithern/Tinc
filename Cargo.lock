@@ -475,13 +475,15 @@ checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
 name = "cpui-icons"
-version = "0.4.3"
-source = "git+https://github.com/DEEIX-AI/cpui?branch=dev#5b51c14b47e0f5c3b691e7677f186608c0217a5b"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0106dcb72a9e76626f2311afea8c0c87900371e1bbfb5317661c38d9e8d1bf6a"
 
 [[package]]
 name = "cpui-render"
-version = "0.4.3"
-source = "git+https://github.com/DEEIX-AI/cpui?branch=dev#5b51c14b47e0f5c3b691e7677f186608c0217a5b"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5891e64ef429becf48aef97e26aa7ba28f3aff24f43b7123f6e5f7e08a13b0bd"
 dependencies = [
  "fontconfig",
  "harfrust",
