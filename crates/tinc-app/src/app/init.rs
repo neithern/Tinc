@@ -28,6 +28,7 @@ impl TincApp {
             search_history,
             recent_remotes,
             recent_ssh_targets,
+            recent_local_dirs,
             last_update_check_secs,
             agent_setup_prompted,
             last_inline_agent,
@@ -76,6 +77,7 @@ impl TincApp {
         let window_geometry = Box::new(WindowGeometry {
                 window_size: (1024.0, 768.0),
                 window_frame,
+                last_fullscreen: false,
                 corner_radii: [0.0; 4],
         });
         let platform_state = Box::new(PlatformState {
@@ -89,6 +91,8 @@ impl TincApp {
                 traffic_lights: None,
                 #[cfg(target_os = "macos")]
                 published_selection: None,
+                #[cfg(target_os = "macos")]
+                text_input: None,
                 #[cfg(not(target_os = "macos"))]
                 window_controls: crate::linux_chrome::WindowControls::default(),
                 #[cfg(all(unix, not(target_os = "macos")))]
@@ -102,6 +106,7 @@ impl TincApp {
             search_history: search_history.clone(),
             recent_remotes: recent_remotes.clone(),
             recent_ssh_targets: recent_ssh_targets.clone(),
+            recent_local_dirs: recent_local_dirs.clone(),
             last_update_check_secs,
             agent_setup_prompted,
             last_inline_agent: last_inline_agent.clone(),
@@ -199,6 +204,7 @@ impl TincApp {
                     deferred_tab_spawns: std::collections::VecDeque::new(),
                     restore_state: restore_state.map(Box::new),
                     pending_replays: HashMap::new(),
+                    remote_recent_dirs: HashMap::new(),
                 }),
                 pane_ui: Box::new(PaneUiState {
                     dsh_seen_tool_blocks: std::collections::HashSet::new(),
@@ -218,6 +224,7 @@ impl TincApp {
                     tab_max_scroll: 0.0,
                     tab_area: Rect::new(0.0, 0.0, 0.0, 0.0),
                     tab_rects: Vec::new(),
+                    tab_number_hints: TabNumberHints::default(),
                     toast: Box::default(),
                     hover_state: Box::new(HoverState {
                         hover: None,
@@ -228,6 +235,7 @@ impl TincApp {
                         hover_sticky: false,
                         hover_link: None,
                         hover_link_key: None,
+                        context_menu_link: None,
                         link_hints: None,
                     }),
                 }),
@@ -241,6 +249,7 @@ impl TincApp {
                         search_history,
                         recent_remotes,
                         recent_ssh_targets,
+                        recent_local_dirs,
                         last_update_check_secs,
                         agent_setup_prompted,
                         last_inline_agent,
@@ -293,6 +302,7 @@ impl TincApp {
                 render_cache: Box::new(RenderCache {
                     window_cache: Box::new(WindowCache {
                         frame_interval: Duration::from_micros(16_667),
+                        wayland_frame_callback: false,
                         minimized: false,
                         occluded: false,
                         last_draw: None,
@@ -373,6 +383,11 @@ impl TincApp {
             }
         }
         self.window_host.window = Some(window.clone());
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            self.runtime_caches.render_cache.window_cache.wayland_frame_callback =
+                crate::wayland::is_wayland(&window);
+        }
         self.sync_renderer_visibility();
         #[cfg(all(unix, not(target_os = "macos")))]
         {
@@ -394,6 +409,7 @@ impl TincApp {
         self.sync_window_corners();
         self.refresh_frame_interval();
         self.refresh_minimized();
+        self.window_host.window_geometry.last_fullscreen = window.fullscreen().is_some();
         self.note_window_frame();
         if !self.window_host.flags.is_settings_window {
             if self.has_any_transport() {

@@ -79,6 +79,7 @@ pub(crate) enum SubPickerAction {
     NewAgent(AgentKind),
     NewCustomAgent(usize),
     NewShell { program: String, args: Vec<String> },
+    GotoRecentDir { path: String, remote: bool },
 }
 
 /// 主题实时预览时的还原快照（按 `Esc` 取消二级主题选择器时还原）。
@@ -1188,6 +1189,54 @@ impl TincApp {
                     ));
                 }
             }
+            SubPickerKind::RecentDirs => {
+                let self_remote_dirs: Vec<String>;
+                let (dirs, remote, current) = if let Some(tab) =
+                    self.tabs_state.tabs.get(self.tabs_state.active)
+                {
+                    let scope = self.dir_scope_for_pane(tab);
+                    let remote = matches!(scope, super::terminal::recent_dirs::DirScope::Remote(_));
+                    let current = if tab.cwd.is_empty() {
+                        None
+                    } else {
+                        let lossy = String::from_utf8_lossy(&tab.cwd);
+                        super::terminal::recent_dirs::normalize_dir(&lossy)
+                    };
+                    let slice: &[String] = match scope {
+                        super::terminal::recent_dirs::DirScope::Local => &self
+                            .tabs_state
+                            .search_state
+                            .shared_history
+                            .recent_local_dirs,
+                        super::terminal::recent_dirs::DirScope::Remote(key) => {
+                            self_remote_dirs = self
+                                .tabs_state
+                                .session_lifecycle
+                                .remote_recent_dirs
+                                .get(&key)
+                                .cloned()
+                                .unwrap_or_default();
+                            &self_remote_dirs
+                        }
+                    };
+                    (slice.to_vec(), remote, current)
+                } else {
+                    (Vec::new(), false, None)
+                };
+                for dir in dirs {
+                    if current.as_deref() == Some(dir.as_str()) {
+                        continue;
+                    }
+                    let (leaf, parent) =
+                        super::terminal::recent_dirs::dir_label(&dir, remote);
+                    items.push((
+                        leaf,
+                        parent,
+                        false,
+                        SubPickerAction::GotoRecentDir { path: dir, remote },
+                    ));
+                }
+            }
         }
 
         let mut scored = Vec::new();
@@ -1448,6 +1497,43 @@ impl TincApp {
                         self.close_command_palette();
                         let cwd = self.active_cwd();
                         self.new_tab_with_shell(cwd, Some((program, args)));
+                    }
+                    SubPickerAction::GotoRecentDir { path, remote } => {
+                        self.close_command_palette();
+                        if shift && !remote {
+                            self.new_tab(path.into_bytes());
+                            return;
+                        }
+                        let Some((pane_id, busy)) =
+                            self.tabs_state.tabs.get(self.tabs_state.active).map(|tab| {
+                                let busy = tab.ended.is_some()
+                                    || tab.modes.has(Modes::ALT_SCREEN)
+                                    || super::ipc_ops::pane_effective_busy(tab).is_some();
+                                (tab.id, busy)
+                            })
+                        else {
+                            return;
+                        };
+                        if busy {
+                            self.show_notice_level(
+                                super::NoticeLevel::Info,
+                                tr(
+                                    "当前终端正在运行程序或处于全屏应用，无法切换目录",
+                                    "The terminal is busy or in a full-screen app; cannot change directory",
+                                )
+                                .to_owned(),
+                            );
+                            return;
+                        }
+                        let bytes = super::terminal::recent_dirs::cd_command_bytes(&path);
+                        self.send_to_pane_transport(
+                            pane_id,
+                            &ToHelper::Input {
+                                tab: pane_id,
+                                bytes,
+                                rest: 0,
+                            },
+                        );
                     }
                 }
             }

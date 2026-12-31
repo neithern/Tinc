@@ -16,7 +16,7 @@ pub struct SettingsView {
     pub nav_scroll: f32,
 }
 
-/// 窗口大小、位置与最大化状态。
+/// 窗口大小、位置、最大化与全屏状态。
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct WindowFrame {
     /// 窗口外框左上角（物理像素）。
@@ -29,6 +29,8 @@ pub struct WindowFrame {
     pub scale: f64,
     /// 是否最大化。
     pub maximized: bool,
+    /// 是否全屏。
+    pub fullscreen: bool,
 }
 
 /// 返回保存终端最近输出的目录：状态文件 `state` 旁的 `terminals/`。

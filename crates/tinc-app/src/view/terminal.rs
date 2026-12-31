@@ -629,18 +629,7 @@ fn draw_pane(
     let band_clip = Rect::new(card.x, view.y, card.w, view.h);
     let (first, cut) = tab.viewport();
     let origin = crate::app::scroll_blit::snap_to_pixel(view.y - cut * lh, frame.scale());
-    enum PaneSelection {
-        None,
-        Rect(u64, u64, usize, usize),
-        Range(crate::app::terminal::Point, crate::app::terminal::Point),
-    }
-    let selection = if let Some((l0, l1, c0, c1)) = app.rect_selection_bounds(tab) {
-        PaneSelection::Rect(l0, l1, c0, c1)
-    } else if let Some((from, to)) = tab.selection_range() {
-        PaneSelection::Range(from, to)
-    } else {
-        PaneSelection::None
-    };
+    let selection = app.selection_bounds(tab);
     let sel_color = if focused {
         p.selection
     } else {
@@ -731,11 +720,14 @@ fn draw_pane(
                 marks.push((0, usize::from(tab.size.cols), p.current_line));
             }
             let selected_cols = match selection {
-                PaneSelection::None => None,
-                PaneSelection::Rect(l0, l1, c0, c1) => {
-                    (number >= l0 && number <= l1).then_some((c0, c1))
-                }
-                PaneSelection::Range(from, to) => {
+                None => None,
+                Some(crate::app::geometry::TermSelectionBounds::Rect {
+                    top,
+                    bottom,
+                    left,
+                    right,
+                }) => (number >= top && number <= bottom).then_some((left, right)),
+                Some(crate::app::geometry::TermSelectionBounds::Range(from, to)) => {
                     if number < from.line || number > to.line {
                         None
                     } else {

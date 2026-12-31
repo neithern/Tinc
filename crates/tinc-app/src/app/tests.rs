@@ -66,3 +66,24 @@ fn visible_theme_entries_curates_four_per_mode_and_keeps_legacy_active() {
     assert!(legacy_dark.contains(&"dusk"));
     assert_eq!(legacy_dark.len(), 5);
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn published_selection_distinguishes_rect_and_range_bounds() {
+    let from = Point { line: 2, col: 4 };
+    let to = Point { line: 5, col: 8 };
+    let linear = PublishedSelection::Terminal {
+        id: 1,
+        bounds: geometry::TermSelectionBounds::Range(from, to),
+    };
+    let rect = PublishedSelection::Terminal {
+        id: 1,
+        bounds: geometry::TermSelectionBounds::Rect {
+            top: 2,
+            bottom: 5,
+            left: 4,
+            right: 8,
+        },
+    };
+    assert_ne!(linear, rect);
+}

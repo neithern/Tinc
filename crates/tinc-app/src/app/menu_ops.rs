@@ -198,6 +198,19 @@ impl TincApp {
                     self.send_to_pane_transport(tab_id, &ToHelper::Clear { tab: tab_id });
                 }
             }
+            MenuCommand::OpenLink => {
+                if let Some(target) = self.tabs_state.header_state.hover_state.context_menu_link.take() {
+                    self.open_link_target(target);
+                }
+            }
+            MenuCommand::CopyLink => {
+                if let Some(target) = self.tabs_state.header_state.hover_state.context_menu_link.take() {
+                    let text = links::copy_link_text(&target);
+                    if let Some(cb) = self.clipboard_mut() {
+                        let _ = cb.set_text(text);
+                    }
+                }
+            }
             MenuCommand::ZoomIn => self.step_zoom(Some(true)),
             MenuCommand::ZoomOut => self.step_zoom(Some(false)),
             MenuCommand::ZoomReset => self.step_zoom(None),
@@ -355,6 +368,11 @@ impl TincApp {
                         Some(winit::window::Fullscreen::Borderless(None))
                     };
                     window.set_fullscreen(next);
+                    let fullscreen = window.fullscreen().is_some();
+                    if fullscreen != self.window_host.window_geometry.last_fullscreen {
+                        self.window_host.window_geometry.last_fullscreen = fullscreen;
+                        self.mark_state_dirty();
+                    }
                 }
             }
             MenuCommand::MinimizeWindow => {
@@ -1182,6 +1200,7 @@ impl TincApp {
 
     pub(super) fn show_context_menu(&mut self, x: f32, y: f32) {
         use crate::menu::PopupEntry;
+        self.tabs_state.header_state.hover_state.context_menu_link = None;
         if self.tabs_state.search_state.command_palette.is_some() {
             return;
         }
@@ -1296,6 +1315,10 @@ impl TincApp {
                 self.focus_pane(at);
             }
         }
+        let context_link = self.link_at_for_context_menu(x, y);
+        if let Some(link) = context_link.as_ref() {
+            self.tabs_state.header_state.hover_state.context_menu_link = Some(link.target.clone());
+        }
         let has_selection = self
             .tabs_state.tabs
             .get(self.tabs_state.active)
@@ -1308,11 +1331,26 @@ impl TincApp {
             let has_out = b.output.is_some_and(|o| tab.block_end(b) > o);
             Some((b.id, has_cmd, has_out))
         });
-        let mut entries: Vec<PopupEntry> = vec![
+        let mut entries: Vec<PopupEntry> = Vec::new();
+        if let Some(link) = context_link.as_ref() {
+            let is_url = matches!(link.target, LinkTarget::Url(_));
+            entries.push(PopupEntry::item(
+                if is_url { tr("打开链接", "Open Link") } else { tr("打开文件", "Open File") },
+                MenuCommand::OpenLink,
+                true,
+            ));
+            entries.push(PopupEntry::item(
+                if is_url { tr("复制链接地址", "Copy Link Address") } else { tr("复制路径", "Copy Path") },
+                MenuCommand::CopyLink,
+                true,
+            ));
+            entries.push(PopupEntry::Separator);
+        }
+        entries.extend([
             PopupEntry::item(tr("复制", "Copy"), MenuCommand::Copy, has_selection),
             PopupEntry::item(tr("粘贴", "Paste"), MenuCommand::Paste, true),
             PopupEntry::item(tr("全选", "Select All"), MenuCommand::SelectAll, true),
-        ];
+        ]);
         if has_selection {
             entries.push(PopupEntry::item(
                 tr("发送选区给 Agent", "Send Selection to Agent"),

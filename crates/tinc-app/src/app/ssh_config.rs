@@ -157,7 +157,7 @@ fn ssh_wild(pattern: &str, name: &str) -> bool {
 
 fn ssh_arguments(text: &str, keyword: &str) -> Vec<String> {
     let mut found = Vec::new();
-    for line in text.lines() {
+    for line in text.trim_start_matches('\u{feff}').lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -175,6 +175,7 @@ fn ssh_arguments(text: &str, keyword: &str) -> Vec<String> {
         });
         found.extend(
             words
+                .take_while(|word| !word.starts_with('#'))
                 .map(|word| word.trim_matches('"'))
                 .filter(|word| !word.is_empty())
                 .map(str::to_owned),
@@ -502,5 +503,22 @@ Host dev-box
         assert_eq!(extract_interactive_ssh_target("ssh -N -L 8080:localhost:80 prod"), None);
         assert_eq!(extract_interactive_ssh_target("ssh -fN prod"), None);
         assert_eq!(extract_interactive_ssh_target("scp file prod:"), None);
+    }
+
+    #[test]
+    fn ssh_config_handles_bom_inline_comments_and_unicode_aliases() {
+        let cfg = "\u{feff}Host 生产机 prod # primary alias\n    HostName 10.0.0.10\nHost \"hash#name\" dev # comment\n";
+        assert_eq!(
+            ssh_config_hosts(cfg),
+            vec!["生产机", "prod", "hash#name", "dev"]
+        );
+        assert_eq!(
+            extract_interactive_ssh_target("ssh 生产机").as_deref(),
+            Some("生产机")
+        );
+        let spec = parse_ssh_url_spec("ssh://user@生产机:2222/work").unwrap();
+        assert_eq!(spec.host_name, "生产机");
+        assert_eq!(spec.cwd, "/work");
+        assert_eq!(spec.ssh_args, vec!["-p", "2222", "--", "user@生产机"]);
     }
 }

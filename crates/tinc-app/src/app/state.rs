@@ -22,6 +22,8 @@ pub(crate) const MIN_HEIGHT: f64 = 240.0;
 pub(crate) const MAX_SEARCH_HISTORY: usize = 30;
 /// 最近连接的远程主机（SSH / Herdr 机器）最多保留的条数（用于菜单置顶）。
 pub(crate) const MAX_RECENT_REMOTES: usize = 8;
+/// 本机终端最近访问目录最多保留的条数（与 `terminal::recent_dirs::MAX_RECENT_DIRS` 对齐）。
+pub(crate) const MAX_RECENT_DIRS: usize = 64;
 
 /// 单个拆分窗格的持久化信息。
 #[derive(Debug, Clone)]
@@ -103,6 +105,8 @@ pub(crate) struct SharedUiState {
     pub recent_remotes: Vec<String>,
     /// 最近连接过的交互式 SSH 目标（含未写入 `~/.ssh/config` 的手动主机与 `ssh://` URL，最新的在前）。
     pub recent_ssh_targets: Vec<String>,
+    /// 本机终端最近访问过的目录（最新的在前）。
+    pub recent_local_dirs: Vec<String>,
     /// 最近一次成功检查更新的 Unix 时间戳（秒，0 表示尚未检查）。
     pub last_update_check_secs: u64,
     /// 是否已向用户展示过一次性的 `tinc` 命令 / Agent Skill 安装提示。
@@ -122,6 +126,8 @@ pub(crate) struct TincState {
     pub recent_remotes: Vec<String>,
     /// 最近连接过的交互式 SSH 目标（含未写入 `~/.ssh/config` 的手动主机与 `ssh://` URL，最新的在前）。
     pub recent_ssh_targets: Vec<String>,
+    /// 本机终端最近访问过的目录（最新的在前）。
+    pub recent_local_dirs: Vec<String>,
     /// 最近一次成功检查更新的 Unix 时间戳（秒，0 表示尚未检查）。
     pub last_update_check_secs: u64,
     /// 是否已向用户展示过一次性的 `tinc` 命令 / Agent Skill 安装提示。
@@ -232,6 +238,12 @@ pub(crate) fn merge_shared_ui_state(
             &current.recent_ssh_targets,
             &target.recent_ssh_targets,
             MAX_RECENT_REMOTES,
+        ),
+        recent_local_dirs: merge_mru(
+            &base.recent_local_dirs,
+            &current.recent_local_dirs,
+            &target.recent_local_dirs,
+            MAX_RECENT_DIRS,
         ),
         last_update_check_secs: current
             .last_update_check_secs
@@ -358,6 +370,7 @@ impl TincState {
         let search_history = parse_string_list(obj, "searchHistory", MAX_SEARCH_HISTORY);
         let recent_remotes = parse_string_list(obj, "recentRemotes", MAX_RECENT_REMOTES);
         let recent_ssh_targets = parse_string_list(obj, "recentSshTargets", MAX_RECENT_REMOTES);
+        let recent_local_dirs = parse_string_list(obj, "recentLocalDirs", MAX_RECENT_DIRS);
         let last_update_check_secs = obj
             .get("lastUpdateCheck")
             .and_then(Json::as_number)
@@ -399,6 +412,7 @@ impl TincState {
                 search_history,
                 recent_remotes,
                 recent_ssh_targets,
+                recent_local_dirs,
                 last_update_check_secs,
                 agent_setup_prompted,
                 last_inline_agent,
@@ -420,6 +434,7 @@ impl TincState {
             search_history,
             recent_remotes,
             recent_ssh_targets,
+            recent_local_dirs,
             last_update_check_secs,
             agent_setup_prompted,
             last_inline_agent,
@@ -483,6 +498,12 @@ impl TincState {
             "recentSshTargets",
             &self.recent_ssh_targets,
             MAX_RECENT_REMOTES,
+        );
+        write_string_list_json(
+            &mut out,
+            "recentLocalDirs",
+            &self.recent_local_dirs,
+            MAX_RECENT_DIRS,
         );
         if let Some(view) = &self.settings_view
             && !view.page.is_empty()
@@ -840,12 +861,17 @@ fn parse_window_frame(obj: &BTreeMap<String, Json>) -> Option<WindowFrame> {
             .get("maximized")
             .and_then(Json::as_bool)
             .unwrap_or(false);
+        let fullscreen = win
+            .get("fullscreen")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
         return Some(WindowFrame {
             position,
             width,
             height,
             scale,
             maximized,
+            fullscreen,
         });
     }
     // 兼容旧版顶层 width/height 字段。
@@ -863,6 +889,7 @@ fn parse_window_frame(obj: &BTreeMap<String, Json>) -> Option<WindowFrame> {
         height,
         scale: 1.0,
         maximized: false,
+        fullscreen: false,
     })
 }
 
@@ -888,7 +915,8 @@ fn write_saved_window_json(out: &mut String, win: &SavedWindow, indent: &str, tr
             frame.height.max(MIN_HEIGHT)
         ));
         out.push_str(&format!("{i2}\"scale\": {:.3},\n", frame.scale.max(0.25)));
-        out.push_str(&format!("{i2}\"maximized\": {}\n", frame.maximized));
+        out.push_str(&format!("{i2}\"maximized\": {},\n", frame.maximized));
+        out.push_str(&format!("{i2}\"fullscreen\": {}\n", frame.fullscreen));
         out.push_str(&format!("{i1}}},\n"));
     }
     out.push_str(&format!("{i1}\"active\": {},\n", win.active));
@@ -983,6 +1011,7 @@ mod tests {
             search_history: vec!["error".to_owned(), "panic".to_owned()],
             recent_remotes: vec!["prod-api".to_owned(), "staging".to_owned()],
             recent_ssh_targets: vec!["deploy@10.0.0.8".to_owned()],
+            recent_local_dirs: vec!["/Users/test/代码".to_owned(), "/tmp".to_owned()],
             last_update_check_secs: 1_798_363_809,
             agent_setup_prompted: true,
             last_inline_agent: Some(crate::app::inline_agent::InlineAgentTarget::Custom(
@@ -1003,6 +1032,7 @@ mod tests {
                         height: 760.0,
                         scale: 2.0,
                         maximized: false,
+                        fullscreen: true,
                     }),
                     active: 0,
                     agent_sidebar_open: true,
@@ -1075,6 +1105,8 @@ mod tests {
         assert_eq!(parsed.search_history, vec!["error", "panic"]);
         assert_eq!(parsed.recent_remotes, vec!["prod-api", "staging"]);
         assert_eq!(parsed.recent_ssh_targets, vec!["deploy@10.0.0.8"]);
+        assert_eq!(parsed.recent_local_dirs, vec!["/Users/test/代码", "/tmp"]);
+        assert_eq!(parsed.windows[0].window.unwrap().fullscreen, true);
         assert_eq!(parsed.last_update_check_secs, 1_798_363_809);
         assert!(parsed.agent_setup_prompted);
         assert_eq!(
@@ -1131,6 +1163,7 @@ mod tests {
         assert!(parsed.windows[0].tabs[0].panes[0].shell.is_none());
         assert!(parsed.windows[0].tabs[0].panes[0].remote_target.is_none());
         assert!(parsed.windows[0].tabs[0].panes[0].ssh.is_none());
+        assert!(!parsed.windows[0].window.unwrap().fullscreen);
         assert!(parsed.search_history.is_empty());
     }
 
@@ -1241,6 +1274,7 @@ mod tests {
             search_history: Vec::new(),
             recent_remotes: Vec::new(),
             recent_ssh_targets: Vec::new(),
+            recent_local_dirs: Vec::new(),
             last_update_check_secs: 0,
             agent_setup_prompted: false,
             last_inline_agent: None,
@@ -1343,6 +1377,7 @@ mod tests {
             search_history: vec!["source-query".to_owned()],
             recent_remotes: vec!["source-host".to_owned()],
             recent_ssh_targets: vec!["deploy@source".to_owned()],
+            recent_local_dirs: vec!["/source/dir".to_owned()],
             last_update_check_secs: 100,
             agent_setup_prompted: true,
             last_inline_agent: Some(crate::app::inline_agent::InlineAgentTarget::Custom(
@@ -1353,6 +1388,7 @@ mod tests {
             search_history: vec!["target-query".to_owned()],
             recent_remotes: vec!["target-host".to_owned()],
             recent_ssh_targets: vec!["deploy@target".to_owned()],
+            recent_local_dirs: vec!["/target/dir".to_owned()],
             last_update_check_secs: 250,
             agent_setup_prompted: false,
             last_inline_agent: Some(crate::app::inline_agent::InlineAgentTarget::Builtin(
@@ -1365,6 +1401,10 @@ mod tests {
         assert_eq!(
             merged.recent_ssh_targets,
             vec!["deploy@source", "deploy@target"]
+        );
+        assert_eq!(
+            merged.recent_local_dirs,
+            vec!["/source/dir", "/target/dir"]
         );
         assert_eq!(merged.last_update_check_secs, 250);
         assert!(merged.agent_setup_prompted);

@@ -644,6 +644,7 @@ fn write_top_right_status(
                 SubPickerKind::TerminalTheme => tr("终端主题", "Terminal Theme"),
                 SubPickerKind::NewAgentTab => tr("新建 Agent", "New Agent"),
                 SubPickerKind::NewShellTab => tr("选择 Shell", "Select Shell"),
+                SubPickerKind::RecentDirs => tr("最近目录", "Recent Directories"),
             };
             out.push_str(title);
             p.text_dim
@@ -705,6 +706,9 @@ fn empty_message(pal: &CommandPaletteState) -> &'static str {
         PaletteMode::GlobalFind => tr("无匹配内容", "No matches"),
         PaletteMode::Blocks => tr("无匹配命令块", "No matching command blocks"),
         PaletteMode::Connect => tr("无匹配目标", "No matching targets"),
+        PaletteMode::SubPicker(SubPickerKind::RecentDirs) => {
+            tr("暂无最近使用的目录", "No recent directories")
+        }
         PaletteMode::SubPicker(_) => tr("无匹配选项", "No matching options"),
     }
 }

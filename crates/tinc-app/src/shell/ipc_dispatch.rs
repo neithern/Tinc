@@ -536,19 +536,32 @@ impl TincShell {
                 slot.app.open_targets(&targets);
             }
             #[cfg(target_os = "linux")]
-            if let Some(token) = activation_token
+            let activated = if let Some(token) = activation_token
                 && let Some(slot) = self.slot(key)
                 && let Some(win) = slot.app.window_host.window.as_ref()
-                && crate::wayland::is_wayland(win)
             {
-                let _ = crate::wayland::activate(
-                    win,
-                    winit::window::ActivationToken::from_raw(token),
-                );
-            }
+                win.set_minimized(false);
+                if crate::wayland::is_wayland(win) {
+                    crate::wayland::activate(
+                        win,
+                        winit::window::ActivationToken::from_raw(token),
+                    )
+                } else {
+                    crate::x11::activate(win, &token)
+                }
+            } else {
+                false
+            };
             #[cfg(not(target_os = "linux"))]
-            let _ = activation_token;
-            self.raise_window(key);
+            let activated = {
+                let _ = activation_token;
+                false
+            };
+            if activated {
+                self.focused_key = Some(key);
+            } else {
+                self.raise_window(key);
+            }
         }
     }
 }

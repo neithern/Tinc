@@ -376,6 +376,18 @@ pub(crate) fn scrollbar_frac_from_y(track: Rect, thumb_h: f32, y: f32, grab: f32
     ((y - grab - track.y) / travel).clamp(0.0, 1.0)
 }
 
+/// 终端窗格当前的有效选区边界（区分矩形列选与普通行选）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TermSelectionBounds {
+    Rect {
+        top: u64,
+        bottom: u64,
+        left: usize,
+        right: usize,
+    },
+    Range(Point, Point),
+}
+
 impl TincApp {
     /// 若指定窗格当前处于矩形（列）选择状态，返回 `(起始行, 结束行, 起始列, 结束列)`。
     pub(crate) fn rect_selection_bounds(&self, tab: &TermTab) -> Option<(u64, u64, usize, usize)> {
@@ -396,9 +408,24 @@ impl TincApp {
         (c0 < c1).then_some((l0, l1, c0, c1))
     }
 
+    /// 返回指定窗格当前的统一选区边界（优先矩形列选，其次普通行选）。
+    pub(crate) fn selection_bounds(&self, tab: &TermTab) -> Option<TermSelectionBounds> {
+        if let Some((top, bottom, left, right)) = self.rect_selection_bounds(tab) {
+            Some(TermSelectionBounds::Rect {
+                top,
+                bottom,
+                left,
+                right,
+            })
+        } else {
+            tab.selection_range()
+                .map(|(from, to)| TermSelectionBounds::Range(from, to))
+        }
+    }
+
     /// 判断指定窗格当前是否存在非空选区（矩形或普通）。
     pub(crate) fn has_selection_for(&self, tab: &TermTab) -> bool {
-        self.rect_selection_bounds(tab).is_some() || tab.selection_range().is_some()
+        self.selection_bounds(tab).is_some()
     }
 
     /// 提取指定窗格的选中文本（矩形选择按行截断尾部空格并以换行拼接）。

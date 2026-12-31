@@ -95,6 +95,15 @@ fn line_cell_width(line: &winc_pty::protocol::Line) -> usize {
         .sum()
 }
 
+/// 将链接目标转换为可复制文本。
+pub(super) fn copy_link_text(target: &LinkTarget) -> String {
+    match target {
+        LinkTarget::Url(uri) => uri.clone(),
+        LinkTarget::LocalPath { path, .. } => path.to_string_lossy().into_owned(),
+        LinkTarget::RemotePath { path, .. } => path.clone(),
+    }
+}
+
 impl TincApp {
     /// 当鼠标在同一终端格内移动且修饰键未变时直接复用上次 `hover_link`，避免重复扫描。
     pub(super) fn link_at_cached(&mut self, x: f32, y: f32) -> Option<HoveredLink> {
@@ -130,7 +139,7 @@ impl TincApp {
         if self.tabs_state.header_state.hover_state.hover_link_key == Some(key) {
             return self.tabs_state.header_state.hover_state.hover_link.clone();
         }
-        let link = self.link_at_cell(tab, line_no, col);
+        let link = self.link_at_cell(tab, line_no, col, false);
         self.tabs_state.header_state.hover_state.hover_link_key = Some(key);
         link
     }
@@ -166,8 +175,24 @@ impl TincApp {
         } else {
             self.pointer.input_state.modifiers.control_key()
         };
-        if !link_mod
-            || self.settings.open
+        if !link_mod {
+            return None;
+        }
+        self.link_at_point(x, y, false)
+    }
+
+    /// 右键菜单探测链接：不要求按住修饰键；本地路径首次命中也允许同步解析。
+    pub(super) fn link_at_for_context_menu(&self, x: f32, y: f32) -> Option<HoveredLink> {
+        self.link_at_point(x, y, true)
+    }
+
+    pub(super) fn link_at_point(
+        &self,
+        x: f32,
+        y: f32,
+        sync_local_resolve: bool,
+    ) -> Option<HoveredLink> {
+        if self.settings.open
             || self.window_host.confirm.is_some()
             || self.in_agent_sidebar(x, y)
         {
@@ -186,10 +211,16 @@ impl TincApp {
             return None;
         };
         let col = ((x - grid.x) / self.theme_state.metrics.terminal_cell).floor().max(0.0) as usize;
-        self.link_at_cell(tab, line_no, col)
+        self.link_at_cell(tab, line_no, col, sync_local_resolve)
     }
 
-    fn link_at_cell(&self, tab: &TermTab, line_no: u64, col: usize) -> Option<HoveredLink> {
+    fn link_at_cell(
+        &self,
+        tab: &TermTab,
+        line_no: u64,
+        col: usize,
+        sync_local_resolve: bool,
+    ) -> Option<HoveredLink> {
         let line = tab.line(line_no)?;
 
         // 1. 优先匹配 OSC 8 超链接。
@@ -305,6 +336,7 @@ impl TincApp {
             col,
             &tab.cwd,
             Arc::clone(&self.window_host.wake),
+            sync_local_resolve,
         ) {
             let spans = expand_wrapped_spans(
                 &group_lines,
@@ -927,6 +959,7 @@ fn local_path_across_cached(
     col: usize,
     cwd: &[u8],
     wake: Arc<dyn Fn() + Send + Sync>,
+    sync_local_resolve: bool,
 ) -> Option<LocalPathAcrossHit> {
     let loc = terminal::locate::location_across(rows, row, col, true)?;
     if loc.path.contains("://") || loc.path.is_empty() || matches!(loc.path.as_str(), "." | "..") {
@@ -949,6 +982,15 @@ fn local_path_across_cached(
             Some((loc.start, loc.end, loc.path, resolved, target_line, target_col))
         }
         Some(None) => None,
+        None if sync_local_resolve => {
+            let (resolved, is_file) = resolve_local_cached_or_sync(&loc.path, cwd)?;
+            let target_line = loc.line.and_then(|v| u32::try_from(v).ok());
+            let target_col = loc.col.and_then(|v| u32::try_from(v).ok());
+            if target_line.is_some() && !is_file {
+                return Some((loc.start, loc.end, loc.path, resolved, None, None));
+            }
+            Some((loc.start, loc.end, loc.path, resolved, target_line, target_col))
+        }
         None => {
             enqueue_link_probe(loc.path, cwd.to_vec(), wake);
             None
@@ -1051,6 +1093,57 @@ mod tests {
         assert_eq!(path, std::fs::canonicalize(&mk_file).unwrap());
         assert_eq!((line, col), (None, None));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn copy_link_text_returns_address_and_path() {
+        assert_eq!(
+            copy_link_text(&LinkTarget::Url("https://example.com/x".into())),
+            "https://example.com/x"
+        );
+        assert_eq!(
+            copy_link_text(&LinkTarget::LocalPath {
+                path: PathBuf::from("/tmp/a b.rs"),
+                line: Some(3),
+                col: None,
+            }),
+            "/tmp/a b.rs"
+        );
+        assert_eq!(
+            copy_link_text(&LinkTarget::RemotePath {
+                pane_id: 1,
+                path: "/srv/app".into(),
+                line: None,
+                col: None,
+            }),
+            "/srv/app"
+        );
+    }
+
+    #[test]
+    fn context_menu_local_path_resolves_synchronously_on_first_hit() {
+        let dir = std::env::temp_dir().join(format!(
+            "tinc_links_ctx_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let file = dir.join("src/app.ts");
+        std::fs::write(&file, "").unwrap();
+        let cwd = dir.to_string_lossy().as_bytes().to_vec();
+        let line = test_line("src/app.ts(12,5): error TS2304");
+        let hit = local_path_across_cached(
+            &[&line],
+            0,
+            2,
+            &cwd,
+            Arc::new(|| {}),
+            true,
+        )
+        .expect("sync context lookup returns hit");
+        assert_eq!(hit.3, std::fs::canonicalize(&file).unwrap());
+        assert_eq!((hit.4, hit.5), (Some(12), Some(5)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

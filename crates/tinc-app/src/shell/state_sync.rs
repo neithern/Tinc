@@ -225,6 +225,7 @@ impl TincShell {
             }
             slot.app.tabs_state.search_state.shared_history.recent_remotes = merged_shared.recent_remotes.clone();
             slot.app.tabs_state.search_state.shared_history.recent_ssh_targets = merged_shared.recent_ssh_targets.clone();
+            slot.app.tabs_state.search_state.shared_history.recent_local_dirs = merged_shared.recent_local_dirs.clone();
             slot.app.tabs_state.search_state.shared_history.last_update_check_secs = merged_shared.last_update_check_secs;
             slot.app.tabs_state.search_state.shared_history.agent_setup_prompted = merged_shared.agent_setup_prompted;
             slot.app.tabs_state.search_state.shared_history.last_inline_agent = merged_shared.last_inline_agent.clone();
@@ -383,6 +384,7 @@ pub(super) fn build_state_for_save(
         existing.search_history = shared_state.search_history;
         existing.recent_remotes = shared_state.recent_remotes;
         existing.recent_ssh_targets = shared_state.recent_ssh_targets;
+        existing.recent_local_dirs = shared_state.recent_local_dirs;
         existing.last_update_check_secs = shared_state.last_update_check_secs;
         existing.agent_setup_prompted = shared_state.agent_setup_prompted;
         existing.last_inline_agent = shared_state.last_inline_agent;
@@ -398,6 +400,7 @@ pub(super) fn build_state_for_save(
         search_history: shared_state.search_history,
         recent_remotes: shared_state.recent_remotes,
         recent_ssh_targets: shared_state.recent_ssh_targets,
+        recent_local_dirs: shared_state.recent_local_dirs,
         last_update_check_secs: shared_state.last_update_check_secs,
         agent_setup_prompted: shared_state.agent_setup_prompted,
         last_inline_agent: shared_state.last_inline_agent,

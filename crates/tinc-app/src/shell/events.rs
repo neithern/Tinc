@@ -536,6 +536,13 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 app.on_modifiers_changed(mods.state());
             }
             WindowEvent::DroppedFile(path) => {
+                #[cfg(target_os = "macos")]
+                if let Some(window) = &app.window_host.window
+                    && let Some((x, y)) = crate::macos::mouse_location(window)
+                {
+                    let zoom = app.ui_zoom_factor();
+                    app.pointer.input_state.mouse = (x / zoom, y / zoom);
+                }
                 #[cfg(all(unix, not(target_os = "macos")))]
                 if let Some(window) = &app.window_host.window
                     && let Some((x, y)) = crate::x11::mouse_location(window)

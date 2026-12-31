@@ -351,6 +351,7 @@ fn filtered_rows(all: &[PopupRow], typed: &str) -> Vec<PopupRow> {
 impl TincApp {
     /// 关闭窗口内弹出菜单。
     pub(crate) fn dismiss_popup(&mut self) {
+        self.tabs_state.header_state.hover_state.context_menu_link = None;
         if self.window_host.popup_menu.take().is_some() {
             self.update_cursor_icon();
             self.request_redraw();

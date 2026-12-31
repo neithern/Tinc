@@ -19,6 +19,8 @@ pub(crate) enum SubPickerKind {
     NewAgentTab,
     /// 使用指定本机 Shell 新建终端标签。
     NewShellTab,
+    /// 跳转到当前终端会话环境的最近使用目录。
+    RecentDirs,
 }
 
 /// 命令面板条目可执行的目标动作。
@@ -84,6 +86,15 @@ pub(crate) const PALETTE_ITEMS: &[PaletteItem] = &[
         group_zh: "导航",
         group_en: "Navigation",
         pinyin: "kuaisuqiehuanmulu ksqhml qiehuanmulu qhml mulu ml cd",
+        macos_only: false,
+    },
+    PaletteItem {
+        cmd: PaletteCmd::SubPicker(SubPickerKind::RecentDirs),
+        zh: "终端：转到最近使用的目录…",
+        en: "Terminal: Go to Recent Directory…",
+        group_zh: "导航",
+        group_en: "Navigation",
+        pinyin: "zhongduanzhuandaozuijinshiyongdemulu zdzdzjsydml zuijinmulu zjml mulu cd recent",
         macos_only: false,
     },
     PaletteItem {

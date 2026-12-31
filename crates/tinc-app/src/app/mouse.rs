@@ -734,6 +734,9 @@ impl TincApp {
 
     /// 处理鼠标按键，按叠层优先级依次分发给确认框、设置页、松开结算、Agent 边栏或主终端区。
     pub fn on_mouse_input(&mut self, state: ElementState, button: MouseButton) {
+        if state == ElementState::Pressed {
+            self.clear_tab_number_hints();
+        }
         let (x, y) = self.pointer.input_state.mouse;
         if state == ElementState::Released
             && button == MouseButton::Left

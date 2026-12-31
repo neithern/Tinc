@@ -777,8 +777,16 @@ pub(crate) fn settings_window_min(zoom: f32) -> (f64, f64) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PublishedSelection {
     Nothing,
-    Terminal { id: u16, from: Point, to: Point },
-    Field { focus: Focus, len: usize, start: usize, end: usize },
+    Terminal {
+        id: u16,
+        bounds: geometry::TermSelectionBounds,
+    },
+    Field {
+        focus: Focus,
+        len: usize,
+        start: usize,
+        end: usize,
+    },
 }
 
 /// 创建 [`TincApp`] 窗口实例所需的初始化参数包。
@@ -887,10 +895,11 @@ impl TincApp {
             height: size.height,
             scale,
             maximized: false,
+            fullscreen: false,
         });
     }
 
-    /// 返回窗口此刻应保存的大小、位置与最大化状态（对齐 Winc `window_frame_now`）。
+    /// 返回窗口此刻应保存的大小、位置、最大化与全屏状态（对齐 Winc `window_frame_now`）。
     fn window_frame_now(&mut self) -> Option<WindowFrame> {
         if self.config.restore_window == Some(false) {
             return None;
@@ -900,19 +909,25 @@ impl TincApp {
         }
         let window = self.window_host.window.as_ref()?;
         let maximized = window.is_maximized();
+        let fullscreen = window.fullscreen().is_some();
         let frame = match self.window_host.window_geometry.window_frame {
             Some(frame) => frame,
-            // 窗口初始即为最大化且尚未记录正常大小时，仍需保存最大化状态。
-            None if maximized => WindowFrame {
+            // 窗口初始即为最大化或全屏且尚未记录正常大小时，仍需保存对应状态。
+            None if maximized || fullscreen => WindowFrame {
                 position: None,
                 width: state::DEFAULT_WIDTH,
                 height: state::DEFAULT_HEIGHT,
                 scale: window.scale_factor(),
-                maximized: true,
+                maximized,
+                fullscreen,
             },
             None => return None,
         };
-        Some(WindowFrame { maximized, ..frame })
+        Some(WindowFrame {
+            maximized,
+            fullscreen,
+            ..frame
+        })
     }
 
     /// 返回当前焦点的输入法组字文本（供零拷贝挂载的 `view/terminal/grid.rs` 使用）。
@@ -1038,6 +1053,13 @@ impl TincApp {
         if self.is_minimized() {
             self.set_display_link_running(false);
         }
+        if let Some(window) = &self.window_host.window {
+            let fullscreen = window.fullscreen().is_some();
+            if fullscreen != self.window_host.window_geometry.last_fullscreen {
+                self.window_host.window_geometry.last_fullscreen = fullscreen;
+                self.mark_state_dirty();
+            }
+        }
         self.refresh_frame_interval();
         self.window_frame_changed();
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -1108,6 +1130,7 @@ impl TincApp {
             self.ime.field_preedit.clear();
             self.pointer.input_state.option_side = (false, false);
             self.pointer.input_state.modifiers = ModifiersState::empty();
+            self.clear_tab_number_hints();
             self.pointer.drag = Drag::None;
             self.runtime_caches.timers.auto_scroll_at = None;
             self.pointer.deferred_header_hit = None;
@@ -1204,8 +1227,8 @@ impl TincApp {
         match self.focus {
             Focus::Terminal => {
                 let tab = self.tabs_state.tabs.get(self.tabs_state.active);
-                match tab.and_then(|t| Some((t.id, t.selection_range()?))) {
-                    Some((id, (from, to))) => PublishedSelection::Terminal { id, from, to },
+                match tab.and_then(|t| Some((t.id, self.selection_bounds(t)?))) {
+                    Some((id, bounds)) => PublishedSelection::Terminal { id, bounds },
                     None => PublishedSelection::Nothing,
                 }
             }
@@ -1238,7 +1261,8 @@ impl TincApp {
         match picked {
             PublishedSelection::Nothing => None,
             PublishedSelection::Terminal { .. } => {
-                let text = self.tabs_state.tabs.get(self.tabs_state.active)?.selected_text_lossy()?;
+                let tab = self.tabs_state.tabs.get(self.tabs_state.active)?;
+                let text = self.selected_text_for(tab, true).ok().flatten()?;
                 let len = text.encode_utf16().count();
                 Some(((0, len), text))
             }

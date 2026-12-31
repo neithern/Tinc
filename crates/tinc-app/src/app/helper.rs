@@ -1296,12 +1296,17 @@ impl TincApp {
                 Event::Cwd(path) => {
                     let mut changed = false;
                     let mut redraw_tab = false;
+                    let mut record_path = None;
                     if let Some(tab) = self.pane_by_id_mut(id)
                         && tab.cwd != path
                     {
+                        record_path = Some(path.clone());
                         tab.cwd = path;
                         changed = true;
                         redraw_tab = tab.name.is_empty() && tab.title.is_empty();
+                    }
+                    if let Some(recorded) = record_path {
+                        self.record_pane_recent_dir(id, &recorded);
                     }
                     if changed {
                         self.mark_state_dirty();

@@ -102,11 +102,12 @@ impl TincApp {
     }
 
     /// 通用高频滚动合帧入口：触控板/精密滚轮常以高于屏幕刷新率的频率上报事件，
-    /// 距上一帧尚不足一个刷新周期时只累计滚动状态并推迟到下一帧边界统一重绘；
-    /// 空闲或已过帧间隔则立即出帧，保持首帧低延迟。
+    /// Wayland 后端交由合成器帧回调自然节流；其他平台距上一帧尚不足一个刷新周期时
+    /// 推迟到下一帧边界统一重绘，空闲或已过帧间隔则立即出帧。
     pub(super) fn schedule_scroll_redraw(&mut self, kind: ScrollRedrawKind) {
         let now = Instant::now();
-        let Some(due) = scroll_redraw_deadline(
+        let Some(due) = scroll_redraw_deadline_for(
+            self.waits_for_wayland_callback(),
             self.runtime_caches.render_cache.window_cache.last_draw,
             now,
             self.frame_interval(),
@@ -255,6 +256,11 @@ impl TincApp {
         {
             self.config.ui_animations != Some(false)
         }
+    }
+
+    /// 是否由 Wayland 合成器的帧回调（`wl_surface::frame`）驱动滚动与连续过渡动画节拍。
+    fn waits_for_wayland_callback(&self) -> bool {
+        self.runtime_caches.render_cache.window_cache.wayland_frame_callback
     }
 
     /// 是否存在可用的硬件 `VSync` 显示链接（采用懒初始化：首次启动动画或高刷合并时再创建）。
@@ -1114,19 +1120,45 @@ impl TincApp {
                 self.ime.last_cursor = self.ime.cursor;
                 if let (Some(window), Some(rect)) = (&self.window_host.window, self.ime.cursor) {
                     let zoom = f64::from(self.ui_zoom_factor());
-                    window.set_ime_cursor_area(
-                        LogicalPosition::new(f64::from(rect.x) * zoom, f64::from(rect.y) * zoom),
-                        LogicalSize::new(
-                            f64::from(rect.w.max(1.0)) * zoom,
-                            f64::from(rect.h.max(1.0)) * zoom,
-                        ),
+                    let position =
+                        LogicalPosition::new(f64::from(rect.x) * zoom, f64::from(rect.y) * zoom);
+                    let size = LogicalSize::new(
+                        f64::from(rect.w.max(1.0)) * zoom,
+                        f64::from(rect.h.max(1.0)) * zoom,
                     );
+                    #[cfg(target_os = "macos")]
+                    let deferred = self
+                        .window_host
+                        .platform_state
+                        .text_input
+                        .as_ref()
+                        .is_some_and(|ctx| {
+                            ctx.defer_initial_area(
+                                position,
+                                size,
+                                self.focus == Focus::Terminal
+                                    && self.ime.preedit.is_empty()
+                                    && self.ime.field_preedit.is_empty(),
+                            )
+                        });
+                    #[cfg(not(target_os = "macos"))]
+                    let deferred = false;
+                    if !deferred {
+                        window.set_ime_cursor_area(position, size);
+                    }
                 }
             }
         }
         self.send_visible_credits();
         #[cfg(target_os = "macos")]
         self.publish_selection();
+        if self.waits_for_wayland_callback()
+            && !self.is_hidden()
+            && !self.window_host.flags.dirty
+            && self.has_active_transition_animation()
+        {
+            self.request_redraw();
+        }
         #[cfg(target_os = "macos")]
         if self.window_host.platform_state.display_link_running
             && !pty_tick
@@ -1179,7 +1211,12 @@ impl TincApp {
             }
         }
 
-        if let Some((_, _, at)) = self.runtime_caches.pending_ssh_drops {
+        if let Some(at) = self
+            .runtime_caches
+            .pending_ssh_drops
+            .as_ref()
+            .map(|batch| batch.due)
+        {
             if now >= at {
                 self.flush_pending_ssh_drops();
                 redraw = true;
@@ -1313,6 +1350,9 @@ impl TincApp {
             }
         }
 
+        if let Some(at) = self.tab_number_hints_tick(now) {
+            due = Some(due.map_or(at, |d| d.min(at)));
+        }
         if let Some(at) = self.runtime_caches.timers.config_save_due {
             if now >= at {
                 self.runtime_caches.timers.config_save_due = None;
@@ -1384,7 +1424,9 @@ impl TincApp {
             redraw = true;
         }
         let use_display_link = self.has_display_link();
+        let use_wayland_callback = !use_display_link && self.waits_for_wayland_callback();
         let mut run_display_link = self.runtime_caches.timers.pty_pending_redraw;
+        let mut request_wayland_frame = false;
         let mut anim_running = false;
         let mut scrollbar_only_redraw = false;
         let mut spinner_only_redraw = false;
@@ -1412,6 +1454,8 @@ impl TincApp {
         if scrollbar_animating || scrollbar_hold_expired {
             if scrollbar_animating && use_display_link {
                 run_display_link = true;
+            } else if scrollbar_animating && use_wayland_callback {
+                request_wayland_frame = true;
             } else {
                 scrollbar_only_redraw = true;
                 if scrollbar_animating {
@@ -1423,6 +1467,8 @@ impl TincApp {
         if anim_running {
             if use_display_link {
                 run_display_link = true;
+            } else if use_wayland_callback {
+                request_wayland_frame = true;
             } else {
                 let next = now + animation_interval;
                 due = Some(due.map_or(next, |d| d.min(next)));
@@ -1434,6 +1480,7 @@ impl TincApp {
         if self.has_active_spinner_animation()
             && !self.has_active_transition_animation()
             && !run_display_link
+            && !request_wayland_frame
             && self.runtime_caches.timers.pty_redraw_at.is_none()
         {
             let targets = self.spinner_targets();
@@ -1518,6 +1565,8 @@ impl TincApp {
                     if self.tooltip_opacity() < 1.0 {
                         if use_display_link {
                             run_display_link = true;
+                        } else if use_wayland_callback {
+                            request_wayland_frame = true;
                         } else {
                             let next = now + animation_interval;
                             due = Some(due.map_or(next, |d| d.min(next)));
@@ -1532,6 +1581,8 @@ impl TincApp {
                     redraw = true;
                 } else if use_display_link {
                     run_display_link = true;
+                } else if use_wayland_callback {
+                    request_wayland_frame = true;
                 } else {
                     let next = now + animation_interval;
                     due = Some(due.map_or(next, |d| d.min(next)));
@@ -1543,16 +1594,22 @@ impl TincApp {
             (&mut self.tabs_state.pane_ui.external_writes, EXTERNAL_WRITE_FLASH),
             (&mut self.tabs_state.pane_ui.bell_flashes, BELL_FLASH),
         ] {
-            let (r, dl, exp) = tick_flash_map(
+            let (r, follows_refresh, exp) = tick_flash_map(
                 map,
                 duration,
                 now,
                 animation_interval,
                 animations,
-                use_display_link,
+                use_display_link || use_wayland_callback,
             );
             redraw |= r;
-            run_display_link |= dl;
+            if follows_refresh {
+                if use_display_link {
+                    run_display_link = true;
+                } else {
+                    request_wayland_frame = true;
+                }
+            }
             if let Some(t) = exp {
                 due = Some(due.map_or(t, |d| d.min(t)));
             }
@@ -1560,6 +1617,7 @@ impl TincApp {
 
         if hidden {
             run_display_link = false;
+            request_wayland_frame = false;
         }
         if use_display_link {
             self.set_display_link_running(run_display_link);
@@ -1568,6 +1626,8 @@ impl TincApp {
                 due = Some(due.map_or(next, |d| d.min(next)));
                 redraw = true;
             }
+        } else if request_wayland_frame {
+            redraw = true;
         }
 
         if let Some(find) = &self.tabs_state.search_state.find {
@@ -1846,7 +1906,7 @@ impl TincApp {
     }
 
     /// 按当前作用域判断局部帧是否被阻塞；设置浮层另需背景快照可用。
-    fn partial_blocked_for_scope(&self) -> bool {
+    pub(super) fn partial_blocked_for_scope(&self) -> bool {
         match self.partial_scope() {
             PartialScope::MainWindow => self.has_blocking_overlay_for_partial_damage(),
             PartialScope::SettingsOverlay => !self.settings_overlay_partial_ready(),
@@ -1992,6 +2052,7 @@ impl TincApp {
                 hover,
                 Some(HeaderHit::Tab(j) | HeaderHit::Close(j) | HeaderHit::Unpin(j)) if j == i
             ));
+            h.u8(self.tab_number_hint(i).map_or(0, |c| c as u8));
             if let Some((id, field)) = self.tabs_state.search_state.rename.as_deref() {
                 if *id == tab.id {
                     h.u8(1).str(field.text());
@@ -2549,6 +2610,20 @@ fn push_animated_dot_damage(
     true
 }
 
+/// 计算滚动重绘需要推迟到的下一帧边界：Wayland 由合成器帧回调自然节流（立即派发），
+/// 其他平台距上一帧不足一个刷新间隔时返回截止时刻，否则立即出帧。
+fn scroll_redraw_deadline_for(
+    waits_for_wayland_callback: bool,
+    last_draw: Option<Instant>,
+    now: Instant,
+    frame_interval: Duration,
+) -> Option<Instant> {
+    if waits_for_wayland_callback {
+        return None;
+    }
+    scroll_redraw_deadline(last_draw, now, frame_interval)
+}
+
 /// 计算滚动重绘需要推迟到的下一帧边界：距上一帧不足一个刷新间隔时返回截止时刻，否则立即出帧。
 fn scroll_redraw_deadline(
     last_draw: Option<Instant>,
@@ -2562,8 +2637,8 @@ fn scroll_redraw_deadline(
 #[cfg(test)]
 mod tests {
     use super::{
-        pty_frame_interval_for, scroll_redraw_deadline, should_defer_pty_vsync,
-        should_redraw_on_unoccluded, should_schedule_agent_anim_wake,
+        pty_frame_interval_for, scroll_redraw_deadline, scroll_redraw_deadline_for,
+        should_defer_pty_vsync, should_redraw_on_unoccluded, should_schedule_agent_anim_wake,
     };
     use crate::app::ScrollRedrawKind;
     use std::time::{Duration, Instant};
@@ -2680,6 +2755,12 @@ mod tests {
         assert_eq!(scroll_redraw_deadline(Some(last), last + interval, interval), None);
         assert_eq!(scroll_redraw_deadline(Some(last), last + interval + Duration::from_millis(2), interval), None);
         assert_eq!(scroll_redraw_deadline(None, now, interval), None);
+        // Wayland 交由合成器帧回调自然节流，不叠加软件定时器推迟。
+        assert_eq!(scroll_redraw_deadline_for(true, Some(last), now, interval), None);
+        assert_eq!(
+            scroll_redraw_deadline_for(false, Some(last), now, interval),
+            Some(last + interval)
+        );
     }
 
     #[test]

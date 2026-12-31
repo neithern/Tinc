@@ -47,3 +47,28 @@ fn shell_quote_path_escapes_spaces_and_single_quotes() {
     assert_eq!(crate::paths::shell_quote_path(Path::new("/tmp/a_b-1.txt")), "/tmp/a_b-1.txt");
     assert_eq!(crate::paths::shell_quote_path(Path::new("/tmp/my file's.txt")), "'/tmp/my file'\\''s.txt'");
 }
+
+#[test]
+fn ssh_target_fingerprint_distinguishes_sessions_and_ps_fallback() {
+    let s1 = SshTarget::Session(SshSession {
+        ssh_args: vec!["-p".into(), "2222".into(), "--".into(), "dev@a".into()],
+        display_host: "a".into(),
+        control_path: None,
+    });
+    let s2 = SshTarget::Session(SshSession {
+        ssh_args: vec!["-p".into(), "22".into(), "--".into(), "dev@b".into()],
+        display_host: "b".into(),
+        control_path: None,
+    });
+    let s1_same = SshTarget::Session(SshSession {
+        ssh_args: vec!["-p".into(), "2222".into(), "--".into(), "dev@a".into()],
+        display_host: "a".into(),
+        control_path: Some("/tmp/s".into()),
+    });
+    assert_eq!(ssh_target_fingerprint(&s1), ssh_target_fingerprint(&s1_same));
+    assert_ne!(ssh_target_fingerprint(&s1), ssh_target_fingerprint(&s2));
+    assert_ne!(
+        ssh_target_fingerprint(&s1),
+        ssh_target_fingerprint(&SshTarget::DetectFromPs)
+    );
+}

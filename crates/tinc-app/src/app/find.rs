@@ -128,7 +128,13 @@ impl TincApp {
         let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
             return;
         };
-        let near = tab.selection_range().map(|(from, _)| from);
+        let near = self.selection_bounds(tab).map(|bounds| match bounds {
+            geometry::TermSelectionBounds::Rect { top, left, .. } => Point {
+                line: top,
+                col: left,
+            },
+            geometry::TermSelectionBounds::Range(from, _) => from,
+        });
         let Ok(Some(selected)) = self.selected_text_for(tab, false) else {
             return;
         };

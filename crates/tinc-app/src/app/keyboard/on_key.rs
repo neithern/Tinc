@@ -10,6 +10,7 @@ impl TincApp {
         if event.state != ElementState::Pressed {
             return;
         }
+        self.tab_number_hints_key(event);
         if self.popup_key(event) {
             return;
         }

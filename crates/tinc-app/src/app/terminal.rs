@@ -6,6 +6,9 @@ pub(crate) mod cursor;
 /// 终端内联图片（Kitty 图形协议）解码与放置状态模块（内化自 Winc `winc-app`）。
 pub(crate) mod images;
 
+/// 按会话环境隔离的最近访问目录历史与安全 `cd` 命令构建。
+pub(crate) mod recent_dirs;
+
 /// 直接零拷贝挂载 `winc-app` 的终端输出网址与位置识别模块（通过符号链接支持 `cargo test` 解析 `locate/tests.rs`）。
 #[allow(dead_code)]
 pub(crate) mod locate;

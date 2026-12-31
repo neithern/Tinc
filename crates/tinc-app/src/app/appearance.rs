@@ -684,6 +684,7 @@ impl TincApp {
                 search_history: self.tabs_state.search_state.shared_history.search_history.clone(),
                 recent_remotes: self.tabs_state.search_state.shared_history.recent_remotes.clone(),
                 recent_ssh_targets: self.tabs_state.search_state.shared_history.recent_ssh_targets.clone(),
+                recent_local_dirs: self.tabs_state.search_state.shared_history.recent_local_dirs.clone(),
                 last_update_check_secs: self.tabs_state.search_state.shared_history.last_update_check_secs,
                 agent_setup_prompted: self.tabs_state.search_state.shared_history.agent_setup_prompted,
                 last_inline_agent: self.tabs_state.search_state.shared_history.last_inline_agent.clone(),
@@ -715,6 +716,7 @@ impl TincApp {
                 || shared.search_history != sync.base_shared_history.search_history
                 || shared.recent_remotes != sync.base_shared_history.recent_remotes
                 || shared.recent_ssh_targets != sync.base_shared_history.recent_ssh_targets
+                || shared.recent_local_dirs != sync.base_shared_history.recent_local_dirs
                 || shared.last_update_check_secs != sync.base_shared_history.last_update_check_secs
                 || shared.agent_setup_prompted != sync.base_shared_history.agent_setup_prompted
                 || shared.last_inline_agent != sync.base_shared_history.last_inline_agent

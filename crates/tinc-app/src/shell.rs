@@ -273,9 +273,6 @@ pub(crate) enum TincEvent {
 struct WindowSlot {
     key: u32,
     app: TincApp,
-    /// 持有 `text_input` 返回的 `InputContext`，确保窗口存活期间 `firstRectForCharacterRange:` 与原生文字事件保持有效。
-    #[cfg(target_os = "macos")]
-    _text_input: Option<std::rc::Rc<crate::macos::InputContext>>,
 }
 
 impl WindowSlot {
@@ -465,6 +462,7 @@ impl TincShell {
             search_history: state.search_history,
             recent_remotes: state.recent_remotes,
             recent_ssh_targets: state.recent_ssh_targets,
+            recent_local_dirs: state.recent_local_dirs,
             last_update_check_secs: state.last_update_check_secs,
             agent_setup_prompted: state.agent_setup_prompted,
             last_inline_agent: state.last_inline_agent,

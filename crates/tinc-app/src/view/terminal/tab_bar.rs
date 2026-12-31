@@ -388,6 +388,36 @@ pub(super) fn draw_header_tabs(
     (track.right() + bar_gap).min(area.right() + bar_gap)
 }
 
+/// 绘制标签的快捷键数字角标，复用关闭按钮槽位并与标签圆角对齐。
+fn draw_tab_number(
+    app: &App,
+    frame: &mut Frame<'_>,
+    close: Rect,
+    digit: char,
+    active: bool,
+    clip: Rect,
+) {
+    const SIZE: f32 = 14.0;
+    let p = &*app.theme_state.palette;
+    let badge = Rect::new(
+        close.x + (close.w - SIZE) / 2.0,
+        close.y + (close.h - SIZE) / 2.0,
+        SIZE,
+        SIZE,
+    );
+    let fill = p.text.alpha(if p.dark { 0.14 } else { 0.09 });
+    frame.rect_clipped(badge, 3.5, fill, clip);
+    let size = app.theme_state.fonts.ui_small;
+    let mut buf = [0u8; 4];
+    let text = digit.encode_utf8(&mut buf);
+    let cap = app.theme_state.metrics.ui.cap_height * (size / app.theme_state.fonts.ui);
+    let baseline = (badge.y + (badge.h + cap) / 2.0).round();
+    let w = frame.measure(Font::ui(size), text);
+    let x = ((badge.x + (badge.w - w) / 2.0) * 2.0).round() / 2.0;
+    let color = if active { p.text } else { p.text_muted };
+    frame.text(Font::ui(size), (x, baseline), text, color, clip);
+}
+
 /// 单个终端标签：底色、状态点、名字、圆底关闭按钮或内联重命名输入框。
 pub(super) fn draw_terminal_tab(
     app: &App,
@@ -496,7 +526,17 @@ pub(super) fn draw_terminal_tab(
 
     let close = tab_close(rect);
     let close_hit = close.intersect(clip);
-    if app.is_tab_pinned(i) {
+    if let Some(digit) = app.tab_number_hint(i) {
+        draw_tab_number(app, frame, close, digit, active, clip);
+        if close_hit.w > 0.0 && close_hit.h > 0.0 {
+            let hit = if app.is_tab_pinned(i) {
+                HeaderHit::Unpin(i)
+            } else {
+                HeaderHit::Close(i)
+            };
+            hits.push((close_hit, hit));
+        }
+    } else if app.is_tab_pinned(i) {
         let on = app.tabs_state.header_state.hover_state.hover == Some(HeaderHit::Unpin(i));
         if on {
             frame.rect_clipped(close, close.h / 2.0, p.hover, clip);

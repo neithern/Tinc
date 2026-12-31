@@ -133,6 +133,15 @@ pub(crate) struct PointerState {
 }
 
 
+/// 顶栏标签快捷编号（`1..9`）角标显隐状态机。
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TabNumberHints {
+    #[default]
+    Hidden,
+    Armed(Instant),
+    Shown,
+}
+
 /// 顶栏命中缓存、标签条滚动/布局与浮动工具栏过渡状态。
 #[derive(Debug)]
 pub(crate) struct HeaderState {
@@ -150,6 +159,8 @@ pub(crate) struct HeaderState {
     pub(crate) tab_area: Rect,
     /// 上一帧各顶栏标签的绘制矩形（用于拖动排序）。
     pub(crate) tab_rects: Vec<Rect>,
+    /// 按住切标签修饰键时顶栏 `1..9` 快捷编号角标状态。
+    pub(crate) tab_number_hints: TabNumberHints,
     /// 悬停工具提示、链接检测、窗口控件与 Hint 模式状态。
     pub(crate) hover_state: Box<HoverState>,
     /// 右上角 Toast 的正文、级别、操作按钮与动画生命周期状态。
@@ -250,6 +261,8 @@ pub(crate) struct HoverState {
     pub(crate) hover_link: Option<HoveredLink>,
     /// 上一次悬停链接检测的缓存键。
     pub(crate) hover_link_key: Option<(u16, u64, usize, bool)>,
+    /// 右键菜单打开时命中的链接/文件路径目标（执行或关闭时清空）。
+    pub(crate) context_menu_link: Option<LinkTarget>,
     /// 键盘 URL/路径 Hint 模式状态（`⇧⌘U`）。
     pub(crate) link_hints: Option<LinkHintState>,
 }
@@ -267,6 +280,8 @@ pub(crate) struct SessionLifecycle {
     pub(crate) restore_state: Option<Box<state::SavedWindow>>,
     /// 已建好 Spawn 但尚在后台读取崩溃回放的窗格（等 `ReplayReady` 后发出）。
     pub(crate) pending_replays: HashMap<u16, PendingReplaySpawn>,
+    /// 远端/容器会话按环境隔离的最近访问目录（仅进程内保留）。
+    pub(crate) remote_recent_dirs: HashMap<String, Vec<String>>,
 }
 
 
@@ -291,6 +306,8 @@ pub(crate) struct SearchState {
 pub(crate) struct WindowCache {
     /// 按当前显示器刷新率缓存的帧间隔（默认 60Hz）。
     pub(crate) frame_interval: Duration,
+    /// 当前窗口是否运行在 Wayland 后端（滚动与连续过渡动画交由合成器帧回调驱动）。
+    pub(crate) wayland_frame_callback: bool,
     /// 缓存的窗口最小化状态。
     pub(crate) minimized: bool,
     /// 缓存的窗口完全遮挡状态（`WindowEvent::Occluded`）。
@@ -335,6 +352,14 @@ pub(crate) struct PaneUiState {
 }
 
 
+/// 多文件拖入 SSH 窗格时的批次聚合状态（校验目标主机未变更后才触发上传）。
+pub(crate) struct PendingSshDrops {
+    pub(crate) pane_id: u16,
+    pub(crate) target_key: String,
+    pub(crate) files: Vec<PathBuf>,
+    pub(crate) due: Instant,
+}
+
 /// Agent 面板节流、批准冷却、SSH 拖入批次与菜单/链接探测等辅助运行时缓存。
 pub(crate) struct RuntimeCaches {
     /// Agent 面板最近一次因 `Frame` 触发缓存失效的时刻。
@@ -344,7 +369,7 @@ pub(crate) struct RuntimeCaches {
     /// Agent 面板「一键批准」点击后的短冷却截止时刻。
     pub(crate) approve_cooldowns: HashMap<u16, Instant>,
     /// 多文件拖入 SSH 窗格时的短时间批次聚合。
-    pub(crate) pending_ssh_drops: Option<(u16, Vec<PathBuf>, Instant)>,
+    pub(crate) pending_ssh_drops: Option<PendingSshDrops>,
     /// 其他已打开的普通终端窗口 `(window_key, 显示标题)`。
     pub(crate) other_windows: Vec<(u32, String)>,
     /// 本窗口最近已处理的后台链接探测代数。
@@ -429,6 +454,8 @@ pub(crate) struct WindowGeometry {
     pub(crate) window_size: (f32, f32),
     /// 最近一次稳定记录的窗口逻辑尺寸与位置。
     pub(crate) window_frame: Option<WindowFrame>,
+    /// 上一次观测到的窗口全屏状态（用于检测系统触发的全屏切换并及时落盘）。
+    pub(crate) last_fullscreen: bool,
     /// 当前窗口四角圆角半径。
     pub(crate) corner_radii: [f32; 4],
 }
@@ -569,6 +596,9 @@ pub(crate) struct PlatformState {
     /// 已公开给 macOS 辅助功能接口的选区标识。
     #[cfg(target_os = "macos")]
     pub(crate) published_selection: Option<PublishedSelection>,
+    /// 持有 `text_input` 返回的 `InputContext`，确保窗口存活期间 `firstRectForCharacterRange:` 与延迟初始化有效。
+    #[cfg(target_os = "macos")]
+    pub(crate) text_input: Option<std::rc::Rc<crate::macos::InputContext>>,
     /// 非 macOS 自绘顶栏窗口控制按钮排布（跟随 GTK/GNOME `button-layout`）。
     #[cfg(not(target_os = "macos"))]
     pub(crate) window_controls: crate::linux_chrome::WindowControls,
@@ -591,6 +621,8 @@ pub(crate) struct SharedHistory {
     pub(crate) recent_remotes: Vec<String>,
     /// 跨窗口共享的最近连接交互式 SSH 目标列表（最新的在前）。
     pub(crate) recent_ssh_targets: Vec<String>,
+    /// 跨窗口共享的本机终端最近访问目录列表（最新的在前）。
+    pub(crate) recent_local_dirs: Vec<String>,
     /// 最近一次成功检查更新的 Unix 时间戳（秒，0 表示尚未检查）。
     pub(crate) last_update_check_secs: u64,
     /// 是否已向用户展示过一次性的 `tinc` 命令 / Agent Skill 安装提示。

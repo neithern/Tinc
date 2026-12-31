@@ -262,6 +262,24 @@ impl TincApp {
         self.request_redraw_with(perf::RedrawCause::Input);
     }
 
+    /// 按指定窗格自身的括号粘贴模式编码并发送粘贴文本（窗格已退出或不存在时忽略）。
+    pub(in crate::app) fn paste_text_to_pane(&mut self, pane_id: u16, text: &str) {
+        let Some(modes) = self
+            .pane_by_id(pane_id)
+            .filter(|p| p.ended.is_none())
+            .map(|p| p.modes)
+        else {
+            return;
+        };
+        let mut bytes = Vec::new();
+        input::paste(text, modes, &mut bytes);
+        if !bytes.is_empty() {
+            self.reset_blink();
+            self.send_bytes_to_pane(pane_id, bytes);
+            self.request_redraw_with(perf::RedrawCause::Input);
+        }
+    }
+
     /// 按各目标窗格各自的括号粘贴模式编码并发送粘贴文本（开启广播输入时同步发送到本标签所有窗格）。
     pub(in crate::app) fn paste_text_to_active(&mut self, text: &str) {
         self.reset_blink();

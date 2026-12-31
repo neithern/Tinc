@@ -151,6 +151,25 @@ impl SshTarget {
     }
 }
 
+/// 计算 SSH 上传目标指纹，用于在多文件拖放聚合窗口内校验目标主机未发生切换。
+fn ssh_target_fingerprint(target: &SshTarget) -> String {
+    match target {
+        SshTarget::Session(s) => {
+            let mut key = String::with_capacity(s.display_host.len() + 32);
+            key.push_str(&s.display_host);
+            key.push('|');
+            for (i, arg) in s.ssh_args.iter().enumerate() {
+                if i > 0 {
+                    key.push('\0');
+                }
+                key.push_str(arg);
+            }
+            key
+        }
+        SshTarget::DetectFromPs => "ps".to_owned(),
+    }
+}
+
 /// 剪贴板图片载荷：PNG 直接使用，TIFF / Linux 剪贴板读取延迟到后台线程执行。
 enum ClipboardImagePayload {
     Png(Vec<u8>),
@@ -771,56 +790,60 @@ impl TincApp {
         false
     }
 
-    /// 处理从 Finder 拖入的文件或目录：SSH 窗格自动上传到远端，本地窗格直接粘贴转义路径。
+    /// 处理从文件管理器拖入的文件或目录：按落点定位分屏窗格，SSH 窗格自动上传到远端，本地窗格定向粘贴转义路径。
     pub(super) fn handle_dropped_file(&mut self, path: &Path) {
-        if self.settings.open || self.window_host.confirm.is_some() {
+        if self.settings.open || self.window_host.confirm.is_some() || self.window_host.flags.crashed {
             return;
         }
-        let Some((pane_id, ended)) = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| (t.id, t.ended.is_some())) else {
+        let (mx, my) = self.pointer.input_state.mouse;
+        let Some((pane_id, ended)) = self.pane_and_rect_at(mx, my).map(|(p, _)| (p.id, p.ended.is_some())) else {
             return;
         };
-        if self.window_host.flags.crashed || ended {
+        if ended {
             return;
         }
-        if self.resolve_pane_ssh(pane_id).is_some() {
+        if let Some(target) = self.resolve_pane_ssh(pane_id) {
+            let target_key = ssh_target_fingerprint(&target);
             // `winit` 会对一次多文件拖放连续派发多个 `DroppedFile` 事件，短窗口聚合避免后者取消前者。
             let deadline = Instant::now() + Duration::from_millis(50);
-            if let Some((cur_pane, files, due)) = &mut self.runtime_caches.pending_ssh_drops {
-                if *cur_pane == pane_id {
-                    files.push(path.to_path_buf());
-                    *due = deadline;
+            if let Some(batch) = &mut self.runtime_caches.pending_ssh_drops {
+                if batch.pane_id == pane_id && batch.target_key == target_key {
+                    batch.files.push(path.to_path_buf());
+                    batch.due = deadline;
                     return;
                 }
                 self.flush_pending_ssh_drops();
             }
-            self.runtime_caches.pending_ssh_drops = Some((pane_id, vec![path.to_path_buf()], deadline));
+            self.runtime_caches.pending_ssh_drops = Some(super::ui_state::PendingSshDrops {
+                pane_id,
+                target_key,
+                files: vec![path.to_path_buf()],
+                due: deadline,
+            });
             return;
         }
         let quoted = format!("{} ", crate::paths::shell_quote_path(path));
-        self.paste_text_to_active(&quoted);
+        self.paste_text_to_pane(pane_id, &quoted);
     }
 
-    /// 排空已到期的多文件 SSH 拖放批次并合并为单次远端上传。
+    /// 排空已到期的多文件 SSH 拖放批次并合并为单次远端上传；若期间窗格已退出或切换主机则安全中止。
     pub(super) fn flush_pending_ssh_drops(&mut self) {
-        let Some((pane_id, files, _)) = self.runtime_caches.pending_ssh_drops.take() else {
+        let Some(batch) = self.runtime_caches.pending_ssh_drops.take() else {
             return;
         };
-        if files.is_empty() {
+        if batch.files.is_empty() {
             return;
         }
-        if let Some(target) = self.resolve_pane_ssh(pane_id) {
-            self.start_remote_upload(pane_id, target, UploadPayload::Files(files));
-        } else {
-            let quoted = files
-                .iter()
-                .map(|p| crate::paths::shell_quote_path(p))
-                .collect::<Vec<_>>()
-                .join(" ")
-                + " ";
-            if self.tabs_state.tabs.get(self.tabs_state.active).is_some_and(|t| t.id == pane_id) {
-                self.paste_text_to_active(&quoted);
-            }
+        if !self.pane_by_id(batch.pane_id).is_some_and(|p| p.ended.is_none()) {
+            return;
         }
+        let Some(target) = self.resolve_pane_ssh(batch.pane_id) else {
+            return;
+        };
+        if ssh_target_fingerprint(&target) != batch.target_key {
+            return;
+        }
+        self.start_remote_upload(batch.pane_id, target, UploadPayload::Files(batch.files));
     }
 
     fn start_remote_upload(&mut self, pane_id: u16, target: SshTarget, payload: UploadPayload) {

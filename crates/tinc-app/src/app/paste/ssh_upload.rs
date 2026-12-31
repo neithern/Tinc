@@ -445,7 +445,13 @@ pub(super) fn upload_to_remote(
             .unwrap_or_default();
         if !status.success() {
             let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_owned();
-            let reason = if !stderr.is_empty() {
+            let reason = if stderr.lines().any(|l| l.trim() == "hostname contains invalid characters") {
+                crate::i18n::tr(
+                    "当前 OpenSSH 客户端不支持该主机名，请在 ~/.ssh/config 中为其设置 ASCII 别名",
+                    "The installed OpenSSH client rejected this host name; define an ASCII Host alias in ~/.ssh/config",
+                )
+                .to_owned()
+            } else if !stderr.is_empty() {
                 stderr
                     .lines()
                     .last()

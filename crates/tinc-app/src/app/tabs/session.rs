@@ -285,6 +285,7 @@ impl TincApp {
         let (pane_rects, _) = layout.compute(body, &pane_ids);
         let mut panes = Vec::with_capacity(saved_tab.panes.len());
         let mut tab_deferred = Vec::new();
+        let mut record_cwds = Vec::with_capacity(pane_ids.len());
         for (pane_idx, (id, saved_pane)) in pane_ids
             .iter()
             .copied()
@@ -319,6 +320,8 @@ impl TincApp {
             pane.name = saved_tab.name.clone();
             pane.shell = pane_shell;
             pane.remote_target = pane_remote_target.as_deref().map(crate::winc_backend::Target::new);
+            let record_cwd = cwd.clone();
+            record_cwds.push((id, record_cwd));
             if immediate {
                 let output_name = self.restore_or_spawn_local_pane(
                     id,
@@ -367,6 +370,9 @@ impl TincApp {
         };
         put_group(&mut self.tabs_state.tabs, index, panes, saved_tab.pane_at);
         self.tabs_state.split_layouts.insert(index, layout);
+        for (pane_id, record_cwd) in record_cwds {
+            self.record_restored_pane_recent_dir(pane_id, &record_cwd);
+        }
         if !tab_deferred.is_empty() {
             self.tabs_state.session_lifecycle.deferred_tab_spawns.push_back(DeferredTabSpawn {
                 pane_ids,
@@ -723,6 +729,7 @@ impl TincApp {
             if let Some(tag) = req.tag.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 self.tabs_state.pane_ui.pane_tags.insert(id, tag.to_owned());
             }
+            let record_cwd = cwd.clone();
             let mut tab = TermTab::new(id, size);
             tab.cwd = cwd;
             tab.shell = explicit_label;
@@ -748,6 +755,7 @@ impl TincApp {
                 self.tabs_state.split_layouts.push(TabLayout::single(id));
                 self.tabs_state.active = self.tabs_state.tabs.len() - 1;
             }
+            self.record_restored_pane_recent_dir(id, &record_cwd);
         }
         self.invalidate_agent_panel_cache();
         self.sync_terminal_sizes();

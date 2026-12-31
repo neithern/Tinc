@@ -67,6 +67,10 @@ pub enum MenuCommand {
     QuickOpenDir,
     /// 清屏与回滚（`⌘K`）。
     Clear,
+    /// 在系统默认应用或编辑器中打开右键菜单命中的链接/文件路径。
+    OpenLink,
+    /// 复制右键菜单命中的链接 URL 或文件路径。
+    CopyLink,
     /// 放大窗口缩放（`⌘+`）。
     ZoomIn,
     /// 缩小窗口缩放（`⌘-`）。
@@ -249,6 +253,8 @@ impl MenuCommand {
             Self::ShowCommands => 60,
             Self::QuickOpenDir => 61,
             Self::Clear => 13,
+            Self::OpenLink => 63,
+            Self::CopyLink => 64,
             Self::ZoomIn => 14,
             Self::ZoomOut => 15,
             Self::ZoomReset => 16,
@@ -484,6 +490,8 @@ impl MenuCommand {
             55 => Self::ReleaseNotes,
             62 => Self::CliManual,
             56 => Self::ToggleFullScreen,
+            63 => Self::OpenLink,
+            64 => Self::CopyLink,
             57 => Self::MinimizeWindow,
             58 => Self::ToggleMaximizeWindow,
             59 => Self::Quit,

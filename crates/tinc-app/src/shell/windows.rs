@@ -19,7 +19,7 @@ const VISIBLE_MARGIN: f64 = 128.0;
 fn place_window(
     frame: Option<WindowFrame>,
     event_loop: &ActiveEventLoop,
-) -> (f64, f64, Option<Position>, bool) {
+) -> (f64, f64, Option<Position>, bool, bool) {
     let monitors: Vec<_> = event_loop
         .available_monitors()
         .map(|m| {
@@ -49,7 +49,13 @@ fn place_window(
             width = width.min(sw / scale);
             height = height.min(sh / scale);
         }
-        return (width.max(MIN_WIDTH), height.max(MIN_HEIGHT), None, false);
+        return (
+            width.max(MIN_WIDTH),
+            height.max(MIN_HEIGHT),
+            None,
+            false,
+            false,
+        );
     };
 
     let margin = VISIBLE_MARGIN * frame.scale;
@@ -85,6 +91,7 @@ fn place_window(
         height.max(MIN_HEIGHT),
         position,
         frame.maximized,
+        frame.fullscreen,
     )
 }
 
@@ -302,24 +309,29 @@ impl TincShell {
         window: Window,
         quick: bool,
         background: bool,
+        fullscreen: bool,
     ) {
         let window = Arc::new(window);
         window.set_ime_allowed(true);
         #[cfg(target_os = "macos")]
-        let text_input = {
+        {
             crate::macos::keep_title_bar_drags(&window);
             crate::macos::expose_selection(&window);
             if quick {
                 crate::macos::configure_quick_window(&window);
             }
             let text_proxy = self.proxy.clone();
-            crate::macos::hook_text_input(&window, move |text| {
-                let _ = text_proxy.send_event(TincEvent::NativeText(key, text));
-            })
-        };
+            app.window_host.platform_state.text_input =
+                crate::macos::hook_text_input(&window, move |text| {
+                    let _ = text_proxy.send_event(TincEvent::NativeText(key, text));
+                });
+        }
         #[cfg(all(unix, not(target_os = "macos")))]
         crate::wayland_dnd::ensure_init(&window, &self.proxy);
-        app.attach_window(window, background);
+        app.attach_window(window.clone(), background);
+        if fullscreen && !quick && !background && !app.window_host.flags.is_settings_window {
+            window.set_fullscreen(Some(winit::window::Fullscreen::Borderless(None)));
+        }
         if !quick && !app.window_host.flags.is_settings_window {
             let mode = if app.has_any_transport() {
                 "first_window_shown (prewarm=attached)"
@@ -328,12 +340,7 @@ impl TincShell {
             };
             self.startup_trace.mark_first_window(mode);
         }
-        self.windows.push(WindowSlot {
-            key,
-            app,
-            #[cfg(target_os = "macos")]
-            _text_input: text_input,
-        });
+        self.windows.push(WindowSlot { key, app });
     }
 
     pub(super) fn spawn_window_inner(
@@ -363,7 +370,7 @@ impl TincShell {
         } else {
             restored.as_ref().and_then(|s| s.window)
         };
-        let (width, height, position, maximized) = place_window(frame, event_loop);
+        let (width, height, position, maximized, fullscreen) = place_window(frame, event_loop);
         let (key, mut app) = self.create_app(font_system, restored, false);
         app.window_host.flags.is_quick_terminal = quick;
         let wayland_transparent = is_wayland_display(event_loop);
@@ -375,7 +382,7 @@ impl TincShell {
             MIN_HEIGHT,
             wayland_transparent,
         )
-            .with_maximized(maximized && cfg!(not(windows)));
+            .with_maximized(maximized && !fullscreen && cfg!(not(windows)));
         #[cfg(all(unix, not(target_os = "macos")))]
         if !self.startup_token_consumed {
             self.startup_token_consumed = true;
@@ -391,7 +398,7 @@ impl TincShell {
         }
         match event_loop.create_window(attrs) {
             Ok(window) => {
-                self.attach_created_window(key, app, window, quick, background);
+                self.attach_created_window(key, app, window, quick, background, fullscreen);
                 if quick {
                     self.quick_key = Some(key);
                 } else if !background {
@@ -488,7 +495,7 @@ impl TincShell {
         );
         match event_loop.create_window(attrs) {
             Ok(window) => {
-                self.attach_created_window(key, app, window, false, false);
+                self.attach_created_window(key, app, window, false, false, false);
                 self.settings_key = Some(key);
                 self.focused_key = Some(key);
                 Some(key)

@@ -142,7 +142,12 @@ pub fn run() {
     {
         let token = std::env::var("XDG_ACTIVATION_TOKEN")
             .ok()
-            .filter(|s| !s.is_empty());
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var("DESKTOP_STARTUP_ID")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+            });
         if ipc::try_forward_activate(&initial_targets, token.as_deref()) {
             return;
         }

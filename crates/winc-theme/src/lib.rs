@@ -282,7 +282,14 @@ pub fn contrast(a: Color, b: Color) -> f32 {
 ///
 /// `min` 不大于 1，或 `fg` 与 `bg` 相同时原样返回，终端程序用相同的字色与底色隐去文字。
 pub fn readable(fg: Color, bg: Color, min: f32) -> Color {
-    if min <= 1.0 || fg == bg || contrast(fg, bg) >= min {
+    if fg == bg {
+        return fg;
+    }
+    ensure_contrast(fg, bg, min)
+}
+
+fn ensure_contrast(fg: Color, bg: Color, min: f32) -> Color {
+    if min <= 1.0 || contrast(fg, bg) >= min {
         return fg;
     }
     let lighter = luminance(fg) > luminance(bg);
@@ -509,6 +516,16 @@ impl Tokens {
 }
 
 impl Palette {
+    /// 危险操作的实色底，悬停时加深，确保白色文字的对比度不低于 4.5。
+    pub fn danger_fill(&self, hovered: bool) -> Color {
+        let base = ensure_contrast(opaque(self.error, self.popup_bg), self.text_on_accent, 4.5);
+        if hovered {
+            mix(BLACK, base, 0.1)
+        } else {
+            base
+        }
+    }
+
     /// 提交图车道与仓库标记共用的颜色顺序，首色为蓝色。
     pub fn git_lane(&self, color: u8) -> Color {
         const ORDER: [usize; 10] = [6, 3, 0, 7, 4, 1, 8, 5, 2, 9];
@@ -1107,3 +1124,22 @@ pub const TRAFFIC_LIGHTS_END: f32 = if cfg!(target_os = "macos") {
 pub const LEFT_BUTTONS_GAP: f32 = (BUTTON - 14.0) + BUTTON_GAP;
 /// 侧栏切换图标的宽度（逻辑像素）。
 pub const SIDEBAR_WIDTH: f32 = 16.0;
+
+#[cfg(test)]
+mod danger_fill_tests {
+    use super::*;
+
+    #[test]
+    fn danger_fill_preserves_contrast_for_bright_error_colors() {
+        let themes = Themes::built_in();
+        let mut dark = (*themes.list(true)[0].palette).clone();
+        dark.error = Color::hex(0xFF9999);
+        assert!(contrast(dark.danger_fill(false), dark.text_on_accent) >= 4.5);
+        assert!(contrast(dark.danger_fill(true), dark.text_on_accent) >= 4.5);
+
+        let mut light = (*themes.list(false)[0].palette).clone();
+        light.error = Color::hex(0xFF9999);
+        assert!(contrast(light.danger_fill(false), light.text_on_accent) >= 4.5);
+        assert!(contrast(light.danger_fill(true), light.text_on_accent) >= 4.5);
+    }
+}
