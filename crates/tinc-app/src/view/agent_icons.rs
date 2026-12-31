@@ -173,6 +173,14 @@ pub(in crate::view) fn draw(
     color: Color,
     clip: Rect,
 ) {
+    if rect
+        .intersect(clip)
+        .intersect(crate::view::damage_clip_rect(frame))
+        .w
+        <= 0.0
+    {
+        return;
+    }
     let px = (rect.w.min(rect.h) * frame.scale()).round().max(1.0) as u32;
     let rgba_color = [
         (color.r * 255.0).round().clamp(0.0, 255.0) as u8,

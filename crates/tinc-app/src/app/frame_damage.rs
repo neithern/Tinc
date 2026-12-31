@@ -6,12 +6,12 @@
 //! L 形脏区被外包盒错误放大为整窗重绘。
 //!
 //! 固定容量内联数组与 `cpui-render` 内部 `Region` 一致，局部帧热路径零堆分配；
-//! 矩形上限对齐 `cpui-render 0.4.3` 的 3 个矩形槽位，避免提交后又被渲染器二次合并。
+//! 矩形上限对齐 `cpui-render` 的 `Renderer::MAX_CHANGED_RECTS`（16），避免提交后又被渲染器二次合并。
 
 use cpui_render::Rect;
 
 /// 单个渲染帧允许保留的最大独立脏区矩形数量；超过后升级为整帧重绘。
-pub(crate) const MAX_PARTIAL_RECTS: usize = 3;
+pub(crate) const MAX_PARTIAL_RECTS: usize = cpui_render::Renderer::MAX_CHANGED_RECTS;
 /// 局部脏区总面积占窗口面积的比例上限；与 `cpui-render` 的 `PARTIAL_LIMIT`（60%）一致。
 const MAX_PARTIAL_AREA_RATIO: f32 = 0.60;
 /// 同水平/垂直带判定容差（逻辑像素）。
@@ -71,6 +71,8 @@ impl DamageRects {
 }
 
 /// 尚未提交到渲染器的待处理帧脏区。
+// 固定容量内联数组避免局部帧热路径临时堆分配，故保留枚举内嵌 DamageRects。
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) enum FrameDamage {
     /// 尚未收集到脏区提示（默认按整帧处理）。
@@ -83,6 +85,7 @@ pub(crate) enum FrameDamage {
 }
 
 /// 经窗口裁剪与面积阈值判定后的最终帧脏区。
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ResolvedDamage {
     /// 提交局部矩形列表并启用 `view` 区域守门。
@@ -281,11 +284,20 @@ mod tests {
         big.add_rect(Rect::new(0.0, 0.0, 1000.0, 650.0));
         assert_eq!(big.resolve(window), ResolvedDamage::Full);
 
-        let mut many = FrameDamage::None;
-        for i in 0..=MAX_PARTIAL_RECTS {
+        let mut max = FrameDamage::None;
+        for i in 0..MAX_PARTIAL_RECTS {
             let off = i as f32 * 30.0;
-            many.add_rect(Rect::new(off, off, 10.0, 10.0));
+            max.add_rect(Rect::new(off, off, 10.0, 10.0));
         }
+        assert!(matches!(max, FrameDamage::Partial(_)));
+
+        let mut many = max;
+        many.add_rect(Rect::new(
+            MAX_PARTIAL_RECTS as f32 * 30.0,
+            MAX_PARTIAL_RECTS as f32 * 30.0,
+            10.0,
+            10.0,
+        ));
         assert_eq!(many, FrameDamage::Full);
     }
 }

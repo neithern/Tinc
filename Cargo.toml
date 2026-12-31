@@ -22,8 +22,9 @@ winc-emoji = { path = "crates/winc-emoji" }
 winc-pty = { path = "crates/winc-pty" }
 
 # 与上游 Winc 对齐的共享第三方依赖
-cpui-render = "0.4.3"
-cpui-icons = "0.4.3"
+# 临时跟踪 cpui dev 分支（cpui 发布含 damage/font 改进的新版本后切回 crates.io 版本）
+cpui-render = { git = "https://github.com/DEEIX-AI/cpui", branch = "dev" }
+cpui-icons = { git = "https://github.com/DEEIX-AI/cpui", branch = "dev" }
 unicode-segmentation = "1"
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 libc = "0.2"

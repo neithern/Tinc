@@ -95,7 +95,8 @@ pub(in crate::view) fn segment_track(
     let track_bg = super::workspace::panel::over(under, p.hover);
     let (raised, edge) = super::workspace::panel::segment_colors(p, track_bg);
     if let Some(slot) = slot {
-        frame.rect_clipped(slot, RADIUS_ROW, edge, clip);
-        frame.rect_clipped(slot.inset(0.5, 0.5), RADIUS_ROW - 0.5, raised, clip);
+        frame.within(clip, |frame| {
+            frame.bordered_rect(slot, cpui_render::Corners::all(RADIUS_ROW), 0.5, edge, raised);
+        });
     }
 }

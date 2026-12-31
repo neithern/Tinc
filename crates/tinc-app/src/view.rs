@@ -241,6 +241,29 @@ pub(crate) fn draw(app: &mut App, frame: &mut Frame<'_>) {
     draw_window_border(app, frame, full, 0.0);
 }
 
+/// 将 `Frame::damage_rect()` 返回的物理像素裁剪范围保守换算为逻辑矩形（向外扩 2 逻辑像素，
+/// 覆盖图标居中取整、物理像素舍入与抗锯齿边缘），用于自绘位图/图标在 partial pass 中的整块跳过。
+pub(in crate::view) fn damage_clip_rect(frame: &Frame<'_>) -> Rect {
+    damage_rect_in_logical(frame.damage_rect(), frame.scale())
+}
+
+fn damage_rect_in_logical(dirty: cpui_render::PixelRect, scale: f32) -> Rect {
+    if dirty.width == 0 || dirty.height == 0 {
+        return Rect::new(0.0, 0.0, 0.0, 0.0);
+    }
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    const MARGIN: f32 = 2.0;
+    let x0 = dirty.x as f32 / scale - MARGIN;
+    let y0 = dirty.y as f32 / scale - MARGIN;
+    let x1 = dirty.x.saturating_add(dirty.width) as f32 / scale + MARGIN;
+    let y1 = dirty.y.saturating_add(dirty.height) as f32 / scale + MARGIN;
+    Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0))
+}
+
 /// 设置浮层打开时，底层背景是否正在播放不能复用背景快照的动画。
 ///
 /// 供 `view::draw_contents` 与局部脏区判定共享，避免两处对“何时缓存 backdrop”的条件漂移。
@@ -1284,11 +1307,9 @@ pub(in crate::view) fn draw_raised_surface(
     clip: Rect,
 ) {
     let (raised, edge) = segment_colors(p, tab_track_bg(p));
-    frame.rect_clipped(rect, radius, edge, clip);
-    let inner = rect.inset(0.5, 0.5);
-    if inner.w > 0.0 && inner.h > 0.0 {
-        frame.rect_clipped(inner, (radius - 0.5).max(0.0), raised, clip);
-    }
+    frame.within(clip, |frame| {
+        frame.bordered_rect(rect, cpui_render::Corners::all(radius), 0.5, edge, raised);
+    });
 }
 
 /// 顶部标签页的圆角半径（与终端窗格 `RADIUS_ISLAND` 保持一致，外层标签轨道按 `+ TRACK_PAD` 同心放大）。
@@ -1799,6 +1820,33 @@ mod tests {
                 assert!((border_off.a - 0.30).abs() < 1e-6);
             }
         }
+    }
+
+    #[test]
+    fn damage_rect_in_logical_expands_physical_clip_conservatively() {
+        use cpui_render::{PixelRect, Rect};
+        let dirty = PixelRect {
+            x: 100,
+            y: 50,
+            width: 200,
+            height: 100,
+        };
+        assert_eq!(
+            super::damage_rect_in_logical(dirty, 2.0),
+            Rect::new(48.0, 23.0, 104.0, 54.0)
+        );
+        assert_eq!(
+            super::damage_rect_in_logical(
+                PixelRect {
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 10,
+                },
+                2.0,
+            ),
+            Rect::new(0.0, 0.0, 0.0, 0.0)
+        );
     }
 
     #[test]

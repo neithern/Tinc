@@ -919,6 +919,7 @@ pub(super) fn draw_images(
 ) {
     let alt = tab.modes.has(Modes::ALT_SCREEN);
     let scale = frame.scale().max(1.0);
+    let damage_clip = crate::view::damage_clip_rect(frame);
     for (placement, img) in tab.images.iter_visible(alt, below_text) {
         let anchor = if placement.alt {
             tab.history.1 + placement.line
@@ -972,7 +973,7 @@ pub(super) fn draw_images(
             }
         };
         let rect = Rect::new(x, y, draw_w, draw_h);
-        let visible = rect.intersect(clip);
+        let visible = rect.intersect(clip).intersect(damage_clip);
         if visible.w <= 0.0 || visible.h <= 0.0 {
             continue;
         }

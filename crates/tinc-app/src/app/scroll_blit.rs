@@ -292,6 +292,8 @@ impl ScrollBlitState {
 }
 
 /// 帧前视口搬移与增量脏区规划结果。
+// 固定容量内联数组避免局部帧热路径临时堆分配，故保留枚举内嵌 DamageRects。
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ScrollBlitPlan {
     /// 可走局部重绘路径：可选的单窗格 `scroll_next_frame` + 少量额外 `damage_next_frame` 矩形。

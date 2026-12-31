@@ -2411,7 +2411,7 @@ fn hash_agent_icon(h: &mut visual_diff::VisualHasher, icon: &crate::app::agent_p
 
 /// 将 `scroll_blit` 的局部脏区与外部局部脏区（如顶栏圆点/转菊花）安全合并。
 ///
-/// 若外部脏区与像素搬移区域 `scroll_area` 相交，或合并后超过 3 槽 / 60% 面积上限，则返回 `None` 退回整帧。
+/// 若外部脏区与像素搬移区域 `scroll_area` 相交，或合并后超过 16 槽 / 60% 面积上限，则返回 `None` 退回整帧。
 fn merge_scroll_blit_with_pending_damage(
     scroll_area: Option<Rect>,
     blit_damage: &frame_damage::DamageRects,
@@ -2617,7 +2617,7 @@ mod tests {
     }
 
     #[test]
-    fn dot_and_blink_damage_stays_partial_within_three_slots() {
+    fn dot_and_blink_damage_stays_partial_within_max_slots() {
         let mut combined = super::frame_damage::FrameDamage::None;
         let header_dot = cpui_render::Rect::new(120.0, 10.0, 14.0, 14.0);
         let sidebar_dot = cpui_render::Rect::new(180.0, 96.0, 13.0, 13.0);
@@ -2661,13 +2661,13 @@ mod tests {
                 .is_none()
         );
 
-        // 3. 超过 3 槽必须退回整帧。
-        let mut three_extra = DamageRects::default();
-        three_extra.push_if_room(Rect::new(10.0, 8.0, 10.0, 10.0));
-        three_extra.push_if_room(Rect::new(200.0, 8.0, 10.0, 10.0));
-        three_extra.push_if_room(Rect::new(400.0, 8.0, 10.0, 10.0));
+        // 3. 合并后超过 16 槽必须退回整帧。
+        let mut too_many = DamageRects::default();
+        for i in 0..super::frame_damage::MAX_PARTIAL_RECTS {
+            assert!(too_many.push_if_room(Rect::new(i as f32 * 40.0, 4.0, 10.0, 10.0)));
+        }
         assert!(
-            super::merge_scroll_blit_with_pending_damage(scroll_area, &blit, &three_extra, window)
+            super::merge_scroll_blit_with_pending_damage(scroll_area, &blit, &too_many, window)
                 .is_none()
         );
     }
@@ -2717,22 +2717,25 @@ mod tests {
             ResolvedDamage::Full => panic!("expected 3 separate dot rects"),
         }
 
-        // 若已有 1 个闪烁光标矩形（剩余 2 槽），3 个圆点自动退化为顶栏/侧栏各 1 个外包盒而不升级为 Full。
+        // 1 个闪烁光标矩形 + 3 个圆点在 16 槽预算内仍保持 4 个独立小矩形。
         let mut d = FrameDamage::None;
         d.add_rect(Rect::new(400.0, 400.0, 10.0, 18.0));
         assert!(super::push_animated_dot_damage(&header, &sidebar, &mut d));
         match d.resolve(window) {
-            ResolvedDamage::Partial(rects) => assert_eq!(rects.len(), 3),
-            ResolvedDamage::Full => panic!("expected bounded degradation without Full"),
+            ResolvedDamage::Partial(rects) => assert_eq!(rects.len(), 4),
+            ResolvedDamage::Full => panic!("expected 4 separate rects within budget"),
         }
 
-        // 4 个圆点超过 3 槽预算时同样退化为 2 个区域外包盒（不升级 Full）。
+        // 槽位只剩 2 个时，4 个圆点退化为顶栏/侧栏各 1 个外包盒且仍不超过 16 槽。
         sidebar.record_union(11, Rect::new(180.0, 220.0, 14.0, 14.0));
         let mut d = FrameDamage::None;
+        for i in 0..14 {
+            d.add_rect(Rect::new(i as f32 * 60.0, 600.0, 10.0, 10.0));
+        }
         assert!(super::push_animated_dot_damage(&header, &sidebar, &mut d));
         match d.resolve(window) {
-            ResolvedDamage::Partial(rects) => assert_eq!(rects.len(), 2),
-            ResolvedDamage::Full => panic!("expected 2 region unions for 4 dots"),
+            ResolvedDamage::Partial(rects) => assert_eq!(rects.len(), 16),
+            ResolvedDamage::Full => panic!("expected 14 rects + 2 region unions"),
         }
     }
 
