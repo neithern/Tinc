@@ -1,4 +1,4 @@
-//! 生成 Tinc 的 10 套核心内置 Agent SVG 图标光栅化数据，供显式 `cargo xtask agent-icons` 使用。
+//! 生成 Tinc 的 9 套核心内置 Agent SVG 图标光栅化数据，供显式 `cargo xtask agent-icons` 使用。
 //!
 //! 每个图标按 64×64（满足 1x/2x/3x Retina 清晰缩放）预光栅化并无损压缩：
 //! - 纯 `currentColor` 单色图标 → 单通道 RLE Alpha 掩码；
@@ -17,7 +17,6 @@ const AGENTS: &[(&str, &str)] = &[
     ("Agy", "agy"),
     ("OpenCode", "opencode"),
     ("Copilot", "copilot"),
-    ("Dsh", "dsh"),
     ("Qoder", "qoder"),
     ("Pi", "pi"),
     ("GrokBuild", "grok"),

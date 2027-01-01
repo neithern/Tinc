@@ -1069,7 +1069,6 @@ impl TincApp {
                 if magic == MAGIC && version == VERSION {
                     self.window_host.flags.ready = true;
                     self.window_host.flags.crashed = false;
-                    self.tabs_state.pane_ui.dsh_seen_tool_blocks.clear();
                     self.restore_session_tabs();
                     self.flush_spawns();
                 } else {
@@ -1160,9 +1159,6 @@ impl TincApp {
                 }
                 if has_remote_signal {
                     self.maybe_probe_remote_capabilities(id);
-                }
-                if self.auto_fold_dsh_tool_blocks(id) && active {
-                    self.runtime_caches.render_cache.scroll_blit.invalidate_content();
                 }
                 if let Some(find) = &mut self.tabs_state.search_state.find
                     && find.tab == id
@@ -1257,13 +1253,12 @@ impl TincApp {
                             tab.store_history(start, lines);
                         }
                         let active = self.is_pane_in_active_tab(id);
-                        let folded = self.auto_fold_dsh_tool_blocks(id);
                         // `TermTab::missing()` 每次仅返回第一段缺失区间（例如先取吸顶行或首段缺口）；
                         // 当前请求收齐且确实写入了新行时继续拉取下一段缺口，避免快速跳转后视口留白。
-                        if active && (folded || (!more && received_any)) {
+                        if active && !more && received_any {
                             self.fetch_missing_history_for(id);
                         }
-                        active || folded
+                        active
                     }
                 }
             }
@@ -1533,10 +1528,6 @@ impl TincApp {
                     tab.status = None;
                     unseen_changed = true;
                 }
-                let folded = self.auto_fold_dsh_tool_blocks(id);
-                if folded && is_active {
-                    self.fetch_missing_history_for(id);
-                }
                 let restored = self.restore_pane_after_command_exit(id, was_busy);
                 if notify_attention {
                     self.request_attention();
@@ -1546,7 +1537,7 @@ impl TincApp {
                 }
                 self.sync_prompt_idle_col(id);
                 self.notify_ipc_waiters(id, WaitEvent::Blocks);
-                is_active || unseen_changed || restored || folded
+                is_active || unseen_changed || restored
             }
             FromHelper::Process { tab: id, name } => {
                 let (clean_name, elevated) = tinc_pty::protocol::decode_process_name(&name);
@@ -1688,66 +1679,6 @@ impl TincApp {
         (None, Vec::new())
     }
 
-    /// 在 `FromHelper::Frame` / `FromHelper::Blocks` 更新后，自动折叠 `acp-tty` 新完成的多行工具块
-    /// （仅当 `tab.line(b.prompt)` 已渲染出 `▸` 工具前缀时折叠，且每块仅默认折叠一次，不覆盖用户手动展开）。
-    fn auto_fold_dsh_tool_blocks(&mut self, id: u16) -> bool {
-        let prefix = crate::agent::TOOL_BLOCK_PREFIX;
-        let Some((live_ids, candidates)) = self.pane_by_id(id).and_then(|tab| {
-            let is_agent = tab
-                .status
-                .as_ref()
-                .and_then(|s| s.app.as_deref())
-                .is_some_and(|app| !app.is_empty())
-                || ipc_ops::pane_agent_name_with_custom(tab, &self.prefs_state.prefs.custom_agents)
-                    .is_some();
-            if !is_agent {
-                return None;
-            }
-            let live: HashSet<u32> = if self.tabs_state.pane_ui.dsh_seen_tool_blocks.is_empty() {
-                HashSet::new()
-            } else {
-                tab.blocks.iter().map(|b| b.id).collect()
-            };
-            let cands: Vec<u32> = tab
-                .blocks
-                .iter()
-                .filter(|b| {
-                    b.exit == Some(0)
-                        && !self.tabs_state.pane_ui.dsh_seen_tool_blocks.contains(&(id, b.id))
-                        && b.output
-                            .zip(b.end)
-                            .is_some_and(|(out, end)| end > out.saturating_add(1))
-                        && tab
-                            .line(b.prompt)
-                            .is_some_and(|line| line.text.trim_start().starts_with(prefix))
-                })
-                .map(|b| b.id)
-                .collect();
-            Some((live, cands))
-        }) else {
-            return false;
-        };
-
-        if !self.tabs_state.pane_ui.dsh_seen_tool_blocks.is_empty() {
-            self.tabs_state.pane_ui.dsh_seen_tool_blocks
-                .retain(|&(pane, bid)| pane != id || live_ids.contains(&bid));
-        }
-        let mut to_fold = Vec::new();
-        for bid in candidates {
-            if self.tabs_state.pane_ui.dsh_seen_tool_blocks.insert((id, bid)) {
-                to_fold.push(bid);
-            }
-        }
-        if !to_fold.is_empty()
-            && let Some(tab) = self.pane_by_id_mut(id)
-        {
-            for bid in to_fold {
-                tab.set_folded(bid, true);
-            }
-            return true;
-        }
-        false
-    }
 }
 
 #[cfg(test)]

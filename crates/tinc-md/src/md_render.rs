@@ -1,4 +1,4 @@
-//! 基于内化 `crates/acp-tty/src/upstream/markdown` 的终端 Markdown 渲染模块。
+//! 终端 Markdown 渲染模块（上游 `markdown` 内化于 `crates/tinc-md/src/upstream/`）。
 //!
 //! 完整复用 Winc 的 `CommonMark` + GFM 解析器（表格、任务列表、删除线、脚注、`> [!NOTE]` 提示块、
 //! 自动链接、emoji 短码、`==高亮==`、CJK 强调修正、内联 HTML 及 `SourceMap`），同时服务两处场景：

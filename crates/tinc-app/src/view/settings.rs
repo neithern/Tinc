@@ -799,10 +799,6 @@ fn setting_desc_for(app: &App, key: SettingKey) -> Option<std::borrow::Cow<'stat
                     "仅检测上报 OSC 7501 的未知 Agent",
                     "Detect unknown Agents emitting OSC 7501",
                 ))),
-                AgentAutoDetectMode::AcpProxy => Some(Cow::Borrowed(tr(
-                    "额外探测支持 ACP 协议的未知 Agent",
-                    "Also probe unknown CLIs for ACP support",
-                ))),
             }
         }
         _ => setting_desc(key).map(Cow::Borrowed),
@@ -1224,7 +1220,6 @@ fn draw_segmented_setting_row(
             let choices = [
                 (AgentAutoDetectMode::Off, tr("关闭", "Off")),
                 (AgentAutoDetectMode::Osc7501, "OSC 7501"),
-                (AgentAutoDetectMode::AcpProxy, tr("可 ACP 代理", "ACP Proxy")),
             ];
             draw_segmented_row(
                 app,

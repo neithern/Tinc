@@ -217,12 +217,7 @@ fn draw_custom_agent_item_row(
 
     name_buf.clear();
     if let Some(agent) = app.prefs_state.prefs.custom_agents.get(idx) {
-        let acp = agent.acp_command.trim();
-        if !acp.is_empty() {
-            name_buf.push_str(acp);
-        } else {
-            name_buf.push_str(&agent.command);
-        }
+        name_buf.push_str(&agent.command);
     }
     let detail_x = name_end + 10.0;
     let detail_w = (max_right - detail_x).max(0.0);

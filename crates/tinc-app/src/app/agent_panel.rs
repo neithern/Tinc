@@ -307,14 +307,12 @@ pub(crate) fn agent_setup_prompt_text(needed: AgentSetupNeeded) -> &'static str 
 /// 待执行后台静默探测的未知本机 Agent 候选。
 enum UnknownProbeCandidate {
     Osc7501 { cmd: String, osc_app: String },
-    Acp { cmd: String },
 }
 
 impl UnknownProbeCandidate {
     fn cmd(&self) -> &str {
-        match self {
-            Self::Osc7501 { cmd, .. } | Self::Acp { cmd } => cmd,
-        }
+        let Self::Osc7501 { cmd, .. } = self;
+        cmd
     }
 }
 
@@ -331,7 +329,6 @@ enum DiscoveredAgentDisposition {
 
 fn classify_discovered_agent(
     mode: settings::AgentAutoDetectMode,
-    is_acp: bool,
     is_settings_window: bool,
     blocking_toast: bool,
     has_room: bool,
@@ -339,8 +336,7 @@ fn classify_discovered_agent(
 ) -> DiscoveredAgentDisposition {
     let allowed_by_mode = match mode {
         settings::AgentAutoDetectMode::Off => false,
-        settings::AgentAutoDetectMode::Osc7501 => !is_acp,
-        settings::AgentAutoDetectMode::AcpProxy => true,
+        settings::AgentAutoDetectMode::Osc7501 => true,
     };
     if !allowed_by_mode || is_settings_window || !has_room || duplicate {
         return DiscoveredAgentDisposition::Drop;
@@ -406,11 +402,9 @@ pub(crate) struct AgentPanelUi {
     cached_tab_headers: HashMap<u16, TabHeaderMeta>,
     /// 状态指示动画的连续相位基准时刻。
     anim_epoch: Instant,
-    /// 本次运行已执行过 `--help` 参数提取 / ACP 握手的未知命令集合（每个命令至多探测一次）。
+    /// 本次运行已执行过 `--help` 参数提取的未知命令集合（每个命令至多探测一次）。
     probed_unknown_cmds: std::collections::HashSet<String>,
-    /// 非 OSC 7501 未知命令在各窗格的首次观察 `(cmd_lower, first_seen)`（用于驻留门控后再触发 ACP 探测）。
-    acp_probe_seen: HashMap<u16, (String, Instant)>,
-    /// 后台静默探测自定义 Agent 的结果通道（`None` 表示 ACP 握手未通过或无结果）。
+    /// 后台静默探测自定义 Agent 的结果通道（`None` 表示探测无结果）。
     discovery_probe_rx: Option<std::sync::mpsc::Receiver<Option<settings::prefs::CustomAgentConfig>>>,
     /// 探测已完成但被高优先级 Toast 暂时遮挡的发现结果；遮挡解除后再弹一次「一键添加」Toast。
     pub(super) pending_discovered_agent: Option<settings::prefs::CustomAgentConfig>,
@@ -452,7 +446,6 @@ impl Default for AgentPanelUi {
             cached_tab_headers: HashMap::new(),
             anim_epoch: Instant::now(),
             probed_unknown_cmds: std::collections::HashSet::new(),
-            acp_probe_seen: HashMap::new(),
             discovery_probe_rx: None,
             pending_discovered_agent: None,
             agent_setup_probe_started: false,
@@ -627,14 +620,11 @@ impl TincApp {
             return SnapshotSyncOutcome::default();
         }
         let now = Instant::now();
-        const ACP_PROBE_DWELL: Duration = Duration::from_secs(2);
         let mut live_ids = std::mem::take(&mut self.tabs_state.agent_panel.scratch_live_ids);
         live_ids.clear();
         let mut panel_changed = false;
         let mut newly_done_notifies: Vec<(Option<String>, String)> = Vec::new();
         let mut probe_candidate: Option<UnknownProbeCandidate> = None;
-        let mut next_acp_dwell_due: Option<Instant> = None;
-        let mut acp_seen_live: Vec<u16> = Vec::new();
         let mut saw_local_agent = false;
         let detect_mode = self.prefs_state.prefs.agent_auto_detect;
         let can_probe_unknown = !self.window_host.flags.is_settings_window
@@ -682,60 +672,24 @@ impl TincApp {
                 {
                     saw_local_agent = true;
                 }
-                // 未知本机 Agent 发现：优先 OSC 7501 `app`；否则在连续驻留 ≥ 2s 后静默探测 ACP 支持。
+                // 未知本机 Agent 发现：依据 OSC 7501 `app` 提取候选。
                 if can_probe_unknown
                     && agent_kind.is_none()
                     && pane.remote_target.is_none()
                     && !self.pane_has_ssh_control(pane.id)
                     && !ipc_ops::is_remote_or_container_pane(pane)
-                {
-                    if let Some((cmd, osc_app)) = ipc_ops::osc7501_unknown_agent_candidate(
+                    && let Some((cmd, osc_app)) = ipc_ops::osc7501_unknown_agent_candidate(
                         pane,
                         &self.prefs_state.prefs.custom_agents,
-                    ) {
-                        if probe_candidate.is_none()
-                            && !self
-                                .tabs_state
-                                .agent_panel
-                                .probed_unknown_cmds
-                                .contains(&cmd.to_ascii_lowercase())
-                        {
-                            probe_candidate = Some(UnknownProbeCandidate::Osc7501 { cmd, osc_app });
-                        }
-                    } else if detect_mode == settings::AgentAutoDetectMode::AcpProxy
-                        && let Some(cmd) = ipc_ops::acp_unknown_agent_candidate(
-                            pane,
-                            &self.prefs_state.prefs.custom_agents,
-                        )
-                    {
-                        let key = cmd.to_ascii_lowercase();
-                        if !self
-                            .tabs_state
-                            .agent_panel
-                            .probed_unknown_cmds
-                            .contains(&key)
-                        {
-                            acp_seen_live.push(pane.id);
-                            let entry = self
-                                .tabs_state
-                                .agent_panel
-                                .acp_probe_seen
-                                .entry(pane.id)
-                                .or_insert_with(|| (key.clone(), now));
-                            if entry.0 != key {
-                                *entry = (key, now);
-                            }
-                            let due = entry.1 + ACP_PROBE_DWELL;
-                            if now >= due {
-                                if probe_candidate.is_none() {
-                                    probe_candidate = Some(UnknownProbeCandidate::Acp { cmd });
-                                }
-                            } else {
-                                next_acp_dwell_due =
-                                    Some(next_acp_dwell_due.map_or(due, |d| d.min(due)));
-                            }
-                        }
-                    }
+                    )
+                    && probe_candidate.is_none()
+                    && !self
+                        .tabs_state
+                        .agent_panel
+                        .probed_unknown_cmds
+                        .contains(&cmd.to_ascii_lowercase())
+                {
+                    probe_candidate = Some(UnknownProbeCandidate::Osc7501 { cmd, osc_app });
                 }
                 if transition.became_done_unread {
                     newly_done_notifies.push((agent_name.clone(), pane.label().to_owned()));
@@ -775,28 +729,6 @@ impl TincApp {
 
         if retain_live_snapshots(&mut self.tabs_state.agent_panel.cached_snapshots, &live_ids) {
             panel_changed = true;
-        }
-        if detect_mode != settings::AgentAutoDetectMode::AcpProxy {
-            self.tabs_state.agent_panel.acp_probe_seen.clear();
-        } else if can_probe_unknown {
-            self.tabs_state
-                .agent_panel
-                .acp_probe_seen
-                .retain(|id, _| acp_seen_live.contains(id));
-        } else {
-            self.tabs_state
-                .agent_panel
-                .acp_probe_seen
-                .retain(|id, _| live_ids.contains(id));
-        }
-        if probe_candidate.is_none()
-            && let Some(due) = next_acp_dwell_due
-        {
-            self.runtime_caches.agent_panel_inval_due = Some(
-                self.runtime_caches
-                    .agent_panel_inval_due
-                    .map_or(due, |d| d.min(due)),
-            );
         }
         self.tabs_state.agent_panel
             .status_trackers
@@ -845,7 +777,7 @@ impl TincApp {
         }
     }
 
-    /// 针对未配置的本机 Agent 启动后台静默探测（OSC 7501 提取参数，非 OSC 7501 执行 ACP `--help` + `initialize` 验真）。
+    /// 针对未配置的本机 Agent 启动后台静默探测（依据 OSC 7501 `app` 提取参数）。
     fn maybe_start_discovered_agent_probe(&mut self, candidate: Option<UnknownProbeCandidate>) {
         let Some(candidate) = candidate else {
             return;
@@ -854,14 +786,8 @@ impl TincApp {
         let probed_key = candidate.cmd().to_ascii_lowercase();
         let wake = Arc::clone(&self.window_host.wake);
         if crate::worker::run_blocking(move || {
-            let discovered = match candidate {
-                UnknownProbeCandidate::Osc7501 { cmd, osc_app } => {
-                    Some(settings::prefs::probe_discovered_agent_cli(&cmd, &osc_app))
-                }
-                UnknownProbeCandidate::Acp { cmd } => {
-                    settings::prefs::probe_acp_unknown_agent_cli(&cmd)
-                }
-            };
+            let UnknownProbeCandidate::Osc7501 { cmd, osc_app } = candidate;
+            let discovered = Some(settings::prefs::probe_discovered_agent_cli(&cmd, &osc_app));
             let _ = tx.send(discovered);
             wake();
         }) {
@@ -912,7 +838,6 @@ impl TincApp {
     ) -> DiscoveredAgentDisposition {
         classify_discovered_agent(
             self.prefs_state.prefs.agent_auto_detect,
-            config.has_acp_command(),
             self.window_host.flags.is_settings_window,
             self.has_blocking_agent_toast(false),
             self.prefs_state.prefs.custom_agents.len() < settings::prefs::MAX_CUSTOM_AGENTS,
@@ -926,25 +851,12 @@ impl TincApp {
 
     /// 展示「一键添加」发现 Toast。
     fn show_discovered_agent_notice(&mut self, config: settings::prefs::CustomAgentConfig) {
-        let is_acp = config.has_acp_command();
-        let msg = if is_acp {
-            crate::i18n::tr_fmt!(
-                "检测到支持 ACP 的 Agent「{}」",
-                "Detected ACP-capable Agent \"{}\""
-                ; config.name
-            )
-        } else {
-            crate::i18n::tr_fmt!(
-                "检测到未配置的 Agent「{}」",
-                "Detected unconfigured Agent \"{}\""
-                ; config.name
-            )
-        };
-        let btn_label = if is_acp {
-            tr("按 ACP 添加", "Add as ACP")
-        } else {
-            tr("一键添加", "Add")
-        };
+        let msg = crate::i18n::tr_fmt!(
+            "检测到未配置的 Agent「{}」",
+            "Detected unconfigured Agent \"{}\""
+            ; config.name
+        );
+        let btn_label = tr("一键添加", "Add");
         self.show_notice_with_action(
             NoticeLevel::Info,
             msg,

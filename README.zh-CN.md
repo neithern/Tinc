@@ -36,10 +36,10 @@ Tinc 的终端与渲染实现基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/
 ## 核心特性
 
 ### AI Agent 协作
-- **行内快捷指令（`?`）**：空提示符按 `?`（或自定义快捷键）原位呼出输入条，向 10 种内置 Agent（Claude Code、Codex、Antigravity、OpenCode、Copilot、DeepSeek、Qoder、Pi / Pig、Grok Build、Kimi）及自定义 CLI Agent 发送单次指令；支持 `Tab` 切换目标、同窗格续接对话以及自动附带上一条失败命令上下文。
-- **自动发现与自定义 Agent**：默认按 **OSC 7501** 自动识别未配置的 CLI Agent（可在设置中切换为「关闭 / OSC 7501 / 可 ACP 代理」），在后台静默探测其参数能力并弹出 Toast 一键添加；自定义 Agent 与内置 Agent 一样在标签页与侧边栏显示彩色字母徽标。
+- **行内快捷指令（`?`）**：空提示符按 `?`（或自定义快捷键）原位呼出输入条，向 9 种内置 Agent（Claude Code、Codex、Antigravity、OpenCode、Copilot、Qoder、Pi / Pig、Grok Build、Kimi）及自定义 CLI Agent 发送单次指令；支持 `Tab` 切换目标、同窗格续接对话以及自动附带上一条失败命令上下文。
+- **自动发现与自定义 Agent**：默认按 **OSC 7501** 自动识别未配置的 CLI Agent（可在设置中切换为「关闭 / OSC 7501」），在后台静默探测其参数能力并弹出 Toast 一键添加；自定义 Agent 与内置 Agent 一样在标签页与侧边栏显示彩色字母徽标。
 - **Agent 状态边栏（`⇧⌘A`）**：单行紧凑监控本地、SSH、Docker 与 Herdr 窗格中的 Agent 状态（Logo + 标题 + 统一 7px 状态圆点 + 底部进度条，空闲 Agent 不误亮忙碌圆点），支持一键批准、**窗格写入锁定（`⇧⌘L`）**与**一键发送给 Agent（`⇧⌘E`）**。
-- **内置 MCP、CLI 与独立 `acp-tty`**：内置 `tinc mcp`（9 个终端控制工具）、`tinc` 自动化 CLI、`tinc skill` 一键配置，以及独立零 GUI 的通用 ACP 流式桥接工具 `acp-tty`（Markdown 由 `tinc-pty` / `tinc-md` 进程内渲染）。
+- **内置 MCP 与 CLI**：内置 `tinc mcp`（9 个终端控制工具）、`tinc` 自动化 CLI 与 `tinc skill` 一键配置。
 
 ### 现代终端与会话保活
 - **命令块与高效导航**：长输出命令吸顶、命令块折叠与一键复制、单窗格（`⌘F`）与全局（`⇧⌘F`）查找、`⌘/Ctrl+点击` 跳行/目录、键盘 Hint 模式（`⇧⌘U`）。
@@ -107,13 +107,6 @@ hc machine add user@host
 | `tinc skill` | 安装或导出 Agent Skill |
 | `tinc focus` / `close` / `clear` / `zoom` / `rename` / `tag` / `status` | 窗格焦点、生命周期、布局与标签状态控制 |
 
-### `acp-tty` 独立工具
-| 命令 | 说明 |
-| :--- | :--- |
-| `acp-tty [--agent <id> \| --cmd <prog> [args]] [prompt]` | 连接任意 stdio ACP 服务，提供交互式 TUI 或单次执行 |
-| `acp-tty list [--json] [--probe]` | 列出本机 ACP 服务并可选探活能力 |
-| `acp-tty probe [<id> \| --cmd ...]` | 探活指定 ACP 服务 |
-
 ### 语义终端协议
 | 协议 | 用途 |
 | :--- | :--- |
@@ -137,14 +130,14 @@ git clone https://github.com/neithern/Tinc.git
 cd Tinc
 
 cargo xtask check-links
-cargo build -p tinc-cli -p tinc-gui -p tinc-pty -p acp-tty
-cargo test -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app -p acp-tty -p xtask
+cargo build -p tinc-cli -p tinc-gui -p tinc-pty
+cargo test -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app -p xtask
 ```
 
 ### 打包与安装
 - **macOS**：`cargo xtask tinc-app`（`.app`） / `cargo xtask tinc-dmg`（`.dmg`）
 - **Linux**：`cargo xtask linux-install`（安装到 `~/.local`，加 `--system` 安装到 `/usr/local`） / `cargo xtask linux-uninstall`；[GitHub Releases](https://github.com/neithern/Tinc/releases) 亦提供 `x86_64` 与 `aarch64` 的 `.tar.gz`、`.rpm` 与 `.deb` 预构建包
-- **Headless 远端工具包**：`cargo xtask remote-pack`（打包零 GUI 的 `tinc-pty` + `acp-tty`，用于远端服务器）
+- **Headless 远端工具包**：`cargo xtask remote-pack`（打包零 GUI 的 `tinc-pty`，用于远端服务器）
 
 ---
 

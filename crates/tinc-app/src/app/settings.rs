@@ -480,7 +480,7 @@ pub(crate) enum SettingKey {
     AgentNotify,
     /// Agent 终端右侧会话历史跳转竖条（不显示 / 可跳转时）。
     SessionHistory,
-    /// 自动检测未知本机 Agent 的策略（关闭 / OSC 7501 / 可 ACP 代理）。
+    /// 自动检测未知本机 Agent 的策略（关闭 / OSC 7501）。
     AgentAutoDetect,
 }
 
@@ -634,7 +634,7 @@ pub(crate) enum Hit {
     AgentNotify(AgentNotifyMode),
     /// 切换 Agent 终端右侧会话历史跳转竖条（不显示 / 可跳转时）。
     SessionHistory(bool),
-    /// 切换自动检测未知本机 Agent 的策略（关闭 / OSC 7501 / 可 ACP 代理）。
+    /// 切换自动检测未知本机 Agent 的策略（关闭 / OSC 7501）。
     AgentAutoDetect(AgentAutoDetectMode),
     /// 调节下拉终端宽度 `-` / `+`。
     QuickTerminalWidth(bool),

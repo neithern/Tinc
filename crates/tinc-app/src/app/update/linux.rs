@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::i18n::{tr, tr_fmt};
 
-const BINARIES: &[&str] = &["tinc", "tinc-gui", "tinc-pty", "acp-tty"];
+const BINARIES: &[&str] = &["tinc", "tinc-gui", "tinc-pty"];
 static STAGE_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Linux 当前运行实例的安装方式。
@@ -339,7 +339,7 @@ fn find_extracted_stage_dir(extract_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// 将解压后的 `bin/{tinc,tinc-gui,tinc-pty,acp-tty}` 两阶段原子替换到 `bin_dir`（拒绝符号链接逃逸，
+/// 将解压后的 `bin/{tinc,tinc-gui,tinc-pty}` 两阶段原子替换到 `bin_dir`（拒绝符号链接逃逸，
 /// 先全部暂存并设权，再统一 `rename`，避免磁盘满时出现 `tinc` 与 `tinc-pty` 版本不一致）。
 pub(super) fn install_from_stage_dir(stage_dir: &Path, bin_dir: &Path) -> Result<(), String> {
     let src_bin_dir = stage_dir.join("bin");

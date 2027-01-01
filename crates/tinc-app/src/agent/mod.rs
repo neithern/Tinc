@@ -1,7 +1,7 @@
 //! 多 AI Coding Agent 统一抽象、探测、命令构造与集成安装模块。
 //!
 //! 子模块划分：
-//! - [`command`]：交互式 TUI、独立 `acp-tty` 与行内无交互（headless）命令构造及权限/续接策略；
+//! - [`command`]：交互式 TUI 与行内无交互（headless）命令构造及权限/续接策略；
 //! - [`setup`]：Skill 与 MCP 配置探测及一键安装。
 
 pub(crate) mod command;
@@ -11,9 +11,6 @@ use std::path::{Path, PathBuf};
 
 use crate::i18n::tr;
 
-/// `acp-tty` 发出的工具调用命令块首字符前缀（供 Tinc 识别并默认自动折叠多行工具块）。
-pub(crate) const TOOL_BLOCK_PREFIX: char = '▸';
-
 pub(crate) use command::{
     AgentPermissionMode, extra_args_has_session_flag,
     resolve_agent_tui_shell, resolve_custom_agent_tui_shell, resolve_headless_command,
@@ -22,7 +19,7 @@ pub(crate) use setup::{
     detect_installed_agents, install_skill, is_skill_installed, mcp_json_snippet, uninstall_skill,
 };
 
-/// 支持自动集成的核心内置 AI Coding Agent 类型（其余长尾 CLI / ACP Agent 通过自定义 Agent 添加）。
+/// 支持自动集成的核心内置 AI Coding Agent 类型（其余长尾 CLI Agent 通过自定义 Agent 添加）。
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AgentKind {
@@ -36,16 +33,14 @@ pub enum AgentKind {
     OpenCode = 3,
     /// GitHub Copilot CLI (`~/.copilot/`).
     Copilot = 4,
-    /// `DeepSeek` Harness (`dsh`，交互式 TUI 通过内置 `acp-tty --cmd` 桥接运行，`~/.dsh/`).
-    Dsh = 5,
     /// `Qoder CLI` (`qodercli` / `qoder`，`~/.qoder/`).
-    Qoder = 6,
+    Qoder = 5,
     /// `Pi Coding Agent`（`pi`，兼容别名 `pig`，`~/.pi/`）.
-    Pi = 7,
+    Pi = 6,
     /// Grok Build CLI（原 Cursor CLI，`~/.grok/`）。
-    GrokBuild = 8,
+    GrokBuild = 7,
     /// Kimi CLI (`~/.kimi/`).
-    Kimi = 9,
+    Kimi = 8,
 }
 
 /// 单个 Agent 的静态声明式元数据（集中维护，避免多路 `match` 分散在各处）。
@@ -57,7 +52,7 @@ pub(crate) struct AgentSpec {
     pub shared_write_permission_flag: Option<&'static str>,
 }
 
-const SPECS: [AgentSpec; 10] = [
+const SPECS: [AgentSpec; 9] = [
     // Claude
     AgentSpec {
         display_name: "Claude Code",
@@ -98,14 +93,6 @@ const SPECS: [AgentSpec; 10] = [
         headless_continue_flag: Some("--continue"),
         shared_write_permission_flag: None,
     },
-    // Dsh
-    AgentSpec {
-        display_name: "DeepSeek",
-        cli_flag: "dsh",
-        binary_names: &["dsh"],
-        headless_continue_flag: None,
-        shared_write_permission_flag: Some("--permission-mode workspace-write"),
-    },
     // Qoder
     AgentSpec {
         display_name: "Qoder",
@@ -142,13 +129,12 @@ const SPECS: [AgentSpec; 10] = [
 
 impl AgentKind {
     /// 全部内置支持的核心 Agent（按设置页展示顺序）。
-    pub const ALL: [AgentKind; 10] = [
+    pub const ALL: [AgentKind; 9] = [
         AgentKind::Claude,
         AgentKind::Codex,
         AgentKind::Agy,
         AgentKind::OpenCode,
         AgentKind::Copilot,
-        AgentKind::Dsh,
         AgentKind::Qoder,
         AgentKind::Pi,
         AgentKind::GrokBuild,
@@ -172,7 +158,6 @@ impl AgentKind {
     /// 按 CLI 参数短名解析 `AgentKind`。
     pub fn from_cli_flag(flag: &str) -> Option<Self> {
         match flag {
-            "deepseek" | "dsh-tty" => return Some(Self::Dsh),
             "antigravity" | "gemini" => return Some(Self::Agy),
             "qodercli" | "qoder-cli" => return Some(Self::Qoder),
             "pig" => return Some(Self::Pi),
@@ -201,7 +186,6 @@ impl AgentKind {
             "antigravity" | "gemini" | "gemini-cli" => Some(Self::Agy),
             "open-code" => Some(Self::OpenCode),
             "copilot-cli" => Some(Self::Copilot),
-            "deepseek" | "dsh-tty" | "deepseek (tty)" => Some(Self::Dsh),
             "qoder-cli" => Some(Self::Qoder),
             "grok-build" | "grok-cli" | "cursor" | "cursor-cli" => Some(Self::GrokBuild),
             "kimi-cli" => Some(Self::Kimi),
@@ -267,30 +251,6 @@ fn find_agent_binary_in_dirs(kind: AgentKind, dirs: &[PathBuf]) -> Option<(&'sta
         }
     }
     None
-}
-
-/// 查找与当前 `tinc` 同目录（穿透符号链接）或位于 `$PATH` / 常见安装目录中的独立 `acp-tty` 可执行文件。
-pub(crate) fn resolve_acp_tty_binary() -> Option<PathBuf> {
-    static ACP_TTY_BINARY: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    if let Some(cached) = ACP_TTY_BINARY.get()
-        && crate::paths::is_executable_file(cached)
-    {
-        return Some(cached.clone());
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        let real = std::fs::canonicalize(&exe).unwrap_or(exe);
-        if let Some(sibling) = real.parent().map(|d| d.join("acp-tty"))
-            && crate::paths::is_executable_file(&sibling)
-        {
-            let _ = ACP_TTY_BINARY.set(sibling.clone());
-            return Some(sibling);
-        }
-    }
-    let home = home_dir().ok();
-    let dirs = search_path_dirs(home.as_deref());
-    let resolved = crate::paths::find_in_dirs("acp-tty", dirs.iter().map(PathBuf::as_path))?;
-    let _ = ACP_TTY_BINARY.set(resolved.clone());
-    Some(resolved)
 }
 
 /// 使用预先构建好的 `dirs` 检测指定 Agent 是否已安装（供批量探测复用，避免重复切分 `$PATH`）。

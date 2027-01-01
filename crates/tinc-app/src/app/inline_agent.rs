@@ -765,9 +765,8 @@ fn extra_args_requests_machine_output(extra_args: &str) -> bool {
 }
 
 /// 为行内 `?` Agent 无交互命令包裹 `OSC 7502` 标记，由本地 `tinc-pty` 的
-/// `md_filter` 进程内渲染 Markdown（不依赖远端或本地 `acp-tty`）。
+/// `md_filter` 进程内渲染 Markdown。
 ///
-/// - 已经是 `acp-tty` 自身的命令（例如 Dsh / 自定义 ACP Agent）由 `acp-tty` 自行输出标记，不重复包裹；
 /// - 用户 `extra_args` 指定 JSON 等机器格式时跳过，避免破坏机器输出。
 pub(crate) fn wrap_inline_md_render(
     cmd: &str,
@@ -775,10 +774,7 @@ pub(crate) fn wrap_inline_md_render(
     extra_args: &str,
     helper: Option<&std::path::Path>,
 ) -> (String, bool) {
-    if cmd.contains("acp-tty ")
-        || cmd.contains("acp-tty' ")
-        || extra_args_requests_machine_output(extra_args)
-    {
+    if extra_args_requests_machine_output(extra_args) {
         return (cmd.to_owned(), false);
     }
     if !is_remote

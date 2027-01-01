@@ -492,7 +492,7 @@ mod tests {
     fn multicolor_svgs_preserve_official_colors() {
         let size = 32u32;
         let theme_fg = [0x11, 0x11, 0x11, 0xFF];
-        for kind in [AgentKind::Claude, AgentKind::Agy, AgentKind::Dsh] {
+        for kind in [AgentKind::Claude, AgentKind::Agy, AgentKind::Kimi] {
             let rgba = render_icon_rgba(kind, size, theme_fg);
             let has_chroma = rgba
                 .as_chunks::<4>()

@@ -149,15 +149,13 @@ const GENERIC_RUNNER_BINS: &[&str] = &[
     "cargo", "env", "ruby", "perl", "php", "java", "go", "dotnet", "exec", "sudo", "doas", "ssh",
 ];
 
-/// 自动发现或配置中的自定义 CLI / ACP Agent 配置。
+/// 自动发现或配置中的自定义 CLI Agent 配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CustomAgentConfig {
     /// 展示名称（非空，最多 32 字符，忽略大小写去重）。
     pub name: String,
     /// 交互式启动命令（如 `forge` 或 `my-agent --tui`），也是行内 `?` 原生命令前缀与进程匹配来源。
     pub command: String,
-    /// 可选，ACP 启动命令（如 `kiro-cli acp` 或 `qwen --acp`）；非空时交互式新建标签页经 `acp-tty --cmd` 桥接。
-    pub acp_command: String,
     /// 可选，`?` 快捷运行参数（如 `-p`、`--prompt=`、`run`），执行时自动拼接为 `<command> <args> '<prompt>'`。
     pub inline_args: String,
     /// 可选，`?` 快捷运行续接上一轮对话参数（如 `--continue`、`--resume`），续接时自动拼接在快捷运行参数之前。
@@ -205,43 +203,6 @@ impl CustomAgentConfig {
         Self::safe_binary_basename(first)
     }
 
-    /// 是否配置了 ACP 启动命令（非空时新建标签页走 `acp-tty --cmd` 桥接）。
-    pub(crate) fn has_acp_command(&self) -> bool {
-        !self.acp_command.trim().is_empty()
-    }
-
-    /// 校验 `acp_command` 是否可安全拆词并传给 `acp-tty --cmd`（无 Shell 元字符与控制字符，首词非通用 runner）。
-    pub(crate) fn is_safe_acp_command(cmd: &str) -> bool {
-        let trimmed = cmd.trim();
-        if trimmed.is_empty() || trimmed.len() > 160 {
-            return false;
-        }
-        if trimmed.chars().any(char::is_control)
-            || trimmed.bytes().any(|b| {
-                matches!(
-                    b,
-                    b';' | b'\''
-                        | b'"'
-                        | b'`'
-                        | b'$'
-                        | b'|'
-                        | b'&'
-                        | b'('
-                        | b')'
-                        | b'<'
-                        | b'>'
-                        | b'\\'
-                )
-            })
-        {
-            return false;
-        }
-        let Some((prog, _)) = crate::app::terminal::command_words(trimmed) else {
-            return false;
-        };
-        Self::safe_binary_basename(&prog).is_some()
-    }
-
     /// 是否支持在终端行内 `?` 快捷指令中使用（配置了快捷运行参数）。
     pub(crate) fn supports_inline(&self) -> bool {
         !self.inline_args.trim().is_empty()
@@ -283,8 +244,6 @@ pub(crate) enum AgentAutoDetectMode {
     Off,
     /// 仅自动发现主动上报 OSC 7501 状态的未知 Agent（默认）。
     Osc7501,
-    /// 除 OSC 7501 外，静默探测支持 ACP 协议的未知 CLI 并提示按 ACP 代理添加。
-    AcpProxy,
 }
 
 impl AgentAutoDetectMode {
@@ -293,7 +252,6 @@ impl AgentAutoDetectMode {
         match self {
             Self::Off => "off",
             Self::Osc7501 => "osc7501",
-            Self::AcpProxy => "acp",
         }
     }
 
@@ -301,7 +259,6 @@ impl AgentAutoDetectMode {
     pub(crate) fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
             "off" => Self::Off,
-            "acp" | "acp_proxy" | "acp-proxy" | "all" => Self::AcpProxy,
             _ => Self::Osc7501,
         }
     }
@@ -469,7 +426,7 @@ pub(crate) struct TincPrefs {
     pub quick_terminal_hide_on_blur: bool,
     /// Agent 任务完成或需要关注时的通知方式（默认仅提示音）。
     pub agent_notify: AgentNotifyMode,
-    /// 自动检测未知本机 Agent 的策略（关闭 / OSC 7501 / 可 ACP 代理，默认 `Osc7501`）。
+    /// 自动检测未知本机 Agent 的策略（关闭 / OSC 7501，默认 `Osc7501`）。
     pub agent_auto_detect: AgentAutoDetectMode,
     /// 可跳转的 Agent 窗格右侧是否显示会话历史跳转竖条（默认开启）。
     pub session_history: bool,
@@ -503,7 +460,7 @@ pub(crate) struct TincPrefs {
     pub inline_agent_attach_error_context: bool,
     /// 同窗格同目录连续使用快捷指令追问时，是否自动附带续接参数（如 `--continue`，默认 `true`）。
     pub inline_agent_continue: bool,
-    /// 用户手动添加的自定义 CLI / ACP Agent 列表（最多 16 条）。
+    /// 用户手动添加的自定义 CLI Agent 列表（最多 16 条）。
     pub custom_agents: Vec<CustomAgentConfig>,
     /// 相对默认值的稀疏快捷键覆盖表（`action_id -> canonical_chord`，显式禁绑为 `""`）。
     pub shortcuts: BTreeMap<String, String>,
@@ -749,13 +706,6 @@ impl TincPrefs {
                 {
                     continue;
                 }
-                let acp_command = map
-                    .get("acpCommand")
-                    .and_then(winc_config::Json::as_str)
-                    .map(str::trim)
-                    .filter(|s| CustomAgentConfig::is_safe_acp_command(s))
-                    .map(str::to_owned)
-                    .unwrap_or_default();
                 let inline_args = map
                     .get("inlineArgs")
                     .and_then(winc_config::Json::as_str)
@@ -769,7 +719,6 @@ impl TincPrefs {
                 custom_agents.push(CustomAgentConfig {
                     name,
                     command: command.to_owned(),
-                    acp_command,
                     inline_args,
                     continue_args,
                 });
@@ -954,10 +903,6 @@ impl TincPrefs {
                         w.object(|w| {
                             w.field_str("name", &name);
                             w.field_str("command", command);
-                            let acp = agent.acp_command.trim();
-                            if !acp.is_empty() && CustomAgentConfig::is_safe_acp_command(acp) {
-                                w.field_str("acpCommand", acp);
-                            }
                             let args = agent.inline_args.trim();
                             if !args.is_empty() {
                                 w.field_str("inlineArgs", args);

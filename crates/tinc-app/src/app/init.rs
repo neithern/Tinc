@@ -206,7 +206,6 @@ impl TincApp {
                     remote_recent_dirs: HashMap::new(),
                 }),
                 pane_ui: Box::new(PaneUiState {
-                    dsh_seen_tool_blocks: std::collections::HashSet::new(),
                     pane_tags: HashMap::new(),
                     pane_shell_titles: HashMap::new(),
                     pane_command_titles: HashMap::new(),

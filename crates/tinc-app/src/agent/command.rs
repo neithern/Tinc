@@ -122,7 +122,6 @@ pub(crate) fn resolve_login_shell(user_shell: Option<&str>) -> String {
 
 /// 构造用于新建终端标签并直接运行指定 Agent 交互式 TUI 的 `(shell, args)` 启动参数：
 /// 通过用户登录交互式 Shell（`-lic`）先加载 `PATH` 与环境变量，再 `exec` 替换为目标 Agent 进程。
-/// `DeepSeek`（`dsh`）与自定义 ACP Agent 统一通过内置 `acp-tty --app <name> --cmd <command>` 桥接。
 pub fn build_agent_tui_shell(
     kind: AgentKind,
     bin: &str,
@@ -133,14 +132,7 @@ pub fn build_agent_tui_shell(
     } else {
         crate::paths::shell_quote_path(Path::new(bin.trim()))
     };
-    let exec_cmd = if kind == AgentKind::Dsh {
-        let acp_bin = super::resolve_acp_tty_binary()
-            .map(|p| crate::paths::shell_quote_path(&p))
-            .unwrap_or_else(|| "acp-tty".to_owned());
-        format!("exec {acp_bin} --app 'dsh' --cmd {bin_token} --profile acp")
-    } else {
-        format!("exec {bin_token}")
-    };
+    let exec_cmd = format!("exec {bin_token}");
     (
         resolve_login_shell(user_shell),
         vec!["-lic".to_owned(), exec_cmd],
@@ -162,34 +154,12 @@ pub fn resolve_agent_tui_shell(
     build_agent_tui_shell(kind, &bin, user_shell)
 }
 
-/// 按本机环境解析用户自定义 CLI / ACP Agent 的交互式终端启动参数。
-/// 当配置了安全的 `acp_command` 时，统一经内置 `acp-tty --app <app> --cmd <prog> <args...>` 桥接。
+/// 按本机环境解析用户自定义 CLI Agent 的交互式终端启动参数。
 pub fn resolve_custom_agent_tui_shell(
     agent: &crate::app::settings::prefs::CustomAgentConfig,
     user_shell: Option<&str>,
 ) -> (String, Vec<String>) {
-    let acp = agent.acp_command.trim();
-    let exec_cmd = if agent.has_acp_command()
-        && crate::app::settings::prefs::CustomAgentConfig::is_safe_acp_command(acp)
-        && let Some((prog, args)) = crate::app::terminal::command_words(acp)
-    {
-        let acp_bin = super::resolve_acp_tty_binary()
-            .map(|p| crate::paths::shell_quote_path(&p))
-            .unwrap_or_else(|| "acp-tty".to_owned());
-        let app_raw = agent
-            .probe_binary_name()
-            .unwrap_or_else(|| agent.name.trim());
-        let app_token = crate::paths::shell_quote_single(app_raw);
-        let prog_token = crate::paths::shell_quote_path(Path::new(&prog));
-        let mut cmd = format!("exec {acp_bin} --app {app_token} --cmd {prog_token}");
-        for arg in args {
-            cmd.push(' ');
-            cmd.push_str(&crate::paths::shell_quote_single(&arg));
-        }
-        cmd
-    } else {
-        format!("exec {}", agent.command.trim())
-    };
+    let exec_cmd = format!("exec {}", agent.command.trim());
     (
         resolve_login_shell(user_shell),
         vec!["-lic".to_owned(), exec_cmd],
@@ -262,7 +232,6 @@ pub fn build_headless_command(
             None,
         ),
         AgentKind::OpenCode => (Some("run"), None),
-        AgentKind::Dsh => (Some("--profile headless"), None),
     };
 
     let mut cmd = bin_token;
@@ -356,11 +325,6 @@ mod tests {
                 AgentKind::Copilot,
                 "copilot -p 'fix bug'",
                 "copilot --allow-all-tools -p 'fix bug'",
-            ),
-            (
-                AgentKind::Dsh,
-                "dsh --profile headless 'fix bug'",
-                "dsh --profile headless --permission-mode workspace-write 'fix bug'",
             ),
             (
                 AgentKind::Qoder,
@@ -505,17 +469,6 @@ mod tests {
         );
         assert_eq!(
             build_headless_command(
-                AgentKind::Dsh,
-                "dsh",
-                "follow up",
-                AgentPermissionMode::Safe,
-                "",
-                true,
-            ),
-            "dsh --profile headless 'follow up'"
-        );
-        assert_eq!(
-            build_headless_command(
                 AgentKind::Claude,
                 "claude",
                 "follow up",
@@ -539,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn build_agent_tui_shell_covers_direct_and_dsh_acp_bridge() {
+    fn build_agent_tui_shell_execs_direct_agent() {
         let (sh, args) =
             build_agent_tui_shell(AgentKind::Claude, "/opt/bin/claude", Some("/bin/zsh"));
         assert_eq!(sh, "/bin/zsh");
@@ -551,11 +504,9 @@ mod tests {
         let (_, args) = build_agent_tui_shell(AgentKind::OpenCode, "", Some("/bin/zsh"));
         assert_eq!(args, vec!["-lic", "exec opencode"]);
 
-        let (_, dsh_args) =
-            build_agent_tui_shell(AgentKind::Dsh, "/usr/local/bin/dsh", Some("/bin/zsh"));
-        assert_eq!(dsh_args.len(), 2);
-        assert_eq!(dsh_args[0], "-lic");
-        assert!(dsh_args[1].contains("--app 'dsh' --cmd /usr/local/bin/dsh --profile acp"));
+        let (_, qoder_args) =
+            build_agent_tui_shell(AgentKind::Qoder, "/usr/local/bin/qodercli", Some("/bin/zsh"));
+        assert_eq!(qoder_args, vec!["-lic", "exec /usr/local/bin/qodercli"]);
     }
 
     #[test]

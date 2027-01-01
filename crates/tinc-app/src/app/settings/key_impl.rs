@@ -509,7 +509,7 @@ impl SettingKey {
                     "仅检测上报 OSC 7501 的未知 Agent",
                     "Detect unknown Agents emitting OSC 7501",
                 )),
-                "agent auto detect discover osc 7501 acp proxy 自动 检测 发现 代理 自定义",
+                "agent auto detect discover osc 7501 自动 检测 发现 自定义",
             ),
         };
         SettingSpec {

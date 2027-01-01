@@ -732,7 +732,7 @@ impl TincShell {
                 slot.app.request_redraw();
             }
         }
-        // Agent 探测包含 `acp-tty probe dsh`（单次握手约 0.8s），在独立后台线程异步执行并广播结果。
+        // Agent 探测在独立后台线程异步执行并广播结果。
         let proxy = self.proxy.clone();
         if !crate::worker::run_blocking(move || {
             let agents = crate::agent::detect_installed_agents();

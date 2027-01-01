@@ -3,7 +3,7 @@
   "configurations": [
     {
       "name": "run",
-      "command": "cargo build -p tinc-cli -p tinc-gui -p tinc-pty -p acp-tty && ./target/debug/tinc-gui",
+      "command": "cargo build -p tinc-cli -p tinc-gui -p tinc-pty && ./target/debug/tinc-gui",
       "args": [],
       "cwd": ".",
       "env": {}
@@ -43,7 +43,7 @@
       "name": "debug tinc-gui",
       "type": "lldb",
       "request": "launch",
-      "build": "CARGO_PROFILE_DEV_DEBUG=full cargo build -p tinc-cli -p tinc-gui -p tinc-pty -p acp-tty",
+      "build": "CARGO_PROFILE_DEV_DEBUG=full cargo build -p tinc-cli -p tinc-gui -p tinc-pty",
       "program": "target/debug/tinc-gui",
       "args": [],
       "cwd": ".",
@@ -56,26 +56,13 @@
       "name": "debug tinc-gui (clean)",
       "type": "lldb",
       "request": "launch",
-      "build": "mkdir -p /tmp/tinc-clean && CARGO_PROFILE_DEV_DEBUG=full cargo build -p tinc-cli -p tinc-gui -p tinc-pty -p acp-tty",
+      "build": "mkdir -p /tmp/tinc-clean && CARGO_PROFILE_DEV_DEBUG=full cargo build -p tinc-cli -p tinc-gui -p tinc-pty",
       "program": "target/debug/tinc-gui",
       "args": [],
       "cwd": ".",
       "env": {
         "HOME": "/tmp/tinc-clean"
       },
-      "initCommands": [
-        "script import os, shutil, subprocess; rc = shutil.which('rustc') or os.path.expanduser('~/.cargo/bin/rustc'); sr = subprocess.check_output([rc, '--print', 'sysroot'], text=True).strip(); lldb.debugger.HandleCommand('command script import \"' + os.path.join(sr, 'lib', 'rustlib', 'etc', 'lldb_lookup.py') + '\"')"
-      ]
-    },
-    {
-      "name": "debug acp-tty",
-      "type": "lldb",
-      "request": "launch",
-      "build": "CARGO_PROFILE_DEV_DEBUG=full cargo build -p acp-tty",
-      "program": "target/debug/acp-tty",
-      "args": ["list"],
-      "cwd": ".",
-      "env": {},
       "initCommands": [
         "script import os, shutil, subprocess; rc = shutil.which('rustc') or os.path.expanduser('~/.cargo/bin/rustc'); sr = subprocess.check_output([rc, '--print', 'sysroot'], text=True).strip(); lldb.debugger.HandleCommand('command script import \"' + os.path.join(sr, 'lib', 'rustlib', 'etc', 'lldb_lookup.py') + '\"')"
       ]

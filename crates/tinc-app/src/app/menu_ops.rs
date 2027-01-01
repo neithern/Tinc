@@ -974,7 +974,7 @@ impl TincApp {
         self.new_tab_with_shell(self.active_cwd(), Some(shell));
     }
 
-    /// 在当前活动目录新建一个运行用户自定义 CLI / ACP Agent 的终端标签。
+    /// 在当前活动目录新建一个运行用户自定义 CLI Agent 的终端标签。
     pub(super) fn open_new_custom_agent_tab(&mut self, agent: &settings::prefs::CustomAgentConfig) {
         let shell = crate::agent::resolve_custom_agent_tui_shell(
             agent,

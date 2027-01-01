@@ -867,7 +867,7 @@ pub(in crate::view) fn draw_thin_scrollbar(
     draw_scrollbar_thumb(app, frame, thumb, spec);
 }
 
-/// 统一状态圆点直径（逻辑像素，对齐 `acp-tty` TUI 中 `●` 视觉大小，供 Agent 面板、浮动预览、命令面板与关于页共用）。
+/// 统一状态圆点直径（逻辑像素，供 Agent 面板、浮动预览、命令面板与关于页共用）。
 pub(in crate::view) const STATUS_DOT_D: f32 = 7.0;
 
 /// 绘制支持确定进度（`Some(ratio)`）与不确定态滑动加载（`None`）的细水平进度条

@@ -331,8 +331,6 @@ pub(crate) struct UpdateChannels {
 
 /// 窗格语义标签、OSC 标题缓存、锁定与写入/响铃提示等运行时状态。
 pub(crate) struct PaneUiState {
-    /// 已处理过默认自动折叠的 `acp-tty` 工具块 `(pane_id, block_id)`。
-    pub(crate) dsh_seen_tool_blocks: HashSet<(u16, u32)>,
     /// 窗格语义标签映射表（`pane_id -> tag`）。
     pub(crate) pane_tags: HashMap<u16, String>,
     /// 各窗格在空闲 Shell 状态下最近一次 OSC 标题。

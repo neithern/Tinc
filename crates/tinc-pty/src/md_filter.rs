@@ -7,7 +7,7 @@
 
 use tinc_md::{AutoMarkdownStream, TableWidthMode};
 
-/// 远端/本地 `acp-tty` 或行内 Agent 输出进入 Markdown 过滤的起始标记。
+/// 远端或行内 Agent 输出进入 Markdown 过滤的起始标记。
 pub const START_MARKER: &[u8] = b"\x1b]7502;md=start\x07";
 /// 结束标记。
 pub const END_MARKER: &[u8] = b"\x1b]7502;md=end\x07";

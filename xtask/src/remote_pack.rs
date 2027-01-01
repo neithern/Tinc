@@ -1,5 +1,5 @@
 //! Headless 远端协作工具包打包（`cargo xtask remote-pack`）：
-//! 仅打包零 GUI 依赖的 `tinc-pty` + `acp-tty` 及说明文档 `README-remote.txt`
+//! 仅打包零 GUI 依赖的 `tinc-pty` 及说明文档 `README-remote.txt`
 //! 为 `dist/tinc-remote-<os>-<arch>.tar.gz`。
 
 use std::fs;
@@ -66,22 +66,21 @@ pub(crate) fn default_archive_name(target: Option<&str>) -> String {
 }
 
 const README_REMOTE_TEXT: &str = "\
-Tinc Headless Remote Toolkit (tinc-pty + acp-tty)
-=================================================
+Tinc Headless Remote Toolkit (tinc-pty)
+=======================================
 
 Zero-GUI remote collaboration binaries for SSH hosts used with Tinc.
 
 Contents:
 - tinc-pty : Standalone PTY daemon (`tinc-pty --daemon`) for persistent sessions.
-- acp-tty  : Standalone universal streaming ACP TUI bridge (Markdown rendered by host tinc-pty).
 
 Install:
   mkdir -p ~/.local/bin
-  install -m 755 tinc-pty acp-tty ~/.local/bin/
+  install -m 755 tinc-pty ~/.local/bin/
 
 Ensure ~/.local/bin is in your remote $PATH. When you connect from Tinc over
-SSH (ControlMaster), Tinc automatically detects `tinc-pty`, `acp-tty`, and
-installed CLI Agents on this host.
+SSH (ControlMaster), Tinc automatically detects `tinc-pty` and installed CLI
+Agents on this host.
 ";
 
 /// 执行 `cargo xtask remote-pack`。
@@ -89,7 +88,7 @@ pub(crate) fn pack(root: &Path, opts: RemotePackOptions) -> Result<(), String> {
     if !opts.no_build {
         let mut cmd = Command::new("cargo");
         cmd.current_dir(root)
-            .args(["build", "--release", "-p", "tinc-pty", "-p", "acp-tty"]);
+            .args(["build", "--release", "-p", "tinc-pty"]);
         if let Some(triple) = opts.target.as_deref() {
             cmd.args(["--target", triple]);
         }
@@ -97,7 +96,7 @@ pub(crate) fn pack(root: &Path, opts: RemotePackOptions) -> Result<(), String> {
             .status()
             .map_err(|e| format!("无法执行 cargo build: {e}"))?;
         if !status.success() {
-            return Err("构建 tinc-pty / acp-tty 失败".to_owned());
+            return Err("构建 tinc-pty 失败".to_owned());
         }
     }
 
@@ -106,11 +105,8 @@ pub(crate) fn pack(root: &Path, opts: RemotePackOptions) -> Result<(), String> {
         None => root.join("target").join("release"),
     };
     let tinc_pty = bin_dir.join("tinc-pty");
-    let acp_tty = bin_dir.join("acp-tty");
-    for bin in [&tinc_pty, &acp_tty] {
-        if !bin.is_file() {
-            return Err(format!("未找到构建产物: {}", bin.display()));
-        }
+    if !tinc_pty.is_file() {
+        return Err(format!("未找到构建产物: {}", tinc_pty.display()));
     }
 
     let out_path = opts
@@ -129,8 +125,6 @@ pub(crate) fn pack(root: &Path, opts: RemotePackOptions) -> Result<(), String> {
 
     fs::copy(&tinc_pty, stage_dir.join("tinc-pty"))
         .map_err(|e| format!("复制 tinc-pty 失败: {e}"))?;
-    fs::copy(&acp_tty, stage_dir.join("acp-tty"))
-        .map_err(|e| format!("复制 acp-tty 失败: {e}"))?;
     fs::write(stage_dir.join("README-remote.txt"), README_REMOTE_TEXT)
         .map_err(|e| format!("写入 README-remote.txt 失败: {e}"))?;
 

@@ -991,7 +991,6 @@ fn custom_agent_probe_binary_filter_and_inline_command_quoting() {
     let ok_cli = CustomAgentConfig {
         name: "Forge".to_owned(),
         command: "/usr/local/bin/forge-cli".to_owned(),
-        acp_command: String::new(),
         inline_args: "-p".to_owned(),
         continue_args: "--continue".to_owned(),
     };
@@ -1010,7 +1009,6 @@ fn custom_agent_probe_binary_filter_and_inline_command_quoting() {
     let eq_flag = CustomAgentConfig {
         name: "Brief".to_owned(),
         command: "brief_v2".to_owned(),
-        acp_command: String::new(),
         inline_args: "--prompt=".to_owned(),
         continue_args: "--resume".to_owned(),
     };
@@ -1040,7 +1038,6 @@ fn custom_agent_probe_binary_filter_and_inline_command_quoting() {
         let bad = CustomAgentConfig {
             name: "Bad".to_owned(),
             command: bad_cmd.to_owned(),
-            acp_command: String::new(),
             inline_args: String::new(),
             continue_args: String::new(),
         };
@@ -1064,20 +1061,17 @@ fn custom_agents_prefs_json_roundtrip_and_limits() {
     prefs.custom_agents.push(CustomAgentConfig {
         name: "Forge".to_owned(),
         command: "forge".to_owned(),
-        acp_command: "forge acp".to_owned(),
         inline_args: "-p".to_owned(),
         continue_args: "--continue".to_owned(),
     });
     prefs.custom_agents.push(CustomAgentConfig {
         name: "Kimi".to_owned(),
         command: "kimi".to_owned(),
-        acp_command: String::new(),
         inline_args: String::new(),
         continue_args: String::new(),
     });
     let json = prefs.to_json_string();
     assert!(json.contains("\"customAgents\""));
-    assert!(json.contains("\"acpCommand\""));
     assert!(json.contains("\"inlineArgs\""));
     assert!(json.contains("\"continueArgs\""));
     assert!(!json.contains("custom_agents"));
@@ -1086,7 +1080,7 @@ fn custom_agents_prefs_json_roundtrip_and_limits() {
 
     // 旧下划线 key 不再兼容读取
     let legacy = TincPrefs::from_json_str(
-        r#"{"custom_agents":[{"name":"Old","command":"old","acp_command":"old acp","inline_args":"-p","continue_args":"--continue"}]}"#,
+        r#"{"custom_agents":[{"name":"Old","command":"old","inline_args":"-p","continue_args":"--continue"}]}"#,
     );
     assert!(legacy.custom_agents.is_empty());
 
@@ -1096,7 +1090,6 @@ fn custom_agents_prefs_json_roundtrip_and_limits() {
         many.custom_agents.push(CustomAgentConfig {
             name: format!("Agent{i}"),
             command: format!("agent-{i}"),
-            acp_command: String::new(),
             inline_args: String::new(),
             continue_args: String::new(),
         });
@@ -1207,83 +1200,22 @@ fn settings_action_results_update_agent_skill_state_and_notices() {
 }
 
 #[test]
-fn custom_agent_acp_command_parsing_safety_and_tui_launch() {
-    use super::prefs::{CustomAgentConfig, parse_custom_agent_acp_command};
+fn custom_agent_tui_launch_execs_configured_command() {
+    use super::prefs::CustomAgentConfig;
 
-    assert_eq!(
-        parse_custom_agent_acp_command(
-            "kiro-cli",
-            "Commands:\n  \x1b[32macp\x1b[0m  Start ACP server\n  chat  Start chat\n",
-        ),
-        Some("kiro-cli acp".to_owned())
-    );
-    assert_eq!(
-        parse_custom_agent_acp_command(
-            "qwen",
-            "Options:\n  --acp  Run in Agent Client Protocol stdio mode\n",
-        ),
-        Some("qwen --acp".to_owned())
-    );
-    assert_eq!(
-        parse_custom_agent_acp_command(
-            "goose",
-            "Options:\n  --experimental-acp  Start experimental ACP mode\n",
-        ),
-        Some("goose --experimental-acp".to_owned())
-    );
-    // 独立子命令优先于标志
-    assert_eq!(
-        parse_custom_agent_acp_command("demo", "  --acp  flag\n  acp  subcommand\n"),
-        Some("demo acp".to_owned())
-    );
-    // 普通帮助文案或编辑器不应误命中
-    assert_eq!(
-        parse_custom_agent_acp_command("vim", "Usage: vim [options] [file]\n  -r  Recovery mode\n"),
-        None
-    );
-
-    assert!(CustomAgentConfig::is_safe_acp_command("kiro-cli acp"));
-    assert!(CustomAgentConfig::is_safe_acp_command("qwen --acp"));
-    for unsafe_cmd in [
-        "",
-        "kiro-cli acp; rm -rf /",
-        "kiro-cli acp | cat",
-        "node acp.js",
-        "python3 -m acp",
-        "$(evil) acp",
-        "kiro-cli acp\nwhoami",
-    ] {
-        assert!(
-            !CustomAgentConfig::is_safe_acp_command(unsafe_cmd),
-            "expected `{unsafe_cmd}` to be rejected"
-        );
-    }
-
-    let acp_agent = CustomAgentConfig {
+    let agent = CustomAgentConfig {
         name: "My Kiro".to_owned(),
-        command: "kiro-cli".to_owned(),
-        acp_command: "kiro-cli acp".to_owned(),
+        command: "kiro-cli chat".to_owned(),
         inline_args: "-p".to_owned(),
         continue_args: String::new(),
     };
-    let (_, acp_args) =
-        crate::agent::resolve_custom_agent_tui_shell(&acp_agent, Some("/bin/zsh"));
-    assert!(acp_args[1].contains("acp-tty"));
-    assert!(acp_args[1].contains("--app 'kiro-cli'"));
-    assert!(acp_args[1].contains("--cmd kiro-cli 'acp'"));
-    // 行内 `?` 仍只走原生命令行
+    let (_, args) =
+        crate::agent::resolve_custom_agent_tui_shell(&agent, Some("/bin/zsh"));
+    assert_eq!(args, vec!["-lic", "exec kiro-cli chat"]);
     assert_eq!(
-        acp_agent.render_inline_command("hello", false),
-        "kiro-cli -p 'hello'"
+        agent.render_inline_command("hello", false),
+        "kiro-cli chat -p 'hello'"
     );
-
-    let cli_agent = CustomAgentConfig {
-        acp_command: String::new(),
-        ..acp_agent
-    };
-    let (_, cli_args) =
-        crate::agent::resolve_custom_agent_tui_shell(&cli_agent, Some("/bin/zsh"));
-    assert_eq!(cli_args[1], "exec kiro-cli");
 }
 
 #[test]
@@ -1300,9 +1232,6 @@ fn agent_auto_detect_mode_defaults_roundtrips_and_resets() {
     assert_eq!(AgentAutoDetectMode::parse("off"), AgentAutoDetectMode::Off);
     assert_eq!(AgentAutoDetectMode::parse("OFF"), AgentAutoDetectMode::Off);
     assert_eq!(AgentAutoDetectMode::parse("osc7501"), AgentAutoDetectMode::Osc7501);
-    assert_eq!(AgentAutoDetectMode::parse("acp"), AgentAutoDetectMode::AcpProxy);
-    assert_eq!(AgentAutoDetectMode::parse("acp-proxy"), AgentAutoDetectMode::AcpProxy);
-    assert_eq!(AgentAutoDetectMode::parse("all"), AgentAutoDetectMode::AcpProxy);
     assert_eq!(AgentAutoDetectMode::parse("unknown"), AgentAutoDetectMode::Osc7501);
 
     let mut cfg = winc_config::Config::default();
@@ -1323,21 +1252,21 @@ fn agent_auto_detect_mode_defaults_roundtrips_and_resets() {
     assert_eq!(
         apply_hit(
             &mut ui,
-            Hit::AgentAutoDetect(AgentAutoDetectMode::AcpProxy),
+            Hit::AgentAutoDetect(AgentAutoDetectMode::Off),
             &mut cfg,
             &mut prefs,
             &themes,
         ),
         HitEffect::PrefsChanged
     );
-    assert_eq!(prefs.agent_auto_detect, AgentAutoDetectMode::AcpProxy);
+    assert_eq!(prefs.agent_auto_detect, AgentAutoDetectMode::Off);
     assert!(is_changed(&cfg, &prefs, SettingKey::AgentAutoDetect));
 
     let json = prefs.to_json_string();
-    assert!(json.contains("\"agentAutoDetect\": \"acp\""));
+    assert!(json.contains("\"agentAutoDetect\": \"off\""));
     assert_eq!(
         TincPrefs::from_json_str(&json).agent_auto_detect,
-        AgentAutoDetectMode::AcpProxy
+        AgentAutoDetectMode::Off
     );
     assert_eq!(
         TincPrefs::from_json_str(r#"{"agent_auto_detect":"off"}"#).agent_auto_detect,

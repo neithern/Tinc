@@ -36,10 +36,10 @@ Tinc is built on the terminal and rendering engine of [DEEIX-AI/Winc](https://gi
 ## Key Features
 
 ### AI Agent Collaboration
-- **Inline Agent Commands (`?`)**: Press `?` on an empty prompt (or your custom shortcut) to send one-shot prompts in place to 10 built-in Agents (Claude Code, Codex, Antigravity, OpenCode, Copilot, DeepSeek, Qoder, Pi / Pig, Grok Build, Kimi) or custom CLI Agents, with `Tab` switching, per-pane session continuation, and automatic context from the last failed command.
-- **Auto-Discovery & Custom Agents**: Automatically discovers unconfigured CLI Agents in the background by **OSC 7501** by default (configurable in Settings as Off / OSC 7501 / ACP-capable), probes their parameters, and offers a one-click Toast to add them. Custom Agents display rich-color monogram badges on tabs and in the sidebar just like built-in Agents.
+- **Inline Agent Commands (`?`)**: Press `?` on an empty prompt (or your custom shortcut) to send one-shot prompts in place to 9 built-in Agents (Claude Code, Codex, Antigravity, OpenCode, Copilot, Qoder, Pi / Pig, Grok Build, Kimi) or custom CLI Agents, with `Tab` switching, per-pane session continuation, and automatic context from the last failed command.
+- **Auto-Discovery & Custom Agents**: Automatically discovers unconfigured CLI Agents in the background by **OSC 7501** by default (configurable in Settings as Off / OSC 7501), probes their parameters, and offers a one-click Toast to add them. Custom Agents display rich-color monogram badges on tabs and in the sidebar just like built-in Agents.
 - **Agent Status Sidebar (`⇧⌘A`)**: Single-row view tracking Agents across local, SSH, Docker, and Herdr panes (clean Logo + title + unified 7px status dot + bottom progress bar; idle Agents show no busy dot), with one-click approval, **Pane Write Lock (`⇧⌘L`)**, and **Send to Agent (`⇧⌘E`)**.
-- **Built-in MCP Server, CLI & `acp-tty`**: Expose 9 terminal tools via `tinc mcp`, automate panes via `tinc` CLI, install Agent Skills via `tinc skill`, and bridge any stdio ACP server with the streaming `acp-tty` utility (Markdown is rendered in-process by `tinc-pty` / `tinc-md`).
+- **Built-in MCP Server & CLI**: Expose 9 terminal tools via `tinc mcp`, automate panes via `tinc` CLI, and install Agent Skills via `tinc skill`.
 
 ### Modern Terminal & Session Keep-Alive
 - **Command Blocks & Navigation**: Sticky headers for long output, foldable/copyable command blocks, per-pane (`⌘F`) & global (`⇧⌘F`) find, `⌘/Ctrl+Click` file/URL jump, and keyboard Hint mode (`⇧⌘U`).
@@ -107,13 +107,6 @@ Once `hc` is installed, **Connect → Herdr** and Command Palette **`~`** automa
 | `tinc skill` | Install or print Agent Skills |
 | `tinc focus` / `close` / `clear` / `zoom` / `rename` / `tag` / `status` | Pane focus, lifecycle, layout, and metadata control |
 
-### `acp-tty` Standalone Utility
-| Command | Description |
-| :--- | :--- |
-| `acp-tty [--agent <id> \| --cmd <prog> [args]] [prompt]` | Bridge any stdio ACP server into an interactive TUI or one-shot run |
-| `acp-tty list [--json] [--probe]` | List local ACP servers with optional capability probing |
-| `acp-tty probe [<id> \| --cmd ...]` | Probe a specific ACP server |
-
 ### Semantic Terminal Protocols
 | Protocol | Purpose |
 | :--- | :--- |
@@ -137,14 +130,14 @@ git clone https://github.com/neithern/Tinc.git
 cd Tinc
 
 cargo xtask check-links
-cargo build -p tinc-cli -p tinc-gui -p tinc-pty -p acp-tty
-cargo test -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app -p acp-tty -p xtask
+cargo build -p tinc-cli -p tinc-gui -p tinc-pty
+cargo test -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app -p xtask
 ```
 
 ### Packaging
 - **macOS**: `cargo xtask tinc-app` (`.app`) / `cargo xtask tinc-dmg` (`.dmg`)
 - **Linux**: `cargo xtask linux-install` (`~/.local`, add `--system` for `/usr/local`) / `cargo xtask linux-uninstall` — prebuilt `.tar.gz`, `.rpm`, and `.deb` packages (`x86_64` & `aarch64`) are also available on [GitHub Releases](https://github.com/neithern/Tinc/releases)
-- **Headless Remote Toolkit**: `cargo xtask remote-pack` (packages `tinc-pty` + `acp-tty` for Linux/macOS servers)
+- **Headless Remote Toolkit**: `cargo xtask remote-pack` (packages `tinc-pty` for Linux/macOS servers)
 
 ---
 

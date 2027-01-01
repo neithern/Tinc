@@ -1,4 +1,4 @@
-//! 零中间堆分配的流式 JSON 构造器（供 `tinc-app` IPC/MCP/配置与 `acp-tty` ACP JSON-RPC 共用）。
+//! 零中间堆分配的流式 JSON 构造器（供 `tinc-app` IPC/MCP/配置等模块共用）。
 
 use std::fmt::Write as _;
 

@@ -600,9 +600,9 @@ Agent 状态边栏
 
 ## 生态与自动化
 多 Agent 集成
-  内置 10 种核心 Agent 与自定义 Agent，自动发现一键添加及 Skill 配置
-MCP 与 ACP 桥接
-  内置零依赖 tinc mcp（9 个终端工具）与独立 acp-tty 流式 ACP 桥接（Markdown 由 tinc-pty 渲染）
+  内置 9 种核心 Agent 与自定义 Agent，自动发现一键添加及 Skill 配置
+MCP 与自动化
+  内置零依赖 tinc mcp（9 个终端工具）与轻量 tinc CLI 自动化控制
 结构化捕获与等待
   支持 tinc capture --last-command、tinc wait（any|all）与 send --wait
 ";
@@ -622,9 +622,9 @@ Status & Alerts
 
 ## Integration & Automation
 Multi-Agent Setup
-  10 built-in & custom Agents, auto-discovery Toast & Skill setup
-MCP & ACP
-  Built-in tinc mcp (9 terminal tools) & standalone acp-tty streaming ACP bridge (Markdown via tinc-pty)
+  9 built-in & custom Agents, auto-discovery Toast & Skill setup
+MCP & Automation
+  Built-in tinc mcp (9 terminal tools) & lightweight tinc CLI automation
 Capture & Wait
   Supports tinc capture --last-command, tinc wait (any|all) & send --wait
 ";

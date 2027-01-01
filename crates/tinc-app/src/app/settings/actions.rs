@@ -1207,7 +1207,6 @@ mod tests {
         }
 
         let mask = AgentKind::OpenCode.bit()
-            | AgentKind::Dsh.bit()
             | AgentKind::Claude.bit()
             | AgentKind::Agy.bit();
         let entries = agent_menu_entries(mask, None, MenuCommand::InlineAgentTarget);
@@ -1225,11 +1224,6 @@ mod tests {
                     Some(AgentKind::Claude),
                 ),
                 (
-                    "DeepSeek",
-                    MenuCommand::InlineAgentTarget(AgentKind::Dsh as usize),
-                    Some(AgentKind::Dsh),
-                ),
-                (
                     "OpenCode",
                     MenuCommand::InlineAgentTarget(AgentKind::OpenCode as usize),
                     Some(AgentKind::OpenCode),
@@ -1245,7 +1239,6 @@ mod tests {
         prefs.custom_agents.push(prefs::CustomAgentConfig {
             name: "Forge".to_owned(),
             command: "forge".to_owned(),
-            acp_command: String::new(),
             inline_args: "-p".to_owned(),
             continue_args: "--continue".to_owned(),
         });
@@ -1282,14 +1275,12 @@ mod tests {
         prefs.custom_agents.push(prefs::CustomAgentConfig {
             name: "Killi".to_owned(),
             command: "killi".to_owned(),
-            acp_command: String::new(),
             inline_args: "-p".to_owned(),
             continue_args: "--continue".to_owned(),
         });
         prefs.custom_agents.push(prefs::CustomAgentConfig {
             name: "Zerostack".to_owned(),
             command: "zerostack".to_owned(),
-            acp_command: String::new(),
             inline_args: "-p".to_owned(),
             continue_args: "--continue".to_owned(),
         });

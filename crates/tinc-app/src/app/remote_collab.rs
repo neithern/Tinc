@@ -1,5 +1,5 @@
 //! 远端 Tinc 协作 — 阶段一：
-//! - 复用已建立的 OpenSSH `ControlMaster` 旁路静默探测远端 `tinc` / `tinc-pty` / `acp-tty` 与已安装 Agent；
+//! - 复用已建立的 OpenSSH `ControlMaster` 旁路静默探测远端 `tinc` / `tinc-pty` 与已安装 Agent；
 //! - 主机级 5 分钟 TTL 缓存与在途去重，零阻塞主线程，绝不触发二次密码提示或新建登录连接；
 //! - SSH 窗格远端文件路径解析、受限（≤10 MiB）流式拉取与本地安全临时目录预览（macOS Quick Look / Linux 系统打开）。
 
@@ -36,8 +36,6 @@ pub(crate) struct RemoteCapabilities {
     pub(crate) tinc_version: Option<String>,
     /// 远端是否安装 `tinc-pty`。
     pub(crate) has_tinc_pty: bool,
-    /// 远端是否安装 `acp-tty`。
-    pub(crate) has_acp_tty: bool,
     /// 远端已安装 CLI Agent 位掩码（按 `AgentKind::bit()` 编码）。
     pub(crate) remote_agents_mask: u32,
     /// 远端每个内置 Agent 实际探测到的最高优先级命令名（如仅安装别名 `pig` / `gemini` / `qoder` / `cursor-agent` 时保留真实命令名）。
@@ -61,7 +59,6 @@ impl RemoteCapabilities {
     pub(crate) fn has_any(&self) -> bool {
         self.tinc_version.is_some()
             || self.has_tinc_pty
-            || self.has_acp_tty
             || self.remote_agents_mask != 0
     }
 
@@ -77,9 +74,6 @@ impl RemoteCapabilities {
         }
         if self.has_tinc_pty {
             tinc_parts.push("tinc-pty".to_owned());
-        }
-        if self.has_acp_tty {
-            tinc_parts.push("acp-tty".to_owned());
         }
         if !tinc_parts.is_empty() {
             sections.push(tinc_parts.join(" · "));
@@ -190,7 +184,6 @@ pub(crate) fn build_remote_probe_script() -> String {
         "sh -c '{REMOTE_USER_PATH_EXPORT} \
 if command -v tinc >/dev/null 2>&1; then printf \"TINC=%s\\n\" \"$(tinc --version 2>/dev/null | head -n 1)\"; fi; \
 if command -v tinc-pty >/dev/null 2>&1; then printf \"TINC_PTY=1\\n\"; fi; \
-if command -v acp-tty >/dev/null 2>&1; then printf \"ACP_TTY=1\\n\"; fi; \
 for c in {list}; do if command -v \"$c\" >/dev/null 2>&1; then printf \"AGENT=%s\\n\" \"$c\"; fi; done; \
 true'"
     )
@@ -242,7 +235,6 @@ pub(crate) fn sanitize_tinc_version(raw: &str) -> Option<String> {
 pub(crate) fn parse_remote_capabilities_output(stdout: &str, now: Instant) -> RemoteCapabilities {
     let mut tinc_version = None;
     let mut has_tinc_pty = false;
-    let mut has_acp_tty = false;
     let mut remote_agents_mask = 0u32;
     let mut remote_agent_bins = [None; AgentKind::ALL.len()];
 
@@ -254,8 +246,6 @@ pub(crate) fn parse_remote_capabilities_output(stdout: &str, now: Instant) -> Re
             }
         } else if line == "TINC_PTY=1" {
             has_tinc_pty = true;
-        } else if line == "ACP_TTY=1" {
-            has_acp_tty = true;
         } else if let Some(bin) = line.strip_prefix("AGENT=") {
             let bin = bin.trim();
             for kind in AgentKind::ALL {
@@ -281,7 +271,6 @@ pub(crate) fn parse_remote_capabilities_output(stdout: &str, now: Instant) -> Re
     RemoteCapabilities {
         tinc_version,
         has_tinc_pty,
-        has_acp_tty,
         remote_agents_mask,
         remote_agent_bins,
         probed_at: now,
@@ -948,23 +937,19 @@ mod tests {
         let full = "\
 TINC=tinc 0.4.58 (abc1234)\n\
 TINC_PTY=1\n\
-ACP_TTY=1\n\
 AGENT=claude\n\
 AGENT=codex\n\
 AGENT=gemini\n\
 AGENT=copilot\n\
-AGENT=dsh\n\
 AGENT=pig\n\
 AGENT=qoder\n";
         let caps = parse_remote_capabilities_output(full, now);
         assert_eq!(caps.tinc_version.as_deref(), Some("0.4.58"));
         assert!(caps.has_tinc_pty);
-        assert!(caps.has_acp_tty);
         assert_ne!(caps.remote_agents_mask & AgentKind::Claude.bit(), 0);
         assert_ne!(caps.remote_agents_mask & AgentKind::Codex.bit(), 0);
         assert_ne!(caps.remote_agents_mask & AgentKind::Agy.bit(), 0);
         assert_ne!(caps.remote_agents_mask & AgentKind::Copilot.bit(), 0);
-        assert_ne!(caps.remote_agents_mask & AgentKind::Dsh.bit(), 0);
         assert_ne!(caps.remote_agents_mask & AgentKind::Pi.bit(), 0);
         assert_ne!(caps.remote_agents_mask & AgentKind::Qoder.bit(), 0);
         assert_eq!(caps.resolved_agent_bin(AgentKind::Agy), Some("gemini"));
@@ -975,14 +960,12 @@ AGENT=qoder\n";
         let tip = caps.tooltip_summary().expect("tooltip summary");
         assert!(tip.contains("0.4.58"));
         assert!(tip.contains("tinc-pty"));
-        assert!(tip.contains("acp-tty"));
         assert!(tip.contains("+"));
 
         let partial = "AGENT=opencode\nAGENT=unknown-cli\nTINC=invalid-version\n";
         let caps_p = parse_remote_capabilities_output(partial, now);
         assert_eq!(caps_p.tinc_version, None);
         assert!(!caps_p.has_tinc_pty);
-        assert!(!caps_p.has_acp_tty);
         assert_eq!(caps_p.remote_agents_mask, AgentKind::OpenCode.bit());
 
         let empty = parse_remote_capabilities_output("noise\n\n", now);

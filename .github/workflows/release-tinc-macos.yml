@@ -102,9 +102,9 @@ jobs:
         run: |
           set -euo pipefail
           cargo --version
-          cargo build --locked -p tinc-pty -p tinc-md -p tinc-cli -p tinc-gui -p acp-tty
-          cargo clippy --locked -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app -p tinc-gui -p acp-tty -p xtask -- -D warnings
-          cargo test --locked -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app -p acp-tty
+          cargo build --locked -p tinc-pty -p tinc-md -p tinc-cli -p tinc-gui
+          cargo clippy --locked -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app -p tinc-gui -p xtask -- -D warnings
+          cargo test --locked -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app
           cargo xtask check-links
 
   build:
@@ -198,7 +198,7 @@ jobs:
 
             RUSTFLAGS="-Z location-detail=none -C force-unwind-tables=no -Z unstable-options -C panic=immediate-abort" \
               cargo "+$NIGHTLY_TOOLCHAIN" build --release --locked \
-                -p tinc-cli -p tinc-gui -p tinc-md -p tinc-pty -p acp-tty \
+                -p tinc-cli -p tinc-gui -p tinc-md -p tinc-pty \
                 --target "$target" \
                 -Z build-std=std,panic_abort
 

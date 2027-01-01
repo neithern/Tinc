@@ -20,7 +20,7 @@ const ICON_NAME: &str = "tinc";
 /// 应用图标 SVG 源路径（相对 workspace 根目录）。
 const ICON_SOURCE: &str = "crates/tinc-app/assets/icon.svg";
 
-/// 构建 release 版 `tinc`（CLI）、`tinc-gui`（GUI）与 `tinc-pty`/`acp-tty`，组成临时签名的 `target/release/bundle-tinc/Tinc.app`。
+/// 构建 release 版 `tinc`（CLI）、`tinc-gui`（GUI）与 `tinc-pty`，组成临时签名的 `target/release/bundle-tinc/Tinc.app`。
 ///
 /// # Errors
 ///
@@ -57,11 +57,9 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
     let cli = contents.join("MacOS/tinc");
     let gui = contents.join("MacOS/tinc-gui");
     let helper = contents.join("MacOS/tinc-pty");
-    let acp_tty = contents.join("MacOS/acp-tty");
     std::fs::copy(built.join("tinc"), &cli).map_err(io)?;
     std::fs::copy(built.join("tinc-gui"), &gui).map_err(io)?;
     std::fs::copy(built.join("tinc-pty"), &helper).map_err(io)?;
-    std::fs::copy(built.join("acp-tty"), &acp_tty).map_err(io)?;
     std::fs::write(contents.join("Info.plist"), info_plist(version)).map_err(io)?;
     std::fs::write(contents.join("PkgInfo"), "APPL????").map_err(io)?;
     write_services_menu(&contents.join("Resources"))?;
@@ -77,7 +75,6 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
     let (identity, is_dev_id) = resolve_sign_identity();
     sign_item(&cli, &identity, is_dev_id)?;
     sign_item(&helper, &identity, is_dev_id)?;
-    sign_item(&acp_tty, &identity, is_dev_id)?;
     sign_item(&app, &identity, is_dev_id)?;
     run(Command::new("codesign")
         .args(["--verify", "--strict", "--deep"])

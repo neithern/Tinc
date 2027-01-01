@@ -481,7 +481,7 @@ fn resolve_remote_target_agent_honors_preferred_even_when_local_differs() {
 }
 
 #[test]
-fn wrap_inline_md_render_uses_helper_or_osc7502_markers_and_skips_acp_tty_and_json() {
+fn wrap_inline_md_render_uses_helper_or_osc7502_markers_and_skips_json() {
     let helper = std::path::Path::new("/Applications/Tinc.app/Contents/MacOS/tinc-pty");
     let (local, wrapped) = wrap_inline_md_render("claude -p 'hi'", false, "", Some(helper));
     assert!(wrapped);
@@ -496,26 +496,6 @@ fn wrap_inline_md_render_uses_helper_or_osc7502_markers_and_skips_acp_tty_and_js
     assert!(wrapped);
     assert!(remote.contains("md=start"));
     assert!(remote.contains("| cat"));
-    assert!(!remote.contains("acp-tty"));
-
-    let (dsh, wrapped) = wrap_inline_md_render(
-        "/Applications/Tinc.app/Contents/MacOS/acp-tty --agent dsh --once --quiet -- 'hi'",
-        false,
-        "",
-        Some(helper),
-    );
-    assert!(!wrapped);
-    assert!(!dsh.contains("md=start"));
-    assert!(!dsh.contains("md-run"));
-
-    let (quoted_dsh, wrapped) = wrap_inline_md_render(
-        "'/Users/My User/Tinc.app/Contents/MacOS/acp-tty' --agent dsh --once --quiet -- 'hi'",
-        false,
-        "",
-        Some(helper),
-    );
-    assert!(!wrapped);
-    assert!(!quoted_dsh.contains("md=start"));
 
     let (json_out, wrapped) = wrap_inline_md_render(
         "claude --output-format json -p 'hi'",
@@ -548,7 +528,7 @@ fn pane_session_continue_tracks_agent_and_cwd() {
     let mut state = InlineAgentState::default();
     let claude = InlineAgentTarget::Builtin(AgentKind::Claude);
     let codex = InlineAgentTarget::Builtin(AgentKind::Codex);
-    let dsh = InlineAgentTarget::Builtin(AgentKind::Dsh);
+    let kimi = InlineAgentTarget::Builtin(AgentKind::Kimi);
     let forge = InlineAgentTarget::Custom("Forge".to_owned());
 
     assert!(!state.can_continue_pane(1, &claude, b"/tmp/a"));
@@ -560,10 +540,6 @@ fn pane_session_continue_tracks_agent_and_cwd() {
     assert!(!state.can_continue_pane(1, &codex, b"/tmp/a"));
     assert!(!state.can_continue_pane(2, &claude, b"/tmp/a"));
 
-    // 不支持无交互续接的内置 Agent 即使记录也不返回可续接
-    state.record_pane_session(1, dsh.clone(), b"/tmp/a".to_vec());
-    assert!(!state.can_continue_pane(1, &dsh, b"/tmp/a"));
-
     // 自定义 Agent 支持按名称忽略大小写续接
     state.record_pane_session(1, forge.clone(), b"/tmp/a".to_vec());
     assert!(state.can_continue_pane(
@@ -572,6 +548,10 @@ fn pane_session_continue_tracks_agent_and_cwd() {
         b"/tmp/a"
     ));
     assert!(!state.can_continue_pane(1, &forge, b"/tmp/b"));
+
+    // Kimi 同样支持无交互续接
+    state.record_pane_session(1, kimi.clone(), b"/tmp/a".to_vec());
+    assert!(state.can_continue_pane(1, &kimi, b"/tmp/a"));
 
     // 清除窗格后失效
     state.record_pane_session(1, codex.clone(), b"/tmp/b".to_vec());
@@ -585,14 +565,14 @@ fn pane_agent_remembered_per_pane_and_cleared_on_close() {
     let mut state = InlineAgentState::default();
     assert_eq!(state.pane_agent(1), None);
     state.record_pane_agent(1, InlineAgentTarget::Builtin(AgentKind::OpenCode));
-    state.record_pane_agent(2, InlineAgentTarget::Builtin(AgentKind::Dsh));
+    state.record_pane_agent(2, InlineAgentTarget::Builtin(AgentKind::Kimi));
     assert_eq!(
         state.pane_agent(1),
         Some(InlineAgentTarget::Builtin(AgentKind::OpenCode))
     );
     assert_eq!(
         state.pane_agent(2),
-        Some(InlineAgentTarget::Builtin(AgentKind::Dsh))
+        Some(InlineAgentTarget::Builtin(AgentKind::Kimi))
     );
 
     // 同一窗格切换后覆盖为最新选择（支持自定义 Agent 目标）
@@ -603,7 +583,7 @@ fn pane_agent_remembered_per_pane_and_cleared_on_close() {
     );
     assert_eq!(
         state.pane_agent(2),
-        Some(InlineAgentTarget::Builtin(AgentKind::Dsh))
+        Some(InlineAgentTarget::Builtin(AgentKind::Kimi))
     );
 
     // 关闭窗格后仅清除对应窗格记录
@@ -611,7 +591,7 @@ fn pane_agent_remembered_per_pane_and_cleared_on_close() {
     assert_eq!(state.pane_agent(1), None);
     assert_eq!(
         state.pane_agent(2),
-        Some(InlineAgentTarget::Builtin(AgentKind::Dsh))
+        Some(InlineAgentTarget::Builtin(AgentKind::Kimi))
     );
 }
 

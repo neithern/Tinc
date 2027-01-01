@@ -95,8 +95,8 @@ jobs:
           rustup target add "$TARGET"
       - name: Build release binaries
         run: |
-          cargo build --release --locked --target "$TARGET" -p tinc-cli -p tinc-gui -p tinc-md -p tinc-pty -p acp-tty
-          cargo test --locked -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app -p acp-tty
+          cargo build --release --locked --target "$TARGET" -p tinc-cli -p tinc-gui -p tinc-md -p tinc-pty
+          cargo test --locked -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app
       - name: Package tarball
         run: |
           set -euo pipefail
@@ -105,7 +105,6 @@ jobs:
           install -m 755 "target/$TARGET/release/tinc" "$stage/bin/tinc"
           install -m 755 "target/$TARGET/release/tinc-gui" "$stage/bin/tinc-gui"
           install -m 755 "target/$TARGET/release/tinc-pty" "$stage/bin/tinc-pty"
-          install -m 755 "target/$TARGET/release/acp-tty" "$stage/bin/acp-tty"
           install -m 644 "crates/tinc-app/assets/tinc.desktop" "$stage/share/tinc.desktop"
           install -m 644 "crates/tinc-app/assets/icon.svg" "$stage/share/tinc.svg"
           cat > "$stage/install.sh" <<'EOF'
@@ -121,7 +120,6 @@ jobs:
           install -m 755 "$DIR/bin/tinc" "$PREFIX/bin/tinc"
           install -m 755 "$DIR/bin/tinc-gui" "$PREFIX/bin/tinc-gui"
           install -m 755 "$DIR/bin/tinc-pty" "$PREFIX/bin/tinc-pty"
-          install -m 755 "$DIR/bin/acp-tty" "$PREFIX/bin/acp-tty"
           ln -sfn "$PREFIX/bin/tinc" "$BIN_DIR/tinc"
           ln -sfn "$PREFIX/bin/tinc-gui" "$BIN_DIR/tinc-gui"
           install -m 644 "$DIR/share/tinc.svg" "$ICON_DIR/tinc.svg"
@@ -165,7 +163,6 @@ jobs:
           install -Dm755 "$PWD/target/$TARGET/release/tinc" "%{buildroot}/usr/bin/tinc"
           install -Dm755 "$PWD/target/$TARGET/release/tinc-gui" "%{buildroot}/usr/bin/tinc-gui"
           install -Dm755 "$PWD/target/$TARGET/release/tinc-pty" "%{buildroot}/usr/bin/tinc-pty"
-          install -Dm755 "$PWD/target/$TARGET/release/acp-tty" "%{buildroot}/usr/bin/acp-tty"
           install -Dm644 "$PWD/crates/tinc-app/assets/tinc.desktop" "%{buildroot}/usr/share/applications/tinc.desktop"
           install -Dm644 "$PWD/crates/tinc-app/assets/icon.svg" "%{buildroot}/usr/share/icons/hicolor/scalable/apps/tinc.svg"
 
@@ -173,7 +170,6 @@ jobs:
           /usr/bin/tinc
           /usr/bin/tinc-gui
           /usr/bin/tinc-pty
-          /usr/bin/acp-tty
           /usr/share/applications/tinc.desktop
           /usr/share/icons/hicolor/scalable/apps/tinc.svg
           EOF
@@ -194,7 +190,6 @@ jobs:
           install -m 755 "target/$TARGET/release/tinc" "$deb_root/usr/bin/tinc"
           install -m 755 "target/$TARGET/release/tinc-gui" "$deb_root/usr/bin/tinc-gui"
           install -m 755 "target/$TARGET/release/tinc-pty" "$deb_root/usr/bin/tinc-pty"
-          install -m 755 "target/$TARGET/release/acp-tty" "$deb_root/usr/bin/acp-tty"
           install -m 644 "crates/tinc-app/assets/tinc.desktop" "$deb_root/usr/share/applications/tinc.desktop"
           install -m 644 "crates/tinc-app/assets/icon.svg" "$deb_root/usr/share/icons/hicolor/scalable/apps/tinc.svg"
           cat > "$deb_root/DEBIAN/control" <<EOF

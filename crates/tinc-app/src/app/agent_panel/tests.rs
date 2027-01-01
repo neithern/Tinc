@@ -377,59 +377,27 @@ fn discovered_agent_results_defer_under_high_priority_toasts_and_drop_when_inval
     };
     use crate::app::settings::AgentAutoDetectMode;
 
-    let base = (
-        AgentAutoDetectMode::Osc7501,
-        false,
-        false,
-        false,
-        true,
-        false,
-    );
     assert_eq!(
-        classify_discovered_agent(base.0, base.1, base.2, base.3, base.4, base.5),
+        classify_discovered_agent(AgentAutoDetectMode::Osc7501, false, false, true, false),
         Show
     );
     // 高优先级 Toast 只延后展示，不丢弃结果
     assert_eq!(
-        classify_discovered_agent(base.0, base.1, base.2, true, base.4, base.5),
+        classify_discovered_agent(AgentAutoDetectMode::Osc7501, false, true, true, false),
         Defer
     );
-    // 模式禁止、ACP 结果在 OSC 7501 模式下、设置窗口、重复或满额时直接丢弃
+    // 模式禁止、设置窗口、重复或满额时直接丢弃
     for args in [
-        (AgentAutoDetectMode::Off, false, false, false, true, false),
-        (AgentAutoDetectMode::Osc7501, true, false, false, true, false),
-        (AgentAutoDetectMode::Osc7501, false, true, false, true, false),
-        (AgentAutoDetectMode::Osc7501, false, false, false, false, false),
-        (AgentAutoDetectMode::Osc7501, false, false, false, true, true),
+        (AgentAutoDetectMode::Off, false, false, true, false),
+        (AgentAutoDetectMode::Osc7501, true, false, true, false),
+        (AgentAutoDetectMode::Osc7501, false, false, false, false),
+        (AgentAutoDetectMode::Osc7501, false, false, true, true),
         // Drop 优先级高于 Defer：模式已关闭时即使有高优先级 Toast 也直接丢弃
-        (AgentAutoDetectMode::Off, false, false, true, true, false),
+        (AgentAutoDetectMode::Off, false, true, true, false),
     ] {
         assert_eq!(
-            classify_discovered_agent(args.0, args.1, args.2, args.3, args.4, args.5),
+            classify_discovered_agent(args.0, args.1, args.2, args.3, args.4),
             Drop
         );
     }
-    // AcpProxy 模式允许 ACP 结果，并在高优先级 Toast 期间延后
-    assert_eq!(
-        classify_discovered_agent(
-            AgentAutoDetectMode::AcpProxy,
-            true,
-            false,
-            false,
-            true,
-            false,
-        ),
-        Show
-    );
-    assert_eq!(
-        classify_discovered_agent(
-            AgentAutoDetectMode::AcpProxy,
-            true,
-            false,
-            true,
-            true,
-            false,
-        ),
-        Defer
-    );
 }

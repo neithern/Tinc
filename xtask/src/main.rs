@@ -153,10 +153,10 @@ pub(crate) fn root() -> PathBuf {
         .to_path_buf()
 }
 
-/// 构建 release 版的轻量 CLI `tinc`、独立 GUI `tinc-gui`、零 GUI 辅助进程 `tinc-pty` 与通用 ACP 终端桥接器 `acp-tty`。
+/// 构建 release 版的轻量 CLI `tinc`、独立 GUI `tinc-gui` 与零 GUI 辅助进程 `tinc-pty`。
 pub(crate) fn build_tinc_release(targets: &[&str]) -> Result<(), String> {
     let status = Command::new(env!("CARGO"))
-        .args(["build", "--release", "-p", "tinc-cli", "-p", "tinc-gui", "-p", "tinc-pty", "-p", "acp-tty"])
+        .args(["build", "--release", "-p", "tinc-cli", "-p", "tinc-gui", "-p", "tinc-pty"])
         .args(targets.iter().flat_map(|t| ["--target", t]))
         .current_dir(root())
         .status()

@@ -415,7 +415,6 @@ impl TincApp {
         }
         for &id in &pane_ids {
             self.transport_state.paste_state.pane_ssh.remove(&id);
-            self.tabs_state.pane_ui.dsh_seen_tool_blocks.retain(|&(pane, _)| pane != id);
             self.discard_inline_agent_for_pane(id);
             let had_daemon = if let Some((session_id, sock_str)) =
                 self.transport_state.daemon_pool.pane_sessions.remove(&id)

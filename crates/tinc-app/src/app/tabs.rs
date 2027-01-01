@@ -721,7 +721,6 @@ impl TincApp {
         };
         let had_output = self.pane_by_id(id).is_some_and(|p| p.output.is_some());
         self.transport_state.paste_state.pane_ssh.remove(&id);
-        self.tabs_state.pane_ui.dsh_seen_tool_blocks.retain(|&(pane, _)| pane != id);
         self.discard_inline_agent_for_pane(id);
         // 先将窗格从 `self.tabs_state.tabs` 移除，再发关闭/清理并释放空闲传输，
         // 防止期间排空的 `SessionCreated` 看到窗格仍在 `self.tabs_state.tabs` 中而误写回 `pane_sessions`。

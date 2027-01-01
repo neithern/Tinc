@@ -1003,11 +1003,11 @@ fn detect_agent_from_screen(tab: &TermTab) -> Option<&'static str> {
 }
 
 /// 提取本机窗格当前正在运行的具体非通用/非远程命令名（优先 OSC 133 命令行首词，
-/// 若首词为 `env`/`npx`/`sudo`/`acp-tty` 等通用包装器则回退前台进程名）。
+/// 若首词为 `env`/`npx`/`sudo` 等通用包装器则回退前台进程名）。
 fn concrete_local_command_name(tab: &TermTab) -> Option<&str> {
     let is_concrete = |cmd: &str| {
         let lower = cmd.to_ascii_lowercase();
-        lower != "acp-tty"
+        !matches!(lower.as_str(), "tinc" | "tinc-gui" | "tinc-pty")
             && !super::settings::prefs::is_generic_runner_bin(&lower)
             && !is_remote_or_container_process(&lower)
     };
@@ -1044,7 +1044,7 @@ fn is_unknown_agent_bin_candidate(
         && !has_custom_agent(custom_agents, extra, raw)
         && !super::settings::prefs::is_generic_runner_bin(&lower)
         && !is_remote_or_container_process(&lower)
-        && !matches!(lower.as_str(), "tinc" | "tinc-gui" | "tinc-pty" | "acp-tty")
+        && !matches!(lower.as_str(), "tinc" | "tinc-gui" | "tinc-pty")
 }
 
 /// 当窗格主动发出携带 `app` 字段的 OSC 7501 状态且该 Agent 尚未内置或配置时，返回 `(command, osc_app)`。
@@ -1068,69 +1068,6 @@ pub(crate) fn osc7501_unknown_agent_candidate(
         return None;
     }
     Some((raw.to_owned(), osc_app.to_owned()))
-}
-
-/// 返回未发出 OSC 7501 的本机未知前台命令候选（排除常见非 Agent 交互工具，供驻留门控后执行 ACP 探测）。
-pub(crate) fn acp_unknown_agent_candidate(
-    tab: &TermTab,
-    custom_agents: &[super::settings::prefs::CustomAgentConfig],
-) -> Option<String> {
-    if is_idle_shell_prompt(tab)
-        || tab.ended.is_some()
-        || tab
-            .status
-            .as_ref()
-            .and_then(|s| s.app.as_deref())
-            .is_some_and(|s| !s.trim().is_empty())
-    {
-        return None;
-    }
-    let raw = concrete_local_command_name(tab)?;
-    let lower = raw.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "vim"
-            | "nvim"
-            | "vi"
-            | "nano"
-            | "emacs"
-            | "less"
-            | "more"
-            | "man"
-            | "top"
-            | "htop"
-            | "btop"
-            | "git"
-            | "lazygit"
-            | "tig"
-            | "tmux"
-            | "screen"
-            | "psql"
-            | "mysql"
-            | "sqlite3"
-            | "redis-cli"
-            | "mongosh"
-            | "gdb"
-            | "lldb"
-            | "make"
-            | "cmake"
-            | "rg"
-            | "fd"
-            | "fzf"
-            | "watch"
-            | "tail"
-            | "cat"
-            | "ping"
-            | "curl"
-            | "wget"
-            | "rsync"
-            | "tar"
-            | "zip"
-            | "unzip"
-    ) {
-        return None;
-    }
-    is_unknown_agent_bin_candidate(raw, None, custom_agents).then(|| raw.to_owned())
 }
 
 /// 根据前台进程名、OSC 133 运行中命令、窗口标题或远程屏幕特征轻量识别当前运行中的常见 AI Agent CLI
@@ -1162,8 +1099,6 @@ pub(super) fn detect_agent_name(tab: &TermTab) -> Option<&'static str> {
         "kiro",
         "openhands",
         "antigravity",
-        "deepseek",
-        "dsh",
         "pig",
         "pi",
     ];
@@ -1689,7 +1624,6 @@ mod tests {
         let custom = [super::super::settings::prefs::CustomAgentConfig {
             name: "Killi".to_owned(),
             command: "killi".to_owned(),
-            acp_command: String::new(),
             inline_args: "-p".to_owned(),
             continue_args: "--continue".to_owned(),
         }];
@@ -1697,15 +1631,10 @@ mod tests {
         tab.process = "vim".to_owned();
         tab.title = "vim ~/code/killi/README.md".to_owned();
         assert_eq!(super::detect_custom_agent_name(&tab, &custom), None);
-
-        // `acp-tty` 作为桥接包装进程时，允许通过窗口标题识别底层 Agent（如 `dsh`），确保会话历史正常采集
-        tab.process = "acp-tty".to_owned();
-        tab.title = "dsh · Tinc".to_owned();
-        assert_eq!(super::detect_agent_name(&tab), Some("dsh"));
     }
 
     #[test]
-    fn remote_agent_title_model_names_do_not_look_like_deepseek() {
+    fn remote_agent_title_model_names_do_not_look_like_agents() {
         use crate::app::terminal::TermTab;
         use winc_pty::protocol::{Block, Size};
 
@@ -1750,7 +1679,6 @@ mod tests {
         let custom = [super::super::settings::prefs::CustomAgentConfig {
             name: "Killi".to_owned(),
             command: "killi".to_owned(),
-            acp_command: String::new(),
             inline_args: String::new(),
             continue_args: String::new(),
         }];
@@ -1762,11 +1690,6 @@ mod tests {
         // Screen fingerprints outrank a title that only happens to mention a model.
         tab.rows[0].text = "OpenCode v0.15.0".to_owned();
         assert_eq!(super::detect_agent_name(&tab), Some("opencode"));
-
-        // A real DSH window title may also mention a model; it must still resolve to dsh.
-        tab.rows[0].text.clear();
-        tab.title = "dsh · Tinc · DeepSeek V4.1 Flash · working".to_owned();
-        assert_eq!(super::detect_agent_name(&tab), Some("dsh"));
 
         // Local panes launched through a generic runner use the same title fallback; the guard applies there too.
         let mut local = new_remote_tab();
@@ -1901,57 +1824,5 @@ mod tests {
         assert_eq!(st.state, StatusState::Working);
         assert_eq!(st.progress, Some(50));
         assert_eq!(st.app.as_deref(), Some("Killi"));
-    }
-
-    #[test]
-    fn acp_unknown_agent_candidate_filters_noise_and_maps_renamed_custom_agent() {
-        use crate::app::terminal::TermTab;
-        use winc_pty::protocol::{ProgramStatus, Size, StatusState};
-
-        let mut tab = TermTab::new(
-            1,
-            Size {
-                cols: 80,
-                rows: 24,
-                width: 0,
-                height: 0,
-            },
-        );
-        tab.process = "kiro-cli".to_owned();
-        assert_eq!(
-            super::acp_unknown_agent_candidate(&tab, &[]),
-            Some("kiro-cli".to_owned())
-        );
-
-        // 常见非 Agent 交互工具与通用解释器不进入 ACP 探测
-        for ignored in ["vim", "htop", "lazygit", "psql", "node", "python3", "acp-tty"] {
-            tab.process = ignored.to_owned();
-            assert_eq!(super::acp_unknown_agent_candidate(&tab, &[]), None);
-        }
-
-        // 发出 OSC 7501 app 的进程交由 OSC 7501 分支处理，不走非 OSC ACP 探测
-        tab.process = "kiro-cli".to_owned();
-        tab.status = Some(ProgramStatus {
-            state: StatusState::Idle,
-            kind: None,
-            progress: None,
-            app: Some("kiro-cli".to_owned()),
-            title: None,
-            msg: None,
-        });
-        assert_eq!(super::acp_unknown_agent_candidate(&tab, &[]), None);
-
-        // `acp-tty --app kiro-cli` 启动后，即使用户重命名自定义 Agent，也能映射回自定义展示名
-        let custom = [super::super::settings::prefs::CustomAgentConfig {
-            name: "Kiro Custom".to_owned(),
-            command: "kiro-cli".to_owned(),
-            acp_command: "kiro-cli acp".to_owned(),
-            inline_args: String::new(),
-            continue_args: String::new(),
-        }];
-        assert_eq!(
-            super::pane_agent_info_with_custom(&tab, &custom),
-            Some((None, "Kiro Custom"))
-        );
     }
 }

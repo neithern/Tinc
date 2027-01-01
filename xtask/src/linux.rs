@@ -4,7 +4,6 @@
 //! - `<prefix>/bin/tinc`（0755，轻量 CLI）
 //! - `<prefix>/bin/tinc-gui`（0755，图形界面）
 //! - `<prefix>/bin/tinc-pty`（0755）
-//! - `<prefix>/bin/acp-tty`（0755）
 //! - `<prefix>/share/applications/tinc.desktop`（0644）
 //! - `<prefix>/share/icons/hicolor/scalable/apps/tinc.svg`（0644）
 
@@ -13,7 +12,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const BINARIES: &[&str] = &["tinc", "tinc-gui", "tinc-pty", "acp-tty"];
+const BINARIES: &[&str] = &["tinc", "tinc-gui", "tinc-pty"];
 const DESKTOP_TEMPLATE: &str = "crates/tinc-app/assets/tinc.desktop";
 const ICON_ASSET: &str = "crates/tinc-app/assets/icon.svg";
 
@@ -44,7 +43,7 @@ pub(crate) fn install(opts: InstallOptions<'_>) -> Result<(), String> {
     refresh_desktop_caches(&prefix);
 
     println!("已安装 Tinc 到 {}", prefix.display());
-    println!("  二进制: {}/bin/{{tinc,tinc-gui,tinc-pty,acp-tty}}", prefix.display());
+    println!("  二进制: {}/bin/{{tinc,tinc-gui,tinc-pty}}", prefix.display());
     println!(
         "  桌面入口: {}/share/applications/tinc.desktop",
         prefix.display()
@@ -293,7 +292,7 @@ mod tests {
             .is_file());
 
         let removed = uninstall_from_prefix(&prefix).unwrap();
-        assert_eq!(removed, 6);
+        assert_eq!(removed, 5);
         assert_eq!(uninstall_from_prefix(&prefix).unwrap(), 0);
 
         let _ = fs::remove_dir_all(&base);
