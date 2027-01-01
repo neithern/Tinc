@@ -137,7 +137,7 @@ impl TincApp {
                     quick_hidden: false,
                 }),
             }),
-            config: Box::new(config.clone()),
+            config: config.clone(),
             theme_state: Box::new(ThemeState {
                 themes,
                 system_dark,
@@ -259,11 +259,11 @@ impl TincApp {
             prefs_state: Box::new(PreferenceState {
                 shortcuts,
                 settings_sync: Box::new(SettingsSync {
-                    saved_config: Box::new(saved_config),
-                    applied_config: Box::new(applied_config),
+                    saved_config,
+                    applied_config,
                     base_rev: settings_rev,
                     change_seq: 0,
-                    base_config: Box::new(config.clone()),
+                    base_config: config.clone(),
                     base_prefs: prefs.clone(),
                     base_shared_history: initial_shared_history,
                 }),

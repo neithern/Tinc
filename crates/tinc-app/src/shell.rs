@@ -288,7 +288,7 @@ pub struct TincShell {
     quick_key: Option<u32>,
     settings_key: Option<u32>,
     menus_installed: bool,
-    config: Config,
+    config: crate::app::SharedConfig,
     /// 外壳权威设置快照的单调版本号，每次提交设置变更后递增。
     settings_rev: u64,
     /// 各窗口最近一次已提交的设置变更序号，用于丢弃同窗口乱序旧事件。
@@ -358,7 +358,7 @@ struct DeferredStartupHygiene {
 /// 创建 [`TincShell`] 所需的冷启动初始化参数包。
 struct TincShellInit {
     proxy: EventLoopProxy<TincEvent>,
-    config: Config,
+    config: crate::app::SharedConfig,
     prefs: crate::app::settings::TincPrefs,
     themes: Arc<Themes>,
     custom_themes_loaded: bool,
@@ -836,6 +836,7 @@ pub fn run(initial_open_targets: Vec<OpenTarget>) {
             (cfg, prefs)
         })
         .unwrap_or_default();
+    let config = crate::app::SharedConfig::new(config);
     startup_trace.mark("config_loaded");
     crate::i18n::apply_choice(config.language.as_ref());
     #[cfg(target_os = "macos")]

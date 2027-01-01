@@ -1,6 +1,7 @@
 //! `config.json` 权威合并落盘与 JSONC 局部替换引擎（从 `prefs.rs` 拆出；Tinc 偏好按 key 惰性迁出旧版 `"tinc"` 子节到根字段）。
 
 use super::TincPrefs;
+use crate::app::SharedConfig;
 
 #[cfg(test)]
 pub(super) fn read_existing_config(path: &std::path::Path) -> std::io::Result<String> {
@@ -15,7 +16,7 @@ pub(super) fn read_existing_config(path: &std::path::Path) -> std::io::Result<St
 struct CanonicalSnapshot {
     path: std::path::PathBuf,
     rev: u64,
-    config: winc_config::Config,
+    config: SharedConfig,
     prefs: TincPrefs,
 }
 
@@ -23,7 +24,7 @@ struct CanonicalSnapshot {
 struct CanonicalAuthority {
     pending: Option<CanonicalSnapshot>,
     scheduled: bool,
-    base: Option<(std::path::PathBuf, winc_config::Config)>,
+    base: Option<(std::path::PathBuf, SharedConfig)>,
     last_written: Option<(std::path::PathBuf, u64)>,
 }
 
@@ -48,8 +49,8 @@ fn canonical_authority() -> std::sync::MutexGuard<'static, CanonicalAuthority> {
 /// 之后始终以最近一次成功落盘的内容为基线，保留未改字段与未知键。
 pub(crate) fn schedule_canonical_save(
     path: std::path::PathBuf,
-    config: winc_config::Config,
-    base_config_if_first: winc_config::Config,
+    config: SharedConfig,
+    base_config_if_first: SharedConfig,
     prefs: TincPrefs,
     rev: u64,
 ) {
@@ -113,7 +114,7 @@ fn drain_canonical_authority() {
         ) {
             Ok(saved) => {
                 let mut authority = canonical_authority();
-                authority.base = Some((snapshot.path.clone(), saved));
+                authority.base = Some((snapshot.path.clone(), SharedConfig::new(saved)));
                 authority.last_written = Some((snapshot.path, snapshot.rev));
             }
             Err(err) => {
@@ -708,6 +709,7 @@ mod canonical_tests {
         TincPrefs, flush_canonical_save, schedule_canonical_save,
         write_canonical_config,
     };
+    use crate::app::SharedConfig;
     use winc_config::Config;
 
     #[test]
@@ -764,10 +766,22 @@ mod canonical_tests {
         let mut prefs = TincPrefs::default();
         prefs.window_opacity = 90;
 
-        schedule_canonical_save(path.clone(), config.clone(), base.clone(), prefs.clone(), 1);
+        schedule_canonical_save(
+            path.clone(),
+            SharedConfig::new(config.clone()),
+            SharedConfig::new(base.clone()),
+            prefs.clone(),
+            1,
+        );
         config.terminal_size = Some(15.0);
         prefs.quick_terminal_width = 80;
-        schedule_canonical_save(path.clone(), config, base.clone(), prefs.clone(), 2);
+        schedule_canonical_save(
+            path.clone(),
+            SharedConfig::new(config),
+            SharedConfig::new(base.clone()),
+            prefs.clone(),
+            2,
+        );
         flush_canonical_save();
 
         let text = std::fs::read_to_string(&path).unwrap();
@@ -777,7 +791,13 @@ mod canonical_tests {
         assert_eq!(TincPrefs::from_config_json_str(&text), prefs);
 
         // 相对已落盘基线恢复默认：字段应从文件中删除，旧 tinc 节也一并移除（不再残留旧值）。
-        schedule_canonical_save(path.clone(), Config::default(), base, TincPrefs::default(), 3);
+        schedule_canonical_save(
+            path.clone(),
+            SharedConfig::new(Config::default()),
+            SharedConfig::new(base),
+            TincPrefs::default(),
+            3,
+        );
         flush_canonical_save();
         let cleared = std::fs::read_to_string(&path).unwrap();
         let (parsed, _) = Config::parse(&cleared);

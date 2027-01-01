@@ -729,14 +729,61 @@ pub(crate) struct PendingReplaySpawn {
     pub(crate) spawn: ToHelper,
 }
 
+/// 不可变配置快照：多个窗口与同步基线共享同一份 `Arc<Config>`；通过 `&mut` 修改时自动 copy-on-write。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SharedConfig(Arc<Config>);
+
+impl SharedConfig {
+    pub(crate) fn new(config: Config) -> Self {
+        Self(Arc::new(config))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shares_snapshot(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl PartialEq for SharedConfig {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || *self.0 == *other.0
+    }
+}
+
+impl std::ops::Deref for SharedConfig {
+    type Target = Config;
+
+    fn deref(&self) -> &Config {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for SharedConfig {
+    fn deref_mut(&mut self) -> &mut Config {
+        Arc::make_mut(&mut self.0)
+    }
+}
+
+impl AsRef<Config> for SharedConfig {
+    fn as_ref(&self) -> &Config {
+        &self.0
+    }
+}
+
+impl From<Config> for SharedConfig {
+    fn from(config: Config) -> Self {
+        Self::new(config)
+    }
+}
+
 /// Tinc 单窗口状态：只保留终端主窗口必需字段。
 pub struct TincApp {
     /// 共享主题、配色、字体与文本度量等外观状态（装箱收敛字段并缩小 `TincApp` 体积）。
     pub(crate) theme_state: Box<ThemeState>,
     /// 窗口句柄、渲染器、字体系统、剪贴板与外壳桥接等宿主依赖（装箱收敛字段并缩小 `TincApp` 体积）。
     pub(crate) window_host: Box<WindowHost>,
-    /// Tinc 独立用户配置（`config.json`）。
-    pub config: Box<Config>,
+    /// Tinc 独立用户配置快照（`config.json`），跨窗口与同步基线共享。
+    pub config: SharedConfig,
     /// 当前键盘焦点。
     pub(crate) focus: Focus,
     /// 光标闪烁可见状态与翻转时刻（装箱收敛字段并缩小 `TincApp` 体积）。
@@ -794,7 +841,7 @@ pub(crate) struct TincAppInit {
     pub(crate) window_key: u32,
     /// 创建时外壳当前的设置版本号。
     pub(crate) settings_rev: u64,
-    pub(crate) config: Config,
+    pub(crate) config: SharedConfig,
     pub(crate) themes: Arc<Themes>,
     pub(crate) font_system: FontSystem,
     pub(crate) wake: Arc<dyn Fn() + Send + Sync>,

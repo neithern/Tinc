@@ -676,15 +676,15 @@ pub(crate) struct WindowHost {
 #[derive(Debug)]
 pub(crate) struct SettingsSync {
     /// 上次从文件读写时的配置快照（用于增量写回 `config.json`）。
-    pub(crate) saved_config: Box<Config>,
+    pub(crate) saved_config: crate::app::SharedConfig,
     /// 上一次已应用配置快照（避免先改配置后漏检变更）。
-    pub(crate) applied_config: Box<Config>,
+    pub(crate) applied_config: crate::app::SharedConfig,
     /// 最近一次收到外壳广播时的设置版本号。
     pub(crate) base_rev: u64,
     /// 本窗口递增的设置变更序号（用于丢弃乱序旧事件）。
     pub(crate) change_seq: u64,
     /// 本窗口最近一次收到外壳广播时的配置快照。
-    pub(crate) base_config: Box<Config>,
+    pub(crate) base_config: crate::app::SharedConfig,
     /// 本窗口最近一次收到外壳广播时的偏好快照。
     pub(crate) base_prefs: crate::app::settings::TincPrefs,
     /// 本窗口最近一次收到外壳广播时的搜索历史与最近远程主机快照。
@@ -701,11 +701,11 @@ pub(crate) struct SettingsChange {
     /// 本窗口变更时已接收到的外壳设置版本。
     pub(crate) base_rev: u64,
     /// 当前配置。
-    pub(crate) config: Box<Config>,
+    pub(crate) config: crate::app::SharedConfig,
     /// 当前偏好。
     pub(crate) prefs: crate::app::settings::TincPrefs,
     /// 当前配置改动前的基准配置。
-    pub(crate) base_config: Box<Config>,
+    pub(crate) base_config: crate::app::SharedConfig,
     /// 当前偏好改动前的基准偏好。
     pub(crate) base_prefs: crate::app::settings::TincPrefs,
     /// 发起窗口的已安装 Agent 列表。

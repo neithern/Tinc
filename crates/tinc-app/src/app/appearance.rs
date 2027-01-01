@@ -8,7 +8,7 @@ use winc_config::{Config, ThemeChoice, resolve_font_list};
 use winit::window::Theme;
 
 use super::{
-    CONFIG_SAVE_DELAY, Focus, TincApp, apply_terminal_line_height, links,
+    CONFIG_SAVE_DELAY, Focus, SharedConfig, TincApp, apply_terminal_line_height, links,
     settings, settings_window_min, shortcuts,
 };
 use crate::theme::{Palette, Themes, ViewFonts};
@@ -95,7 +95,7 @@ impl TincApp {
     }
 
     /// 采用新配置；`reload_fonts` 为 `false` 时（跨窗口同步且源窗口已就地重载共享 `FontSystem`）仅标记本窗口渲染器失效而不重复加载字体。
-    pub(crate) fn adopt_config(&mut self, config: Config, reload_fonts: bool) {
+    pub(crate) fn adopt_config(&mut self, config: SharedConfig, reload_fonts: bool) {
         let fonts_changed = self.prefs_state.settings_sync.applied_config.ui_font != config.ui_font
             || self.prefs_state.settings_sync.applied_config.ui_font_weight != config.ui_font_weight
             || self.prefs_state.settings_sync.applied_config.terminal_font != config.terminal_font
@@ -109,8 +109,8 @@ impl TincApp {
         let turned_off_restore_output = self.prefs_state.settings_sync.applied_config.terminal_restore_output != Some(false)
             && config.terminal_restore_output == Some(false);
         crate::i18n::apply_choice(config.language.as_ref());
-        *self.prefs_state.settings_sync.applied_config = config.clone();
-        *self.config = config;
+        self.prefs_state.settings_sync.applied_config = config.clone();
+        self.config = config;
         if zoom_changed {
             self.ime.last_cursor = None;
         }
@@ -662,7 +662,7 @@ impl TincApp {
 
     /// 应用本窗口的配置变更并广播给其他窗口；`config.json` 由外壳权威快照合并后统一原子写回。
     pub(super) fn save_config(&mut self) {
-        let cfg = (*self.config).clone();
+        let cfg = self.config.clone();
         self.adopt_config(cfg, true);
         self.runtime_caches.timers.config_save_due = Some(Instant::now() + CONFIG_SAVE_DELAY);
         self.notify_settings_changed();
@@ -676,7 +676,7 @@ impl TincApp {
             window_key: self.window_host.window_key,
             change_seq: seq,
             base_rev: self.prefs_state.settings_sync.base_rev,
-            config: Box::new((*self.config).clone()),
+            config: self.config.clone(),
             prefs: self.prefs_state.prefs.clone(),
             base_config: self.prefs_state.settings_sync.base_config.clone(),
             base_prefs: self.prefs_state.settings_sync.base_prefs.clone(),
@@ -728,12 +728,12 @@ impl TincApp {
     pub(crate) fn record_settings_synced(
         &mut self,
         rev: u64,
-        config: &Config,
+        config: &SharedConfig,
         prefs: &crate::app::settings::TincPrefs,
         shared_history: &crate::app::state::SharedUiState,
     ) {
         self.prefs_state.settings_sync.base_rev = rev;
-        *self.prefs_state.settings_sync.base_config = config.clone();
+        self.prefs_state.settings_sync.base_config = config.clone();
         self.prefs_state.settings_sync.base_prefs = prefs.clone();
         self.prefs_state.settings_sync.base_shared_history = shared_history.clone();
     }

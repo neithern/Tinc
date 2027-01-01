@@ -31,6 +31,22 @@ fn terminal_theme_follows_app_or_overrides_independently() {
 }
 
 #[test]
+fn shared_config_snapshots_share_storage_and_mutate_copy_on_write() {
+    let original = SharedConfig::new(Config::default());
+    let snapshot = original.clone();
+    assert!(original.shares_snapshot(&snapshot));
+
+    let mut edited = original.clone();
+    edited.terminal_size = Some(20.0);
+    assert!(original.shares_snapshot(&snapshot));
+    assert!(!original.shares_snapshot(&edited));
+    assert_eq!(original.terminal_size, None);
+    assert_eq!(snapshot.terminal_size, None);
+    assert_eq!(edited.terminal_size, Some(20.0));
+    assert_ne!(original, edited);
+}
+
+#[test]
 fn tinc_app_size_stays_compact() {
     let size = std::mem::size_of::<TincApp>();
     println!("TincApp inline size = {size} B");

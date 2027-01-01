@@ -6,6 +6,7 @@ use std::sync::Arc;
 use winc_config::{Config, Json};
 
 use crate::app::settings::TincPrefs;
+use crate::app::SharedConfig;
 
 #[cfg(target_os = "macos")]
 use super::TincEvent;
@@ -119,7 +120,7 @@ impl TincShell {
             .windows
             .iter()
             .find(|slot| slot.key == from_key)
-            .map(|slot| (*slot.app.prefs_state.settings_sync.saved_config).clone())
+            .map(|slot| slot.app.prefs_state.settings_sync.saved_config.clone())
             .unwrap_or_else(|| self.config.clone());
         let (merged_config, merged_prefs, merged_shared) = merge_settings_into(
             &self.config,
@@ -127,13 +128,14 @@ impl TincShell {
             &self.shared_state,
             &change,
         );
+        let merged_config = SharedConfig::new(merged_config);
         let prefs = merged_prefs;
         let sync_agents = change.agents_ready
             && self.installed_agents.as_ref() != Some(&change.installed_agents);
         if sync_agents {
             self.installed_agents = Some(change.installed_agents.clone());
         }
-        let config_widened = merged_config != *change.config;
+        let config_widened = merged_config != change.config;
         let config_changed = self.config != merged_config;
         let prefs_changed = self.prefs != prefs;
         let hotkey_changed = self.prefs.quick_terminal_hotkey != prefs.quick_terminal_hotkey;
@@ -209,7 +211,7 @@ impl TincShell {
             {
                 window.set_title(crate::i18n::tr("设置", "Settings"));
             }
-            if slot.app.config.as_ref() != &merged_config {
+            if slot.app.config != merged_config {
                 slot.app
                     .adopt_config(merged_config.clone(), !fonts_already_applied);
             }
@@ -517,9 +519,9 @@ mod merge_tests {
             window_key: 7,
             change_seq: 1,
             base_rev: 0,
-            config: Box::new(source.clone()),
+            config: SharedConfig::new(source.clone()),
             prefs: source_prefs.clone(),
-            base_config: Box::new(base.clone()),
+            base_config: SharedConfig::new(base.clone()),
             base_prefs: base_prefs.clone(),
             shared_history: source_shared.clone(),
             base_shared_history: base_shared.clone(),
@@ -563,9 +565,9 @@ mod merge_tests {
             window_key: 9,
             change_seq: 1,
             base_rev: 0,
-            config: Box::new(source_config),
+            config: SharedConfig::new(source_config),
             prefs: source_prefs,
-            base_config: Box::new(base_config),
+            base_config: SharedConfig::new(base_config),
             base_prefs: base_prefs.clone(),
             shared_history: source_shared,
             base_shared_history: base_shared,
