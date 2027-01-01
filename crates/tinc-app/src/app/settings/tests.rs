@@ -1385,6 +1385,10 @@ fn terminal_theme_application_priority_and_font_features_settings_roundtrip() {
         apply_hit, apply_setting_choice, is_changed, setting_choice_label, Hit, HitEffect,
         SettingsTextField,
     };
+    // 固定界面语言，避免单元测试受运行机系统语言/外部配置影响。
+    crate::i18n::apply_choice(Some(&winc_i18n::LocaleChoice::Fixed(
+        winc_i18n::Locale::ZhCn,
+    )));
     let mut ui = SettingsUi::default();
     ui.open = true;
     let mut cfg = winc_config::Config::default();

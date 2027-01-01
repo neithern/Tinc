@@ -1,9 +1,9 @@
 //! 面向 AI Agent 与外部脚本的本地 Unix Socket 控制通道（借鉴 Rex CLI）。
 //!
 //! 模块职责划分：
-//! - `ipc.rs`：协议类型（`IpcRequest` / `WaitCondition` / `WaitMode`）、JSON 解析与门面导出；
+//! - `ipc.rs`：协议类型（`IpcRequest`）、JSON 解析与门面导出（客户端协议类型复用 `tinc-ipc`）；
 //! - `ipc/server.rs`：私有目录 Socket 监听、存活锁与惰性扩容短请求线程池；
-//! - `ipc/client.rs`：客户端连接发现、单次请求、流式读取与单实例 `activate` 转发；
+//! - `ipc/client.rs`：GUI 侧 `OpenTarget` URI 编解码与单实例 `activate` 转发包装；
 //! - `ipc/watch.rs`：独立懒启动单线程 `WatchBroadcaster`（与短请求线程池完全隔离）。
 
 mod client;
@@ -13,118 +13,14 @@ mod watch;
 pub(crate) use client::decode_open_target_uri;
 #[cfg(target_os = "linux")]
 pub(crate) use client::try_forward_activate;
-pub use client::{send_request, send_request_with_timeout, stream_request};
 pub(crate) use server::IpcGuard;
 pub use server::{current_socket_path, start_server, sweep_stale_ipc_sockets};
 pub(crate) use watch::{has_watchers, publish_watch_event};
 
-pub(crate) use winc_json::JsonWriter;
-pub use winc_json::json_string;
-
-/// 单条 IPC 请求行的最大字节数（1 MiB），防止恶意或异常长行占满内存。
-#[cfg(unix)]
-const MAX_IPC_LINE_BYTES: usize = 1024 * 1024;
-
-/// 等待类请求的默认超时（毫秒：5 分钟）。
-pub const DEFAULT_WAIT_TIMEOUT_MS: u64 = 300_000;
-/// 等待类请求允许的最大超时（毫秒：1 小时）。
-pub const MAX_WAIT_TIMEOUT_MS: u64 = 3_600_000;
-
-/// `tinc wait` / `tinc send --wait` 的等待目标条件。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WaitCondition {
-    /// 等待任务完成（OSC 7501 `done`、OSC 133 命令块正常结束或进程退出）。
-    Done,
-    /// 等待程序阻塞需要人工处理（OSC 7501 `blocked` 或识别到确认提示）。
-    Blocked,
-    /// 等待程序报错（OSC 7501 `error` 或非零退出码）。
-    Error,
-    /// 等待程序进入空闲状态（OSC 7501 `idle` 或命令结束）。
-    Idle,
-    /// 等待任意终态或需关注状态（`done` / `blocked` / `error` / 进程退出）。
-    Any,
-}
-
-impl WaitCondition {
-    /// 从字符串解析等待条件。
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "done" => Some(Self::Done),
-            "blocked" => Some(Self::Blocked),
-            "error" => Some(Self::Error),
-            "idle" => Some(Self::Idle),
-            "any" => Some(Self::Any),
-            _ => None,
-        }
-    }
-
-    /// 返回条件的规范名称。
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Done => "done",
-            Self::Blocked => "blocked",
-            Self::Error => "error",
-            Self::Idle => "idle",
-            Self::Any => "any",
-        }
-    }
-}
-
-/// `tinc split` 的拆分方向。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SplitDirection {
-    /// 左右拆分（默认）。
-    Horizontal,
-    /// 上下拆分。
-    Vertical,
-}
-
-impl SplitDirection {
-    /// 从字符串解析拆分方向（支持 `h`/`horizontal`/`right` 与 `v`/`vertical`/`down`）。
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "h" | "horiz" | "horizontal" | "right" => Some(Self::Horizontal),
-            "v" | "vert" | "vertical" | "down" => Some(Self::Vertical),
-            _ => None,
-        }
-    }
-
-    /// 返回规范短名称。
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Horizontal => "h",
-            Self::Vertical => "v",
-        }
-    }
-}
-
-/// 多窗格 `tinc wait` 的并发等待模式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WaitMode {
-    /// 任意一个窗格满足条件即返回（默认）。
-    Any,
-    /// 等待全部指定窗格均满足条件后汇总返回。
-    All,
-}
-
-impl WaitMode {
-    /// 从字符串解析并发等待模式。
-    pub fn parse(s: &str) -> Option<Self> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "any" => Some(Self::Any),
-            "all" => Some(Self::All),
-            _ => None,
-        }
-    }
-
-    /// 返回规范名称。
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Any => "any",
-            Self::All => "all",
-        }
-    }
-}
+pub(crate) use tinc_ipc::{JsonWriter, json_is_ok};
+pub use tinc_ipc::json_string;
+pub(crate) use tinc_ipc::{DEFAULT_WAIT_TIMEOUT_MS, MAX_IPC_LINE_BYTES, MAX_WAIT_TIMEOUT_MS};
+pub use tinc_ipc::{SplitDirection, WaitCondition, WaitMode};
 
 /// 单个 IPC 请求（由监听线程解析后发往 `winit` 主线程执行）。
 #[derive(Debug, Clone)]
@@ -287,15 +183,6 @@ pub fn json_error(message: &str) -> String {
         w.field_str("error", message);
     });
     w.into_string()
-}
-
-/// 严格检查 IPC 响应 JSON 顶层 `"ok"` 字段是否为 `true`（避免正文内容误匹配）。
-pub(crate) fn json_is_ok(resp: &str) -> bool {
-    let Some(winc_config::Json::Object(obj)) = winc_config::Json::parse(resp) else {
-        return false;
-    };
-    obj.iter()
-        .any(|(k, v)| k == "ok" && matches!(v, winc_config::Json::Bool(true)))
 }
 
 fn json_u64(val: &winc_config::Json) -> Option<u64> {
@@ -557,7 +444,7 @@ mod tests {
             crate::app::OpenTarget::Path(PathBuf::from("/tmp/my project/测试.sh")),
         ];
         assert_eq!(
-            client::encode_file_uri(Path::new("/tmp/my project/测试.sh")),
+            tinc_ipc::encode_file_uri(Path::new("/tmp/my project/测试.sh")),
             "file:///tmp/my%20project/%E6%B5%8B%E8%AF%95.sh"
         );
         let payload = client::build_activate_request_json(&targets, Some("tok-123"));

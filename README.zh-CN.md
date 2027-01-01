@@ -130,13 +130,16 @@ hc machine add user@host
 > 仓库目录结构、上游 Winc 追踪机制与内部架构说明请参阅 [AGENTS.md](./AGENTS.md)。
 
 ### 克隆与测试
+
+> `tinc` 为轻量 CLI（`crates/tinc-cli`）；桌面图形界面为 `tinc-gui`（`crates/tinc-gui`），所有 GUI 依赖仅由 `tinc-gui` 链接。
+
 ```bash
 git clone https://github.com/neithern/Tinc.git
 cd Tinc
 
 cargo xtask check-links
-cargo build -p tinc-pty -p tinc -p acp-tty
-cargo test -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty -p xtask
+cargo build -p tinc-cli -p tinc-gui -p tinc-pty -p acp-tty
+cargo test -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-pty -p tinc-app -p acp-tty -p xtask
 ```
 
 ### 打包与安装

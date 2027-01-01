@@ -16,7 +16,7 @@ use super::{
 
 #[cfg(target_os = "macos")]
 const DEVELOPER_ID_IDENTITY: &str = "\
-Executable=/Applications/Tinc.app/Contents/MacOS/tinc
+Executable=/Applications/Tinc.app/Contents/MacOS/tinc-gui
 Identifier=com.deeix.tinc
 Format=app bundle with Mach-O thin (arm64)
 Authority=Developer ID Application: Example Corp (AB12CD34EF)
@@ -28,7 +28,7 @@ Sealed Resources version=2 rules=13 files=7
 
 #[cfg(target_os = "macos")]
 const APPLE_DEVELOPMENT_IDENTITY: &str = "\
-Executable=/Applications/Tinc.app/Contents/MacOS/tinc
+Executable=/Applications/Tinc.app/Contents/MacOS/tinc-gui
 Identifier=com.deeix.tinc
 Format=app bundle with Mach-O thin (arm64)
 Authority=Apple Development: Example (AB12CD34EF)
@@ -39,7 +39,7 @@ TeamIdentifier=AB12CD34EF
 
 #[cfg(target_os = "macos")]
 const ADHOC_IDENTITY: &str = "\
-Executable=/Applications/Tinc.app/Contents/MacOS/tinc
+Executable=/Applications/Tinc.app/Contents/MacOS/tinc-gui
 Identifier=tinc
 Format=Mach-O thin (arm64)
 CodeDirectory v=20400 size=33544 flags=0x20002(adhoc,linker-signed) hashes=1045+0 location=embedded

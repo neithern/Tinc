@@ -1,0 +1,22 @@
+[package]
+name = "tinc-support"
+description = "Tinc 轻量共享数据与平台辅助（i18n、CLI 手册、Agent Skill 与私有临时目录），无 GUI 依赖。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "tinc_support"
+path = "src/lib.rs"
+
+[dependencies]
+winc-config = { package = "tinc-winc-config", path = "../winc-config" }
+winc-i18n = { package = "tinc-stub-i18n", path = "../winc-i18n" }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[lints]
+workspace = true

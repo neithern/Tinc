@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "xtask"]
-default-members = ["crates/tinc"]
+default-members = ["crates/tinc-gui"]
 
 [workspace.package]
 edition = "2024"
@@ -13,6 +13,8 @@ repository = "https://github.com/neithern/Tinc"
 [workspace.dependencies]
 # Tinc 自有 crate
 tinc-app = { path = "crates/tinc-app" }
+tinc-ipc = { path = "crates/tinc-ipc" }
+tinc-support = { path = "crates/tinc-support" }
 tinc-pty = { path = "crates/tinc-pty" }
 winc-version = { package = "tinc-version", path = "crates/winc-version" }
 

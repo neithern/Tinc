@@ -19,8 +19,7 @@ pub(crate) use command::{
     resolve_agent_tui_shell, resolve_custom_agent_tui_shell, resolve_headless_command,
 };
 pub(crate) use setup::{
-    SKILL_MD, detect_installed_agents, install_skill, is_skill_installed, mcp_full_config_doc,
-    mcp_json_snippet, uninstall_skill,
+    detect_installed_agents, install_skill, is_skill_installed, mcp_json_snippet, uninstall_skill,
 };
 
 /// 支持自动集成的核心内置 AI Coding Agent 类型（其余长尾 CLI / ACP Agent 通过自定义 Agent 添加）。

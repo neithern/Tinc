@@ -259,7 +259,7 @@ fn verify_dmg_notarization(dmg_path: &Path) -> Result<(), String> {
 pub(super) fn running_writable_app_bundle() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let canon = std::fs::canonicalize(&exe).unwrap_or(exe);
-    if !canon.ends_with("Contents/MacOS/tinc") {
+    if !canon.ends_with("Contents/MacOS/tinc-gui") {
         return None;
     }
     let app_path = canon.parent()?.parent()?.parent()?.to_path_buf();

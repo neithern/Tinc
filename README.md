@@ -130,13 +130,16 @@ Once `hc` is installed, **Connect → Herdr** and Command Palette **`~`** automa
 > For repository layout, upstream Winc tracking, and architecture guidelines, see [AGENTS.md](./AGENTS.md).
 
 ### Clone & Build
+
+> `tinc` is the lightweight CLI (`crates/tinc-cli`); `tinc-gui` (`crates/tinc-gui`) hosts the desktop UI and all GUI dependencies.
+
 ```bash
 git clone https://github.com/neithern/Tinc.git
 cd Tinc
 
 cargo xtask check-links
-cargo build -p tinc-pty -p tinc -p acp-tty
-cargo test -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty -p xtask
+cargo build -p tinc-cli -p tinc-gui -p tinc-pty -p acp-tty
+cargo test -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-pty -p tinc-app -p acp-tty -p xtask
 ```
 
 ### Packaging

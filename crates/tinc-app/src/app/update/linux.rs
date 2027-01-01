@@ -12,15 +12,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::i18n::{tr, tr_fmt};
 
-const BINARIES: &[&str] = &["tinc", "tinc-pty", "acp-tty"];
+const BINARIES: &[&str] = &["tinc", "tinc-gui", "tinc-pty", "acp-tty"];
 static STAGE_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Linux 当前运行实例的安装方式。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum LinuxInstallMode {
-    /// 系统 RPM 包托管（`/usr/bin/tinc` 由已安装 RPM 拥有，通过 `rpm -qf /usr/bin/tinc` 判定，避免与 VPN 软件 `tinc` 混淆）。
+    /// 系统 RPM 包托管（`/usr/bin/tinc-gui` 由已安装 RPM 拥有，通过 `rpm -qf /usr/bin/tinc-gui` 判定，避免与 VPN 软件 `tinc` 混淆）。
     Rpm { exe_path: PathBuf },
-    /// 系统 DEB 包托管（`/usr/bin/tinc` 由已安装 DEB 拥有，通过 `dpkg -S /usr/bin/tinc` 判定，避免与 VPN 软件 `tinc` 混淆）。
+    /// 系统 DEB 包托管（`/usr/bin/tinc-gui` 由已安装 DEB 拥有，通过 `dpkg -S /usr/bin/tinc-gui` 判定，避免与 VPN 软件 `tinc` 混淆）。
     Deb { exe_path: PathBuf },
     /// 用户可写目录自安装（`.tar.gz` 或 `cargo xtask linux-install`）。
     UserDir { exe_path: PathBuf, bin_dir: PathBuf },
@@ -77,7 +77,7 @@ pub(super) fn normalize_running_exe(exe: PathBuf) -> PathBuf {
     fs::canonicalize(&cleaned).unwrap_or(cleaned)
 }
 
-/// 探测当前运行的 Linux `tinc` 安装方式。
+/// 探测当前运行的 Linux `tinc-gui` 安装方式。
 #[cfg(target_os = "linux")]
 pub(super) fn detect_install_mode() -> LinuxInstallMode {
     let Ok(exe) = std::env::current_exe() else {
@@ -91,11 +91,11 @@ pub(super) fn detect_install_mode() -> LinuxInstallMode {
             prefer_ext: detect_distro_pkg_ext(),
         };
     }
-    if exe == Path::new("/usr/bin/tinc") {
-        if command_succeeds("rpm", &["-qf", "/usr/bin/tinc"]) {
+    if exe == Path::new("/usr/bin/tinc-gui") {
+        if command_succeeds("rpm", &["-qf", "/usr/bin/tinc-gui"]) {
             return LinuxInstallMode::Rpm { exe_path: exe };
         }
-        if command_succeeds("dpkg", &["-S", "/usr/bin/tinc"]) {
+        if command_succeeds("dpkg", &["-S", "/usr/bin/tinc-gui"]) {
             return LinuxInstallMode::Deb { exe_path: exe };
         }
     }
@@ -339,7 +339,7 @@ fn find_extracted_stage_dir(extract_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-/// 将解压后的 `bin/{tinc,tinc-pty,acp-tty}` 两阶段原子替换到 `bin_dir`（拒绝符号链接逃逸，
+/// 将解压后的 `bin/{tinc,tinc-gui,tinc-pty,acp-tty}` 两阶段原子替换到 `bin_dir`（拒绝符号链接逃逸，
 /// 先全部暂存并设权，再统一 `rename`，避免磁盘满时出现 `tinc` 与 `tinc-pty` 版本不一致）。
 pub(super) fn install_from_stage_dir(stage_dir: &Path, bin_dir: &Path) -> Result<(), String> {
     let src_bin_dir = stage_dir.join("bin");
@@ -472,8 +472,8 @@ mod tests {
 
     #[test]
     fn is_dev_build_path_detects_cargo_target_dirs() {
-        assert!(is_dev_build_path(Path::new("/home/user/tinc/target/debug/tinc")));
-        assert!(is_dev_build_path(Path::new("/home/user/tinc/target/release/tinc")));
+        assert!(is_dev_build_path(Path::new("/home/user/tinc/target/debug/tinc-gui")));
+        assert!(is_dev_build_path(Path::new("/home/user/tinc/target/release/tinc-gui")));
         assert!(!is_dev_build_path(Path::new("/home/user/.local/bin/tinc")));
         assert!(!is_dev_build_path(Path::new("/usr/bin/tinc")));
     }

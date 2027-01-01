@@ -49,8 +49,8 @@ jobs:
         run: |
           set -euo pipefail
           cargo xtask check-links
-          cargo clippy --locked -p tinc-pty -p tinc-app -p acp-tty -p xtask -- -D warnings
+          cargo clippy --locked -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-pty -p tinc-app -p tinc-gui -p acp-tty -p xtask -- -D warnings
       - name: Run tests
         run: |
           set -euo pipefail
-          cargo test --locked -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty -p xtask
+          cargo test --locked -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-pty -p tinc-app -p acp-tty -p xtask

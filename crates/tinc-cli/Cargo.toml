@@ -1,0 +1,21 @@
+[package]
+name = "tinc-cli"
+description = "Tinc 轻量命令行客户端（tinc）：本地 Socket IPC 控制、Agent 内置 MCP 与 Skill，零 GUI 依赖。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "tinc"
+path = "src/main.rs"
+
+[dependencies]
+tinc-ipc.workspace = true
+tinc-support.workspace = true
+winc-json = { package = "tinc-winc-json", path = "../winc-json" }
+winc-version.workspace = true
+
+[lints]
+workspace = true

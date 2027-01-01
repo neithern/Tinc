@@ -1,7 +1,8 @@
 //! Linux release 构建与 FHS 目录结构安装/卸载（与 `.rpm` / `.deb` 安装布局一致）。
 //!
 //! 安装文件清单（相对 `<prefix>`，默认 `~/.local`，`--system` 时为 `/usr`）：
-//! - `<prefix>/bin/tinc`（0755）
+//! - `<prefix>/bin/tinc`（0755，轻量 CLI）
+//! - `<prefix>/bin/tinc-gui`（0755，图形界面）
 //! - `<prefix>/bin/tinc-pty`（0755）
 //! - `<prefix>/bin/acp-tty`（0755）
 //! - `<prefix>/share/applications/tinc.desktop`（0644）
@@ -12,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const BINARIES: &[&str] = &["tinc", "tinc-pty", "acp-tty"];
+const BINARIES: &[&str] = &["tinc", "tinc-gui", "tinc-pty", "acp-tty"];
 const DESKTOP_TEMPLATE: &str = "crates/tinc-app/assets/tinc.desktop";
 const ICON_ASSET: &str = "crates/tinc-app/assets/icon.svg";
 
@@ -43,7 +44,7 @@ pub(crate) fn install(opts: InstallOptions<'_>) -> Result<(), String> {
     refresh_desktop_caches(&prefix);
 
     println!("已安装 Tinc 到 {}", prefix.display());
-    println!("  二进制: {}/bin/{{tinc,tinc-pty,acp-tty}}", prefix.display());
+    println!("  二进制: {}/bin/{{tinc,tinc-gui,tinc-pty,acp-tty}}", prefix.display());
     println!(
         "  桌面入口: {}/share/applications/tinc.desktop",
         prefix.display()
@@ -55,7 +56,7 @@ pub(crate) fn install(opts: InstallOptions<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// 卸载 `linux-install` 写入的 5 个文件。
+/// 卸载 `linux-install` 写入的 6 个文件。
 pub(crate) fn uninstall(prefix: Option<&Path>) -> Result<(), String> {
     let prefix = resolve_prefix(prefix)?;
     let removed = uninstall_from_prefix(&prefix)?;
@@ -135,7 +136,7 @@ fn install_from_dirs(root: &Path, release_dir: &Path, prefix: &Path) -> Result<(
     let desktop_src = root.join(DESKTOP_TEMPLATE);
     let template = fs::read_to_string(&desktop_src)
         .map_err(|e| format!("读取 {} 失败：{e}", desktop_src.display()))?;
-    let rendered = render_desktop_entry(&template, &bin_dir.join("tinc"));
+    let rendered = render_desktop_entry(&template, &bin_dir.join("tinc-gui"));
     atomic_write(&apps_dir.join("tinc.desktop"), rendered.as_bytes(), 0o644, prefix)?;
 
     let icon_src = root.join(ICON_ASSET);
@@ -255,13 +256,13 @@ mod tests {
 
     #[test]
     fn render_desktop_entry_rewrites_exec_and_preserves_mime_types() {
-        let tpl = "[Desktop Entry]\nName=Tinc\nExec=/usr/bin/tinc %U\nMimeType=inode/directory;\n";
-        let rendered = render_desktop_entry(tpl, Path::new("/home/user/.local/bin/tinc"));
-        assert!(rendered.contains("Exec=/home/user/.local/bin/tinc %U\n"));
+        let tpl = "[Desktop Entry]\nName=Tinc\nExec=/usr/bin/tinc-gui %U\nMimeType=inode/directory;\n";
+        let rendered = render_desktop_entry(tpl, Path::new("/home/user/.local/bin/tinc-gui"));
+        assert!(rendered.contains("Exec=/home/user/.local/bin/tinc-gui %U\n"));
         assert!(rendered.contains("MimeType=inode/directory;\n"));
 
-        let spaced = render_desktop_entry(tpl, Path::new("/opt/my apps/bin/tinc"));
-        assert!(spaced.contains("Exec=\"/opt/my apps/bin/tinc\" %U\n"));
+        let spaced = render_desktop_entry(tpl, Path::new("/opt/my apps/bin/tinc-gui"));
+        assert!(spaced.contains("Exec=\"/opt/my apps/bin/tinc-gui\" %U\n"));
     }
 
     #[test]
@@ -285,14 +286,14 @@ mod tests {
             assert!(prefix.join("bin").join(bin).is_file());
         }
         let desktop = fs::read_to_string(prefix.join("share/applications/tinc.desktop")).unwrap();
-        assert!(desktop.contains(&format!("Exec={} %U", prefix.join("bin/tinc").display())));
+        assert!(desktop.contains(&format!("Exec={} %U", prefix.join("bin/tinc-gui").display())));
         assert!(desktop.contains("Icon=tinc"));
         assert!(prefix
             .join("share/icons/hicolor/scalable/apps/tinc.svg")
             .is_file());
 
         let removed = uninstall_from_prefix(&prefix).unwrap();
-        assert_eq!(removed, 5);
+        assert_eq!(removed, 6);
         assert_eq!(uninstall_from_prefix(&prefix).unwrap(), 0);
 
         let _ = fs::remove_dir_all(&base);

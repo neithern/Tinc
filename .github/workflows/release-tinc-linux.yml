@@ -95,14 +95,15 @@ jobs:
           rustup target add "$TARGET"
       - name: Build release binaries
         run: |
-          cargo build --release --locked --target "$TARGET" -p tinc -p tinc-pty -p acp-tty
-          cargo test --locked -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty
+          cargo build --release --locked --target "$TARGET" -p tinc-cli -p tinc-gui -p tinc-pty -p acp-tty
+          cargo test --locked -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-pty -p tinc-app -p acp-tty
       - name: Package tarball
         run: |
           set -euo pipefail
           stage="tinc-$VERSION-linux-$ARCH"
           mkdir -p "$stage/bin" "$stage/share"
           install -m 755 "target/$TARGET/release/tinc" "$stage/bin/tinc"
+          install -m 755 "target/$TARGET/release/tinc-gui" "$stage/bin/tinc-gui"
           install -m 755 "target/$TARGET/release/tinc-pty" "$stage/bin/tinc-pty"
           install -m 755 "target/$TARGET/release/acp-tty" "$stage/bin/acp-tty"
           install -m 644 "crates/tinc-app/assets/tinc.desktop" "$stage/share/tinc.desktop"
@@ -118,13 +119,15 @@ jobs:
           ICON_DIR="${DATA_HOME}/icons/hicolor/scalable/apps"
           mkdir -p "$PREFIX/bin" "$BIN_DIR" "$APPS_DIR" "$ICON_DIR"
           install -m 755 "$DIR/bin/tinc" "$PREFIX/bin/tinc"
+          install -m 755 "$DIR/bin/tinc-gui" "$PREFIX/bin/tinc-gui"
           install -m 755 "$DIR/bin/tinc-pty" "$PREFIX/bin/tinc-pty"
           install -m 755 "$DIR/bin/acp-tty" "$PREFIX/bin/acp-tty"
           ln -sfn "$PREFIX/bin/tinc" "$BIN_DIR/tinc"
+          ln -sfn "$PREFIX/bin/tinc-gui" "$BIN_DIR/tinc-gui"
           install -m 644 "$DIR/share/tinc.svg" "$ICON_DIR/tinc.svg"
-          sed "s|^Exec=.*|Exec=${PREFIX}/bin/tinc %U|" "$DIR/share/tinc.desktop" > "$APPS_DIR/tinc.desktop"
+          sed "s|^Exec=.*|Exec=${PREFIX}/bin/tinc-gui %U|" "$DIR/share/tinc.desktop" > "$APPS_DIR/tinc.desktop"
           chmod 644 "$APPS_DIR/tinc.desktop"
-          echo "Installed Tinc to $PREFIX/bin/tinc (symlinked at $BIN_DIR/tinc) and desktop entry to $APPS_DIR/tinc.desktop."
+          echo "Installed Tinc to $PREFIX/bin/tinc (CLI, symlinked at $BIN_DIR/tinc), $PREFIX/bin/tinc-gui (GUI, symlinked at $BIN_DIR/tinc-gui), and desktop entry to $APPS_DIR/tinc.desktop."
           EOF
           chmod 755 "$stage/install.sh"
           archive="Tinc-$VERSION-linux-$ARCH.tar.gz"
@@ -160,6 +163,7 @@ jobs:
 
           %install
           install -Dm755 "$PWD/target/$TARGET/release/tinc" "%{buildroot}/usr/bin/tinc"
+          install -Dm755 "$PWD/target/$TARGET/release/tinc-gui" "%{buildroot}/usr/bin/tinc-gui"
           install -Dm755 "$PWD/target/$TARGET/release/tinc-pty" "%{buildroot}/usr/bin/tinc-pty"
           install -Dm755 "$PWD/target/$TARGET/release/acp-tty" "%{buildroot}/usr/bin/acp-tty"
           install -Dm644 "$PWD/crates/tinc-app/assets/tinc.desktop" "%{buildroot}/usr/share/applications/tinc.desktop"
@@ -167,6 +171,7 @@ jobs:
 
           %files
           /usr/bin/tinc
+          /usr/bin/tinc-gui
           /usr/bin/tinc-pty
           /usr/bin/acp-tty
           /usr/share/applications/tinc.desktop
@@ -187,6 +192,7 @@ jobs:
           deb_root="$PWD/debroot"
           mkdir -p "$deb_root/DEBIAN" "$deb_root/usr/bin" "$deb_root/usr/share/applications" "$deb_root/usr/share/icons/hicolor/scalable/apps"
           install -m 755 "target/$TARGET/release/tinc" "$deb_root/usr/bin/tinc"
+          install -m 755 "target/$TARGET/release/tinc-gui" "$deb_root/usr/bin/tinc-gui"
           install -m 755 "target/$TARGET/release/tinc-pty" "$deb_root/usr/bin/tinc-pty"
           install -m 755 "target/$TARGET/release/acp-tty" "$deb_root/usr/bin/acp-tty"
           install -m 644 "crates/tinc-app/assets/tinc.desktop" "$deb_root/usr/share/applications/tinc.desktop"

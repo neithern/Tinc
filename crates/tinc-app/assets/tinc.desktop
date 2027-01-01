@@ -2,7 +2,7 @@
 Type=Application
 Name=Tinc
 Comment=AI Agent Terminal
-Exec=/usr/bin/tinc %U
+Exec=/usr/bin/tinc-gui %U
 Icon=tinc
 Terminal=false
 Categories=System;TerminalEmulator;

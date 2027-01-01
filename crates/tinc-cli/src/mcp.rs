@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use winc_config::Json;
+use winc_json::Json;
 
 use crate::ipc::{
     DEFAULT_WAIT_TIMEOUT_MS, JsonWriter, MAX_WAIT_TIMEOUT_MS, SplitDirection, WaitCondition,

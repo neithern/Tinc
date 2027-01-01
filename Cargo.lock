@@ -2291,13 +2291,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tinc"
-version = "0.0.0"
-dependencies = [
- "tinc-app",
-]
-
-[[package]]
 name = "tinc-app"
 version = "0.0.0"
 dependencies = [
@@ -2312,9 +2305,11 @@ dependencies = [
  "regex-lite",
  "ropey",
  "tempfile",
+ "tinc-ipc",
  "tinc-pty",
  "tinc-stub-i18n",
  "tinc-stub-preview",
+ "tinc-support",
  "tinc-version",
  "tinc-winc-config",
  "tinc-winc-json",
@@ -2331,6 +2326,31 @@ dependencies = [
  "x11rb",
  "zbus",
  "zed-xim",
+]
+
+[[package]]
+name = "tinc-cli"
+version = "0.0.0"
+dependencies = [
+ "tinc-ipc",
+ "tinc-support",
+ "tinc-version",
+ "tinc-winc-json",
+]
+
+[[package]]
+name = "tinc-gui"
+version = "0.0.0"
+dependencies = [
+ "tinc-app",
+]
+
+[[package]]
+name = "tinc-ipc"
+version = "0.0.0"
+dependencies = [
+ "tinc-support",
+ "tinc-winc-json",
 ]
 
 [[package]]
@@ -2358,6 +2378,15 @@ dependencies = [
  "miniz_oxide 0.9.1",
  "objc2-core-foundation",
  "objc2-core-graphics",
+]
+
+[[package]]
+name = "tinc-support"
+version = "0.0.0"
+dependencies = [
+ "libc",
+ "tinc-stub-i18n",
+ "tinc-winc-config",
 ]
 
 [[package]]

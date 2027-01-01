@@ -1044,7 +1044,7 @@ fn is_unknown_agent_bin_candidate(
         && !has_custom_agent(custom_agents, extra, raw)
         && !super::settings::prefs::is_generic_runner_bin(&lower)
         && !is_remote_or_container_process(&lower)
-        && !matches!(lower.as_str(), "tinc" | "tinc-pty" | "acp-tty")
+        && !matches!(lower.as_str(), "tinc" | "tinc-gui" | "tinc-pty" | "acp-tty")
 }
 
 /// 当窗格主动发出携带 `app` 字段的 OSC 7501 状态且该 Agent 尚未内置或配置时，返回 `(command, osc_app)`。

@@ -1,4 +1,4 @@
-//! 命令行入口安装与卸载：将 `tinc` 符号链接到 `/usr/local/bin/tinc`。
+//! 命令行入口安装与卸载：将 `/usr/local/bin/tinc` 符号链接到同目录轻量 `tinc` CLI。
 //!
 //! 对齐 `winc-app/src/shell_command.rs` 的安全策略：
 //! - 仅在用户主动操作时写入系统目录；
@@ -13,12 +13,12 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 pub const LINK_PATH: &str = "/usr/local/bin/tinc";
 
-/// 符号链接的位置和它指向的 `tinc` 可执行文件。
+/// 符号链接的位置和它指向的轻量 `tinc` 可执行文件。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placement {
     /// 符号链接路径（`/usr/local/bin/tinc`）。
     pub link: PathBuf,
-    /// 当前运行中的 `tinc` 真实路径。
+    /// 当前运行中的轻量 `tinc` 真实路径。
     pub target: PathBuf,
 }
 
@@ -90,12 +90,18 @@ pub struct Done {
     pub outcome: Option<Outcome>,
 }
 
-/// 返回当前运行方式下的安装位置（macOS 上始终指向 `/usr/local/bin/tinc`）。
+/// 返回当前运行方式下的安装位置（macOS 上始终指向 `/usr/local/bin/tinc`，目标为同目录轻量 `tinc` CLI）。
 pub fn placement() -> Option<Placement> {
     #[cfg(target_os = "macos")]
     {
         let exe = std::env::current_exe().ok()?;
-        let target = std::fs::canonicalize(&exe).unwrap_or(exe);
+        let real = std::fs::canonicalize(&exe).unwrap_or(exe);
+        let target = real
+            .parent()?
+            .join(format!("tinc{}", std::env::consts::EXE_SUFFIX));
+        if !target.is_file() {
+            return None;
+        }
         Some(Placement {
             link: PathBuf::from(LINK_PATH),
             target,

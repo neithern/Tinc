@@ -7,10 +7,8 @@
 pub(crate) mod agent;
 /// 终端与界面状态。
 pub(crate) mod app;
-/// 面向 AI Agent 与外部脚本的 CLI 控制子命令。
-pub(crate) mod cli;
-/// Tinc 专属中英双语界面文案辅助。
-pub(crate) mod i18n;
+/// Tinc 专属中英双语界面文案辅助（实现位于 `tinc-support`）。
+pub(crate) use tinc_support::i18n;
 /// 本地 Unix Socket IPC 通道。
 pub(crate) mod ipc;
 /// Linux / 非 macOS 平台集成（窗口控制、X11/XIM、Wayland 拖放与阴影、XDG 门户）。
@@ -19,8 +17,6 @@ pub(crate) mod linux;
 pub(crate) use linux::chrome as linux_chrome;
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) use linux::{portal, wayland, wayland_dnd, wayland_shadow, x11};
-/// 内置 stdio JSON-RPC 2.0 MCP Server。
-pub(crate) mod mcp;
 /// macOS 原生菜单栏与右键菜单。
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
@@ -127,16 +123,9 @@ fn parse_cli_open_targets(args: &[String]) -> Vec<app::OpenTarget> {
     targets
 }
 
-/// 启动 Tinc 独立终端应用（命令行命中控制子命令时以无界面 CLI 模式执行）。
+/// 启动 Tinc 独立终端图形界面（控制子命令与 GUI 启动由独立 `tinc` CLI 负责）。
 pub fn run() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(code) = cli::try_run(&args) {
-        std::process::exit(if code == std::process::ExitCode::SUCCESS {
-            0
-        } else {
-            1
-        });
-    }
     let initial_targets = parse_cli_open_targets(&args);
     #[cfg(target_os = "linux")]
     {

@@ -1,11 +1,15 @@
 [package]
-name = "tinc"
-description = "tinc 独立终端应用入口，程序的实现在 tinc-app 中。"
+name = "tinc-gui"
+description = "Tinc 独立终端图形界面入口，程序的实现在 tinc-app 中。"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 repository.workspace = true
+
+[[bin]]
+name = "tinc-gui"
+path = "src/main.rs"
 
 [dependencies]
 tinc-app.workspace = true

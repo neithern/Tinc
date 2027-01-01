@@ -1,7 +1,8 @@
 //! Tinc 专属多语言界面文案辅助（复用 `winc_i18n` 全局语言状态，支持简体中文与英文）。
 
 use std::sync::OnceLock;
-use winc_i18n::{Locale, LocaleChoice};
+pub use winc_i18n::Locale;
+use winc_i18n::LocaleChoice;
 
 static LOCALE_INITIALIZED: OnceLock<()> = OnceLock::new();
 
@@ -9,7 +10,7 @@ static LOCALE_INITIALIZED: OnceLock<()> = OnceLock::new();
 /// 使 `--version` / `--json` / `mcp` / `send` / `wait` 等自动化快路径完全跳过读取 `config.json`。
 /// GUI 入口通过 [`apply_choice`] 立即标记已初始化，不受影响。
 #[inline]
-pub(crate) fn ensure_cli_locale() {
+pub fn ensure_cli_locale() {
     #[cfg(not(test))]
     let _ = LOCALE_INITIALIZED.get_or_init(|| {
         let _ = init_cli_locale();
@@ -18,14 +19,14 @@ pub(crate) fn ensure_cli_locale() {
 
 /// 当前界面语言。
 #[inline]
-pub(crate) fn locale() -> Locale {
+pub fn locale() -> Locale {
     ensure_cli_locale();
     winc_i18n::locale()
 }
 
 /// 当前界面语言是否为英文。
 #[inline]
-pub(crate) fn is_en() -> bool {
+pub fn is_en() -> bool {
     ensure_cli_locale();
     winc_i18n::locale() == Locale::EnUs
 }
@@ -35,25 +36,26 @@ pub(crate) fn is_en() -> bool {
 /// 支持两种用法：
 /// - 仅使用捕获变量：`tr_fmt!("简体 {x}", "EN {x}")`
 /// - 带共享格式参数：`tr_fmt!("简体 {}", "EN {}"; val)`
+#[macro_export]
 macro_rules! tr_fmt {
     ($zh_cn:literal, $en:literal $(,)?) => {{
         match $crate::i18n::locale() {
-            winc_i18n::Locale::EnUs => format!($en),
-            winc_i18n::Locale::ZhCn => format!($zh_cn),
+            $crate::i18n::Locale::EnUs => format!($en),
+            $crate::i18n::Locale::ZhCn => format!($zh_cn),
         }
     }};
     ($zh_cn:literal, $en:literal; $($arg:tt)+) => {{
         match $crate::i18n::locale() {
-            winc_i18n::Locale::EnUs => format!($en, $($arg)+),
-            winc_i18n::Locale::ZhCn => format!($zh_cn, $($arg)+),
+            $crate::i18n::Locale::EnUs => format!($en, $($arg)+),
+            $crate::i18n::Locale::ZhCn => format!($zh_cn, $($arg)+),
         }
     }};
 }
-pub(crate) use tr_fmt;
+pub use crate::tr_fmt;
 
 /// 按当前界面语言返回简体中文或英文静态文案。
 #[inline]
-pub(crate) fn tr(zh: &'static str, en: &'static str) -> &'static str {
+pub fn tr(zh: &'static str, en: &'static str) -> &'static str {
     ensure_cli_locale();
     match winc_i18n::locale() {
         Locale::EnUs => en,
@@ -62,7 +64,7 @@ pub(crate) fn tr(zh: &'static str, en: &'static str) -> &'static str {
 }
 
 /// 返回汉字字形所用的语言，按界面语言决定（对齐 Winc `cjk_language`）。
-pub(crate) fn cjk_language() -> Option<&'static str> {
+pub fn cjk_language() -> Option<&'static str> {
     ensure_cli_locale();
     match winc_i18n::locale() {
         Locale::ZhCn => Some("zh-cn"),
@@ -71,7 +73,7 @@ pub(crate) fn cjk_language() -> Option<&'static str> {
 }
 
 /// 应用配置中的界面语言选择（`None` 视为跟随系统）。
-pub(crate) fn apply_choice(choice: Option<&LocaleChoice>) -> Locale {
+pub fn apply_choice(choice: Option<&LocaleChoice>) -> Locale {
     let locale = choice.map_or_else(Locale::system, LocaleChoice::resolve);
     winc_i18n::set_locale(locale);
     let _ = LOCALE_INITIALIZED.set(());
@@ -84,7 +86,7 @@ pub(crate) fn apply_choice(choice: Option<&LocaleChoice>) -> Locale {
 /// 3. 否则在「跟随系统」模式下：若在 Tinc 终端内且 `LANG` 为 Tinc 兜底注入的
 ///    `C.UTF-8` / `en_US.UTF-8`，回退到系统语言 `Locale::system()`；其余按 `Locale::terminal()`。
 #[cfg(not(test))]
-pub(crate) fn init_cli_locale() -> Locale {
+pub fn init_cli_locale() -> Locale {
     let explicit_lc = ["LC_ALL", "LC_MESSAGES"]
         .iter()
         .any(|k| std::env::var(k).ok().is_some_and(|v| !v.is_empty()));

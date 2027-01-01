@@ -673,7 +673,7 @@ fn manual_source_text(tab: ManualTab) -> &'static str {
     match tab {
         ManualTab::Agent => tr(AGENT_GUIDE_ZH, AGENT_GUIDE_EN),
         ManualTab::Terminal => tr(TERMINAL_GUIDE_ZH, TERMINAL_GUIDE_EN),
-        ManualTab::Cli => crate::cli::manual_text(),
+        ManualTab::Cli => tinc_support::manual::manual_text(),
     }
 }
 
@@ -709,7 +709,7 @@ fn build_manual_rows(
     let indent = 12.0_f32.min((width * 0.15).max(0.0));
     let desc_width = (width - indent).max(40.0);
 
-    for (section_title, entries) in crate::cli::parse_manual_sections(manual_source_text(tab)) {
+    for (section_title, entries) in tinc_support::manual::parse_manual_sections(manual_source_text(tab)) {
         let mut matched: Vec<(&str, std::borrow::Cow<'_, str>)> = Vec::new();
         for (title, raw_desc) in entries {
             let desc: std::borrow::Cow<'_, str> = if raw_desc.contains("{inline_shortcut}") {
@@ -929,8 +929,8 @@ mod tests {
             (AGENT_GUIDE_ZH, AGENT_GUIDE_EN, true),
             (TERMINAL_GUIDE_ZH, TERMINAL_GUIDE_EN, false),
         ] {
-            let sz = crate::cli::parse_manual_sections(zh);
-            let se = crate::cli::parse_manual_sections(en);
+            let sz = tinc_support::manual::parse_manual_sections(zh);
+            let se = tinc_support::manual::parse_manual_sections(en);
             assert_eq!(sz.len(), se.len());
             assert!(!sz.is_empty());
             for (az, ae) in sz.iter().zip(se.iter()) {

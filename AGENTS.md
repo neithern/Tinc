@@ -52,6 +52,7 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
 2. **其次收口 Tinc 自身共享抽象**，避免跨模块复制粘贴。
 
 ### 现有复用结构
+- **双二进制分层**：`crates/tinc-cli`（`tinc`）与 `crates/tinc-gui`（`tinc-gui`）分离，CLI 只依赖 `tinc-support`（共享 i18n/手册/Skill/安全路径）、`tinc-ipc`（Socket 客户端/协议类型）及 `winc-json`/`winc-version`，不链接 `tinc-app`、`winit`、`cpui-render/icons`、`tinc-pty` 或平台 GUI 框架；GUI 唯一持有 `tinc-app` 与 IPC Server。
 - **外部基础依赖**：直接依赖 `cpui-render`、`cpui-icons`。
 - **内化基础 crate（`crates/winc-*`）**：`winc-pty`、`winc-core`、`winc-emoji`（保留与上游一致的目录结构，便于对照 `winc-diff` 移植修复）。
 - **精简封装与轻量替代（`crates/winc-*`）**：
@@ -65,7 +66,9 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
 ## 4. 模块布局
 
 ### 双入口模型
-- `crates/tinc` → `tinc_app::run()`（`crates/tinc-app/src/lib.rs`）：命中控制子命令走 `cli.rs` / `mcp.rs` 无界面退出，否则进入 `shell::run()` 启动多窗口 `winit` 事件循环。
+- `crates/tinc-cli`（`tinc` 二进制）→ 轻量 CLI 客户端：控制子命令经 `tinc-ipc` 访问本地 Socket；`mcp` 运行 stdio JSON-RPC；`skill` / `preview` / `--help` / `--version` 纯本地；无参数或路径/`ssh://` 时先 IPC `activate` 唤醒已有实例，失败再启动同目录 `tinc-gui`（`TINC_GUI` 可覆盖）。
+- `crates/tinc-gui`（`tinc-gui` 二进制）→ `tinc_app::run()`（`crates/tinc-app/src/lib.rs`）：进入 `shell::run()` 启动多窗口 `winit` 事件循环，并由 GUI 唯一持有 IPC Server、`TincApp`、`tinc-pty` 与平台依赖。
+- `crates/tinc-support` / `crates/tinc-ipc`：无 GUI 依赖的共享纯数据（i18n、CLI 手册、Agent Skill/MCP 文档、安全路径工具）与 IPC 协议类型/客户端层。
 
 ### `crates/tinc-app/src/`
 - **多窗口外壳（`shell.rs` & `shell/`）**：
@@ -84,7 +87,7 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
   - `app/settings.rs` & `app/settings/{actions,prefs}.rs` & `app/settings/prefs/{agent_probe,persist}.rs` / `app/palette.rs`（统一多模式命令面板与拼音索引）/ `app/popup_menu.rs`（非 macOS 自绘弹出菜单）/ `app/shortcuts.rs` / `app/keyboard.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs` / `app/update.rs` & `app/update/{macos,linux,tests}.rs`。
 - **视图与平台桥接**：
   - `view.rs` & `view/{terminal,agent_panel,agent_icons,settings,confirm,tooltip,popup_menu}`；所有水平进度条统一复用 `view::draw_progress_bar` / `draw_progress_bar_colored`（支持 `Some(ratio)` 确定进度与 `None` 不确定态滑动加载），设置页操作行统一复用 `view::settings::widgets::draw_settings_row_progress`，并通过 `app/activity.rs` 的活动指示器注册表统一记录精确矩形、按 CPUI 步进节拍（8 步/圈、每步 125ms）与 `spinner_targets()` 可见性驱动动画帧。
-  - `ipc.rs` & `ipc/{server,client,watch}.rs`（复导出 `winc_json::JsonWriter`，短请求线程池与独立单线程 `WatchBroadcaster` 隔离，统一承载 CLI / MCP / `tinc watch` / Linux 单实例唤醒）、`mcp.rs`、`cli.rs`、`worker.rs`（进程级懒启动常驻 worker 封装）、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`linux.rs` & `linux/{chrome,wayland_dnd,wayland_shadow,x11}.rs`、`paths.rs`、`i18n.rs`。
+  - `ipc.rs` & `ipc/{server,client,watch}.rs`（复用 `tinc-ipc` 协议/客户端与 `winc_json::JsonWriter`，短请求线程池与独立单线程 `WatchBroadcaster` 隔离，统一承载 CLI / MCP / `tinc watch` / Linux 单实例唤醒）、`worker.rs`（进程级懒启动常驻 worker 封装）、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`linux.rs` & `linux/{chrome,wayland_dnd,wayland_shadow,x11}.rs`、`paths.rs`；GUI 复用 `tinc-support::{i18n, manual, agent}`。
 
 ### `crates/tinc-pty/src/`
 - `server.rs`：`ServerConfig`、`DaemonServer` 调度与 `run_server` / `run_stdio_pipe` 主循环。
@@ -144,8 +147,8 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
 - **必跑验证命令**：
   ```bash
   cargo xtask check-links
-  cargo clippy --offline -p tinc-pty -p tinc-app -p acp-tty -p xtask -- -D warnings
-  cargo test --offline -p tinc-stub-preview -p tinc-pty -p tinc-app -p acp-tty -p xtask
+  cargo clippy --offline -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-pty -p tinc-app -p tinc-gui -p acp-tty -p xtask -- -D warnings
+  cargo test --offline -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-pty -p tinc-app -p acp-tty -p xtask
   ```
 - **版本升级与发版规范**：
   - 版本号唯一来源为根目录 `VERSION`（由 `crates/winc-version` 编译期读取）。

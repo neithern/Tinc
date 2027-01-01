@@ -1,0 +1,19 @@
+[package]
+name = "tinc-ipc"
+description = "Tinc 零 GUI 本地 Unix Socket IPC 客户端、协议类型与唤醒负载构造。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "tinc_ipc"
+path = "src/lib.rs"
+
+[dependencies]
+tinc-support.workspace = true
+winc-json = { package = "tinc-winc-json", path = "../winc-json" }
+
+[lints]
+workspace = true

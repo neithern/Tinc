@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// `tinc mcp` 须暴露的核心工具清单（与 `crates/tinc-app/src/mcp.rs` 对齐）。
+/// `tinc mcp` 须暴露的核心工具清单（与 `crates/tinc-cli/src/mcp.rs` 对齐）。
 const REQUIRED_MCP_TOOLS: &[&str] = &[
     "tinc_list_panes",
     "tinc_new_tab",

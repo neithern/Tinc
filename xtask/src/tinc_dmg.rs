@@ -20,7 +20,7 @@ const ICON_NAME: &str = "tinc";
 /// 应用图标 SVG 源路径（相对 workspace 根目录）。
 const ICON_SOURCE: &str = "crates/tinc-app/assets/icon.svg";
 
-/// 构建 release 版 `tinc` 与 `tinc-pty`，组成临时签名的 `target/release/bundle-tinc/Tinc.app`。
+/// 构建 release 版 `tinc`（CLI）、`tinc-gui`（GUI）与 `tinc-pty`/`acp-tty`，组成临时签名的 `target/release/bundle-tinc/Tinc.app`。
 ///
 /// # Errors
 ///
@@ -54,9 +54,12 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
     std::fs::create_dir_all(contents.join("MacOS")).map_err(io)?;
     std::fs::create_dir_all(contents.join("Resources")).map_err(io)?;
 
+    let cli = contents.join("MacOS/tinc");
+    let gui = contents.join("MacOS/tinc-gui");
     let helper = contents.join("MacOS/tinc-pty");
     let acp_tty = contents.join("MacOS/acp-tty");
-    std::fs::copy(built.join("tinc"), contents.join("MacOS/tinc")).map_err(io)?;
+    std::fs::copy(built.join("tinc"), &cli).map_err(io)?;
+    std::fs::copy(built.join("tinc-gui"), &gui).map_err(io)?;
     std::fs::copy(built.join("tinc-pty"), &helper).map_err(io)?;
     std::fs::copy(built.join("acp-tty"), &acp_tty).map_err(io)?;
     std::fs::write(contents.join("Info.plist"), info_plist(version)).map_err(io)?;
@@ -72,6 +75,7 @@ pub fn app(target: Option<&str>, prebuilt: bool) -> Result<(PathBuf, String), St
     write_compressed_icns(&icon, |pixels| macos_icon(&picture, pixels))?;
 
     let (identity, is_dev_id) = resolve_sign_identity();
+    sign_item(&cli, &identity, is_dev_id)?;
     sign_item(&helper, &identity, is_dev_id)?;
     sign_item(&acp_tty, &identity, is_dev_id)?;
     sign_item(&app, &identity, is_dev_id)?;
@@ -309,7 +313,7 @@ pub fn dmg(signed: Option<&Path>, output: Option<&Path>) -> Result<(), String> {
 fn tinc_arch(app: &Path) -> Result<String, String> {
     let output = Command::new("lipo")
         .arg("-archs")
-        .arg(app.join("Contents/MacOS/tinc"))
+        .arg(app.join("Contents/MacOS/tinc-gui"))
         .output()
         .map_err(|e| format!("无法运行 lipo：{e}"))?;
     if !output.status.success() {
@@ -532,7 +536,7 @@ fn info_plist(version: &str) -> String {
 	<key>CFBundleDisplayName</key>
 	<string>{APP_NAME}</string>
 	<key>CFBundleExecutable</key>
-	<string>tinc</string>
+	<string>tinc-gui</string>
 	<key>CFBundleIconFile</key>
 	<string>{ICON_NAME}</string>
 	<key>CFBundleIdentifier</key>
@@ -623,6 +627,15 @@ mod tests {
         }
         assert_eq!(types.matches("<string>Alternate</string>").count(), 3);
         assert_eq!(types.matches("<string>Shell</string>").count(), 3);
+    }
+
+    #[test]
+    fn info_plist_declares_gui_bundle_executable() {
+        let plist = info_plist("1.2.3");
+        assert!(
+            plist.contains("<key>CFBundleExecutable</key>\n\t<string>tinc-gui</string>"),
+            "{plist}"
+        );
     }
 
     #[test]

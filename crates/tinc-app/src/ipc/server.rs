@@ -50,18 +50,9 @@ fn secure_ipc_dir() -> Option<PathBuf> {
     crate::paths::secure_private_temp_dir("tinc-ipc")
 }
 
-/// 记录当前活跃实例 Socket 路径的确定性指针文件路径（纯内存拼接，不做目录创建或权限校验）。
+/// 记录当前活跃实例 Socket 路径的确定性指针文件路径（与 `tinc-ipc` 客户端共用实现）。
 pub(super) fn pointer_path() -> PathBuf {
-    #[cfg(unix)]
-    {
-        expected_ipc_dir().join("active.sock-path")
-    }
-    #[cfg(not(unix))]
-    {
-        let dir = std::env::temp_dir();
-        let user = crate::paths::current_user_tag();
-        dir.join(format!("tinc-{user}.sock-path"))
-    }
+    tinc_ipc::pointer_path()
 }
 
 /// 持有 IPC 监听资源，应用退出或更新重启前释放时自动清理本进程创建的 Socket、指针文件、存活锁与订阅流。
