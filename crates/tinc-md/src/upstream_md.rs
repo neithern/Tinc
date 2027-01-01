@@ -8,8 +8,7 @@ mod upstream {
     pub(crate) mod markdown;
 }
 
-pub(crate) use upstream::convert;
-pub(crate) use upstream::markdown;
+pub(crate) use upstream::{convert, markdown};
 
 /// 供上游 `markdown/html.rs` 解析内联 HTML 颜色属性使用的轻量颜色解析器（不引入 `zeno`）。
 pub(crate) mod svg {

@@ -8,7 +8,7 @@ Tinc is based on Winc (https://github.com/DEEIX-AI/Winc),
 Copyright 2026 Chenyme and DEEIX AI, licensed under GPL-3.0-or-later.
 
 Portions of this repository are derived from Winc. The in-tree copies under
-crates/winc-*, crates/tinc-app/src/, crates/acp-tty/src/upstream/ and
+crates/winc-*, crates/tinc-app/src/, crates/tinc-md/src/upstream/ and
 xtask/src/dmg/ are modified and trimmed for Tinc. See upstream/winc.toml for
 the tracked upstream revision and path mappings.
 

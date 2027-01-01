@@ -249,7 +249,7 @@ struct DaemonServer {
     idle_timeout: Duration,
     had_client: bool,
     last_process_poll: Option<Instant>,
-    /// 已退出但 md-render 过滤输出尚未排空的会话：`Exited` 延后到过滤尾帧之后再下发。
+    /// 已退出但 `md_filter` 过滤输出尚未排空的会话：`Exited` 延后到过滤尾帧之后再下发。
     pending_exits: Vec<(u64, u16, i32)>,
     /// accept 持续失败后的退避截止时间；期间不监听 listener，避免空转占用 CPU。
     accept_backoff_until: Option<Instant>,
@@ -801,6 +801,7 @@ impl DaemonServer {
                                 record_save,
                                 record_buf: VecDeque::new(),
                                 last_process: None,
+                                md_filter: crate::md_filter::MdFilter::new(),
                             },
                         );
                         self.queue_client_ctrl(
@@ -1019,6 +1020,9 @@ impl DaemonServer {
     fn dispatch_session_outputs(&mut self) {
         let mut outgoing: Vec<(u64, FromHelper)> = Vec::new();
         for sess in self.sessions.values_mut() {
+            if sess.eof {
+                sess.finish_md_filter();
+            }
             // 先处理终端自动回复（如 DA1/CPR 查询）写回 PTY。
             let responses = sess.term.take_responses();
             let reserved = sess.paste_reserved();

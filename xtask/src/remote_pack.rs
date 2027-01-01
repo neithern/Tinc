@@ -73,7 +73,7 @@ Zero-GUI remote collaboration binaries for SSH hosts used with Tinc.
 
 Contents:
 - tinc-pty : Standalone PTY daemon (`tinc-pty --daemon`) for persistent sessions.
-- acp-tty  : Standalone universal ACP TUI bridge and streaming `md-render`.
+- acp-tty  : Standalone universal streaming ACP TUI bridge (Markdown rendered by host tinc-pty).
 
 Install:
   mkdir -p ~/.local/bin

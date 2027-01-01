@@ -645,11 +645,6 @@ impl TincApp {
             .and_then(|c| c.resolved_agent_bin(kind))
     }
 
-    /// 返回指定远端 SSH 窗格是否已探测到远端安装 `acp-tty`（用于行内 `?` 管道渲染 Markdown）。
-    pub(crate) fn remote_has_acp_tty_for_pane(&self, pane_id: u16) -> bool {
-        self.remote_capabilities_for_pane(pane_id)
-            .is_some_and(|c| c.has_acp_tty)
-    }
 
     /// 当 SSH 窗格收到有效远端输出/CWD/标题时，按需触发一次静默后台能力探测（带 5 分钟 TTL 与在途去重）。
     pub(crate) fn maybe_probe_remote_capabilities(&mut self, pane_id: u16) {

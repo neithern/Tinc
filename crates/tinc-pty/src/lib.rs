@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod client;
+#[cfg(feature = "md-filter")]
+pub mod md_filter;
 pub mod protocol;
+#[cfg(feature = "md-filter")]
 pub mod server;
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);

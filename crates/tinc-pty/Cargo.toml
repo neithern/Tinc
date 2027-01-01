@@ -14,6 +14,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "tinc-pty"
 path = "src/main.rs"
+required-features = ["md-filter"]
 
 [[bench]]
 name = "protocol_throughput"
@@ -23,7 +24,12 @@ harness = false
 name = "vt_throughput"
 harness = false
 
+[features]
+default = ["md-filter"]
+md-filter = ["dep:tinc-md"]
+
 [dependencies]
+tinc-md = { workspace = true, optional = true }
 winc-pty.workspace = true
 winc-version.workspace = true
 libc.workspace = true

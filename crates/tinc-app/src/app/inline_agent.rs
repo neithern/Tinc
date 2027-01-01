@@ -745,7 +745,7 @@ pub(crate) fn format_failed_command_context(
     out.trim_end().to_owned()
 }
 
-/// 判断用户自定义 `extra_args` 是否请求了机器可读格式（JSON / stream-json 等），此时跳过 `md-render` 管道。
+/// 判断用户自定义 `extra_args` 是否请求了机器可读格式（JSON / stream-json 等），此时跳过 OSC 7502 Markdown 过滤。
 fn extra_args_requests_machine_output(extra_args: &str) -> bool {
     let mut prev_output_flag = false;
     for tok in extra_args.split_whitespace() {
@@ -764,17 +764,16 @@ fn extra_args_requests_machine_output(extra_args: &str) -> bool {
     false
 }
 
-/// 为行内 `?` Agent 无交互命令按需接入 `acp-tty md-render`（返回 `(最终命令, 是否已接入)`）。
+/// 为行内 `?` Agent 无交互命令包裹 `OSC 7502` 标记，由本地 `tinc-pty` 的
+/// `md_filter` 进程内渲染 Markdown（不依赖远端或本地 `acp-tty`）。
 ///
-/// - 本地窗格：本机存在 `acp-tty` 时拼接 `| <acp-tty> md-render` 管道；
-/// - 远端 SSH/容器窗格：已探测到远端安装 `acp-tty` 时直接拼接 `| acp-tty md-render`，否则原样透传；
-/// - 已经走独立 `acp-tty` 或用户 `extra_args` 指定 JSON 等机器格式时跳过。
+/// - 已经是 `acp-tty` 自身的命令（例如 Dsh / 自定义 ACP Agent）由 `acp-tty` 自行输出标记，不重复包裹；
+/// - 用户 `extra_args` 指定 JSON 等机器格式时跳过，避免破坏机器输出。
 pub(crate) fn wrap_inline_md_render(
     cmd: &str,
     is_remote: bool,
-    remote_has_acp_tty: bool,
     extra_args: &str,
-    acp_tty_exe: Option<&std::path::Path>,
+    helper: Option<&std::path::Path>,
 ) -> (String, bool) {
     if cmd.contains("acp-tty ")
         || cmd.contains("acp-tty' ")
@@ -782,17 +781,19 @@ pub(crate) fn wrap_inline_md_render(
     {
         return (cmd.to_owned(), false);
     }
-    if is_remote {
-        if !remote_has_acp_tty {
-            return (cmd.to_owned(), false);
-        }
-        return (format!("{cmd} | acp-tty md-render"), true);
+    if !is_remote
+        && let Some(helper) = helper
+    {
+        // 本地优先用 tinc-pty 自带的管道包装器：命令行短、可读，且子进程 stdout 不是 TTY。
+        let helper = crate::paths::shell_quote_path(helper);
+        return (format!("{helper} md-run -- {cmd}"), true);
     }
-    let Some(exe) = acp_tty_exe else {
-        return (cmd.to_owned(), false);
-    };
-    let exe_token = crate::paths::shell_quote_path(exe);
-    (format!("{cmd} | {exe_token} md-render"), true)
+    // 远端没有本地 helper 时回退 POSIX shell 包装：stdout 经管道转为非 TTY，
+    // 退出码经临时文件从管道左侧取回，保持 OSC 133 命令块退出码正确。
+    let wrapped = format!(
+        "__tinc_md_rc_file=$(mktemp); {{ printf '\\033]7502;md=start\\007'; {{ {cmd}; }}; __tinc_md_rc=$?; printf '\\033]7502;md=end\\007'; printf '%s' \"$__tinc_md_rc\" > \"$__tinc_md_rc_file\"; }} | cat; __tinc_md_rc=$(cat \"$__tinc_md_rc_file\" 2>/dev/null); rm -f \"$__tinc_md_rc_file\"; (exit \"${{__tinc_md_rc:-0}}\")"
+    );
+    (wrapped, true)
 }
 
 /// 将可选的失败命令上下文与用户自然语言指令安全拼装为最终传给 Agent 的 prompt。
@@ -1624,8 +1625,6 @@ impl TincApp {
         let pane_ctx = self
             .pane_by_id(pane_id)
             .map(|t| (t.cwd.clone(), t.modes.has(Modes::BRACKETED_PASTE)));
-        let acp_tty_exe = crate::agent::resolve_acp_tty_binary();
-        let remote_has_acp_tty = is_remote && self.remote_has_acp_tty_for_pane(pane_id);
         let (cmd, record_session) = match &resolved_target {
             InlineAgentTarget::Builtin(kind) => {
                 let remote_bin = is_remote
@@ -1643,9 +1642,8 @@ impl TincApp {
                 let (wrapped, _) = wrap_inline_md_render(
                     &base_cmd,
                     is_remote,
-                    remote_has_acp_tty,
                     &self.prefs_state.prefs.inline_agent_extra_args,
-                    acp_tty_exe.as_deref(),
+                    crate::app::helper::helper_path().as_deref(),
                 );
                 (wrapped, kind.supports_headless_continue())
             }
@@ -1667,9 +1665,8 @@ impl TincApp {
                 let final_cmd = wrap_inline_md_render(
                     &base_cmd,
                     is_remote,
-                    remote_has_acp_tty,
                     &self.prefs_state.prefs.inline_agent_extra_args,
-                    acp_tty_exe.as_deref(),
+                    crate::app::helper::helper_path().as_deref(),
                 )
                 .0;
                 (final_cmd, custom.supports_continue())

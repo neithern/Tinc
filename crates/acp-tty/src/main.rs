@@ -1,15 +1,14 @@
-//! 独立零 GUI 依赖的通用 ACP (Agent Client Protocol) 终端 TUI 桥接器与流式 Markdown 渲染器。
+//! 独立零 GUI 依赖的通用 ACP (Agent Client Protocol) 流式终端 TUI 桥接器；Markdown 由宿主 tinc-pty 渲染。
 //!
 //! 支持：
 //! - `acp-tty --cmd <program> [args...] [OPTIONS] [--] [PROMPT]`：交互式极简 TUI 或 `--once` 无交互执行；
-//! - `acp-tty md-render [--auto | --force] [--width <auto|N>]`：独立的流式 Markdown → ANSI + Unicode 表格管道渲染器。
+//! - 输出流式写入宿主终端；Markdown 段落通过私有 `OSC 7502` 标记交给本地 `tinc-pty` 渲染。
 
 #![allow(unsafe_code)]
 
 mod acp;
 mod format;
 mod i18n;
-mod md_render;
 mod osc;
 mod registry;
 #[cfg(unix)]
@@ -17,10 +16,7 @@ mod slash;
 mod store;
 mod tty;
 mod ui;
-mod upstream_md;
 
-#[allow(unused_imports)]
-pub(crate) use upstream_md::{convert, markdown, svg};
 
 use std::path::PathBuf;
 use std::process::{Child, ExitCode};
@@ -197,7 +193,7 @@ fn parse_run_args(argv: &[String]) -> Result<RunArgs, String> {
 fn print_help() {
     println!(
         "\
-acp-tty {version} — Standalone ACP (Agent Client Protocol) interactive TTY bridge & Markdown renderer
+acp-tty {version} — Standalone ACP (Agent Client Protocol) streaming terminal bridge
 
 USAGE:
   acp-tty --cmd <program> [args...] [OPTIONS] [--] [PROMPT]
@@ -205,8 +201,7 @@ USAGE:
 
 COMMANDS:
   probe --cmd <program> [args...]           Probe ACP initialize handshake and exit
-  md-render [--auto | --force] [--width]    Stream Markdown from stdin to ANSI styles & Unicode tables
-  help [md-render]                          Show general or subcommand help
+  help                                       Show general help
   version                                   Show version
 
 OPTIONS:
@@ -228,8 +223,7 @@ OPTIONS:
 
 EXAMPLES:
   acp-tty --app dsh --cmd dsh --profile acp
-  acp-tty --cmd my-acp --stdio -- \"hello\"
-  cat README.md | acp-tty md-render --force",
+  acp-tty --cmd my-acp --stdio -- \"hello\"",
         version = winc_version::VERSION
     );
 }
@@ -658,7 +652,6 @@ fn cmd_probe(argv: &[String]) -> ExitCode {
 
 fn cmd_help(argv: &[String]) -> ExitCode {
     match argv.first().map(String::as_str) {
-        Some("md-render") => md_render::run_md_render_cli(&["--help".to_owned()]),
         None => {
             print_help();
             ExitCode::SUCCESS
@@ -674,7 +667,6 @@ fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
     match argv.first().map(String::as_str) {
         Some("probe") => cmd_probe(&argv[1..]),
-        Some("md-render") => md_render::run_md_render_cli(&argv[1..]),
         Some("help") => cmd_help(&argv[1..]),
         Some("version") => {
             println!("acp-tty {}", winc_version::VERSION);

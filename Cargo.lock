@@ -23,10 +23,7 @@ name = "acp-tty"
 version = "0.0.0"
 dependencies = [
  "libc",
- "memchr",
- "pulldown-cmark",
  "tinc-version",
- "tinc-winc-core-min",
  "tinc-winc-json",
  "winc-pty",
 ]
@@ -2354,10 +2351,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinc-md"
+version = "0.0.0"
+dependencies = [
+ "memchr",
+ "pulldown-cmark",
+ "tinc-winc-core-min",
+ "winc-pty",
+]
+
+[[package]]
 name = "tinc-pty"
 version = "0.0.0"
 dependencies = [
  "libc",
+ "tinc-md",
  "tinc-version",
  "winc-pty",
 ]
@@ -2386,7 +2394,7 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "tinc-stub-i18n",
- "tinc-winc-config",
+ "tinc-winc-json",
 ]
 
 [[package]]

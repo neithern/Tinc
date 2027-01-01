@@ -1,0 +1,21 @@
+[package]
+name = "tinc-md"
+description = "Tinc 轻量流式 Markdown → ANSI 渲染库（pulldown-cmark + 内化解析器，无 GUI/PTY 依赖）。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "tinc_md"
+path = "src/lib.rs"
+
+[dependencies]
+memchr.workspace = true
+pulldown-cmark.workspace = true
+winc-core = { package = "tinc-winc-core-min", path = "../winc-core-min" }
+winc-pty.workspace = true
+
+[lints]
+workspace = true

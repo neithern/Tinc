@@ -602,7 +602,7 @@ Agent 状态边栏
 多 Agent 集成
   内置 10 种核心 Agent 与自定义 Agent，自动发现一键添加及 Skill 配置
 MCP 与 ACP 桥接
-  内置零依赖 tinc mcp（9 个终端工具）与独立 acp-tty 流式 Markdown 桥接
+  内置零依赖 tinc mcp（9 个终端工具）与独立 acp-tty 流式 ACP 桥接（Markdown 由 tinc-pty 渲染）
 结构化捕获与等待
   支持 tinc capture --last-command、tinc wait（any|all）与 send --wait
 ";
@@ -624,7 +624,7 @@ Status & Alerts
 Multi-Agent Setup
   10 built-in & custom Agents, auto-discovery Toast & Skill setup
 MCP & ACP
-  Built-in tinc mcp (9 terminal tools) & standalone acp-tty streaming bridge
+  Built-in tinc mcp (9 terminal tools) & standalone acp-tty streaming ACP bridge (Markdown via tinc-pty)
 Capture & Wait
   Supports tinc capture --last-command, tinc wait (any|all) & send --wait
 ";

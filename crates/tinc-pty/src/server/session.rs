@@ -41,6 +41,7 @@ pub(super) struct Session {
     pub(super) record_save: bool,
     pub(super) record_buf: VecDeque<u8>,
     pub(super) last_process: Option<(libc::pid_t, String, bool)>,
+    pub(super) md_filter: crate::md_filter::MdFilter,
 }
 
 fn append_record_buf(record_buf: &mut VecDeque<u8>, bytes: &[u8]) {
@@ -157,10 +158,7 @@ impl Session {
             if n > 0 {
                 let n = n as usize;
                 let chunk = &buf[..n];
-                self.term.feed(chunk);
-                if self.record_path.is_some() && self.record_save {
-                    append_record_buf(&mut self.record_buf, chunk);
-                }
+                self.feed_filtered(chunk);
                 remaining = remaining.saturating_sub(n);
             } else if n == 0 {
                 self.eof = true;
@@ -180,6 +178,31 @@ impl Session {
         }
     }
 
+    fn feed_filtered(&mut self, chunk: &[u8]) {
+        let term = &mut self.term;
+        let record_active = self.record_path.is_some() && self.record_save;
+        let record_buf = &mut self.record_buf;
+        let md_filter = &mut self.md_filter;
+        md_filter.feed(chunk, &mut |out| {
+            term.feed(out);
+            if record_active {
+                append_record_buf(record_buf, out);
+            }
+        });
+    }
+
+    pub(super) fn finish_md_filter(&mut self) {
+        let term = &mut self.term;
+        let record_active = self.record_path.is_some() && self.record_save;
+        let record_buf = &mut self.record_buf;
+        self.md_filter.finish(&mut |out| {
+            term.feed(out);
+            if record_active {
+                append_record_buf(record_buf, out);
+            }
+        });
+    }
+
     pub(super) fn resize(&mut self, size: Size) {
         // 协议尺寸来自客户端 u16，直接交给 Terminal 会按 rows×cols 分配；钳制到安全范围。
         let size = Size {
@@ -190,6 +213,7 @@ impl Session {
         };
         self.cols = size.cols;
         self.rows = size.rows;
+        self.md_filter.set_cols(size.cols);
         self.term.resize(size);
         self.set_pty_size(size);
     }

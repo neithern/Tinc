@@ -18,8 +18,25 @@ pub fn cached_home() -> Option<&'static str> {
 }
 
 /// 返回 Tinc 独立配置根目录（例如 macOS 下的 `~/Library/Application Support/tinc`）。
+///
+/// 与 `winc-config::files::user_config_root` 保持同一平台规则，但不引入完整配置解析依赖。
 pub fn config_dir() -> Option<PathBuf> {
-    winc_config::files::user_config_root().map(|root| root.join("tinc"))
+    let home = || std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
+    let base = if cfg!(target_os = "macos") {
+        home().map(|h| h.join("Library").join("Application Support"))
+    } else if cfg!(target_os = "windows") {
+        std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(home)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| home().map(|h| h.join(".config")))
+    };
+    base.map(|root| root.join("tinc"))
 }
 
 /// 返回 Tinc 独立配置文件 `config.json` 的完整路径。

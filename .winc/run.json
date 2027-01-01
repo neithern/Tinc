@@ -24,14 +24,14 @@
     },
     {
       "name": "check",
-      "command": "cargo check -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-gui -p tinc-app",
+      "command": "cargo check -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-gui -p tinc-app",
       "args": [],
       "cwd": ".",
       "env": {}
     },
     {
       "name": "test",
-      "command": "cargo test -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-app",
+      "command": "cargo test -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-app",
       "args": [],
       "cwd": ".",
       "env": {}

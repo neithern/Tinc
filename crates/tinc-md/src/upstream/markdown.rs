@@ -1146,6 +1146,7 @@ fn align(align: Alignment) -> Align {
 }
 
 mod autolink;
+mod blank;
 /// 从整份文档提取 `CommonMark` 链接引用定义，供可编辑预览单段重排时解析引用式链接与图片。
 fn collect_link_defs(source: &str) -> Option<std::sync::Arc<str>> {
     let parser = pulldown_cmark::Parser::new_ext(source, options());
@@ -1174,7 +1175,6 @@ fn collect_link_defs(source: &str) -> Option<std::sync::Arc<str>> {
     (!out.is_empty()).then(|| std::sync::Arc::from(out))
 }
 
-mod blank;
 mod budget;
 pub mod cells;
 mod delims;
@@ -1182,8 +1182,6 @@ mod emoji;
 mod emphasis;
 pub mod enter;
 mod events;
-pub mod format;
-pub mod from_html;
 mod front;
 mod html;
 mod incremental;
@@ -1191,6 +1189,7 @@ mod item;
 mod list;
 mod mark;
 mod parse_options;
+pub mod resize;
 pub use budget::{parse_bounded_at, storage};
 mod shrink;
 mod source;
@@ -1201,15 +1200,10 @@ pub(crate) use html::named_entity;
 use source::locate;
 use syntax::{link_url, options};
 pub mod math;
-pub mod mermaid;
-pub mod numbers;
 pub mod paragraph;
-pub mod resize;
 mod sections;
 pub use list::{ListItems, OrderedList, split_list_items};
 pub use parse_options::{Options, SoftBreaks};
 pub use sections::Section;
-pub mod reveal;
 #[cfg(test)]
 mod tests;
-pub mod words;

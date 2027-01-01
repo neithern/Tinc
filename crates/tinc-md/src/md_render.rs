@@ -2,13 +2,9 @@
 //!
 //! 完整复用 Winc 的 `CommonMark` + GFM 解析器（表格、任务列表、删除线、脚注、`> [!NOTE]` 提示块、
 //! 自动链接、emoji 短码、`==高亮==`、CJK 强调修正、内联 HTML 及 `SourceMap`），同时服务两处场景：
-//! 1. [`StreamAnsiRenderer`]：供 `acp-tty`（含交互模式与 `--once`）在 TTY 下将流式 Markdown
+//! 1. [`StreamAnsiRenderer`]：供 `tinc-pty` 的 `md_filter` 将流式 Markdown
 //!    渲染为 ANSI 样式、Unicode 框线对齐表格、任务勾选框、GFM 提示块与 OSC 8 可点击超链接；
-//! 2. [`style_terminal_line`]：供 Tinc 终端视图层对「行内 `?` Agent 快捷指令」产出的纯文本
-//!    OSC 133 命令块做无侵入的列对齐高亮（绝不修改 `line.text` 字符与列宽，不覆盖原生 ANSI 配色）。
 
-use std::io::{self, BufRead, IsTerminal, Write};
-use std::process::ExitCode;
 
 use winc_core::text::fence::{info_at, language_in_info};
 use crate::upstream_md::markdown::{self, Alert, Align, Block, IMAGE_MARK, Inline, Style as MdStyle};
@@ -20,7 +16,7 @@ const INLINE_PREFIX_LEN: usize = INLINE_PREFIX.len();
 
 /// GFM 表格宽度限制策略（单元格过长时自动换行，不破坏框线对齐）。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum TableWidthMode {
+pub enum TableWidthMode {
     /// 自动查询当前终端列宽；非 TTY 回退 72 列。
     #[default]
     Auto,
@@ -33,7 +29,7 @@ pub(crate) enum TableWidthMode {
 impl TableWidthMode {
     fn max_width(self) -> Option<usize> {
         match self {
-            Self::Auto => Some(crate::osc::terminal_cols()),
+            Self::Auto => Some(72),
             Self::Fixed(0) | Self::Unlimited => None,
             Self::Fixed(cols) => Some(cols),
         }
@@ -383,9 +379,9 @@ fn is_safe_link_url(url: &str) -> bool {
         && !url.bytes().any(|b| b <= b' ' || b == 0x7f)
 }
 
-/// 供 `acp-tty` 使用的流式 Markdown → ANSI（+ OSC 8 超链接 + Unicode 框线表格）渲染器。
+/// 供 `tinc-pty` `md_filter` 使用的流式 Markdown → ANSI（+ OSC 8 超链接 + Unicode 框线表格）渲染器。
 #[derive(Default)]
-pub(crate) struct StreamAnsiRenderer {
+pub struct StreamAnsiRenderer {
     state: MdBlockState,
     pending: String,
     table_buf: Vec<String>,
@@ -394,15 +390,20 @@ pub(crate) struct StreamAnsiRenderer {
 
 impl StreamAnsiRenderer {
     /// 使用指定的表格宽度策略创建渲染器。
-    pub(crate) fn with_table_width(table_width: TableWidthMode) -> Self {
+    pub fn with_table_width(table_width: TableWidthMode) -> Self {
         Self {
             table_width,
             ..Self::default()
         }
     }
 
+    /// 更新后续表格的宽度策略。
+    pub fn set_table_width(&mut self, table_width: TableWidthMode) {
+        self.table_width = table_width;
+    }
+
     /// 喂入一段流式文本，返回所有已完整换行并渲染好的 ANSI 字符串。
-    pub(crate) fn push(&mut self, chunk: &str) -> String {
+    pub fn push(&mut self, chunk: &str) -> String {
         self.pending.push_str(chunk);
         let mut out = String::new();
         while let Some(nl) = self.pending.find('\n') {
@@ -414,7 +415,7 @@ impl StreamAnsiRenderer {
     }
 
     /// 刷新尾部尚未换行的残余文本与缓冲中的表格，并按需重置块级状态（回合结束/切换输出模式时调用）。
-    pub(crate) fn flush(&mut self, reset_state: bool) -> String {
+    pub fn flush(&mut self, reset_state: bool) -> String {
         let mut out = String::new();
         if !self.pending.is_empty() {
             let tail = std::mem::take(&mut self.pending);
@@ -1148,14 +1149,14 @@ enum AutoMode {
     Markdown(StreamAnsiRenderer),
 }
 
-/// 带自动格式探测的流式 Markdown 渲染器（供 `acp-tty md-render` 使用）。
+/// 带自动格式探测的流式 Markdown 渲染器（供 `tinc-pty` `md_filter` 使用）。
 ///
 /// - 检测到原生 ANSI 转义（`\x1b`）、JSON 对象/数组开头或 `diff --git` 立即原样透传；
 /// - 命中强 Markdown 结构（围栏代码块、标题、GFM 表格分隔行、提示块、任务列表）或累计 ≥2 处
 ///   列表/引用/分割线/行内 Markdown 语法后，立即切换为 [`StreamAnsiRenderer`] 流式渲染；
 /// - 若短回复在 EOF 时仍未满阈值但命中 ≥1 处 Markdown 语法（如单行 ``Run `cargo test`.``），
 ///   同样按 Markdown 渲染，纯文本则原样透传。
-pub(crate) struct AutoMarkdownStream {
+pub struct AutoMarkdownStream {
     mode: AutoMode,
     pending: String,
     table_width: TableWidthMode,
@@ -1169,7 +1170,7 @@ impl Default for AutoMarkdownStream {
 
 impl AutoMarkdownStream {
     /// 使用指定表格宽度策略创建流式探测渲染器。
-    pub(crate) fn with_table_width(
+    pub fn with_table_width(
         force_markdown: bool,
         table_width: TableWidthMode,
     ) -> Self {
@@ -1190,8 +1191,16 @@ impl AutoMarkdownStream {
         }
     }
 
+    /// 更新后续表格宽度策略。
+    pub fn set_table_width(&mut self, table_width: TableWidthMode) {
+        self.table_width = table_width;
+        if let AutoMode::Markdown(r) = &mut self.mode {
+            r.set_table_width(table_width);
+        }
+    }
+
     /// 喂入一段原始文本，返回当前可立即输出的字节串。
-    pub(crate) fn push(&mut self, chunk: &str) -> String {
+    pub fn push(&mut self, chunk: &str) -> String {
         match &mut self.mode {
             AutoMode::Passthrough => return chunk.to_owned(),
             AutoMode::Markdown(r) => return r.push(chunk),
@@ -1233,7 +1242,7 @@ impl AutoMarkdownStream {
     }
 
     /// EOF 时冲刷全部缓冲内容。
-    pub(crate) fn flush(&mut self) -> String {
+    pub fn flush(&mut self) -> String {
         match &mut self.mode {
             AutoMode::Passthrough => std::mem::take(&mut self.pending),
             AutoMode::Markdown(r) => r.flush(true),
@@ -1410,20 +1419,6 @@ fn has_explicit_inline_markdown(body: &str) -> bool {
     })
 }
 
-fn write_stdout_or_exit(writer: &mut impl Write, text: &str) -> Option<ExitCode> {
-    if text.is_empty() {
-        return None;
-    }
-    if let Err(err) = writer.write_all(text.as_bytes()) {
-        return Some(if err.kind() == io::ErrorKind::BrokenPipe {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        });
-    }
-    let _ = writer.flush();
-    None
-}
 
 fn parse_table_width(value: &str) -> Option<TableWidthMode> {
     if value.eq_ignore_ascii_case("auto") {
@@ -1435,103 +1430,6 @@ fn parse_table_width(value: &str) -> Option<TableWidthMode> {
     } else {
         TableWidthMode::Fixed(cols)
     })
-}
-
-/// 运行 `acp-tty md-render [--auto | --force] [--tty] [--width <auto|N>]` 子命令：
-/// 从 stdin 流式读取文本并按自动探测或强制模式渲染到 stdout。
-pub(crate) fn run_md_render_cli(args: &[String]) -> ExitCode {
-    let mut force = false;
-    let mut treat_as_tty = false;
-    let mut width_override = None;
-    let mut i = 0usize;
-    while let Some(arg) = args.get(i).map(String::as_str) {
-        match arg {
-            "-h" | "--help" => {
-                println!(
-                    "acp-tty md-render — Stream Markdown from stdin to ANSI terminal output\n\n\
-                     Usage:\n  acp-tty md-render [--auto | --tty | --force] [--width <auto|N>]\n\n\
-                     Options:\n  \
-                       --auto    Auto-detect Markdown vs ANSI/JSON/plain text (default; passthrough if stdout is not a TTY)\n  \
-                       --tty     Auto-detect Markdown even when stdout is piped (used by tinc-pty remote filter)\n  \
-                       --force   Force Markdown rendering even when stdout is not a TTY\n  \
-                       --width   Table width in columns: auto, N, or 0 for unlimited (default: auto on TTY)"
-                );
-                return ExitCode::SUCCESS;
-            }
-            "--force" => force = true,
-            "--tty" => treat_as_tty = true,
-            "--auto" => force = false,
-            "--width" => {
-                let Some(value) = args.get(i + 1).map(String::as_str) else {
-                    eprintln!("acp-tty md-render: --width requires a value");
-                    return ExitCode::FAILURE;
-                };
-                let Some(mode) = parse_table_width(value) else {
-                    eprintln!("acp-tty md-render: invalid --width value: {value}");
-                    return ExitCode::FAILURE;
-                };
-                width_override = Some(mode);
-                i += 1;
-            }
-            other => {
-                if let Some(value) = other.strip_prefix("--width=") {
-                    let Some(mode) = parse_table_width(value) else {
-                        eprintln!("acp-tty md-render: invalid --width value: {value}");
-                        return ExitCode::FAILURE;
-                    };
-                    width_override = Some(mode);
-                } else {
-                    eprintln!("acp-tty md-render: unknown option: {other}");
-                    return ExitCode::FAILURE;
-                }
-            }
-        }
-        i += 1;
-    }
-
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    let stdout_is_terminal = stdout.is_terminal();
-    let stdout_is_tty = treat_as_tty || stdout_is_terminal;
-
-    let mut reader = io::BufReader::new(stdin.lock());
-    let mut writer = stdout.lock();
-
-    // 非 TTY 且未指定 --force：零开销原样透传（保护重定向/二次管道）。
-    if !stdout_is_tty && !force {
-        if let Err(err) = io::copy(&mut reader, &mut writer)
-            && err.kind() != io::ErrorKind::BrokenPipe
-        {
-            return ExitCode::FAILURE;
-        }
-        let _ = writer.flush();
-        return ExitCode::SUCCESS;
-    }
-
-    let table_width = width_override.unwrap_or(if stdout_is_terminal || treat_as_tty {
-        TableWidthMode::Auto
-    } else {
-        TableWidthMode::Unlimited
-    });
-    let mut stream = AutoMarkdownStream::with_table_width(force, table_width);
-    let mut line_buf = Vec::new();
-    loop {
-        line_buf.clear();
-        match reader.read_until(b'\n', &mut line_buf) {
-            Ok(0) => break,
-            Ok(_) => {
-                let text = String::from_utf8_lossy(&line_buf);
-                let out = stream.push(&text);
-                if let Some(code) = write_stdout_or_exit(&mut writer, &out) {
-                    return code;
-                }
-            }
-            Err(_) => return ExitCode::FAILURE,
-        }
-    }
-
-    let tail = stream.flush();
-    write_stdout_or_exit(&mut writer, &tail).unwrap_or(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]

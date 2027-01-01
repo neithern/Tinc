@@ -50,6 +50,7 @@ fn make_test_session(
         record_save,
         record_buf: VecDeque::new(),
         last_process: None,
+        md_filter: crate::md_filter::MdFilter::new(),
     }
 }
 

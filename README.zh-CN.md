@@ -39,13 +39,13 @@ Tinc 的终端与渲染实现基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/
 - **行内快捷指令（`?`）**：空提示符按 `?`（或自定义快捷键）原位呼出输入条，向 10 种内置 Agent（Claude Code、Codex、Antigravity、OpenCode、Copilot、DeepSeek、Qoder、Pi / Pig、Grok Build、Kimi）及自定义 CLI Agent 发送单次指令；支持 `Tab` 切换目标、同窗格续接对话以及自动附带上一条失败命令上下文。
 - **自动发现与自定义 Agent**：默认按 **OSC 7501** 自动识别未配置的 CLI Agent（可在设置中切换为「关闭 / OSC 7501 / 可 ACP 代理」），在后台静默探测其参数能力并弹出 Toast 一键添加；自定义 Agent 与内置 Agent 一样在标签页与侧边栏显示彩色字母徽标。
 - **Agent 状态边栏（`⇧⌘A`）**：单行紧凑监控本地、SSH、Docker 与 Herdr 窗格中的 Agent 状态（Logo + 标题 + 统一 7px 状态圆点 + 底部进度条，空闲 Agent 不误亮忙碌圆点），支持一键批准、**窗格写入锁定（`⇧⌘L`）**与**一键发送给 Agent（`⇧⌘E`）**。
-- **内置 MCP、CLI 与独立 `acp-tty`**：内置 `tinc mcp`（9 个终端控制工具）、`tinc` 自动化 CLI、`tinc skill` 一键配置，以及独立零 GUI 的通用 ACP 桥接与流式 Markdown 渲染工具 `acp-tty`。
+- **内置 MCP、CLI 与独立 `acp-tty`**：内置 `tinc mcp`（9 个终端控制工具）、`tinc` 自动化 CLI、`tinc skill` 一键配置，以及独立零 GUI 的通用 ACP 流式桥接工具 `acp-tty`（Markdown 由 `tinc-pty` / `tinc-md` 进程内渲染）。
 
 ### 现代终端与会话保活
 - **命令块与高效导航**：长输出命令吸顶、命令块折叠与一键复制、单窗格（`⌘F`）与全局（`⇧⌘F`）查找、`⌘/Ctrl+点击` 跳行/目录、键盘 Hint 模式（`⇧⌘U`）。
 - **统一多模式命令面板（`⇧⌘P` / `Ctrl+Shift+P`）**：支持中文拼音模糊搜索，一站式切换命令（`>`）、标签页（`@`）、快速连接 Agent / SSH / Docker / Herdr / 本地 Shell（`~`）、全局查找（`/`）、命令块（`:`）与目录快跳。
 - **本地后台保活**：内置守护进程，提供「关闭」、「仅活跃」（默认：未退出的运行任务、Agent 会话（含空闲）及远端/容器/Root 会话关窗或重启均自动保留）与「全部」三种策略，并在标签 Tooltip 与分屏浮窗右下角标注「保活」。
-- **SSH 远端增强**：自动探测远端工具与 Agent、远端文件按需预览（`⌘/Ctrl+点击`，≤10 MiB）、截图/文件粘贴自动上传，以及远端已安装 `acp-tty` 时的自动流式 Markdown 渲染。
+- **SSH 远端增强**：自动探测远端工具与 Agent、远端文件按需预览（`⌘/Ctrl+点击`，≤10 MiB）、截图/文件粘贴自动上传，以及行内 `?` 输出的本地进程内流式 Markdown 渲染（OSC 7502）。
 - **外部环境与 Root 标识**：处于 SSH、Docker、Herdr、Podman、kubectl 等外部会话时，标签背景自动按环境名稳定哈希染色并绘 1px 同色圆角细边框；本机 `sudo` / `su` 提权会话自动以危险色标红「Root」，停在提示符时不误亮忙碌圆点，退出回到本地 Shell 后自动恢复默认样式。
 
 ### 原生 macOS 与 Linux 体验
@@ -113,7 +113,6 @@ hc machine add user@host
 | `acp-tty [--agent <id> \| --cmd <prog> [args]] [prompt]` | 连接任意 stdio ACP 服务，提供交互式 TUI 或单次执行 |
 | `acp-tty list [--json] [--probe]` | 列出本机 ACP 服务并可选探活能力 |
 | `acp-tty probe [<id> \| --cmd ...]` | 探活指定 ACP 服务 |
-| `acp-tty md-render [--auto \| --force] [--tty] [--width <auto\|N>]` | 将 stdin 中的 Markdown 流式渲染为 ANSI 与可点击链接 |
 
 ### 语义终端协议
 | 协议 | 用途 |
@@ -139,7 +138,7 @@ cd Tinc
 
 cargo xtask check-links
 cargo build -p tinc-cli -p tinc-gui -p tinc-pty -p acp-tty
-cargo test -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-pty -p tinc-app -p acp-tty -p xtask
+cargo test -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app -p acp-tty -p xtask
 ```
 
 ### 打包与安装

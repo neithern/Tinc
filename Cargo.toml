@@ -14,6 +14,7 @@ repository = "https://github.com/neithern/Tinc"
 # Tinc 自有 crate
 tinc-app = { path = "crates/tinc-app" }
 tinc-ipc = { path = "crates/tinc-ipc" }
+tinc-md = { path = "crates/tinc-md" }
 tinc-support = { path = "crates/tinc-support" }
 tinc-pty = { path = "crates/tinc-pty" }
 winc-version = { package = "tinc-version", path = "crates/winc-version" }

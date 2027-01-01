@@ -15,8 +15,8 @@
   - 语义协议：OSC 133（命令块/折叠/耗时）、OSC 7501（状态/进度/通知）、OSC 1337 / Kitty（内联图片）、OSC 10/11/12/4 配色查询、Mode 2031（`CSI ? 996/997 n` 深浅色查询与切换实时推送）与新建窗格 `COLORFGBG` 环境变量（`15;0` / `0;15`，与终端色板 `is_dark()` 同源）。
   - 独立零 GUI 辅助进程与远端协作：
     - `crates/tinc-pty/`（`tinc-pty`）：直连 stdio 管道 + `--daemon` 单线程 `poll()` 本地后台保活守护进程（`LocalKeepAlive`: `Off` / `BusyOnly`（默认） / `All`，v4 协议支持 `ReleaseClient` 单帧退出移交、`ReconcileDetached` 启动孤儿对账与内核 `flock` 存活锁）。
-    - `crates/acp-tty/`（`acp-tty`）：纯净通用 stdio ACP 桥接 TUI（`--cmd` 直连 + 自动补全子进程 `PATH` + 自动注入 `tinc mcp` + 整轮 OSC 133 折叠 + 运行中排队追问 + 中/英双语跟随 `TINC_LANG`）与 `md-render` 流式 Markdown 渲染器；`tinc-app` 主程序零 `pulldown-cmark` / Markdown 依赖。
-    - 远端 Tinc 协作：复用 SSH `ControlMaster` 静默探测远端组件与 Agent、SSH 窗格远端路径按需本地预览（≤10 MiB）、远端已安装 `acp-tty` 时行内 `?` 自动管道 `| acp-tty md-render`，以及 `cargo xtask remote-pack` Headless 远端工具包打包。
+    - `crates/acp-tty/`（`acp-tty`）：纯净通用 stdio ACP 流式 TUI 桥接（`--cmd` 直连 + 自动补全子进程 `PATH` + 自动注入 `tinc mcp` + 整轮 OSC 133 折叠 + 运行中排队追问 + 中/英双语跟随 `TINC_LANG`）；Markdown 通过 OSC 7502 交给 `tinc-pty` 的进程内 `md_filter` 渲染（渲染库 `crates/tinc-md` 仅由 `tinc-pty` 链接）。
+    - 远端 Tinc 协作：复用 SSH `ControlMaster` 静默探测远端组件与 Agent、SSH 窗格远端路径按需本地预览（≤10 MiB）、行内 `?` 输出本地 `tinc-pty` 进程内 Markdown 渲染（`OSC 7502`），以及 `cargo xtask remote-pack` Headless 远端工具包打包。
 - **后台保活与原生桌面体验（macOS & Linux）**：
   - 本地终端支持直连 `Pipe` 与内置 `tinc-pty --daemon` 后台保活（`Off` / `BusyOnly` / `All`）；顶栏标签零轨道内边距（`TAB_PILL_HEIGHT = 36.0`、`TAB_GAP = 1.0`），统一标题优先级（`tab.name` > 活跃 Agent > OSC 0/2 > `tab.label()`）；外部会话环境（SSH / Docker / Herdr / Podman / kubectl 等，无论菜单或手动启动）由 `ipc_ops::remote_or_container_env_name` 统一归类，按环境名 FNV-1a 哈希复用上游 `Palette.badges` 前 9 个彩色槽位；本机 `sudo`/`su`/`doas`/`pkexec` 提权会话由 `tinc-pty` 按前台进程 UID（`uid == 0 && self_uid != 0`）识别为 `"Root"` 并固定使用主题危险色 `p.error`：标签背景与浮窗格子统一染色（深浅主题均激活 `0.25` / 非激活 `0.15`），窗格外框统一绘制 1px 同色圆角细边框（激活 `0.55` / 非激活 `0.30`；广播条与底部 OSC 7501 进度条均为离边缘 `2px`、圆角 `1px` 的 `2px` 细条，进度条统一 `p.accent`），标签 Tooltip 与浮窗格子右下角统一标注 `"保活"` / `"Keep-Alive"`。
   - 双维度状态模型与统一视觉符号：**会话活跃维度**（`helper::PaneSessionActivity` / `classify_pane_session_activity`）决定 `BusyOnly` 保活（未退出的运行任务、Agent 会话含空闲、外部/提权会话含空闲均为 `Active`）；**任务忙闲维度**（`AgentVisualState` 与 `ipc_ops::pane_effective_busy` / `pane_effective_mark`）决定状态圆点、呼吸动画与关窗确认（空闲 Agent 不回退至 `TabMark::Busy`，停在外部会话提示符时不亮 Busy 圆点）。全局状态语义色统一（`agent_panel::agent_state_dot_color`、`tab_bar::resolve_status_dot`）：运行中 / 忙碌（`Working` / `Busy`）=`p.accent`（蓝/主题主色）、等待 / 阻塞（`Blocked`）=`p.warning`（黄）、已完成未读（`DoneUnread` / `Finished`）=`p.git_added`（绿）、出错 / 失败（`Error` / `Failed`）=`p.error`（红）；除顶栏 Agent 图标右上角标外，各处状态点统一为 `view::STATUS_DOT_D = 7.0`（对齐 `acp-tty` TUI），Agent Logo 下方不绘微进度条。
@@ -29,7 +29,7 @@
 
 ## 2. 上游 Winc 追踪与独立演进
 
-Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直接位于本仓内（`crates/winc-{pty,core,emoji,config,theme,json,core-min}`、`crates/tinc-app/src/`、`crates/acp-tty/src/upstream/`、`xtask/src/dmg/`），可直接修改与维护。
+Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直接位于本仓内（`crates/winc-{pty,core,emoji,config,theme,json,core-min}`、`crates/tinc-app/src/`、`crates/tinc-md/src/upstream/`、`xtask/src/dmg/`），可直接修改与维护。
 
 为了持续跟进上游 `DEEIX-AI/Winc`（`main`）在终端、IME、基础控件、帧节奏与共享依赖上的改进，仓库通过 **方案 B（本地按需或 `/schedule` 巡检）** 追踪上游：
 
@@ -58,7 +58,7 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
 - **精简封装与轻量替代（`crates/winc-*`）**：
   - 内化封装：`crates/winc-config`（已裁去 `project`、`state/*`、`plugin/*`、`config/completion.rs`、`build.rs`、`plugin.schema.json`、`miniz_oxide`、`regex` 及外部 `winc-backend`/`winc-syntax` 依赖）、`crates/winc-theme`（已移除 `winc-syntax`、`winc-backend`）、`crates/winc-json`、`crates/winc-core-min` 均为仓库内自包含源码，保留原模块名以截断编辑器/LSP/Markdown/Fluent 等重型依赖。
   - 轻量替代：`crates/winc-i18n`（静态二分词条表，已裁剪未使用词条）、`crates/winc-preview`（macOS ImageIO / Linux `gdk-pixbuf` 图片解码与缩放）、`crates/winc-version`（读取根目录 `VERSION`）；原 `winc-backend`、`winc-editor` 已精简并入 `crates/tinc-app/src/winc_{backend,editor}.rs`。
-- **内化的应用层模块**：`src/field`、`src/icons`、`src/view/{shaped,controls,fields}`、`src/macos/{accessibility,display_link,pasteboard,text_input,files,window,tests}`、`src/linux/{wayland,portal,x11/xim}`、`src/app/terminal/{locate,tab,cursor,images}`、`src/view/terminal/{grid,box_drawing,powerline}` 与 `crates/acp-tty/src/upstream/` 均为普通本地文件，不再使用符号链接或跨子模块 `#[path]` 挂载。
+- **内化的应用层模块**：`src/field`、`src/icons`、`src/view/{shaped,controls,fields}`、`src/macos/{accessibility,display_link,pasteboard,text_input,files,window,tests}`、`src/linux/{wayland,portal,x11/xim}`、`src/app/terminal/{locate,tab,cursor,images}`、`src/view/terminal/{grid,box_drawing,powerline}` 与 `crates/tinc-md/src/upstream/` 均为普通本地文件，不再使用符号链接或跨子模块 `#[path]` 挂载。
 - **最小适配层**：`crates/tinc-app/src/lib.rs` 提供 `winc::WindowProxy` 与 `pub(crate) use winc_theme as theme;`。
 
 ---
@@ -95,7 +95,7 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
 - `client.rs`、`protocol.rs`。
 
 ### `crates/acp-tty/src/`
-- 通用 ACP stdio 协议客户端、三层服务发现与探活、极简交互 TUI、工具/标题折叠格式化、`md-render` 流式 Markdown 渲染器。
+- 通用 ACP stdio 协议客户端、三层服务发现与探活、极简流式交互 TUI、工具/标题折叠格式化；Markdown 渲染由 `tinc-md`/`tinc-pty` 承担。
 
 ---
 
@@ -147,8 +147,8 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
 - **必跑验证命令**：
   ```bash
   cargo xtask check-links
-  cargo clippy --offline -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-pty -p tinc-app -p tinc-gui -p acp-tty -p xtask -- -D warnings
-  cargo test --offline -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-pty -p tinc-app -p acp-tty -p xtask
+  cargo clippy --offline -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app -p tinc-gui -p acp-tty -p xtask -- -D warnings
+  cargo test --offline -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app -p acp-tty -p xtask
   ```
 - **版本升级与发版规范**：
   - 版本号唯一来源为根目录 `VERSION`（由 `crates/winc-version` 编译期读取）。

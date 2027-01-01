@@ -1,6 +1,6 @@
 [package]
 name = "acp-tty"
-description = "独立零 GUI 依赖的通用 ACP (Agent Client Protocol) 终端 TUI 桥接器与流式 Markdown 渲染器。"
+description = "独立零 GUI 依赖的通用 ACP (Agent Client Protocol) 终端 TUI 桥接器（流式输出，Markdown 由宿主 tinc-pty 渲染）。"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
@@ -12,9 +12,6 @@ name = "acp-tty"
 path = "src/main.rs"
 
 [dependencies]
-memchr.workspace = true
-pulldown-cmark.workspace = true
-winc-core = { package = "tinc-winc-core-min", path = "../winc-core-min" }
 winc-pty.workspace = true
 winc-version.workspace = true
 winc-json = { package = "tinc-winc-json", path = "../winc-json" }

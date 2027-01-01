@@ -481,54 +481,50 @@ fn resolve_remote_target_agent_honors_preferred_even_when_local_differs() {
 }
 
 #[test]
-fn wrap_inline_md_render_pipes_local_agents_and_skips_remote_acp_tty_and_json() {
-    let exe = std::path::Path::new("/Applications/Tinc.app/Contents/MacOS/acp-tty");
-    let (local, piped) = wrap_inline_md_render("claude -p 'hi'", false, false, "", Some(exe));
-    assert!(piped);
+fn wrap_inline_md_render_uses_helper_or_osc7502_markers_and_skips_acp_tty_and_json() {
+    let helper = std::path::Path::new("/Applications/Tinc.app/Contents/MacOS/tinc-pty");
+    let (local, wrapped) = wrap_inline_md_render("claude -p 'hi'", false, "", Some(helper));
+    assert!(wrapped);
     assert_eq!(
         local,
-        "claude -p 'hi' | /Applications/Tinc.app/Contents/MacOS/acp-tty md-render"
+        "/Applications/Tinc.app/Contents/MacOS/tinc-pty md-run -- claude -p 'hi'"
     );
+    assert!(!local.contains("mktemp"));
 
-    let (remote_off, piped) =
-        wrap_inline_md_render("claude -p 'hi'", true, false, "", Some(exe));
-    assert!(!piped);
-    assert_eq!(remote_off, "claude -p 'hi'");
+    let (remote, wrapped) =
+        wrap_inline_md_render("claude -p 'hi'", true, "", Some(helper));
+    assert!(wrapped);
+    assert!(remote.contains("md=start"));
+    assert!(remote.contains("| cat"));
+    assert!(!remote.contains("acp-tty"));
 
-    let (remote_on, piped) =
-        wrap_inline_md_render("claude -p 'hi'", true, true, "", Some(exe));
-    assert!(piped);
-    assert_eq!(remote_on, "claude -p 'hi' | acp-tty md-render");
-
-    let (dsh, piped) = wrap_inline_md_render(
+    let (dsh, wrapped) = wrap_inline_md_render(
         "/Applications/Tinc.app/Contents/MacOS/acp-tty --agent dsh --once --quiet -- 'hi'",
         false,
-        false,
         "",
-        Some(exe),
+        Some(helper),
     );
-    assert!(!piped);
-    assert!(!dsh.contains("md-render"));
+    assert!(!wrapped);
+    assert!(!dsh.contains("md=start"));
+    assert!(!dsh.contains("md-run"));
 
-    let (quoted_dsh, piped) = wrap_inline_md_render(
+    let (quoted_dsh, wrapped) = wrap_inline_md_render(
         "'/Users/My User/Tinc.app/Contents/MacOS/acp-tty' --agent dsh --once --quiet -- 'hi'",
         false,
-        false,
         "",
-        Some(exe),
+        Some(helper),
     );
-    assert!(!piped);
-    assert!(!quoted_dsh.contains("md-render"));
+    assert!(!wrapped);
+    assert!(!quoted_dsh.contains("md=start"));
 
-    let (json_out, piped) = wrap_inline_md_render(
+    let (json_out, wrapped) = wrap_inline_md_render(
         "claude --output-format json -p 'hi'",
         false,
-        true,
         "--output-format json",
-        Some(exe),
+        Some(helper),
     );
-    assert!(!piped);
-    assert!(!json_out.contains("md-render"));
+    assert!(!wrapped);
+    assert!(!json_out.contains("md-run"));
 }
 
 #[test]

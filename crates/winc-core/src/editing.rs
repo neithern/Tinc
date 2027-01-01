@@ -1,6 +1,4 @@
-//! 编辑：编辑事务与撤销、选区、光标移动、整理文字的命令。
+//! 选中与光标移动基础类型（编辑器事务/撤销/转换已按 Tinc 需求裁剪）。
 
-pub mod edit;
 pub mod movement;
 pub mod selection;
-pub mod transform;

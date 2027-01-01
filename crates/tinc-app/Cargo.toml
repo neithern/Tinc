@@ -12,7 +12,7 @@ cpui-render.workspace = true
 cpui-icons.workspace = true
 tinc-ipc.workspace = true
 tinc-support.workspace = true
-tinc-pty.workspace = true
+tinc-pty = { workspace = true, default-features = false }
 winc-core.workspace = true
 winc-emoji.workspace = true
 winc-pty.workspace = true

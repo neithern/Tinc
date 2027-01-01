@@ -12,7 +12,7 @@ name = "tinc_support"
 path = "src/lib.rs"
 
 [dependencies]
-winc-config = { package = "tinc-winc-config", path = "../winc-config" }
+winc-json = { package = "tinc-winc-json", path = "../winc-json" }
 winc-i18n = { package = "tinc-stub-i18n", path = "../winc-i18n" }
 
 [target.'cfg(unix)'.dependencies]

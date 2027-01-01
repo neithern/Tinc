@@ -1,4 +1,4 @@
-//! `acp-tty` 终端输出状态机、流式 Markdown 渲染、权限审批与提示词执行队列。
+//! `acp-tty` 终端输出状态机、流式 Markdown 标记包装、权限审批与提示词执行队列。
 
 #![allow(unsafe_code)]
 
@@ -134,6 +134,8 @@ fn advance_display_col(col: &mut usize, text: &str) {
 }
 
 const BUSY_DOCK_COALESCE: Duration = Duration::from_millis(25);
+const MD_START_MARKER: &str = "\x1b]7502;md=start\x07";
+const MD_END_MARKER: &str = "\x1b]7502;md=end\x07";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BusyDockAction {
@@ -163,7 +165,8 @@ struct OutputState {
     busy_draft_cursor: usize,
     /// 当前未换行流式输出行的累计显示列宽。
     stream_col: usize,
-    md: crate::md_render::StreamAnsiRenderer,
+    /// 当前是否已输出 `OSC 7502` 起始标记、等待结束标记。
+    md_open: bool,
 }
 
 impl OutputState {
@@ -265,25 +268,17 @@ impl OutputState {
         self.busy_dock_last_drawn = Some(Instant::now());
     }
 
-    fn flush_markdown(&mut self, stdout: &mut impl Write, reset_state: bool) {
-        let tail = self.md.flush(reset_state);
-        if !tail.is_empty() {
-            let _ = stdout.write_all(tail.as_bytes());
-            self.need_newline = !tail.ends_with('\n');
-            if self.need_newline {
-                advance_display_col(&mut self.stream_col, &tail);
-            } else {
-                self.stream_col = 0;
-            }
+    fn flush_markdown(&mut self, stdout: &mut impl Write, _reset_state: bool) {
+        if self.md_open {
+            let _ = stdout.write_all(MD_END_MARKER.as_bytes());
+            self.md_open = false;
         }
     }
 
     /// 冲刷待输出的流式 Markdown 尾部并在需要时补齐换行，为新一行状态/工具/权限输出做准备。
-    fn begin_block_line(&mut self, stdout: &mut impl Write, is_tty: bool) {
+    fn begin_block_line(&mut self, stdout: &mut impl Write, _is_tty: bool) {
         self.suspend_busy_dock(stdout);
-        if is_tty {
-            self.flush_markdown(stdout, false);
-        }
+        self.flush_markdown(stdout, false);
         if self.need_newline {
             let _ = stdout.write_all(b"\n");
             self.need_newline = false;
@@ -1382,38 +1377,21 @@ impl TerminalUI {
                 }
                 self.clear_thought();
                 self.emit_stream_output(|st, stdout| {
-                    let wrote = if self.is_tty {
-                        let rendered = st.md.push(&text);
-                        if rendered.is_empty() {
-                            false
-                        } else {
-                            st.suspend_busy_dock(stdout);
-                            if st.stream_mode != StreamMode::Message && st.need_newline {
-                                let _ = stdout.write_all(b"\n");
-                                st.need_newline = false;
-                                st.stream_col = 0;
-                            }
-                            let _ = stdout.write_all(rendered.as_bytes());
-                            st.need_newline = !rendered.ends_with('\n');
-                            if st.need_newline {
-                                advance_display_col(&mut st.stream_col, &rendered);
-                            } else {
-                                st.stream_col = 0;
-                            }
-                            true
-                        }
+                    st.suspend_busy_dock(stdout);
+                    if st.stream_mode != StreamMode::Message {
+                        st.begin_block_line(stdout, self.is_tty);
+                        let _ = stdout.write_all(MD_START_MARKER.as_bytes());
+                        st.md_open = true;
+                    }
+                    let _ = stdout.write_all(text.as_bytes());
+                    st.need_newline = !text.ends_with('\n');
+                    if st.need_newline {
+                        advance_display_col(&mut st.stream_col, &text);
                     } else {
-                        if st.stream_mode != StreamMode::Message && st.need_newline {
-                            let _ = stdout.write_all(b"\n");
-                            st.need_newline = false;
-                            st.stream_col = 0;
-                        }
-                        let _ = stdout.write_all(text.as_bytes());
-                        st.need_newline = !text.ends_with('\n');
-                        true
-                    };
+                        st.stream_col = 0;
+                    }
                     st.stream_mode = StreamMode::Message;
-                    wrote
+                    true
                 });
             }
             "plan" => {
@@ -1624,7 +1602,7 @@ impl TerminalUI {
                 && let Ok(mut st) = self.out.lock()
             {
                 let mut stdout = io::stdout().lock();
-                st.busy_dock_active = true;
+                st.busy_dock_active = false;
                 st.stream_col = 0;
                 st.resume_busy_dock_opt(&mut stdout, Some(&dock_meta));
                 let _ = stdout.flush();
@@ -1891,7 +1869,7 @@ impl TerminalUI {
                     st.osc133_turn_open = true;
                     st.need_newline = false;
                     st.stream_col = 0;
-                    st.busy_dock_active = self.is_tty;
+                    st.busy_dock_active = false;
                     st.resume_busy_dock_opt(&mut stdout, dock_meta.as_ref());
                     let _ = stdout.flush();
                 }
@@ -1947,9 +1925,7 @@ impl TerminalUI {
                                 let mut stdout = io::stdout().lock();
                                 st.deactivate_busy_dock();
                                 st.suspend_busy_dock(&mut stdout);
-                                if self.is_tty {
-                                    st.flush_markdown(&mut stdout, true);
-                                }
+                                st.flush_markdown(&mut stdout, true);
                                 if st.need_newline {
                                     let _ = stdout.write_all(b"\n");
                                     st.need_newline = false;
@@ -1980,9 +1956,7 @@ impl TerminalUI {
                 let mut stdout = io::stdout().lock();
                 st.deactivate_busy_dock();
                 st.suspend_busy_dock(&mut stdout);
-                if self.is_tty {
-                    st.flush_markdown(&mut stdout, true);
-                }
+                st.flush_markdown(&mut stdout, true);
                 let _ = stdout.flush();
                 st.tool_started_at = None;
                 st.stream_mode = StreamMode::None;

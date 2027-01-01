@@ -80,6 +80,18 @@ pub fn apply_choice(choice: Option<&LocaleChoice>) -> Locale {
     locale
 }
 
+/// 仅解析 `config.json` 顶层 `language` 字段，避免 CLI 依赖完整 `winc-config`。
+#[cfg(not(test))]
+fn configured_language() -> Option<LocaleChoice> {
+    let path = crate::paths::config_path()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let (json, _) = winc_json::Json::parse_jsonc(&text)?;
+    let obj = json.as_object()?;
+    obj.get("language")?
+        .as_str()
+        .and_then(LocaleChoice::from_key)
+}
+
 /// 初始化 CLI 子命令使用的语言：
 /// 1. 显式设置 `LC_ALL` / `LC_MESSAGES` 时优先遵循环境变量；
 /// 2. 否则若 `config.json` 中固定了界面语言，遵循 Tinc 设置；
@@ -93,9 +105,7 @@ pub fn init_cli_locale() -> Locale {
     let locale = if explicit_lc {
         Locale::terminal()
     } else {
-        let configured = crate::paths::config_path()
-            .and_then(|path| winc_config::Config::reload_from(&path).map(|(c, _)| c))
-            .and_then(|c| c.language);
+        let configured = configured_language();
         match configured {
             Some(choice) if choice != LocaleChoice::Auto => choice.resolve(),
             _ => {

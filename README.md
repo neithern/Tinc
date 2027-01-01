@@ -39,13 +39,13 @@ Tinc is built on the terminal and rendering engine of [DEEIX-AI/Winc](https://gi
 - **Inline Agent Commands (`?`)**: Press `?` on an empty prompt (or your custom shortcut) to send one-shot prompts in place to 10 built-in Agents (Claude Code, Codex, Antigravity, OpenCode, Copilot, DeepSeek, Qoder, Pi / Pig, Grok Build, Kimi) or custom CLI Agents, with `Tab` switching, per-pane session continuation, and automatic context from the last failed command.
 - **Auto-Discovery & Custom Agents**: Automatically discovers unconfigured CLI Agents in the background by **OSC 7501** by default (configurable in Settings as Off / OSC 7501 / ACP-capable), probes their parameters, and offers a one-click Toast to add them. Custom Agents display rich-color monogram badges on tabs and in the sidebar just like built-in Agents.
 - **Agent Status Sidebar (`⇧⌘A`)**: Single-row view tracking Agents across local, SSH, Docker, and Herdr panes (clean Logo + title + unified 7px status dot + bottom progress bar; idle Agents show no busy dot), with one-click approval, **Pane Write Lock (`⇧⌘L`)**, and **Send to Agent (`⇧⌘E`)**.
-- **Built-in MCP Server, CLI & `acp-tty`**: Expose 9 terminal tools via `tinc mcp`, automate panes via `tinc` CLI, install Agent Skills via `tinc skill`, and bridge any stdio ACP server or stream-render Markdown with the standalone `acp-tty` utility.
+- **Built-in MCP Server, CLI & `acp-tty`**: Expose 9 terminal tools via `tinc mcp`, automate panes via `tinc` CLI, install Agent Skills via `tinc skill`, and bridge any stdio ACP server with the streaming `acp-tty` utility (Markdown is rendered in-process by `tinc-pty` / `tinc-md`).
 
 ### Modern Terminal & Session Keep-Alive
 - **Command Blocks & Navigation**: Sticky headers for long output, foldable/copyable command blocks, per-pane (`⌘F`) & global (`⇧⌘F`) find, `⌘/Ctrl+Click` file/URL jump, and keyboard Hint mode (`⇧⌘U`).
 - **Unified Command Palette (`⇧⌘P` / `Ctrl+Shift+P`)**: Fuzzy search (with Chinese Pinyin support) across commands (`>`), tabs (`@`), quick connect to Agents / SSH / Docker / Herdr / local shells (`~`), global search (`/`), command blocks (`:`), and directory jump.
 - **Local Background Keep-Alive**: Built-in daemon with `"Off"`, `"Active Only"` (default — keeps unexited running tasks, Agent sessions even when idle, and remote/container/Root sessions alive across close/restart), and `"All"` policies, labeled `"Keep-Alive"` in tab tooltips and floating pane previews.
-- **SSH Remote Enhancements**: Automatic remote probing, remote file preview (`⌘/Ctrl+Click`, ≤10 MiB), clipboard screenshot/file auto-upload over SSH, and streaming Markdown when `acp-tty` is installed on the remote host.
+- **SSH Remote Enhancements**: Automatic remote probing, remote file preview (`⌘/Ctrl+Click`, ≤10 MiB), clipboard screenshot/file auto-upload over SSH, and in-process streaming Markdown rendering in the local `tinc-pty` (OSC 7502).
 - **Environment & Root Highlighting**: Sessions running SSH, Docker, Herdr, Podman, kubectl, etc. receive a deterministic tab tint and matching 1px rounded pane border; local `sudo` / `su` sessions highlight `"Root"` in the theme danger color. Idle external prompts never show spurious busy dots and revert automatically on exit.
 
 ### Native macOS & Linux Desktop
@@ -113,7 +113,6 @@ Once `hc` is installed, **Connect → Herdr** and Command Palette **`~`** automa
 | `acp-tty [--agent <id> \| --cmd <prog> [args]] [prompt]` | Bridge any stdio ACP server into an interactive TUI or one-shot run |
 | `acp-tty list [--json] [--probe]` | List local ACP servers with optional capability probing |
 | `acp-tty probe [<id> \| --cmd ...]` | Probe a specific ACP server |
-| `acp-tty md-render [--auto \| --force] [--tty] [--width <auto\|N>]` | Stream-render Markdown from stdin into ANSI + OSC 8 links |
 
 ### Semantic Terminal Protocols
 | Protocol | Purpose |
@@ -139,7 +138,7 @@ cd Tinc
 
 cargo xtask check-links
 cargo build -p tinc-cli -p tinc-gui -p tinc-pty -p acp-tty
-cargo test -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-pty -p tinc-app -p acp-tty -p xtask
+cargo test -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app -p acp-tty -p xtask
 ```
 
 ### Packaging
