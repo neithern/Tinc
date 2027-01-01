@@ -52,11 +52,8 @@ impl StartupTrace {
     }
 }
 
-/// 后台 `tinc-pty` 预热槽：`None` 表示仍在握手中，`Some(result)` 表示已结束（成功或失败）。
-type PrewarmSlot = Arc<(
-    Mutex<Option<Option<crate::app::helper::PtyTransport>>>,
-    std::sync::Condvar,
-)>;
+/// 后台 `tinc-pty` 预热槽：外层 `None` 表示仍在握手中，`Some(result)` 表示已结束（成功或失败）。
+type PrewarmSlot = Arc<Mutex<Option<Option<crate::app::helper::PtyTransport>>>>;
 
 /// 后台预热工作线程的 RAII 兜底守卫：即使提前返回或 panic 也保证向槽位写入 `Some(None)` 并通知事件循环，避免主窗口永久等待。
 struct PrewarmNotifyGuard {
@@ -69,11 +66,7 @@ struct PrewarmNotifyGuard {
 impl PrewarmNotifyGuard {
     fn finish(mut self, transport: Option<crate::app::helper::PtyTransport>) {
         self.completed = true;
-        {
-            let mut guard = self.slot.0.lock().unwrap_or_else(|e| e.into_inner());
-            *guard = Some(transport);
-        }
-        self.slot.1.notify_all();
+        *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(transport);
         let _ = self.proxy.send_event(TincEvent::PrewarmReady(self.key));
     }
 }
@@ -82,12 +75,11 @@ impl Drop for PrewarmNotifyGuard {
     fn drop(&mut self) {
         if !self.completed {
             {
-                let mut guard = self.slot.0.lock().unwrap_or_else(|e| e.into_inner());
+                let mut guard = self.slot.lock().unwrap_or_else(|e| e.into_inner());
                 if guard.is_none() {
                     *guard = Some(None);
                 }
             }
-            self.slot.1.notify_all();
             let _ = self.proxy.send_event(TincEvent::PrewarmReady(self.key));
         }
     }
@@ -765,7 +757,7 @@ fn spawn_pty_prewarm(
     let use_daemon_prewarm =
         local_keep_alive != crate::app::settings::prefs::LocalKeepAlive::Off;
     let helper_bin = crate::app::helper::helper_path()?;
-    let slot: PrewarmSlot = Arc::new((Mutex::new(None), std::sync::Condvar::new()));
+    let slot: PrewarmSlot = Arc::new(Mutex::new(None));
     let worker_slot = Arc::clone(&slot);
     let notify_proxy = proxy.clone();
     let wake_proxy = proxy.clone();

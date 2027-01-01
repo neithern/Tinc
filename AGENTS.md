@@ -115,7 +115,7 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
 
 ### 内存紧凑度与启动优化
 - 冷状态装箱保持 `std::mem::size_of::<TincApp>() <= 4096 B`（由单测 `tinc_app_size_stays_compact` 守卫）；IPC/MCP 序列化统一使用 `ipc::JsonWriter`。
-- 首窗创建前 `spawn_pty_prewarm` 在 `worker::run_blocking` 后台并行拉起 `Daemon`（失败就地回退 `Pipe`）或 `Pipe` 传输，主窗经 `PrewarmSlot`（`Condvar` 120ms 有界认领）避免首帧空窗闪现；`tinc-pty --daemon` 仅在合法 `CtrlRequest::Hello` 后置 `had_client = true`，`cleanup_stale_sockets` 与 `connect_or_spawn_with_wake` 共用 `SpawnLockGuard` 串行化以杜绝冷启动探活竞态。自定义主题异步加载，字体列表、本地 Shell、Agent 探活与 `~/.ssh/config` 均按需在首次触达对应入口时后台异步探测，不在启动阶段抢占主线程或拉起多余子进程；多窗口与多标签错峰恢复。
+- 首窗创建前 `spawn_pty_prewarm` 在 `worker::run_blocking` 后台并行拉起 `Daemon`（失败就地回退 `Pipe`）或 `Pipe` 传输；首窗对 `PrewarmSlot` 只做非阻塞认领，未完成则先显示窗口并通过 `PrewarmReady` 事件异步挂接/发起 Spawn，绝不在首窗创建前阻塞等待；`tinc-pty --daemon` 仅在合法 `CtrlRequest::Hello` 后置 `had_client = true`，`cleanup_stale_sockets` 与 `connect_or_spawn_with_wake` 共用 `SpawnLockGuard` 串行化以杜绝冷启动探活竞态。自定义主题异步加载，字体列表、本地 Shell、Agent 探活与 `~/.ssh/config` 均按需在首次触达对应入口时后台异步探测，不在启动阶段抢占主线程或拉起多余子进程；多窗口与多标签错峰恢复。
 - 字体枚举、集成页探测（30s TTL）、`⌘+悬停` 路径探测（`tinc-link-probe`，5s TTL）、`~/.ssh/config`（30s TTL）、剪贴板 `TIFF → PNG` 编码与 SSH 上传全部下沉后台线程，主线程零阻塞。
 
 ### 线程模型与后台任务规范

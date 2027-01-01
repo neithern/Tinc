@@ -200,7 +200,7 @@ impl ApplicationHandler<TincEvent> for TincShell {
                 {
                     self.in_flight_prewarm
                         .take()
-                        .and_then(|(_, slot)| slot.0.lock().unwrap_or_else(|e| e.into_inner()).take())
+                        .and_then(|(_, slot)| slot.lock().unwrap_or_else(|e| e.into_inner()).take())
                 } else {
                     None
                 };

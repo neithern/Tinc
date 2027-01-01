@@ -114,52 +114,58 @@ pub(crate) fn apply_window_appearance(
             let _: () = msg_send![ns_win, setBackgroundColor: &*bg];
         }
 
-        // 在 contentView 的父视图（NSThemeFrame）内放置一个位于 contentView 下方的毛玻璃视图。
-        let superview: Option<Retained<AnyObject>> = msg_send![content_view, superview];
-        if let Some(superview) = superview {
-            let tag_str: Option<Retained<AnyObject>> =
-                msg_send![class!(NSString), stringWithUTF8String: c"tinc.vibrancy".as_ptr()];
-            let existing = find_vibrancy_view(&superview, tag_str.as_deref());
-            if show_vibrancy {
-                let effect_view = match existing {
-                    Some(v) => v,
-                    None => {
-                        let frame: CGRect = msg_send![content_view, frame];
-                        let alloc: *mut AnyObject = msg_send![class!(NSVisualEffectView), alloc];
-                        let raw: *mut AnyObject = msg_send![alloc, initWithFrame: frame];
-                        let init = Retained::from_raw(raw);
-                        if let Some(v) = init {
-                            if let Some(tag) = &tag_str {
-                                let _: () = msg_send![&*v, setIdentifier: &**tag];
-                            }
-                            // NSViewWidthSizable (2) | NSViewHeightSizable (16)
-                            let _: () = msg_send![&*v, setAutoresizingMask: 18usize];
-                            // NSWindowBelow = -1
-                            let _: () = msg_send![
-                                &*superview,
-                                addSubview: &*v,
-                                positioned: -1isize,
-                                relativeTo: content_view
-                            ];
-                            v
-                        } else {
-                            return;
-                        }
+        // 在 contentView 内放置毛玻璃背景，使用 zPosition 置于渲染子层下方；
+        // 通过动态子类覆盖 hitTest: 返回 nil，让鼠标事件穿透到 winit 的 contentView。
+        // 避免直接向 NSThemeFrame 添加子视图触发 AppKit 的 unknown subview 警告。
+        let tag_str: Option<Retained<AnyObject>> =
+            msg_send![class!(NSString), stringWithUTF8String: c"tinc.vibrancy".as_ptr()];
+        let existing = find_vibrancy_view(content_view, tag_str.as_deref());
+        let effect_view = if show_vibrancy {
+            match existing {
+                Some(v) => Some(v),
+                None => vibrancy_view_class().and_then(|cls| {
+                    let frame: CGRect = msg_send![content_view, bounds];
+                    let alloc: *mut AnyObject = msg_send![cls, alloc];
+                    let raw: *mut AnyObject = msg_send![alloc, initWithFrame: frame];
+                    let v = Retained::from_raw(raw)?;
+                    if let Some(tag) = &tag_str {
+                        let _: () = msg_send![&*v, setIdentifier: &**tag];
                     }
-                };
-                // blendingMode: BehindWindow (0), state: Active (1)
-                // 仅外框采用原生 UnderWindowBackground (21) 材质，整窗采用 HUDWindow (13) 材质。
-                let material: isize = match vibrancy {
-                    WindowVibrancyMode::Chrome => 21,
-                    WindowVibrancyMode::Whole | WindowVibrancyMode::Off => 13,
-                };
-                let _: () = msg_send![&*effect_view, setBlendingMode: 0isize];
-                let _: () = msg_send![&*effect_view, setMaterial: material];
-                let _: () = msg_send![&*effect_view, setState: 1isize];
-                let _: () = msg_send![&*effect_view, setHidden: Bool::NO];
-            } else if let Some(v) = existing {
+                    // NSViewWidthSizable (2) | NSViewHeightSizable (16)
+                    let _: () = msg_send![&*v, setAutoresizingMask: 18usize];
+                    let _: () = msg_send![&*v, setWantsLayer: Bool::YES];
+                    // NSWindowBelow = -1，加在 contentView 的其他子视图之下
+                    let _: () = msg_send![
+                        content_view,
+                        addSubview: &*v,
+                        positioned: -1isize,
+                        relativeTo: std::ptr::null::<AnyObject>()
+                    ];
+                    Some(v)
+                }),
+            }
+        } else {
+            if let Some(v) = existing {
                 let _: () = msg_send![&*v, setHidden: Bool::YES];
             }
+            None
+        };
+        if let Some(effect_view) = effect_view {
+            // 显式低于渲染子层，避免 AppKit 按子视图顺序把毛玻璃放到渲染层上方。
+            let layer: Option<Retained<AnyObject>> = msg_send![&*effect_view, layer];
+            if let Some(layer) = layer {
+                let _: () = msg_send![&*layer, setZPosition: -1.0_f64];
+            }
+            // blendingMode: BehindWindow (0), state: Active (1)
+            // 仅外框采用原生 UnderWindowBackground (21) 材质，整窗采用 HUDWindow (13) 材质。
+            let material: isize = match vibrancy {
+                WindowVibrancyMode::Chrome => 21,
+                WindowVibrancyMode::Whole | WindowVibrancyMode::Off => 13,
+            };
+            let _: () = msg_send![&*effect_view, setBlendingMode: 0isize];
+            let _: () = msg_send![&*effect_view, setMaterial: material];
+            let _: () = msg_send![&*effect_view, setState: 1isize];
+            let _: () = msg_send![&*effect_view, setHidden: Bool::NO];
         }
 
         // 调整 contentView 及其渲染子图层的不透明标志；图层 opacity 始终保持 1.0，由逐像素 alpha 控制透明度。
@@ -184,6 +190,31 @@ pub(crate) fn apply_window_appearance(
         }
         let _: () = msg_send![class!(CATransaction), commit];
     }
+}
+
+/// 毛玻璃背景视图的透明命中子类：`hitTest:` 返回空，让事件穿透到 contentView。
+fn vibrancy_view_class() -> Option<&'static AnyClass> {
+    static CLASS: OnceLock<Option<&'static AnyClass>> = OnceLock::new();
+    *CLASS.get_or_init(|| {
+        if let Some(existing) = AnyClass::get(c"TincVibrancyView") {
+            return Some(existing);
+        }
+        let mut builder = objc2::runtime::ClassBuilder::new(
+            c"TincVibrancyView",
+            class!(NSVisualEffectView),
+        )?;
+        type HitTest = extern "C-unwind" fn(*mut AnyObject, Sel, CGPoint) -> *mut AnyObject;
+        extern "C-unwind" fn hit_test(
+            _this: *mut AnyObject,
+            _cmd: Sel,
+            _point: CGPoint,
+        ) -> *mut AnyObject {
+            std::ptr::null_mut()
+        }
+        // SAFETY: 方法与 NSView -hitTest: 的签名一致（self、_cmd、NSPoint，返回 NSView*）。
+        unsafe { builder.add_method(sel!(hitTest:), hit_test as HitTest) };
+        Some(builder.register())
+    })
 }
 
 unsafe fn find_vibrancy_view(
