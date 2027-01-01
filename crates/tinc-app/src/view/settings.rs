@@ -20,6 +20,7 @@ use crate::app::settings::{
     ZOOM_STEPS, is_changed,
 };
 use crate::app::terminal::command_words;
+use crate::app::terminal::cursor::DEFAULT_TERMINAL_CURSOR_STYLE;
 use crate::app::settings::prefs::LocalKeepAlive;
 use crate::app::{App, Focus};
 use crate::icons::{self, Direction};
@@ -237,7 +238,10 @@ pub(crate) fn settings_row_state_hash(app: &App, key: SettingKey) -> u64 {
                     ThemeChoice::Light => 1,
                     ThemeChoice::Dark => 2,
                 },
-                SettingKey::CursorStyle => match config.terminal_cursor_style.unwrap_or(CursorStyle::Block) {
+                SettingKey::CursorStyle => match config
+                    .terminal_cursor_style
+                    .unwrap_or(DEFAULT_TERMINAL_CURSOR_STYLE)
+                {
                     CursorStyle::Block => 0,
                     CursorStyle::Line => 1,
                     CursorStyle::Underline => 2,
@@ -1146,7 +1150,9 @@ fn draw_segmented_setting_row(
                 app,
                 frame,
                 meta,
-                app.config.terminal_cursor_style.unwrap_or(CursorStyle::Block),
+                app.config
+                    .terminal_cursor_style
+                    .unwrap_or(DEFAULT_TERMINAL_CURSOR_STYLE),
                 &choices,
                 Hit::CursorStyle,
             );

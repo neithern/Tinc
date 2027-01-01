@@ -7,12 +7,15 @@ use winc_pty::protocol::{Cursor, CursorShape};
 
 use crate::app::App;
 
+/// 程序未指定时终端光标的默认形状（贴合 Tinc 轻量克制的品牌调性，使用下划线）。
+pub(crate) const DEFAULT_TERMINAL_CURSOR_STYLE: CursorStyle = CursorStyle::Underline;
+
 impl App {
-    /// 程序未指定时终端光标的形状（`terminal.cursorStyle`），未设置时为方块。
+    /// 程序未指定时终端光标的形状（`terminal.cursorStyle`），未设置时为下划线。
     pub(crate) fn terminal_cursor_style(&self) -> CursorStyle {
         self.config
             .terminal_cursor_style
-            .unwrap_or(CursorStyle::Block)
+            .unwrap_or(DEFAULT_TERMINAL_CURSOR_STYLE)
     }
 
     /// 程序未指定时终端光标是否闪烁（`terminal.cursorBlinking`），未设置时闪烁。

@@ -42,7 +42,7 @@ pub(crate) fn is_changed(config: &Config, prefs: &TincPrefs, key: SettingKey) ->
             .is_some_and(|v| (v - CODE_FONT).abs() > 0.01),
         SettingKey::CursorStyle => config
             .terminal_cursor_style
-            .is_some_and(|v| v != CursorStyle::Block),
+            .is_some_and(|v| v != crate::app::terminal::cursor::DEFAULT_TERMINAL_CURSOR_STYLE),
         SettingKey::CursorBlinking => config.terminal_cursor_blinking == Some(false),
         SettingKey::TermLineHeight => prefs.terminal_line_height != 100,
         SettingKey::TermPadding => prefs.terminal_padding != 8,
@@ -368,7 +368,11 @@ pub(crate) fn apply_hit(
             HitEffect::ConfigChanged
         }
         Hit::CursorStyle(style) => {
-            if config.terminal_cursor_style.unwrap_or(CursorStyle::Block) == style {
+            if config
+                .terminal_cursor_style
+                .unwrap_or(crate::app::terminal::cursor::DEFAULT_TERMINAL_CURSOR_STYLE)
+                == style
+            {
                 return HitEffect::None;
             }
             config.terminal_cursor_style = Some(style);

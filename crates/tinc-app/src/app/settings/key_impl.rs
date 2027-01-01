@@ -391,13 +391,13 @@ impl SettingKey {
                 Page::Interaction,
                 tr("提示音效", "Bell Sound"),
                 None,
-                "bell sound alert audio glass beep 响铃 声音 音效 提示音",
+                "bell sound alert audio glass tink beep 响铃 声音 音效 提示音",
             ),
             SettingKey::AgentNotifySound => (
                 Page::Agent,
                 tr("提示音效", "Notification Sound"),
                 None,
-                "agent notify sound alert audio glass beep 通知 声音 音效 提示音",
+                "agent notify sound alert audio glass tink beep 通知 声音 音效 提示音",
             ),
             SettingKey::LocalKeepAlive => (
                 Page::Integration,

@@ -259,6 +259,39 @@ fn bell_mode_roundtrips_and_defaults_to_visual() {
 }
 
 #[test]
+fn tinc_default_cursor_and_sound_match_brand_defaults() {
+    assert_eq!(
+        crate::app::terminal::cursor::DEFAULT_TERMINAL_CURSOR_STYLE,
+        winc_config::CursorStyle::Underline
+    );
+    let mut cfg = winc_config::Config::default();
+    let prefs = TincPrefs::default();
+    assert!(!super::is_changed(
+        &cfg,
+        &prefs,
+        SettingKey::CursorStyle
+    ));
+    cfg.terminal_cursor_style = Some(winc_config::CursorStyle::Underline);
+    assert!(!super::is_changed(
+        &cfg,
+        &prefs,
+        SettingKey::CursorStyle
+    ));
+    cfg.terminal_cursor_style = Some(winc_config::CursorStyle::Block);
+    assert!(super::is_changed(
+        &cfg,
+        &prefs,
+        SettingKey::CursorStyle
+    ));
+    #[cfg(target_os = "macos")]
+    assert_eq!(prefs.agent_notify_sound, "Tink");
+    #[cfg(target_os = "macos")]
+    assert_eq!(prefs.bell_sound, "Tink");
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(prefs.bell_sound, "bell");
+}
+
+#[test]
 fn notification_sound_prefs_roundtrip_and_sparse_default() {
     let def = TincPrefs::default();
     assert_eq!(def.bell_sound, super::prefs::DEFAULT_NOTIFICATION_SOUND);

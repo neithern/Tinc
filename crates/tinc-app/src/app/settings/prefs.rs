@@ -369,9 +369,9 @@ impl Osc52Policy {
     }
 }
 
-/// 默认提示音效名称（macOS `/System/Library/Sounds/Glass.aiff`）；空字符串表示系统默认 `NSBeep`。
+/// 默认提示音效名称（macOS `/System/Library/Sounds/Tink.aiff`）；空字符串表示系统默认 `NSBeep`。
 pub(crate) const DEFAULT_NOTIFICATION_SOUND: &str =
-    if cfg!(target_os = "macos") { "Glass" } else { "bell" };
+    if cfg!(target_os = "macos") { "Tink" } else { "bell" };
 
 /// 终端响铃（BEL / `\x07`）提示方式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -477,9 +477,9 @@ pub(crate) struct TincPrefs {
     pub osc52_write: Osc52Policy,
     /// 终端响铃（BEL）提醒方式（默认视觉闪烁）。
     pub bell_mode: BellMode,
-    /// 终端响铃提示音效名称（默认 `Glass`，空字符串表示系统默认 `NSBeep`）。
+    /// 终端响铃提示音效名称（默认 `Tink`，空字符串表示系统默认 `NSBeep`）。
     pub bell_sound: String,
-    /// Agent 通知提示音效名称（默认 `Glass`，空字符串表示系统默认 `NSBeep`）。
+    /// Agent 通知提示音效名称（默认 `Tink`，空字符串表示系统默认 `NSBeep`）。
     pub agent_notify_sound: String,
     /// 进程以退出码 0 正常退出后是否自动关闭窗格（默认开启）。
     pub close_on_clean_exit: bool,

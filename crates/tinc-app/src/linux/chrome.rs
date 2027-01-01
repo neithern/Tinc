@@ -463,6 +463,14 @@ const LINUX_SOUND_DIRS: &[&str] = &[
 #[cfg(all(unix, not(target_os = "macos")))]
 const LINUX_SOUND_EXTS: &[&str] = &["oga", "ogg", "wav"];
 
+/// 过滤不对应普通提示音的声道/测试音：`audio-channel-*` 用于声道校准，`audio-test-*` 用于测试信号。
+#[cfg(all(unix, not(target_os = "macos")))]
+fn is_linux_system_sound(stem: &str) -> bool {
+    !stem.is_empty()
+        && !stem.starts_with("audio-channel-")
+        && !stem.starts_with("audio-test-")
+}
+
 /// 返回 Linux 系统内置提示音名称列表（扫描 freedesktop/gnome 系统音效目录，按名称排序缓存）。
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) fn system_sound_names() -> &'static [String] {
@@ -483,7 +491,7 @@ pub(crate) fn system_sound_names() -> &'static [String] {
                     continue;
                 }
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                    && !stem.is_empty()
+                    && is_linux_system_sound(stem)
                 {
                     names.push(stem.to_owned());
                 }
@@ -495,52 +503,64 @@ pub(crate) fn system_sound_names() -> &'static [String] {
     })
 }
 
+/// 将跨平台默认音效名映射为 Linux freedesktop 事件候选：
+/// - 空值 / 历史 macOS 默认 `Glass` → `bell`；
+/// - macOS 默认 `Tink` → 优先 GNOME 默认警报 `click`（Fedora 实测与 Tink 时长/敲击质感最接近），
+///   缺失时回退 freedesktop 标准 `bell`。
+#[cfg(all(unix, not(target_os = "macos")))]
+fn linux_sound_event_candidates(sound_name: &str) -> Vec<String> {
+    let trimmed = sound_name.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("Glass") {
+        vec!["bell".to_owned()]
+    } else if trimmed.eq_ignore_ascii_case("Tink") {
+        vec!["click".to_owned(), "bell".to_owned()]
+    } else {
+        vec![trimmed.to_owned()]
+    }
+}
+
 /// 异步播放 Linux 桌面提示音（优先 `canberra-gtk-play -i <id>`，回退 `pw-play` / `paplay` 播放 freedesktop 音效文件）。
 #[cfg(all(unix, not(target_os = "macos")))]
 pub(crate) fn play_notification_sound(sound_name: &str) {
-    let trimmed = sound_name.trim();
-    // 兼容 macOS 默认值 `"Glass"` 或空值，统一映射为 freedesktop 标准事件 `"bell"`。
-    let event_id = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("Glass") {
-        "bell".to_owned()
-    } else {
-        trimmed.to_owned()
-    };
+    let event_ids = linux_sound_event_candidates(sound_name);
     let _ = crate::worker::run_blocking(move || {
         use std::process::{Command, Stdio};
 
-        let ok = Command::new("canberra-gtk-play")
-            .args(["-i", &event_id])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if ok {
-            return;
-        }
-        let mut file_path = None;
-        'search: for dir in LINUX_SOUND_DIRS {
-            for ext in LINUX_SOUND_EXTS {
-                let candidate = std::path::Path::new(dir).join(format!("{event_id}.{ext}"));
-                if candidate.is_file() {
-                    file_path = Some(candidate);
-                    break 'search;
-                }
-            }
-        }
-        let Some(path) = file_path else {
-            return;
-        };
-        for player in ["pw-play", "paplay"] {
-            if Command::new(player)
-                .arg(&path)
+        for event_id in &event_ids {
+            let ok = Command::new("canberra-gtk-play")
+                .args(["-i", event_id])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
                 .status()
-                .is_ok_and(|s| s.success())
-            {
+                .is_ok_and(|s| s.success());
+            if ok {
                 return;
+            }
+            let mut file_path = None;
+            'search: for dir in LINUX_SOUND_DIRS {
+                for ext in LINUX_SOUND_EXTS {
+                    let candidate = std::path::Path::new(dir).join(format!("{event_id}.{ext}"));
+                    if candidate.is_file() {
+                        file_path = Some(candidate);
+                        break 'search;
+                    }
+                }
+            }
+            let Some(path) = file_path else {
+                continue;
+            };
+            for player in ["pw-play", "paplay"] {
+                if Command::new(player)
+                    .arg(&path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+                {
+                    return;
+                }
             }
         }
     });
@@ -644,6 +664,32 @@ pub(crate) fn resize_cursor(direction: ResizeDirection) -> CursorIcon {
         ResizeDirection::SouthEast => CursorIcon::SeResize,
         ResizeDirection::SouthWest => CursorIcon::SwResize,
     }
+}
+
+#[cfg(all(test, all(unix, not(target_os = "macos"))))]
+#[test]
+fn linux_system_sound_filter_skips_audio_channel_tracks() {
+    assert!(is_linux_system_sound("bell"));
+    assert!(is_linux_system_sound("click"));
+    assert!(!is_linux_system_sound("audio-channel-front-left"));
+    assert!(!is_linux_system_sound("audio-channel-side-right"));
+    assert!(!is_linux_system_sound("audio-test-signal"));
+    assert!(!is_linux_system_sound(""));
+}
+
+#[cfg(all(test, all(unix, not(target_os = "macos"))))]
+#[test]
+fn linux_sound_candidates_map_tink_and_legacy_glass() {
+    assert_eq!(linux_sound_event_candidates(""), vec!["bell"]);
+    assert_eq!(linux_sound_event_candidates("Glass"), vec!["bell"]);
+    assert_eq!(
+        linux_sound_event_candidates("Tink"),
+        vec!["click", "bell"]
+    );
+    assert_eq!(
+        linux_sound_event_candidates("message-new-instant"),
+        vec!["message-new-instant"]
+    );
 }
 
 #[cfg(test)]
