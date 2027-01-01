@@ -1236,9 +1236,6 @@ impl TincApp {
                                 tab.selection = None;
                                 cleared = true;
                             }
-                            if cleared && self.pointer.rect_select == Some(id) {
-                                self.pointer.rect_select = None;
-                            }
                         }
                         cleared
                     }

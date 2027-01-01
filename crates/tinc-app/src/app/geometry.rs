@@ -389,43 +389,24 @@ pub(crate) enum TermSelectionBounds {
 }
 
 impl TincApp {
-    /// 若指定窗格当前处于矩形（列）选择状态，返回 `(起始行, 结束行, 起始列, 结束列)`。
-    pub(crate) fn rect_selection_bounds(&self, tab: &TermTab) -> Option<(u64, u64, usize, usize)> {
-        if self.pointer.rect_select != Some(tab.id) {
-            return None;
-        }
-        let sel = tab.selection?;
-        let (l0, l1) = if sel.anchor.line <= sel.head.line {
-            (sel.anchor.line, sel.head.line)
-        } else {
-            (sel.head.line, sel.anchor.line)
-        };
-        let (c0, c1) = if sel.anchor.col <= sel.head.col {
-            (sel.anchor.col, sel.head.col)
-        } else {
-            (sel.head.col, sel.anchor.col)
-        };
-        (c0 < c1).then_some((l0, l1, c0, c1))
-    }
-
-    /// 返回指定窗格当前的统一选区边界（优先矩形列选，其次普通行选）。
+    /// 返回指定窗格当前的统一选区边界（矩形列选投影为 Rect，线性选区投影为 Range）。
     pub(crate) fn selection_bounds(&self, tab: &TermTab) -> Option<TermSelectionBounds> {
-        if let Some((top, bottom, left, right)) = self.rect_selection_bounds(tab) {
+        let range = tab.selection_range()?;
+        if range.block {
             Some(TermSelectionBounds::Rect {
-                top,
-                bottom,
-                left,
-                right,
+                top: range.from.line,
+                bottom: range.to.line,
+                left: range.from.col,
+                right: range.to.col,
             })
         } else {
-            tab.selection_range()
-                .map(|(from, to)| TermSelectionBounds::Range(from, to))
+            Some(TermSelectionBounds::Range(range.from, range.to))
         }
     }
 
-    /// 判断指定窗格当前是否存在非空选区（矩形或普通）。
+    /// 判断指定窗格当前是否存在有效选区（矩形或普通，且未完全滚出回滚缓冲）。
     pub(crate) fn has_selection_for(&self, tab: &TermTab) -> bool {
-        self.selection_bounds(tab).is_some()
+        tab.selection_range().is_some()
     }
 
     /// 提取指定窗格的选中文本（矩形选择按行截断尾部空格并以换行拼接）。
@@ -434,36 +415,12 @@ impl TincApp {
         tab: &TermTab,
         lossy: bool,
     ) -> Result<Option<String>, (u64, u64)> {
-        if let Some((l0, l1, c0, c1)) = self.rect_selection_bounds(tab) {
-            let start = l0.max(tab.history.0);
-            if start > l1 {
-                return Ok(None);
-            }
-            if !lossy {
-                let mut missing = (start..=l1).filter(|&l| tab.line(l).is_none());
-                if let Some(first) = missing.next() {
-                    let last = missing.next_back().unwrap_or(first);
-                    return Err((first, last + 1));
-                }
-            }
-            let mut out = String::new();
-            for l in start..=l1 {
-                if l > start {
-                    out.push('\n');
-                }
-                if let Some(line) = tab.line(l) {
-                    out.push_str(terminal::cells_text(line, c0, c1).trim_end_matches(' '));
-                }
-            }
-            return Ok(Some(out));
-        }
         if lossy {
             Ok(tab.selected_text_lossy())
         } else {
             tab.selected_text()
         }
     }
-
 
     /// 窗口模式下 macOS 红绿灯右沿（全屏或非 macOS 为 `0.0`）。
     pub(crate) fn traffic_lights_right(&self) -> f32 {

@@ -629,7 +629,7 @@ fn draw_pane(
     let band_clip = Rect::new(card.x, view.y, card.w, view.h);
     let (first, cut) = tab.viewport();
     let origin = crate::app::scroll_blit::snap_to_pixel(view.y - cut * lh, frame.scale());
-    let selection = app.selection_bounds(tab);
+    let selection = tab.selection_range();
     let sel_color = if focused {
         p.selection
     } else {
@@ -719,24 +719,7 @@ fn draw_pane(
             if jumped.is_some_and(|b| b.command == number) {
                 marks.push((0, usize::from(tab.size.cols), p.current_line));
             }
-            let selected_cols = match selection {
-                None => None,
-                Some(crate::app::geometry::TermSelectionBounds::Rect {
-                    top,
-                    bottom,
-                    left,
-                    right,
-                }) => (number >= top && number <= bottom).then_some((left, right)),
-                Some(crate::app::geometry::TermSelectionBounds::Range(from, to)) => {
-                    if number < from.line || number > to.line {
-                        None
-                    } else {
-                        let start = if number == from.line { from.col } else { 0 };
-                        let end = if number == to.line { to.col } else { usize::MAX };
-                        (start < end).then_some((start, end))
-                    }
-                }
-            };
+            let selected_cols = selection.and_then(|range| range.selected_cols(number, &line.text));
             if let Some((start, end)) = selected_cols {
                 marks.push((start, end.min(usize::from(tab.size.cols)), sel_color));
             }

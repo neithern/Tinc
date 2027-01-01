@@ -128,8 +128,6 @@ pub(crate) struct PointerState {
     pub(crate) pinch_acc: f32,
     /// 待确认的普通左键原地单击位置（用于松开时无拖动则移动命令行光标）。
     pub(crate) pending_click_move: Option<Point>,
-    /// 当前正在进行矩形（列）选择的窗格编号。
-    pub(crate) rect_select: Option<u16>,
 }
 
 

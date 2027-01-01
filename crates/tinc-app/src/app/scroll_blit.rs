@@ -581,8 +581,8 @@ impl App {
                 sel.anchor.col.hash(&mut hasher);
                 sel.head.line.hash(&mut hasher);
                 sel.head.col.hash(&mut hasher);
+                sel.unit.hash(&mut hasher);
             }
-            self.pointer.rect_select.hash(&mut hasher);
             is_active_pane.hash(&mut hasher);
             pane_focused.hash(&mut hasher);
             locked.hash(&mut hasher);

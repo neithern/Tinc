@@ -163,9 +163,6 @@ impl TincApp {
     }
 
     fn cleanup_pane_metadata(&mut self, id: u16) {
-        if self.pointer.rect_select == Some(id) {
-            self.pointer.rect_select = None;
-        }
         self.transport_state.paste_state.pane_ssh.remove(&id);
         self.tabs_state.pane_ui.pane_tags.remove(&id);
         self.tabs_state.pane_ui.pane_shell_titles.remove(&id);

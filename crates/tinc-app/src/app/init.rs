@@ -176,7 +176,6 @@ impl TincApp {
                 wheel_zooming: false,
                 pinch_acc: 0.0,
                 pending_click_move: None,
-                rect_select: None,
                 input_state: Box::new(InputState {
                     mouse: (0.0, 0.0),
                     modifiers: ModifiersState::empty(),

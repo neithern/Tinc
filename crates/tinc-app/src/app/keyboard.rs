@@ -2,8 +2,8 @@
 
 use super::*;
 use super::shortcuts::{
-    BindingCheck, KeyChord, ShortcutAction, ShortcutPending, ShortcutRecorder, ShortcutScope,
-    apply_shortcut_override, key_base_char, reset_all_shortcuts, validate_binding,
+    BindingCheck, KeyChord, KeySpec, ModMask, ShortcutAction, ShortcutPending, ShortcutRecorder,
+    ShortcutScope, apply_shortcut_override, key_base_char, reset_all_shortcuts, validate_binding,
 };
 
 mod encode;
@@ -78,6 +78,23 @@ fn tab_number_hint_digit(index: usize, len: usize) -> Option<char> {
     } else {
         None
     }
+}
+
+/// 判断纯 `Ctrl+字母` 的 Copy 快捷键是否应让给终端程序：
+/// 仅终端焦点、存在可见有效选区且未开启「选中即复制」时才消费。
+fn copy_control_shortcut_yields(
+    chord: KeyChord,
+    terminal_focus: bool,
+    has_selection: bool,
+    copy_on_select: bool,
+) -> bool {
+    if !terminal_focus
+        || chord.mods != ModMask::CTRL
+        || !matches!(chord.key, KeySpec::Char(c) if c.is_ascii_alphabetic())
+    {
+        return false;
+    }
+    !has_selection || copy_on_select
 }
 
 impl TincApp {
@@ -647,6 +664,22 @@ impl TincApp {
             && self.window_host.popup_menu.is_none()
     }
 
+    /// 纯 Ctrl+字母若绑定为 Copy：仅在存在可见有效选区且未开启「选中即复制」时消费，
+    /// 否则把控制字符交还给终端程序。
+    pub(super) fn terminal_copy_shortcut_yields(&self, chord: KeyChord) -> bool {
+        let has_selection = self
+            .tabs_state
+            .tabs
+            .get(self.tabs_state.active)
+            .is_some_and(|tab| self.has_selection_for(tab));
+        copy_control_shortcut_yields(
+            chord,
+            self.focus == Focus::Terminal,
+            has_selection,
+            self.config.terminal_copy_on_select == Some(true),
+        )
+    }
+
     /// 当前快捷键动作是否应让给终端程序（非保留动作且非 macOS Cmd）。
     pub(super) fn terminal_application_priority_yields_action(
         &self,
@@ -739,7 +772,6 @@ impl TincApp {
             ShortcutAction::Copy => self.copy_selection(false),
             ShortcutAction::Paste => self.paste_clipboard(),
             ShortcutAction::SelectAll => {
-                self.pointer.rect_select = None;
                 if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
                     tab.select_all();
                     self.request_redraw();
@@ -1355,9 +1387,6 @@ impl TincApp {
                     let _ = cb.set_text(text);
                 }
                 if clear {
-                    if self.pointer.rect_select == Some(tab_id) {
-                        self.pointer.rect_select = None;
-                    }
                     if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
                         tab.selection = None;
                         tab.clear_after_copy = false;
@@ -1365,7 +1394,15 @@ impl TincApp {
                     self.request_redraw();
                 }
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if clear {
+                    if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
+                        tab.selection = None;
+                        tab.clear_after_copy = false;
+                    }
+                    self.request_redraw();
+                }
+            }
             Err(range) => {
                 if clear && let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
                     tab.clear_after_copy = true;
@@ -1581,7 +1618,6 @@ impl TincApp {
                     {
                         self.tabs_state.agent_panel.inline_agent.clear_vi_esc(tab.id);
                     }
-                    self.pointer.rect_select = None;
                     if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
                         tab.selection = None;
                     }
@@ -1876,5 +1912,26 @@ mod settings_keyboard_ime_tests {
         assert!(!settings_keyboard_hit_is_scrollable(crate::app::settings::Hit::OpenConfig));
         assert!(settings_keyboard_hit_is_scrollable(crate::app::settings::Hit::CopyOnSelect));
         assert!(settings_keyboard_hit_is_scrollable(crate::app::settings::Hit::InlineAgentContinue));
+    }
+}
+
+#[cfg(test)]
+mod shortcut_copy_gating_tests {
+    use super::{KeyChord, KeySpec, ModMask, copy_control_shortcut_yields};
+
+    #[test]
+    fn ctrl_letter_copy_yields_without_visible_selection_or_with_copy_on_select() {
+        let ctrl_c = KeyChord::new(ModMask::CTRL, KeySpec::Char(b'c'));
+        assert!(copy_control_shortcut_yields(ctrl_c, true, false, false));
+        assert!(!copy_control_shortcut_yields(ctrl_c, true, true, false));
+        assert!(copy_control_shortcut_yields(ctrl_c, true, true, true));
+        assert!(!copy_control_shortcut_yields(ctrl_c, false, false, false));
+        let cmd_c = KeyChord::new(ModMask::SUPER, KeySpec::Char(b'c'));
+        assert!(!copy_control_shortcut_yields(cmd_c, true, false, false));
+        let ctrl_shift_c = KeyChord::new(
+            ModMask::CTRL.union(ModMask::SHIFT),
+            KeySpec::Char(b'c'),
+        );
+        assert!(!copy_control_shortcut_yields(ctrl_shift_c, true, false, false));
     }
 }

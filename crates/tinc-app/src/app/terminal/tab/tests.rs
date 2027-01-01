@@ -95,3 +95,41 @@ fn pruning_keeps_the_selection_and_the_rows_near_the_view() {
     assert!(!tab.cache.contains_key(&119) && !tab.cache.contains_key(&151));
     assert!(tab.cache.contains_key(&499));
 }
+
+#[test]
+fn selection_fully_outside_scrollback_is_invalid() {
+    let mut tab = tab_with(&["x"], &[]);
+    tab.selection = Some(Selection {
+        anchor: Point { line: 90, col: 0 },
+        head: Point { line: 95, col: 3 },
+        unit: Unit::Char,
+    });
+    assert!(tab.selection_range().is_none());
+    assert_eq!(tab.selected_text().unwrap(), None);
+    assert_eq!(tab.selected_text_lossy(), None);
+
+    // 只有一部分滚出历史时仍可复制剩余可见的行
+    tab.selection = Some(Selection {
+        anchor: Point { line: 90, col: 0 },
+        head: Point { line: 100, col: 1 },
+        unit: Unit::Char,
+    });
+    assert!(tab.selection_range().is_some());
+    assert_eq!(tab.selected_text().unwrap().as_deref(), Some("x"));
+}
+
+#[test]
+fn block_selection_range_and_copy_expand_wide_char_columns() {
+    let mut tab = tab_with(&["中ab", "cd", "ef"], &[]);
+    tab.selection = Some(Selection {
+        anchor: Point { line: 100, col: 1 },
+        head: Point { line: 102, col: 2 },
+        unit: Unit::Block,
+    });
+    let range = tab.selection_range().expect("block selection valid");
+    assert!(range.block);
+    assert_eq!(range.selected_cols(100, "中ab"), Some((0, 2)));
+    assert_eq!(range.selected_cols(101, "cd"), Some((1, 2)));
+    assert_eq!(range.selected_cols(102, "ef"), Some((1, 2)));
+    assert_eq!(tab.selected_text().unwrap().as_deref(), Some("中\nd\nf"));
+}

@@ -462,7 +462,6 @@ impl TincApp {
         }) else {
             return;
         };
-        self.pointer.rect_select = None;
         if let Some(tab) = self.pane_by_id_mut(tab_id) {
             tab.selection = Some(Selection {
                 anchor: start,
@@ -558,7 +557,6 @@ impl TincApp {
             line: hit.line_no,
             col: hit.end_col,
         };
-        self.pointer.rect_select = None;
         self.mark_pane_seen(hit.pane_id);
         if let Some(pane) = self.pane_by_id_mut(hit.pane_id) {
             pane.reveal(hit.line_no);

@@ -170,7 +170,6 @@ impl TincApp {
             },
             MenuCommand::SelectAll => match self.focus {
                 Focus::Terminal => {
-                    self.pointer.rect_select = None;
                     if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
                         tab.select_all();
                         self.request_redraw();

@@ -475,6 +475,7 @@ impl TincApp {
             if let Some(c) = chord
                 && let Some(action) = self.prefs_state.shortcuts.lookup(c, ShortcutScope::Terminal)
                 && !self.terminal_application_priority_yields_action(action, m)
+                && !(action == ShortcutAction::Copy && self.terminal_copy_shortcut_yields(c))
                 && self.execute_shortcut_action(action)
             {
                 return;
@@ -589,7 +590,6 @@ impl TincApp {
                     );
                     if !sent {
                         self.reset_blink();
-                        self.pointer.rect_select = None;
                         if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
                             tab.selection = None;
                         }
@@ -609,7 +609,6 @@ impl TincApp {
                     modes.has(Modes::ALT_SCREEN),
                     vi_action,
                 );
-                self.pointer.rect_select = None;
                 if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
                     tab.selection = None;
                 }

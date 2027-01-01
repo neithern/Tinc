@@ -27,8 +27,8 @@ pub(crate) struct Point {
     pub col: usize,
 }
 
-/// 选区按什么单位扩大：单击拖动按字，双击按词，三击按行。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// 选区按什么单位扩大：单击拖动按字，双击按词，三击按行，Alt 拖动按矩形列。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Unit {
     /// 按字。
     Char,
@@ -36,6 +36,8 @@ pub(crate) enum Unit {
     Word,
     /// 按整行。
     Line,
+    /// 按矩形列选（每行覆盖相同的列范围）。
+    Block,
 }
 
 /// 选区。
@@ -49,6 +51,46 @@ pub(crate) struct Selection {
     pub head: Point,
     /// 扩大的单位。
     pub unit: Unit,
+}
+
+/// 展开后的有效选区范围；矩形选区与端点相同的线性选区覆盖不同的文字。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SelectionRange {
+    /// 起点（矩形选区为左上角）。
+    pub from: Point,
+    /// 终点（不含；矩形选区为右下角之后一格）。
+    pub to: Point,
+    /// 是否矩形列选。
+    pub block: bool,
+}
+
+impl SelectionRange {
+    /// 线性选区在中间行覆盖整行；矩形选区每行覆盖相同的列范围。
+    fn columns(self, line: u64) -> (usize, usize) {
+        let start = if self.block || line == self.from.line {
+            self.from.col
+        } else {
+            0
+        };
+        let end = if self.block || line == self.to.line {
+            self.to.col
+        } else {
+            usize::MAX
+        };
+        (start, end)
+    }
+
+    /// 第 `line` 行上绘制选区的格范围；矩形边界落在宽字符中间时整字选中。
+    pub(crate) fn selected_cols(self, line: u64, text: &str) -> Option<(usize, usize)> {
+        if !(self.from.line..=self.to.line).contains(&line) {
+            return None;
+        }
+        let (start, end) = self.columns(line);
+        if self.block {
+            return Some(covered_cells(text, start, end).0);
+        }
+        (start < end).then_some((start, end))
+    }
 }
 
 /// 网格上的一行显示什么。
@@ -1141,16 +1183,25 @@ impl TermTab {
         self.clamp_scroll();
     }
 
-    /// 选区按单位扩好的（起点，终点），终点那一格不含；空选区返回 `None`。
-    pub fn selection_range(&self) -> Option<(Point, Point)> {
+    /// 选区按单位扩好的范围；空选区或已完全滚出回滚缓冲时返回 `None`。
+    ///
+    /// 矩形选区的两点是它的左上角和右下角。
+    pub fn selection_range(&self) -> Option<SelectionRange> {
         let s = self.selection?;
         let (from, to) = if s.anchor <= s.head {
             (s.anchor, s.head)
         } else {
             (s.head, s.anchor)
         };
-        let range = match s.unit {
+        let (from, to) = match s.unit {
             Unit::Char => (from, to),
+            Unit::Block => {
+                let (left, right) = (from.col.min(to.col), from.col.max(to.col));
+                if left == right {
+                    return None;
+                }
+                (Point { col: left, ..from }, Point { col: right, ..to })
+            }
             Unit::Word => {
                 let start = self.word_at(from).map_or_else(
                     || Point {
@@ -1184,18 +1235,11 @@ impl TermTab {
                 },
             ),
         };
-        (range.0 < range.1).then_some(range)
-    }
-
-    /// 第 `line` 行上选中的格子范围（画选区用）。
-    pub fn selected_cols(&self, line: u64) -> Option<(usize, usize)> {
-        let (from, to) = self.selection_range()?;
-        if line < from.line || line > to.line {
-            return None;
-        }
-        let start = if line == from.line { from.col } else { 0 };
-        let end = if line == to.line { to.col } else { usize::MAX };
-        (start < end).then_some((start, end))
+        (from < to && to.line >= self.history.0).then_some(SelectionRange {
+            from,
+            to,
+            block: s.unit == Unit::Block,
+        })
     }
 
     /// 鼠标所在位置 `at`（以格为单位，带小数）对应的整字边界。
@@ -1217,10 +1261,8 @@ impl TermTab {
     ///
     /// 行还没取回来或 `col` 超出内容末尾时返回 `None`。
     fn char_span(&self, line: u64, col: usize) -> Option<(usize, usize)> {
-        let row = self.line(line)?;
-        let cells = cell_chars(&row.text);
-        let &(start, width, _) = cells.iter().find(|&&(start, w, _)| col < start + w)?;
-        Some((start, start + width))
+        let (range, text) = covered_cells(&self.line(line)?.text, col, col.saturating_add(1));
+        (!text.is_empty()).then_some(range)
     }
 
     /// 选中的文字：软换行的行接起来不加换行，其余行去掉行尾空格、用换行分开。
@@ -1242,45 +1284,33 @@ impl TermTab {
     }
 
     fn text_of_selection(&self, lossy: bool) -> Result<Option<String>, (u64, u64)> {
-        let Some((mut from, to)) = self.selection_range() else {
+        let Some(range) = self.selection_range() else {
             return Ok(None);
         };
-        if to.line < self.history.0 {
+        let top = range.from.line.max(self.history.0);
+        let bottom = range.to.line;
+        if bottom < top {
             return Ok(None);
         }
-        if from.line < self.history.0 {
-            from = Point {
-                line: self.history.0,
-                col: 0,
-            };
-        }
-        if !lossy {
-            let mut missing = (from.line..=to.line).filter(|&l| self.line(l).is_none());
-            if let Some(first) = missing.next() {
-                let last = missing.next_back().unwrap_or(first);
-                return Err((first, last + 1));
-            }
-        }
         let mut text = String::new();
-        for l in from.line..=to.line {
-            let Some(line) = self.line(l) else { continue };
-            let start = if l == from.line { from.col } else { 0 };
-            let end = if l == to.line { to.col } else { usize::MAX };
-            let part = cells_text(line, start, end);
-            if line.wrapped && l != to.line {
-                // 宽字符放不下最后一格而折到下一行时，行末留下的占位空格不属于文字。
-                let filler = line
-                    .runs
-                    .last()
-                    .is_some_and(|r| r.style.attrs.has(Attrs::FILLER));
-                let part = match filler {
-                    true => part.strip_suffix(' ').unwrap_or(&part),
-                    false => &part,
-                };
-                text.push_str(part);
+        for l in top..=bottom {
+            let Some(line) = self.line(l) else {
+                if lossy {
+                    continue;
+                }
+                let last = (l + 1..=bottom)
+                    .rfind(|&row| self.line(row).is_none())
+                    .unwrap_or(l);
+                return Err((l, last + 1));
+            };
+            let (start, end) = range.columns(l);
+            let wrapped = line.wrapped && l != bottom && !range.block;
+            let selected = covered_cells(logical_text(line), start, end).1;
+            if wrapped {
+                text.push_str(selected);
             } else {
-                text.push_str(part.trim_end_matches(' '));
-                if l != to.line {
+                text.push_str(selected.trim_end_matches(' '));
+                if l != bottom {
                     text.push('\n');
                 }
             }
@@ -1449,27 +1479,35 @@ pub(super) fn cell_chars(text: &str) -> Vec<(usize, usize, char)> {
     out
 }
 
-/// 一行里从第 `start` 格到第 `end` 格（不含）的文字，组合字符跟着它的字。
-pub(crate) fn cells_text(line: &Line, start: usize, end: usize) -> String {
-    let mut out = String::new();
-    let mut col = 0;
-    let mut inside = false;
-    for (c, w) in cells(&line.text) {
-        if w == 0 {
-            if inside {
-                out.push(c);
-            }
-            continue;
-        }
-        // 宽字符占两格：选区盖到其中一格就算选上（从它的后半格开始选时也要复制它）。
-        inside = col + w > start && col < end;
-        if inside {
-            out.push(c);
-        }
-        col += w;
+/// 返回选区覆盖的整字格范围和原文。宽字符只要有一格选中就完整保留，组合字符跟随前一个字。
+fn covered_cells(text: &str, mut start: usize, end: usize) -> ((usize, usize), &str) {
+    if start == 0 && end == usize::MAX {
+        return ((start, end), text);
     }
-    out
+    // 控制字符已由终端解析器处理，纯 ASCII 行的字节偏移就是格号。
+    if text.is_ascii() {
+        return (
+            (start, end),
+            &text[start.min(text.len())..end.min(text.len())],
+        );
+    }
+    let (mut from, mut to, mut col) = (0, 0, 0);
+    for (c, width) in cells(text) {
+        // 右边界之后仍须读完最后一个字的组合字符。
+        if width != 0 && col >= end {
+            break;
+        }
+        to += c.len_utf8();
+        if col + width <= start {
+            from = to;
+        } else if col < start {
+            start = col;
+        }
+        col += width;
+    }
+    ((start, end.max(col)), &text[from..to])
 }
+
 
 /// 返回一行参与查找的文字：软换行时去掉行末的占位空格（宽字符无法放入最后一格时产生）。
 pub(crate) fn logical_text(line: &Line) -> &str {

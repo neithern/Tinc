@@ -321,11 +321,12 @@ impl TincApp {
                 if let Some(point) = self.pointer.pending_click_move.take() {
                     let is_plain_click = self.tabs_state.tabs.get(self.tabs_state.active).is_some_and(|tab| {
                         tab.selection.as_ref().is_some_and(|sel| {
-                            sel.unit == Unit::Char && sel.anchor == point && sel.head == point
+                            matches!(sel.unit, Unit::Char | Unit::Block)
+                                && sel.anchor == point
+                                && sel.head == point
                         })
                     });
                     if is_plain_click && self.move_shell_cursor_to(point) {
-                        self.pointer.rect_select = None;
                         if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
                             tab.selection = None;
                         }
@@ -633,7 +634,6 @@ impl TincApp {
                         .get_mut(self.tabs_state.active)
                         .is_some_and(|tab| tab.select_output(block_idx))
                     {
-                        self.pointer.rect_select = None;
                         self.fetch_missing_history();
                         self.request_redraw();
                     }
@@ -668,30 +668,23 @@ impl TincApp {
             if let Some(point) = self.point_at(x, y)
                 && let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active)
             {
-                let tab_id = tab.id;
                 // 程序开启了鼠标上报时，按住 ⇧ 是绕过上报来新建选区，不沿用上一次的起点。
                 if self.pointer.input_state.modifiers.shift_key()
                     && !tab_wants_mouse
                     && let Some(sel) = &mut tab.selection
                 {
                     sel.head = point;
-                    sel.unit = Unit::Char;
-                    if self.pointer.rect_select != Some(tab_id) {
-                        self.pointer.rect_select = None;
-                    }
                 } else if alt_rect && count == 1 {
                     // ⌥+拖动进入矩形/列选择；若原地松开未拖动则回退移动 Shell 光标。
                     tab.selection = Some(Selection {
                         anchor: point,
                         head: point,
-                        unit: Unit::Char,
+                        unit: Unit::Block,
                     });
-                    self.pointer.rect_select = Some(tab_id);
                     if !switched_pane {
                         self.pointer.pending_click_move = Some(point);
                     }
                 } else {
-                    self.pointer.rect_select = None;
                     let unit = match count {
                         2 => Unit::Word,
                         3 => Unit::Line,
