@@ -184,6 +184,36 @@ impl Layout {
     }
 }
 
+/// 已保存但当前未附加的保活守护进程会话指针。
+///
+/// 断线或恢复失败时保留下来，供 `Restart` 重新附加；只有确认会话不存在、用户显式关闭
+/// 或重新启动新 Shell 后才清除。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DaemonSessionRef {
+    /// 守护进程会话 ID。
+    pub(crate) session_id: String,
+    /// 守护进程 Unix Socket 路径；缺省时按当前活跃 daemon 尝试连接。
+    pub(crate) socket: Option<String>,
+}
+
+impl DaemonSessionRef {
+    /// 从持久化字段构造会话指针；空会话 ID 返回 `None`。
+    pub(crate) fn from_saved(session_id: Option<&str>, socket: Option<&str>) -> Option<Self> {
+        let session_id = session_id?.trim();
+        if session_id.is_empty() {
+            return None;
+        }
+        let socket = socket
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        Some(Self {
+            session_id: session_id.to_owned(),
+            socket,
+        })
+    }
+}
+
 /// 终端不能再用的原因。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum TabEnd {
@@ -221,6 +251,8 @@ pub(crate) struct TermTab {
     pub typed: bool,
     /// 保存最近输出的文件名（见 `App::terminal_outputs_dir`）；不保存时为 `None`。
     pub output: Option<String>,
+    /// 已保存但尚未成功附加的保活 daemon 会话；断线或恢复失败时保留，供 `Restart` 重试。
+    pub(crate) saved_daemon: Option<DaemonSessionRef>,
     /// 启动此终端时连接的 SSH 主机；本机、WSL 和任务终端为 `None`。
     pub(crate) remote_target: Option<crate::winc_backend::Target>,
     /// 标签上是否显示主机：终端的主机不是打开的目录所在的主机。
@@ -392,6 +424,7 @@ impl TermTab {
             shell: None,
             typed: false,
             output: None,
+            saved_daemon: None,
             remote_target: None,
             host_shown: false,
             remote_label: String::new(),

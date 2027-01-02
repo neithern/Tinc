@@ -55,7 +55,7 @@ use self::session::{HANGUP_GRACE, Session};
 use self::spawn::{inject_shell_integration, resolve_executable, spawn_unix_pty, user_login_shell};
 #[cfg(unix)]
 use super::protocol::{
-    CtrlRequest, CtrlResponse, PROTOCOL_VERSION, RawFrame, SessionInfo, active_pointer_path,
+    AttachError, CtrlRequest, CtrlResponse, PROTOCOL_VERSION, RawFrame, SessionInfo, active_pointer_path,
     daemon_socket_path, decode_ctrl_request, decode_pty_message,
 };
 
@@ -484,8 +484,7 @@ impl DaemonServer {
                             &CtrlResponse::AttachResult {
                                 request_id,
                                 session_id,
-                                ok: false,
-                                reason: Some("session is closing".to_owned()),
+                                result: Err(AttachError::SessionClosing),
                             },
                         );
                         return;
@@ -498,10 +497,7 @@ impl DaemonServer {
                             &CtrlResponse::AttachResult {
                                 request_id,
                                 session_id,
-                                ok: false,
-                                reason: Some(
-                                    "session is already attached to another client".to_owned(),
-                                ),
+                                result: Err(AttachError::AlreadyAttached),
                             },
                         );
                         return;
@@ -512,8 +508,7 @@ impl DaemonServer {
                         &CtrlResponse::AttachResult {
                             request_id,
                             session_id,
-                            ok: false,
-                            reason: Some("session not found".to_owned()),
+                            result: Err(AttachError::SessionNotFound),
                         },
                     );
                     return;
@@ -560,8 +555,7 @@ impl DaemonServer {
                     c.queue_ctrl(&CtrlResponse::AttachResult {
                         request_id,
                         session_id,
-                        ok: true,
-                        reason: None,
+                        result: Ok(()),
                     });
                     c.queue_pty(&FromHelper::Frame {
                         tab,

@@ -73,8 +73,8 @@ pub(crate) mod run {
 }
 
 pub(crate) use tab::{
-    Point, SETTLE, Selection, TabEnd, TabMark, TermSplit, TermTab, Unit, ViewRow, col_at,
-    logical_text,
+    DaemonSessionRef, Point, SETTLE, Selection, TabEnd, TabMark, TermSplit, TermTab, Unit, ViewRow,
+    col_at, logical_text,
 };
 
 /// 标签最宽宽度（逻辑像素）。

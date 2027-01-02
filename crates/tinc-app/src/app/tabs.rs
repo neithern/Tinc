@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use super::*;
+use crate::app::helper::DaemonAttachOutcome;
 
 
 mod session;
@@ -230,11 +231,71 @@ impl TincApp {
             return;
         }
         let old_id = tab.id;
+        let size = tab.size;
+        let saved_daemon = tab.saved_daemon.clone();
+        if matches!(tab.ended, Some(TabEnd::Disconnected))
+            && let Some(saved) = saved_daemon
+        {
+            match self.try_attach_daemon_pane(
+                old_id,
+                &saved.session_id,
+                saved.socket.as_deref(),
+                size,
+                None,
+            ) {
+                DaemonAttachOutcome::Attached => {
+                    if let Some(pane) = self.pane_by_id_mut(old_id) {
+                        pane.ended = None;
+                        pane.saved_daemon = None;
+                        pane.output = None;
+                        pane.end_program_status();
+                        pane.unseen = None;
+                        // daemon 会重新下发完整画面、命令块与状态，先清掉断线前的缓存避免旧数据残留。
+                        pane.blocks.clear();
+                        pane.early_blocks = None;
+                        pane.folded.clear();
+                        pane.status = None;
+                        pane.status_seen = true;
+                        pane.images = Default::default();
+                    }
+                    self.window_host.flags.crashed = false;
+                    if self.has_any_transport() {
+                        self.window_host.flags.ready = true;
+                    }
+                    self.invalidate_agent_panel_cache();
+                    self.sync_terminal_sizes();
+                    self.mark_state_dirty();
+                    self.request_redraw();
+                    return;
+                }
+                DaemonAttachOutcome::Retryable => {
+                    self.mark_state_dirty();
+                    self.show_notice_level(
+                        NoticeLevel::Error,
+                        crate::i18n::tr(
+                            "无法重新连接保留的终端会话",
+                            "Could not reconnect the retained terminal session",
+                        )
+                        .to_owned(),
+                    );
+                    self.request_redraw();
+                    return;
+                }
+                DaemonAttachOutcome::SessionGone => {
+                    if let Some(pane) = self.pane_by_id_mut(old_id) {
+                        pane.saved_daemon = None;
+                    }
+                }
+            }
+        }
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
+            return;
+        };
+        let old_saved_daemon = tab.saved_daemon.clone();
         let had_output = tab.output.is_some();
         let cwd = tab.cwd.clone();
         let name = tab.name.clone();
         let saved_shell = tab.shell.clone();
-        let size = tab.size;
         let scrollback = self.config.terminal_scrollback.unwrap_or(SCROLLBACK);
         let integration = integration_dir(&self.config);
         let explicit = saved_shell.as_deref().and_then(terminal::command_words);
@@ -276,7 +337,7 @@ impl TincApp {
             record,
         };
         self.spawn_local_on_routed_transport(new_id, &spawn_msg);
-        self.kill_or_close_pane_transport(old_id, had_output);
+        self.kill_or_close_pane_transport(old_id, had_output, old_saved_daemon.as_ref());
         if let Some(tag) = self.tabs_state.pane_ui.pane_tags.remove(&old_id) {
             self.tabs_state.pane_ui.pane_tags.insert(new_id, tag);
         }
@@ -720,6 +781,7 @@ impl TincApp {
             return;
         };
         let had_output = self.pane_by_id(id).is_some_and(|p| p.output.is_some());
+        let saved_daemon = self.pane_by_id(id).and_then(|p| p.saved_daemon.clone());
         self.transport_state.paste_state.pane_ssh.remove(&id);
         self.discard_inline_agent_for_pane(id);
         // 先将窗格从 `self.tabs_state.tabs` 移除，再发关闭/清理并释放空闲传输，
@@ -748,7 +810,7 @@ impl TincApp {
                 }
             }
         }
-        self.kill_or_close_pane_transport(id, had_output);
+        self.kill_or_close_pane_transport(id, had_output, saved_daemon.as_ref());
         self.cleanup_pane_metadata(id);
         if let Some(active_pane_id) = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id) {
             self.spawn_deferred_tab_for_pane(active_pane_id);

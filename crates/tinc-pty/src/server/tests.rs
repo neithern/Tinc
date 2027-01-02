@@ -859,7 +859,7 @@ fn attach_and_detach_respect_session_ownership() {
     assert!(
         matches!(
             ctrl1.as_slice(),
-            [CtrlResponse::AttachResult { ok: true, .. }, ..]
+            [CtrlResponse::AttachResult { result: Ok(()), .. }, ..]
         ),
         "owner attach should succeed: {ctrl1:?}"
     );
@@ -877,15 +877,10 @@ fn attach_and_detach_respect_session_ownership() {
     match &ctrl2[0] {
         CtrlResponse::AttachResult {
             session_id,
-            ok: false,
-            reason: Some(reason),
+            result: Err(crate::protocol::AttachError::AlreadyAttached),
             ..
         } => {
             assert_eq!(session_id, "own-1");
-            assert!(
-                reason.contains("already attached"),
-                "unexpected reason: {reason}"
-            );
         }
         other => panic!("expected rejected AttachResult, got {other:?}"),
     }
@@ -941,7 +936,7 @@ fn attach_and_detach_respect_session_ownership() {
     assert!(
         matches!(
             ctrl2.as_slice(),
-            [CtrlResponse::AttachResult { ok: true, .. }, ..]
+            [CtrlResponse::AttachResult { result: Ok(()), .. }, ..]
         ),
         "attach after owner detach should succeed: {ctrl2:?}"
     );
@@ -1041,7 +1036,7 @@ fn attach_and_resize_clamp_unreasonable_terminal_sizes() {
     assert!(
         matches!(
             ctrl.as_slice(),
-            [CtrlResponse::AttachResult { ok: true, .. }, ..]
+            [CtrlResponse::AttachResult { result: Ok(()), .. }, ..]
         ),
         "oversized Attach should be clamped and succeed: {ctrl:?}"
     );
@@ -1195,7 +1190,7 @@ fn attach_snapshot_requires_credit_before_delta() {
     assert!(
         matches!(
             ctrl.as_slice(),
-            [CtrlResponse::AttachResult { ok: true, .. }, ..]
+            [CtrlResponse::AttachResult { result: Ok(()), .. }, ..]
         ),
         "attach should succeed: {ctrl:?}"
     );

@@ -162,8 +162,8 @@ pub(crate) const HEADER_HEIGHT: f32 = 2.0 * ISLAND_MARGIN + TOP_BAR;
 /// 顶栏标签项高度（36pt，与标签轨道四边齐平，对齐 macOS 访达工具栏控件高度）。
 pub(crate) const TAB_PILL_HEIGHT: f32 = 36.0;
 use terminal::{
-    Point, SETTLE, Selection, ShellChoice, TabEnd, TermTab, Unit, ViewRow, col_at, insert_pane,
-    logical_text, put_group, take_group,
+    DaemonSessionRef, Point, SETTLE, Selection, ShellChoice, TabEnd, TermTab, Unit, ViewRow,
+    col_at, insert_pane, logical_text, put_group, take_group,
 };
 
 pub(crate) use ui_state::*;

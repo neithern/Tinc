@@ -1,10 +1,38 @@
 //! `app/helper.rs` 内联测试模块，按模块治理要求独立成文件。
 
 use super::{
-    PaneActiveReason, PaneRoute, PaneSessionActivity, classify_pane_session_activity,
-    resolve_pane_route, should_keep_daemon_session,
+    DaemonAttachOutcome, PaneActiveReason, PaneRoute, PaneSessionActivity,
+    classify_attach_failure, classify_pane_session_activity, resolve_pane_route,
+    should_keep_daemon_session,
 };
 use crate::app::settings::prefs::LocalKeepAlive;
+use tinc_pty::client::DaemonAttachError;
+
+#[test]
+fn attach_failure_classification_keeps_disconnected_errors_retryable() {
+    assert_eq!(
+        classify_attach_failure(&DaemonAttachError::SessionNotFound),
+        DaemonAttachOutcome::SessionGone
+    );
+    assert_eq!(
+        classify_attach_failure(&DaemonAttachError::SessionClosing),
+        DaemonAttachOutcome::SessionGone
+    );
+    for error in [
+        DaemonAttachError::AlreadyAttached,
+        DaemonAttachError::Transport("timed out waiting for pty-daemon control response".to_owned()),
+        DaemonAttachError::Transport(
+            "pty-daemon connection closed while waiting for control response".to_owned(),
+        ),
+        DaemonAttachError::Unexpected("unexpected attach response".to_owned()),
+    ] {
+        assert_eq!(
+            classify_attach_failure(&error),
+            DaemonAttachOutcome::Retryable,
+            "{error}"
+        );
+    }
+}
 
 #[test]
 fn resolve_route_selects_daemon_for_keep_alive_modes_and_saved_session() {

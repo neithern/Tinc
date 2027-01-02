@@ -1,6 +1,7 @@
 //! 标签页会话快照、持久化保存、跨窗口移动与延迟恢复/创建。
 
 use super::*;
+use crate::app::helper::DaemonAttachOutcome;
 
 /// 跨窗口移动标签时等待守护进程处理 Detach 的 ACK 上限。
 /// 必须同步等待 ACK 后才能返回 `saved_tab`：目标窗口同一 tick 会立刻发 Attach，
@@ -19,6 +20,16 @@ fn detach_daemon_for_move(
 /// 预算耗尽后尚未附加的窗格直接回退新 Spawn，避免 N 个保活窗格 × 2s 逐次阻塞；
 /// 跨窗口移入（`append_saved_tab`）等正常后续 Attach 仍沿用单次 2s 上限。
 const RESTORE_ATTACH_TOTAL_BUDGET: Duration = Duration::from_secs(2);
+
+/// 恢复单个本地窗格时的结果。
+enum RestoreLocalPaneOutcome {
+    /// 已附加到旧 daemon 会话。
+    Attached,
+    /// 暂时无法附加，保留旧会话并展示为已断开等待重试。
+    Retryable,
+    /// 已启动新 Shell，附带新的输出记录文件名。
+    Spawned(Option<String>),
+}
 
 impl TincApp {
     /// 标记会话状态已变更，延迟防抖后自动写回 `state.json`（防强杀/断电丢失工作区）。
@@ -65,6 +76,17 @@ impl TincApp {
                 };
                 if keep {
                     (Some(sid.clone()), Some(sock.clone()))
+                } else {
+                    (None, None)
+                }
+            } else if let Some(saved) = pane.saved_daemon.as_ref() {
+                // 断线或恢复失败时保留的 daemon 会话指针：下次启动/重试仍需用它回连。
+                let keep = !matches!(pane.ended, Some(TabEnd::Exited(_)))
+                    && (mode == SnapshotMode::Runtime
+                        || self.prefs_state.prefs.local_keep_alive
+                            != settings::prefs::LocalKeepAlive::Off);
+                if keep {
+                    (Some(saved.session_id.clone()), saved.socket.clone())
                 } else {
                     (None, None)
                 }
@@ -320,10 +342,14 @@ impl TincApp {
             pane.name = saved_tab.name.clone();
             pane.shell = pane_shell;
             pane.remote_target = pane_remote_target.as_deref().map(crate::winc_backend::Target::new);
+            pane.saved_daemon = DaemonSessionRef::from_saved(
+                saved_pane.daemon_session.as_deref(),
+                saved_pane.daemon_socket.as_deref(),
+            );
             let record_cwd = cwd.clone();
             record_cwds.push((id, record_cwd));
             if immediate {
-                let output_name = self.restore_or_spawn_local_pane(
+                let outcome = self.restore_or_spawn_local_pane(
                     id,
                     size,
                     saved_pane.daemon_session.as_deref(),
@@ -336,7 +362,20 @@ impl TincApp {
                     integration.clone(),
                     attach_deadline,
                 );
-                pane.output = output_name;
+                match outcome {
+                    RestoreLocalPaneOutcome::Attached => {
+                        pane.saved_daemon = None;
+                    }
+                    RestoreLocalPaneOutcome::Retryable => {
+                        pane.ended = Some(TabEnd::Disconnected);
+                        pane.end_program_status();
+                        pane.output = saved_pane.output.clone();
+                    }
+                    RestoreLocalPaneOutcome::Spawned(output_name) => {
+                        pane.saved_daemon = None;
+                        pane.output = output_name;
+                    }
+                }
             } else {
                 tab_deferred.push(DeferredPaneSpawn {
                     pane_id: id,
@@ -416,6 +455,9 @@ impl TincApp {
         for &id in &pane_ids {
             self.transport_state.paste_state.pane_ssh.remove(&id);
             self.discard_inline_agent_for_pane(id);
+            let had_saved_daemon = self
+                .pane_by_id(id)
+                .is_some_and(|pane| pane.saved_daemon.is_some());
             let had_daemon = if let Some((session_id, sock_str)) =
                 self.transport_state.daemon_pool.pane_sessions.remove(&id)
             {
@@ -429,7 +471,7 @@ impl TincApp {
             } else {
                 false
             };
-            if !had_daemon {
+            if !had_daemon && !had_saved_daemon {
                 self.send_to_pane_transport(id, &ToHelper::Close { tab: id });
             }
             self.transport_state.daemon_pool.pane_routes.remove(&id);
@@ -493,7 +535,8 @@ impl TincApp {
         }
     }
 
-    /// 恢复单个本地窗格：优先附加已保存的保活 daemon 会话，失败时平滑回退为新起本地 Shell 并返回崩溃输出文件名。
+    /// 恢复单个本地窗格：优先附加已保存的保活 daemon 会话；确认会话不存在时回退新 Shell，
+    /// 临时失败则保留会话上下文等待重试。
     #[allow(clippy::too_many_arguments)]
     fn restore_or_spawn_local_pane(
         &mut self,
@@ -508,12 +551,13 @@ impl TincApp {
         scrollback: u32,
         integration: Option<Vec<u8>>,
         attach_deadline: Option<Instant>,
-    ) -> Option<String> {
-        let attached_daemon = daemon_session.is_some_and(|sid| {
-            self.try_attach_daemon_pane(pane_id, sid, daemon_socket, size, attach_deadline)
-        });
-        if attached_daemon {
-            return None;
+    ) -> RestoreLocalPaneOutcome {
+        if let Some(sid) = daemon_session.filter(|s| !s.trim().is_empty()) {
+            match self.try_attach_daemon_pane(pane_id, sid, daemon_socket, size, attach_deadline) {
+                DaemonAttachOutcome::Attached => return RestoreLocalPaneOutcome::Attached,
+                DaemonAttachOutcome::Retryable => return RestoreLocalPaneOutcome::Retryable,
+                DaemonAttachOutcome::SessionGone => {}
+            }
         }
         let (output_name, replay_path, record) = match self.start_pane_output_deferred(output_saved) {
             Some((out, path)) => (Some(out.name), path, Some(out.record)),
@@ -537,10 +581,10 @@ impl TincApp {
         if let Some(path) = replay_path {
             // 有崩溃回放：先规划好 Spawn，后台读完再经 ReplayReady 发出，避免首帧前阻塞主线程读盘。
             self.defer_replay_spawn(pane_id, spawn_msg, path);
-            return output_name;
+            return RestoreLocalPaneOutcome::Spawned(output_name);
         }
         self.spawn_local_on_routed_transport(pane_id, &spawn_msg);
-        output_name
+        RestoreLocalPaneOutcome::Spawned(output_name)
     }
 
     /// 执行单个延迟后台标签页内全部窗格的 PTY/`hc` 拉起（已关闭的窗格自动跳过）。
@@ -564,7 +608,9 @@ impl TincApp {
                 continue;
             }
             let size = self.grid_size_for_pane(pane_id);
-            let output_name = self.restore_or_spawn_local_pane(
+            let saved_daemon =
+                DaemonSessionRef::from_saved(daemon_session.as_deref(), daemon_socket.as_deref());
+            let outcome = self.restore_or_spawn_local_pane(
                 pane_id,
                 size,
                 daemon_session.as_deref(),
@@ -579,7 +625,24 @@ impl TincApp {
             );
             if let Some(pane) = self.pane_by_id_mut(pane_id) {
                 pane.size = size;
-                pane.output = output_name;
+                match outcome {
+                    RestoreLocalPaneOutcome::Attached => {
+                        pane.ended = None;
+                        pane.saved_daemon = None;
+                        pane.output = None;
+                    }
+                    RestoreLocalPaneOutcome::Retryable => {
+                        pane.ended = Some(TabEnd::Disconnected);
+                        pane.end_program_status();
+                        pane.saved_daemon = saved_daemon;
+                        pane.output = output_saved;
+                    }
+                    RestoreLocalPaneOutcome::Spawned(output_name) => {
+                        pane.ended = None;
+                        pane.saved_daemon = None;
+                        pane.output = output_name;
+                    }
+                }
             }
             spawned_any = true;
         }

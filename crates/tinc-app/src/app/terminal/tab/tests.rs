@@ -21,6 +21,26 @@ fn tab_with(screen: &[&str], history: &[&str]) -> TermTab {
 }
 
 #[test]
+fn saved_daemon_session_ref_rejects_empty_id_and_trims_fields() {
+    assert_eq!(DaemonSessionRef::from_saved(None, Some("/tmp/a.sock")), None);
+    assert_eq!(DaemonSessionRef::from_saved(Some("  "), Some("/tmp/a.sock")), None);
+    assert_eq!(
+        DaemonSessionRef::from_saved(Some(" s-1 "), Some(" /tmp/a.sock ")),
+        Some(DaemonSessionRef {
+            session_id: "s-1".to_owned(),
+            socket: Some("/tmp/a.sock".to_owned()),
+        })
+    );
+    assert_eq!(
+        DaemonSessionRef::from_saved(Some("s-1"), Some("  ")),
+        Some(DaemonSessionRef {
+            session_id: "s-1".to_owned(),
+            socket: None,
+        })
+    );
+}
+
+#[test]
 fn a_wide_character_wrapped_to_the_next_row_copies_without_the_filler() {
     use winc_pty::protocol::{Run, Style};
 

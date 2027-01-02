@@ -1,7 +1,7 @@
 //! `tinc-pty` 辅助进程生命周期、事件轮询、环境变量与终端主题同步。
 
 use crate::i18n::tr;
-use tinc_pty::client::DaemonClient;
+use tinc_pty::client::{DaemonAttachError, DaemonClient};
 use tinc_pty::protocol::{CtrlRequest, CtrlResponse};
 use super::*;
 mod tail;
@@ -36,6 +36,29 @@ fn attach_timeout_within(
 /// 纯函数判断单轮时间片是否耗尽（在取消息前与每处理一条消息后各判定一次）。
 fn poll_budget_exhausted(elapsed: Duration, budget: Duration) -> bool {
     elapsed >= budget
+}
+
+/// 尝试附加已保存 daemon 会话的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DaemonAttachOutcome {
+    /// 已成功附加。
+    Attached,
+    /// 确认该 daemon 会话已经不存在，可以启动新 Shell。
+    SessionGone,
+    /// 暂时无法附加（超时、占用、连接失败等），应保留旧会话指针等待重试。
+    Retryable,
+}
+
+/// 将 daemon 的结构化 Attach 失败类型归类为不可恢复或可重试。
+fn classify_attach_failure(error: &DaemonAttachError) -> DaemonAttachOutcome {
+    match error {
+        DaemonAttachError::SessionNotFound | DaemonAttachError::SessionClosing => {
+            DaemonAttachOutcome::SessionGone
+        }
+        DaemonAttachError::AlreadyAttached
+        | DaemonAttachError::Transport(_)
+        | DaemonAttachError::Unexpected(_) => DaemonAttachOutcome::Retryable,
+    }
 }
 
 /// 单个窗格应使用的底层传输路由。
@@ -438,7 +461,7 @@ impl TincApp {
         }
     }
 
-    /// 尝试将已保存的 `daemon_session` 附加回指定窗格；失败（例如旧 daemon 已退出或系统重启）时返回 `false`。
+    /// 尝试将已保存的 `daemon_session` 附加回指定窗格，并区分会话已消失与暂时失败。
     pub(super) fn try_attach_daemon_pane(
         &mut self,
         pane_id: u16,
@@ -446,33 +469,60 @@ impl TincApp {
         socket: Option<&str>,
         size: Size,
         attach_deadline: Option<Instant>,
-    ) -> bool {
-        // 共享预算已耗尽：不再建立连接/等待 Attach，调用方立即回退到新 Spawn。
+    ) -> DaemonAttachOutcome {
+        // 共享预算已耗尽：保留旧会话指针，等待用户重试，不启动新 Shell。
         if attach_timeout_within(attach_deadline, DAEMON_ATTACH_TIMEOUT, Instant::now()).is_none() {
-            return false;
+            return DaemonAttachOutcome::Retryable;
+        }
+        // 显式保存的 socket 路径已不存在或无人监听（已崩溃 daemon 的残留文件），会话已消失。
+        let socket_gone = |sock: &str| {
+            let path = Path::new(sock);
+            if !path.exists() {
+                return true;
+            }
+            #[cfg(unix)]
+            {
+                matches!(
+                    std::os::unix::net::UnixStream::connect(path).err().map(|e| e.kind()),
+                    Some(std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound)
+                )
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = path;
+                false
+            }
+        };
+        let explicit_socket = socket.map(str::trim).filter(|s| !s.is_empty());
+        if explicit_socket.is_some_and(socket_gone) {
+            return DaemonAttachOutcome::SessionGone;
         }
         let Some(sock_path) = self.ensure_daemon_transport(socket) else {
-            return false;
+            return if explicit_socket.is_some_and(socket_gone) {
+                DaemonAttachOutcome::SessionGone
+            } else {
+                DaemonAttachOutcome::Retryable
+            };
         };
         let Some(dc) = self.daemon_client_for_socket(&sock_path) else {
-            return false;
+            return DaemonAttachOutcome::Retryable;
         };
         // `ensure_daemon_transport` 的连接/握手也可能消耗预算，按同一 deadline 重新收紧本次 Attach 超时。
         let Some(timeout) =
             attach_timeout_within(attach_deadline, DAEMON_ATTACH_TIMEOUT, Instant::now())
         else {
-            return false;
+            return DaemonAttachOutcome::Retryable;
         };
-        let attach_res = dc.attach(session_id, pane_id, size, timeout);
-        if attach_res.is_ok() {
-            self.transport_state.daemon_pool.pane_routes.insert(pane_id, Some(sock_path.clone()));
-            self.transport_state.daemon_pool.pane_sessions.insert(
-                pane_id,
-                (session_id.to_owned(), sock_path.to_string_lossy().into_owned()),
-            );
-            true
-        } else {
-            false
+        match dc.attach(session_id, pane_id, size, timeout) {
+            Ok(()) => {
+                self.transport_state.daemon_pool.pane_routes.insert(pane_id, Some(sock_path.clone()));
+                self.transport_state.daemon_pool.pane_sessions.insert(
+                    pane_id,
+                    (session_id.to_owned(), sock_path.to_string_lossy().into_owned()),
+                );
+                DaemonAttachOutcome::Attached
+            }
+            Err(error) => classify_attach_failure(&error),
         }
     }
 
@@ -606,6 +656,21 @@ impl TincApp {
             }
         }
 
+        if kill_all
+            || self.prefs_state.prefs.local_keep_alive
+                == settings::prefs::LocalKeepAlive::Off
+        {
+            let saved: Vec<DaemonSessionRef> = self
+                .tabs_state
+                .tabs
+                .iter()
+                .flat_map(|tab| tab.panes())
+                .filter_map(|pane| pane.saved_daemon.clone())
+                .collect();
+            for saved in saved {
+                self.kill_saved_daemon_session(&saved);
+            }
+        }
         const RELEASE_ACK_BUDGET: Duration = Duration::from_millis(120);
         if matches!(self.transport_state.client, Some(PtyTransport::Daemon(_)))
             && let Some(PtyTransport::Daemon(dc)) = self.transport_state.client.take()
@@ -668,14 +733,40 @@ impl TincApp {
                     }
             })
         };
+        let has_saved_on = |sock: Option<&Path>| {
+            self.tabs_state.tabs.iter().flat_map(|t| t.panes()).any(|p| {
+                p.saved_daemon.as_ref().is_some_and(|saved| match sock {
+                    Some(target) => saved
+                        .socket
+                        .as_deref()
+                        .is_some_and(|s| Path::new(s) == target),
+                    None => saved.socket.is_none(),
+                })
+            })
+        };
         self.transport_state.daemon_pool.aux_daemons.retain(|sock, _| {
             active_sockets.contains(sock.to_string_lossy().as_ref())
                 || has_route_on(Some(sock))
                 || has_deferred_on(Some(sock))
+                || has_saved_on(Some(sock))
         });
+        let has_saved_daemon = self
+            .tabs_state
+            .tabs
+            .iter()
+            .flat_map(|t| t.panes())
+            .any(|p| p.saved_daemon.is_some());
+        let client_saved = self
+            .transport_state
+            .client
+            .as_ref()
+            .and_then(PtyTransport::socket_path)
+            .is_some_and(|sock| has_saved_on(Some(sock)))
+            || has_saved_daemon;
         if self.transport_state.daemon_pool.pane_sessions.is_empty()
             && !has_route_on(None)
             && !has_deferred_on(None)
+            && !client_saved
             && matches!(self.transport_state.client, Some(PtyTransport::Daemon(_)))
         {
             if let Some(pipe) = self.transport_state.daemon_pool.aux_pipe.take() {
@@ -688,13 +779,46 @@ impl TincApp {
         }
     }
 
+    /// 尽力终止已保存但当前未附加的 daemon 会话（用于用户显式关闭断线窗格）。
+    pub(super) fn kill_saved_daemon_session(&mut self, saved: &DaemonSessionRef) {
+        let Some(sock) = saved
+            .socket
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+        else {
+            // 旧状态缺少 socket 路径时尽量通过当前活跃 daemon 连接发送 Kill。
+            if let Some(PtyTransport::Daemon(dc)) = &self.transport_state.client {
+                let _ = dc.kill(&saved.session_id, Duration::from_millis(200));
+            }
+            return;
+        };
+        if let Some(dc) = self.daemon_client_for_socket(&sock) {
+            let _ = dc.kill(&saved.session_id, Duration::from_millis(200));
+            return;
+        }
+        if let Ok(dc) = DaemonClient::connect_socket_with_wake(
+            &sock,
+            Some(Arc::clone(&self.window_host.wake)),
+        ) && dc.hello(Duration::from_millis(500)).is_ok()
+        {
+            let _ = dc.kill(&saved.session_id, Duration::from_millis(200));
+        }
+    }
+
     /// 显式关闭单个窗格（`⌘W` / 关闭标签 / IPC `tinc close`）：保活窗格发送 `Kill`，普通窗格发送 `ToHelper::Close`。
     ///
     /// 当关闭的是该守护进程连接上的最后一个已知保活窗格时，同步等待一次 `Ack` 屏障，
     /// 保证此前批量发出的非阻塞 `Kill` / `Close` 帧均已由守护进程处理完毕，再释放空闲连接。
-    pub(super) fn kill_or_close_pane_transport(&mut self, pane_id: u16, had_output: bool) {
+    pub(super) fn kill_or_close_pane_transport(
+        &mut self,
+        pane_id: u16,
+        had_output: bool,
+        saved_daemon: Option<&DaemonSessionRef>,
+    ) {
         self.drain_daemon_ctrl_events();
-        if had_output {
+        if had_output && saved_daemon.is_none() {
             self.send_to_pane_transport(
                 pane_id,
                 &ToHelper::Record {
@@ -720,6 +844,8 @@ impl TincApp {
                     });
                 }
             }
+        } else if let Some(saved) = saved_daemon {
+            self.kill_saved_daemon_session(saved);
         } else {
             self.send_to_pane_transport(pane_id, &ToHelper::Close { tab: pane_id });
             if let Some(Some(sock)) = self.transport_state.daemon_pool.pane_routes.get(&pane_id) {
@@ -813,19 +939,32 @@ impl TincApp {
         }
         let mut changed = false;
         for pid in affected_local {
+            let saved = self
+                .transport_state
+                .daemon_pool
+                .pane_sessions
+                .remove(&pid);
+            self.transport_state.daemon_pool.pane_routes.remove(&pid);
             if let Some(pane) = self.pane_by_id_mut(pid)
                 && pane.ended.is_none()
             {
                 pane.ended = Some(TabEnd::Disconnected);
                 pane.end_program_status();
+                if let Some((session_id, sock)) = saved {
+                    pane.saved_daemon = Some(DaemonSessionRef {
+                        session_id,
+                        socket: Some(sock),
+                    });
+                }
                 changed = true;
             }
-            self.transport_state.daemon_pool.pane_sessions.remove(&pid);
-            self.transport_state.daemon_pool.pane_routes.remove(&pid);
         }
         if !self.has_any_transport() {
             self.window_host.flags.crashed = true;
             self.clear_all_inline_agents();
+        }
+        if changed {
+            self.mark_state_dirty();
         }
         changed
     }

@@ -20,7 +20,8 @@ use winc_pty::protocol::{IDLE_BUFFER, Message};
 /// 防止迟到的旧握手/附加响应满足后续等待。
 /// v4：新增 `ReleaseClient`（窗口关闭/应用退出单帧移交保活清单并清理其余会话）与
 /// `ReconcileDetached`（启动后对账并清理未认领的空闲/已退出孤儿会话）。
-pub const PROTOCOL_VERSION: u32 = 4;
+/// v5：`AttachResult` 改为结构化 `AttachError` 错误码，不再依赖字符串原因。
+pub const PROTOCOL_VERSION: u32 = 5;
 /// `FromHelper::Process.name` 中携带本机提权（`uid == 0`）状态的轻量向后兼容后缀标记。
 const ELEVATED_ROOT_MARKER: &str = "\0root";
 
@@ -140,6 +141,33 @@ pub struct SessionInfo {
     pub rows: u16,
 }
 
+/// Attach 被拒绝的结构化错误码。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AttachError {
+    /// 会话不存在。
+    SessionNotFound = 1,
+    /// 会话正在关闭。
+    SessionClosing = 2,
+    /// 会话已附加到另一个客户端。
+    AlreadyAttached = 3,
+}
+
+impl AttachError {
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::SessionNotFound),
+            2 => Some(Self::SessionClosing),
+            3 => Some(Self::AlreadyAttached),
+            _ => None,
+        }
+    }
+}
+
 /// 守护进程返回给客户端的控制响应。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(dead_code)]
@@ -156,8 +184,7 @@ pub enum CtrlResponse {
     AttachResult {
         request_id: u32,
         session_id: String,
-        ok: bool,
-        reason: Option<String>,
+        result: Result<(), AttachError>,
     },
     /// 通用确认响应；`request_id` 回显请求 ID，防止超时后的旧 Ack 被下一次等待误消费。
     Ack {
@@ -576,14 +603,15 @@ pub fn encode_ctrl_response(resp: &CtrlResponse, out: &mut Vec<u8>) -> Result<()
         CtrlResponse::AttachResult {
             request_id,
             session_id,
-            ok,
-            reason,
+            result,
         } => {
             payload.push(resp_tag::ATTACH_RESULT);
             put_u32(&mut payload, *request_id);
             put_str(&mut payload, session_id)?;
-            payload.push(u8::from(*ok));
-            put_opt_str(&mut payload, reason.as_deref())?;
+            payload.push(match result {
+                Ok(()) => 0,
+                Err(err) => err.code(),
+            });
         }
         CtrlResponse::Ack {
             request_id,
@@ -632,12 +660,22 @@ pub fn decode_ctrl_response(payload: &[u8]) -> Result<CtrlResponse, ProtocolErro
             }
             CtrlResponse::SessionList(items)
         }
-        resp_tag::ATTACH_RESULT => CtrlResponse::AttachResult {
-            request_id: r.u32()?,
-            session_id: r.string()?,
-            ok: r.bool()?,
-            reason: r.opt_string()?,
-        },
+        resp_tag::ATTACH_RESULT => {
+            let request_id = r.u32()?;
+            let session_id = r.string()?;
+            let code = r.u8()?;
+            let result = if code == 0 {
+                Ok(())
+            } else {
+                Err(AttachError::from_code(code)
+                    .ok_or(ProtocolError("unknown attach error code"))?)
+            };
+            CtrlResponse::AttachResult {
+                request_id,
+                session_id,
+                result,
+            }
+        }
         resp_tag::ACK => CtrlResponse::Ack {
             request_id: r.u32()?,
             ok: r.bool()?,
@@ -767,14 +805,22 @@ mod tests {
             CtrlResponse::AttachResult {
                 request_id: 4,
                 session_id: "s1".to_owned(),
-                ok: false,
-                reason: Some("not found".to_owned()),
+                result: Err(AttachError::SessionNotFound),
+            },
+            CtrlResponse::AttachResult {
+                request_id: 6,
+                session_id: "s1".to_owned(),
+                result: Err(AttachError::SessionClosing),
+            },
+            CtrlResponse::AttachResult {
+                request_id: 7,
+                session_id: "s1".to_owned(),
+                result: Err(AttachError::AlreadyAttached),
             },
             CtrlResponse::AttachResult {
                 request_id: 5,
                 session_id: "s1".to_owned(),
-                ok: true,
-                reason: None,
+                result: Ok(()),
             },
             CtrlResponse::Ack {
                 request_id: 44,

@@ -17,7 +17,7 @@ use winc_pty::client::Poll;
 use winc_pty::protocol::{FromHelper, Size, ToHelper};
 
 use super::protocol::{
-    CtrlRequest, CtrlResponse, FrameDecoder, PROTOCOL_VERSION, RawFrame, SessionInfo,
+    AttachError, CtrlRequest, CtrlResponse, FrameDecoder, PROTOCOL_VERSION, RawFrame, SessionInfo,
     active_pointer_path, decode_ctrl_response, decode_pty_message, encode_ctrl_request,
     encode_pty_message,
 };
@@ -30,6 +30,44 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 
 pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
+
+/// `DaemonClient::attach()` 的结构化失败类型。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DaemonAttachError {
+    /// 目标会话不存在。
+    SessionNotFound,
+    /// 目标会话正在关闭。
+    SessionClosing,
+    /// 目标会话已附加到另一个客户端。
+    AlreadyAttached,
+    /// 发送请求或等待响应时的传输错误（超时、连接关闭等）。
+    Transport(String),
+    /// daemon 返回了非 `AttachResult` 响应。
+    Unexpected(String),
+}
+
+impl From<AttachError> for DaemonAttachError {
+    fn from(error: AttachError) -> Self {
+        match error {
+            AttachError::SessionNotFound => Self::SessionNotFound,
+            AttachError::SessionClosing => Self::SessionClosing,
+            AttachError::AlreadyAttached => Self::AlreadyAttached,
+        }
+    }
+}
+
+impl std::fmt::Display for DaemonAttachError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SessionNotFound => f.write_str("session not found"),
+            Self::SessionClosing => f.write_str("session is closing"),
+            Self::AlreadyAttached => f.write_str("session is already attached to another client"),
+            Self::Transport(e) | Self::Unexpected(e) => f.write_str(e),
+        }
+    }
+}
+
+impl std::error::Error for DaemonAttachError {}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -618,29 +656,37 @@ impl DaemonClient {
         tab: u16,
         size: Size,
         timeout: Duration,
-    ) -> Result<(), String> {
+    ) -> Result<(), DaemonAttachError> {
         let request_id = next_ctrl_request_id();
-        match self.send_ctrl_and_wait_matching(
-            &CtrlRequest::Attach {
-                request_id,
-                session_id: session_id.to_owned(),
-                tab,
-                cols: size.cols,
-                rows: size.rows,
-                pixel_w: size.width,
-                pixel_h: size.height,
-            },
-            |r| {
-                matches!(r, CtrlResponse::AttachResult { request_id: rid, session_id: sid, .. }
-                    if *rid == request_id && sid == session_id)
-            },
-            timeout,
-        )? {
-            CtrlResponse::AttachResult { ok: true, .. } => Ok(()),
+        match self
+            .send_ctrl_and_wait_matching(
+                &CtrlRequest::Attach {
+                    request_id,
+                    session_id: session_id.to_owned(),
+                    tab,
+                    cols: size.cols,
+                    rows: size.rows,
+                    pixel_w: size.width,
+                    pixel_h: size.height,
+                },
+                |r| {
+                    matches!(r, CtrlResponse::AttachResult { request_id: rid, session_id: sid, .. }
+                        if *rid == request_id && sid == session_id)
+                },
+                timeout,
+            )
+            .map_err(DaemonAttachError::Transport)?
+        {
             CtrlResponse::AttachResult {
-                ok: false, reason, ..
-            } => Err(reason.unwrap_or_else(|| "attach failed".to_owned())),
-            other => Err(format!("unexpected attach response: {other:?}")),
+                result: Ok(()), ..
+            } => Ok(()),
+            CtrlResponse::AttachResult {
+                result: Err(error),
+                ..
+            } => Err(error.into()),
+            other => Err(DaemonAttachError::Unexpected(format!(
+                "unexpected attach response: {other:?}"
+            ))),
         }
     }
 
@@ -939,8 +985,7 @@ mod tests {
                         &CtrlResponse::AttachResult {
                             request_id,
                             session_id,
-                            ok: true,
-                            reason: None,
+                            result: Ok(()),
                         },
                         &mut reply,
                     )
@@ -1112,8 +1157,7 @@ mod tests {
                                 &CtrlResponse::AttachResult {
                                     request_id: stale,
                                     session_id: session_id.clone(),
-                                    ok: false,
-                                    reason: Some("stale attach result".to_owned()),
+                                    result: Err(AttachError::AlreadyAttached),
                                 },
                                 &mut reply,
                             )
@@ -1122,8 +1166,7 @@ mod tests {
                                 &CtrlResponse::AttachResult {
                                     request_id,
                                     session_id,
-                                    ok: true,
-                                    reason: None,
+                                    result: Ok(()),
                                 },
                                 &mut reply,
                             )
@@ -1166,7 +1209,7 @@ mod tests {
         assert!(matches!(stale[1], CtrlResponse::Ack { ok: false, .. }));
         assert!(matches!(
             stale[2],
-            CtrlResponse::AttachResult { ok: false, .. }
+            CtrlResponse::AttachResult { result: Err(_), .. }
         ));
 
         server_thread.join().expect("server");
