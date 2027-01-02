@@ -1258,6 +1258,15 @@ impl TextField {
     }
 }
 
+/// 在单行内显示多行查询，保留换行位置。光标和选区的字节偏移仍以原文为准。
+pub(crate) fn single_line(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains(['\n', '\r']) {
+        normalize_newlines(text).replace('\n', "↵").into()
+    } else {
+        text.into()
+    }
+}
+
 /// 将多行输入框文本中的 `\r\n` 和单独的 `\r` 统一为 `\n`。
 fn normalize_newlines(text: &str) -> std::borrow::Cow<'_, str> {
     if text.contains('\r') {

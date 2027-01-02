@@ -1873,12 +1873,6 @@ dependencies = [
 
 [[package]]
 name = "roxmltree"
-version = "0.20.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c20b6793b5c2fa6553b250154b78d6d0db37e72700ae35fad9387a46f487c97"
-
-[[package]]
-name = "roxmltree"
 version = "0.21.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
@@ -2416,7 +2410,7 @@ name = "tinc-winc-theme"
 version = "0.0.0"
 dependencies = [
  "cpui-render",
- "roxmltree 0.20.0",
+ "roxmltree",
  "tinc-stub-i18n",
  "tinc-winc-config",
  "winc-core",
@@ -2641,7 +2635,7 @@ dependencies = [
  "kurbo",
  "log",
  "pico-args",
- "roxmltree 0.21.3",
+ "roxmltree",
  "simplecss",
  "siphasher",
  "strict-num",

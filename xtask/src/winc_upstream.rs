@@ -784,7 +784,7 @@ mod tests {
     #[test]
     fn parses_repository_manifest() {
         let manifest = load_manifest(&crate::root()).unwrap();
-        assert_eq!(manifest.branch, "main");
+        assert!(matches!(manifest.branch.as_str(), "main" | "dev"));
         assert!(manifest.groups.len() >= 4);
         assert!(manifest.map_to_local("crates/winc-pty/src/lib.rs").as_deref() == Some("crates/winc-pty/src/lib.rs"));
         assert_eq!(

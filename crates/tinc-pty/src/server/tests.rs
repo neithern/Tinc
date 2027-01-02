@@ -40,8 +40,6 @@ fn make_test_session(
         cwd: String::new(),
         last_status: None,
         last_blocks: Vec::new(),
-        last_history: (0, 0),
-        last_cleared: 0,
         cols: 80,
         rows: 24,
         closing: None,
@@ -1173,7 +1171,9 @@ fn attach_snapshot_requires_credit_before_delta() {
     p1.set_nonblocking(true).expect("peer nonblocking");
     let mut srv = DaemonServer::new(Duration::from_secs(60));
     let mut session = make_test_session("credit-1", None, None, None);
-    session.term.feed(b"\x1b[?1003;1004;1006;2004h");
+    session.term.feed(
+        b"\x1b[?1003;1004;1006;2004h\x1b[5 q\x1b[?12h\x1b[?25l\x1b[>3u\x1b[>4;2m",
+    );
     let live_modes = session.term.modes();
     srv.sessions.insert("credit-1".to_owned(), session);
     srv.clients.insert(1, ClientConn::new(s1));
@@ -1208,7 +1208,13 @@ fn attach_snapshot_requires_credit_before_delta() {
         "attach should emit exactly one initial full snapshot: {pty:?}"
     );
     assert!(pty.iter().any(|msg| matches!(
-        msg, FromHelper::Frame { tab: 1, frame } if frame.modes == live_modes
+        msg,
+        FromHelper::Frame { tab: 1, frame }
+            if frame.modes == live_modes
+                && frame.cursor.shape == Some(winc_pty::protocol::CursorShape::Bar)
+                && frame.cursor.blink == Some(true)
+                && !frame.cursor.visible
+                && frame.keyboard == 1 | (2 << winc_pty::input::MODIFY_OTHER_KEYS_SHIFT)
     )));
 
     // 客户端尚未处理快照并回发 Credit：之后的终端变化必须留在会话里，不能提前发增量帧。

@@ -791,8 +791,6 @@ impl DaemonServer {
                                 cwd: effective_cwd,
                                 last_status: None,
                                 last_blocks: Vec::new(),
-                                last_history: (0, 0),
-                                last_cleared: 0,
                                 cols: size.cols,
                                 rows: size.rows,
                                 closing: None,
@@ -1063,11 +1061,8 @@ impl DaemonServer {
                 sess.term.take_frame()
             } else {
                 // Detached 时保持终端状态最新，但丢弃中间帧 delta（附加时会下发全屏快照）。
-                if sess.attached.is_none()
-                    && let Some(f) = sess.term.take_frame()
-                {
-                    sess.last_history = f.history;
-                    sess.last_cleared = f.cleared;
+                if sess.attached.is_none() {
+                    let _ = sess.term.take_frame();
                 }
                 None
             };
@@ -1083,8 +1078,6 @@ impl DaemonServer {
                 outgoing.push((cid, FromHelper::Blocks { tab, blocks, early }));
             }
             if let Some(frame) = frame {
-                sess.last_history = frame.history;
-                sess.last_cleared = frame.cleared;
                 sess.credit = false;
                 outgoing.push((cid, FromHelper::Frame { tab, frame }));
             }

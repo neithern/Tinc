@@ -104,8 +104,14 @@ impl Terminal {
 
     /// 终端里的进程退出了：程序报告的运行中、等用户处理的状态随之结束。
     pub fn process_exited(&mut self) {
-        self.emu.end_transient_status();
-        self.emu.graphics.abort_chunk();
+        let emu = &mut self.emu;
+        emu.end_transient_status();
+        emu.graphics.abort_chunk();
+        emu.final_screen = Some(if emu.alt {
+            FinalScreen::Alternate(emu.alternate.rows.clone(), emu.alternate.cursor)
+        } else {
+            FinalScreen::Primary
+        });
     }
 
     /// 取走上次调用以来重复序列（`CSI b`）写入的格数。
@@ -381,7 +387,7 @@ impl Terminal {
 
     /// 修改终端尺寸。
     ///
-    /// 主屏按新宽度重排，备用屏只截断或补齐。
+    /// 主屏按新宽度重排，备用屏只截断或补齐。进程退出后按最终画面调整尺寸。
     pub fn resize(&mut self, size: Size) {
         self.resize_with_policy(size, false);
     }
@@ -533,6 +539,35 @@ impl Terminal {
     pub fn modes(&self) -> Modes {
         self.emu.modes()
     }
+
+    /// 构造当前完整状态的一帧，不消费待发帧或改变发送状态。
+    ///
+    /// 供附加到已有会话时作为初始全屏快照使用；保留程序设置的光标形状、闪烁、显隐、
+    /// Kitty/`modifyOtherKeys` 键盘协议、当前模式、回滚行号和清屏行号。
+    pub fn full_frame(&self) -> Frame {
+        let emu = &self.emu;
+        let cursor = emu.cursor();
+        Frame {
+            cols: emu.cols as u16,
+            rows: emu.rows as u16,
+            full: true,
+            scroll: 0,
+            lines: (0..emu.rows)
+                .map(|r| (r as u16, emu.screen().rows[r].to_line()))
+                .collect(),
+            cursor: Cursor {
+                row: cursor.row as u16,
+                col: cursor.col as u16,
+                shape: emu.shape,
+                blink: emu.blink,
+                visible: emu.cursor_visible,
+            },
+            modes: emu.modes(),
+            keyboard: emu.keyboard(),
+            history: emu.history.range(),
+            cleared: emu.cleared,
+        }
+    }
 }
 
 /// 光标位置。
@@ -574,6 +609,12 @@ struct Screen {
     keyboard: Vec<u8>,
     /// xterm `modifyOtherKeys` 的当前级别（0 关、1 或 2），主屏与备用屏各一个。
     modify_other_keys: u8,
+}
+
+/// 进程退出后，主屏按内容重排，备用屏保留原始网格和光标位置。
+enum FinalScreen {
+    Primary,
+    Alternate(Vec<Row>, Pos),
 }
 
 impl Screen {
@@ -684,6 +725,8 @@ struct Emulator {
     alternate: Screen,
     /// 正在显示备用屏。
     alt: bool,
+    /// 进程退出时显示的屏幕。
+    final_screen: Option<FinalScreen>,
     /// 滚出屏幕顶部的行。
     history: History,
     /// 回滚缓冲刚被程序清空（ED 3），之后还没有写入内容。
@@ -773,6 +816,7 @@ impl Emulator {
             primary: Screen::new(cols, rows),
             alternate: Screen::new(cols, rows),
             alt: false,
+            final_screen: None,
             history: History::new(scrollback),
             history_erased: false,
             last_kept: None,

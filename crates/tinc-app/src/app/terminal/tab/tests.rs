@@ -119,6 +119,35 @@ fn selection_fully_outside_scrollback_is_invalid() {
 }
 
 #[test]
+fn end_program_status_clears_transient_but_keeps_completion_notice() {
+    let status = |state| ProgramStatus {
+        state,
+        kind: None,
+        progress: None,
+        app: None,
+        title: None,
+        msg: None,
+    };
+    let mut tab = tab_with(&["$"], &[]);
+    tab.ended = Some(TabEnd::Exited(1));
+    tab.status = Some(status(StatusState::Working));
+    tab.end_program_status();
+    assert!(tab.status.is_none());
+
+    tab.status = Some(status(StatusState::Blocked));
+    tab.end_program_status();
+    assert!(tab.status.is_none());
+
+    tab.status = Some(status(StatusState::Done));
+    tab.end_program_status();
+    assert!(tab.status.is_some());
+
+    tab.status = Some(status(StatusState::Error));
+    tab.end_program_status();
+    assert!(tab.status.is_some());
+}
+
+#[test]
 fn block_selection_range_and_copy_expand_wide_char_columns() {
     let mut tab = tab_with(&["中ab", "cd", "ef"], &[]);
     tab.selection = Some(Selection {

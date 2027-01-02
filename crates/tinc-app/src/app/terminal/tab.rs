@@ -642,6 +642,17 @@ impl TermTab {
             .any(|mode| self.modes.has(mode))
     }
 
+    /// 提示符或断开后结束程序的状态，保留完成或失败的提醒。
+    pub(crate) fn end_program_status(&mut self) {
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|status| !matches!(status.state, StatusState::Done | StatusState::Error))
+        {
+            self.status = None;
+        }
+    }
+
     /// 里面有程序在运行时返回它的名字（关标签前要确认）：shell 报了正在运行的命令，或者前台进程
     /// 不是 shell 本身。
     pub fn busy(&self) -> Option<&str> {

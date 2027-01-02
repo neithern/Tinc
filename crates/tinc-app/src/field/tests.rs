@@ -99,6 +99,14 @@ fn stale_positions_land_on_a_character_boundary() {
 }
 
 #[test]
+fn single_line_renders_newlines_and_crlf_as_visible_markers() {
+    use std::borrow::Cow;
+
+    assert_eq!(single_line("a\r\nb\nc\rd").as_ref(), "a↵b↵c↵d");
+    assert!(matches!(single_line("plain"), Cow::Borrowed(_)));
+}
+
+#[test]
 fn multiline_set_text_normalizes_crlf_and_cr() {
     let mut f = TextField::multiline();
     f.set_text("feat: title\r\n\r\nbody line\rnext");

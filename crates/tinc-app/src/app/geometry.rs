@@ -844,7 +844,10 @@ impl TincApp {
         for (id, size) in order {
             let needs_resize = self.pane_by_id_mut(id).is_some_and(|pane| {
                 pane.set_view_size(usize::from(size.rows), 0.0);
-                if pane.size != size && pane.ended.is_none() {
+                // 进程退出后 tinc-pty 仍保留终端缓冲区，尺寸变化时需要重排已有输出。
+                if pane.size != size
+                    && pane.ended != Some(crate::app::terminal::TabEnd::Disconnected)
+                {
                     pane.size = size;
                     true
                 } else {

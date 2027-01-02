@@ -78,6 +78,42 @@ fn command(t: &mut Terminal, cmd: &str, output: &str, exit: i32) {
 }
 
 #[test]
+fn full_frame_preserves_modes_keyboard_and_cursor_state() {
+    use crate::host::input::MODIFY_OTHER_KEYS_SHIFT;
+    use crate::protocol::{CursorShape, Modes};
+
+    let mut t = Terminal::new(20, 4, 100);
+    t.feed(b"\x1b[5 q\x1b[?12h\x1b[?25l\x1b[>3u\x1b[>4;2m\x1b[?1002;1006;2004h");
+    let frame = t.full_frame();
+    assert!(frame.full);
+    assert_eq!(frame.lines.len(), 4);
+    assert_eq!(frame.cursor.shape, Some(CursorShape::Bar));
+    assert_eq!(frame.cursor.blink, Some(true));
+    assert!(!frame.cursor.visible);
+    assert_eq!(frame.keyboard, 1 | (2 << MODIFY_OTHER_KEYS_SHIFT));
+    assert!(frame.modes.has(Modes::MOUSE_DRAG));
+    assert!(frame.modes.has(Modes::MOUSE_SGR));
+    assert!(frame.modes.has(Modes::BRACKETED_PASTE));
+    // 取全屏快照不消费待发增量帧。
+    assert!(t.take_frame().is_some());
+}
+
+#[test]
+fn exited_output_survives_narrowing_and_widening() {
+    for input in ["\x1b[?1049habcdefTAIL", "0123456789abcdefghijTAIL\x1b[H"] {
+        let mut t = Terminal::new(10, 3, 100);
+        feed(&mut t, input);
+        let original = t.screen_text();
+        t.process_exited();
+
+        t.resize(size(5, 3));
+        assert_eq!(t.take_frame().unwrap().cols, 5);
+        t.resize(size(10, 3));
+        assert_eq!(t.screen_text(), original);
+    }
+}
+
+#[test]
 fn conpty_repaint_cannot_overwrite_scrollback_after_resize() {
     for cols in [10, 8] {
         let mut t = term(10, 3);

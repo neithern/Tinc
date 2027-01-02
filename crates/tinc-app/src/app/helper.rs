@@ -817,6 +817,7 @@ impl TincApp {
                 && pane.ended.is_none()
             {
                 pane.ended = Some(TabEnd::Disconnected);
+                pane.end_program_status();
                 changed = true;
             }
             self.transport_state.daemon_pool.pane_sessions.remove(&pid);
@@ -1567,6 +1568,7 @@ impl TincApp {
                 self.tabs_state.pane_ui.elevated_panes.remove(&id);
                 let typed = self.pane_by_id_mut(id).is_some_and(|tab| {
                     tab.ended = Some(TabEnd::Exited(code));
+                    tab.end_program_status();
                     tab.typed
                 });
                 if self.transport_state.daemon_pool.pane_sessions.remove(&id).is_some() {
@@ -1586,6 +1588,7 @@ impl TincApp {
                 self.tabs_state.pane_ui.elevated_panes.remove(&id);
                 if let Some(tab) = self.pane_by_id_mut(id) {
                     tab.ended = Some(TabEnd::Disconnected);
+                    tab.end_program_status();
                 }
                 self.discard_inline_agent_for_pane(id);
                 self.notify_ipc_waiters(id, WaitEvent::Disconnected);

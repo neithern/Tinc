@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use winc_pty::Terminal;
-use winc_pty::protocol::{Block, Cursor, Frame, ProgramStatus, Size, StatusState};
+use winc_pty::protocol::{Block, Frame, ProgramStatus, Size, StatusState};
 
 use super::spawn::process_info;
 
@@ -31,8 +31,6 @@ pub(super) struct Session {
     pub(super) cwd: String,
     pub(super) last_status: Option<ProgramStatus>,
     pub(super) last_blocks: Vec<Block>,
-    pub(super) last_history: (u64, u64),
-    pub(super) last_cleared: u64,
     pub(super) cols: u16,
     pub(super) rows: u16,
     pub(super) closing: Option<Instant>,
@@ -356,30 +354,6 @@ impl Session {
     }
 
     pub(super) fn build_full_snapshot_frame(&self) -> Frame {
-        let rows = self.term.rows();
-        let cols = self.term.cols();
-        let mut lines = Vec::with_capacity(rows);
-        for r in 0..rows {
-            lines.push((r as u16, self.term.line(r)));
-        }
-        let (crow, ccol) = self.term.cursor();
-        Frame {
-            cols: cols as u16,
-            rows: rows as u16,
-            full: true,
-            scroll: 0,
-            lines,
-            cursor: Cursor {
-                row: crow as u16,
-                col: ccol as u16,
-                shape: None,
-                blink: None,
-                visible: true,
-            },
-            modes: self.term.modes(),
-            keyboard: 0,
-            history: self.last_history,
-            cleared: self.last_cleared,
-        }
+        self.term.full_frame()
     }
 }

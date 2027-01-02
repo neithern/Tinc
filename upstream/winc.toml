@@ -2,11 +2,11 @@
 # 缓存位置：target/winc-upstream.git（blobless bare clone，不污染工作区）
 
 repo = "https://github.com/DEEIX-AI/Winc"
-branch = "main"
+branch = "dev"
 # 当前内化源码对应的上游基线（已审阅并移植到本仓的相关提交；非未修改原样快照）
-synced_commit = "67a7405424e5766e139d5b67ca379071d56313e7"
+synced_commit = "889482d9e277423137ee31413b85669bdb2ab65a"
 # 最近一次完成上游差异审阅的游标（由 cargo xtask winc-mark 推进）
-last_reviewed = "67a7405424e5766e139d5b67ca379071d56313e7"
+last_reviewed = "889482d9e277423137ee31413b85669bdb2ab65a"
 
 [groups.terminal]
 priority = "high"
