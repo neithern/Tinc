@@ -17,9 +17,9 @@ use winc_pty::client::Poll;
 use winc_pty::protocol::{FromHelper, Size, ToHelper};
 
 use super::protocol::{
-    AttachError, CtrlRequest, CtrlResponse, FrameDecoder, PROTOCOL_VERSION, RawFrame, SessionInfo,
-    active_pointer_path, decode_ctrl_response, decode_pty_message, encode_ctrl_request,
-    encode_pty_message,
+    AttachError, AttachRole, CtrlRequest, CtrlResponse, FrameDecoder, PROTOCOL_VERSION, RawFrame,
+    SessionInfo, active_pointer_path, decode_ctrl_response, decode_pty_message,
+    encode_ctrl_request, encode_pty_message,
 };
 
 #[cfg(unix)]
@@ -391,20 +391,29 @@ impl DaemonClient {
         Self::connect_or_spawn_with_wake(helper_bin, None)
     }
 
-    /// 带 GUI 唤醒回调的连接或自动拉起（通过 `flock` 串行化防止并发双实例竞态）。
-    ///
-    /// 返回的客户端已完成 `Hello` 活性握手：若现有 `active-v*.path` 指向垂死/残留守护进程，
-    /// 会在 250ms 内快速判定失效并直接拉起新守护进程，避免外层再白等 2 秒握手超时。
+    /// 带 GUI 唤醒回调的连接或自动拉起（默认 `AttachRole::Desktop`）。
     pub fn connect_or_spawn_with_wake(
         helper_bin: &Path,
         wake: Option<WakeFn>,
+    ) -> Result<Self, String> {
+        Self::connect_or_spawn_with_wake_and_role(helper_bin, wake, AttachRole::Desktop)
+    }
+
+    /// 带唤醒回调与显式客户端默认角色的连接或自动拉起（如 `tinc-web` 传 `AttachRole::Secondary`）。
+    pub fn connect_or_spawn_with_wake_and_role(
+        helper_bin: &Path,
+        wake: Option<WakeFn>,
+        default_role: AttachRole,
     ) -> Result<Self, String> {
         const EXISTING_HELLO_TIMEOUT: Duration = Duration::from_millis(250);
         const SPAWNED_HELLO_TIMEOUT: Duration = Duration::from_millis(400);
 
         let try_existing = |sock: &Path, wake: &Option<WakeFn>| -> Option<Self> {
             let client = Self::connect_socket_with_wake(sock, wake.clone()).ok()?;
-            if client.hello(EXISTING_HELLO_TIMEOUT).is_ok() {
+            if client
+                .hello_with_role(default_role, EXISTING_HELLO_TIMEOUT)
+                .is_ok()
+            {
                 Some(client)
             } else {
                 client.abort_connection();
@@ -448,7 +457,10 @@ impl DaemonClient {
                 let hello_timeout = remaining
                     .min(SPAWNED_HELLO_TIMEOUT)
                     .max(Duration::from_millis(50));
-                if client.hello(hello_timeout).is_ok() {
+                if client
+                    .hello_with_role(default_role, hello_timeout)
+                    .is_ok()
+                {
                     return Ok(client);
                 }
                 client.abort_connection();
@@ -603,14 +615,25 @@ impl DaemonClient {
         }
     }
 
-    /// 执行协议握手，返回 `(daemon_pid, session_count)`。
+    /// 执行协议握手（默认 `AttachRole::Desktop`），返回 `(daemon_pid, session_count)`。
     #[allow(dead_code)]
     pub fn hello(&self, timeout: Duration) -> Result<(u32, usize), String> {
+        self.hello_with_role(AttachRole::Desktop, timeout)
+    }
+
+    /// 执行协议握手并声明本客户端的默认角色（供 `Spawn` 继承）。
+    #[allow(dead_code)]
+    pub fn hello_with_role(
+        &self,
+        default_role: AttachRole,
+        timeout: Duration,
+    ) -> Result<(u32, usize), String> {
         let request_id = next_ctrl_request_id();
         match self.send_ctrl_and_wait_matching(
             &CtrlRequest::Hello {
                 protocol_ver: PROTOCOL_VERSION,
                 request_id,
+                default_role,
             },
             |r| match r {
                 CtrlResponse::HelloAck {
@@ -648,13 +671,26 @@ impl DaemonClient {
         }
     }
 
-    /// 将指定会话附加到当前窗口的 `tab` 并同步终端尺寸。
+    /// 将指定会话以默认 [`AttachRole::Desktop`] 角色附加到当前窗口的 `tab` 并同步终端尺寸。
     #[allow(dead_code)]
     pub fn attach(
         &self,
         session_id: &str,
         tab: u16,
         size: Size,
+        timeout: Duration,
+    ) -> Result<(), DaemonAttachError> {
+        self.attach_with_role(session_id, tab, size, AttachRole::Desktop, timeout)
+    }
+
+    /// 将指定会话以显式 [`AttachRole`] 角色附加到当前客户端的 `tab`（支持多客户端并发订阅）。
+    #[allow(dead_code)]
+    pub fn attach_with_role(
+        &self,
+        session_id: &str,
+        tab: u16,
+        size: Size,
+        role: AttachRole,
         timeout: Duration,
     ) -> Result<(), DaemonAttachError> {
         let request_id = next_ctrl_request_id();
@@ -668,6 +704,7 @@ impl DaemonClient {
                     rows: size.rows,
                     pixel_w: size.width,
                     pixel_h: size.height,
+                    role,
                 },
                 |r| {
                     matches!(r, CtrlResponse::AttachResult { request_id: rid, session_id: sid, .. }
@@ -886,6 +923,7 @@ mod tests {
                                 CtrlRequest::Hello {
                                     protocol_ver: PROTOCOL_VERSION,
                                     request_id: 77,
+                                    default_role: AttachRole::Desktop,
                                 }
                             );
                             got_ctrl = true;
@@ -928,6 +966,7 @@ mod tests {
             .send_ctrl(&CtrlRequest::Hello {
                 protocol_ver: PROTOCOL_VERSION,
                 request_id: 77,
+                default_role: AttachRole::Desktop,
             })
             .expect("send_ctrl");
         client.send(&ToHelper::Clear { tab: 5 }).expect("send");

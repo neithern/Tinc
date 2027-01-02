@@ -639,6 +639,8 @@ const TERMINAL_GUIDE_ZH: &str = "\
   SSH / Docker / Herdr 自动染色并绘 1px 细边框；本机 sudo/su 自动标红「Root」
 标签与窗口恢复
   固定标签、拖拽排序、跨窗口移动标签与多窗口会话恢复
+无头服务与 Web 网关
+  tinc serve 启动无头保活 + $TINC_SOCKET（支持 --no-web 纯无头），并与桌面并发共享同一会话（桌面窗口尺寸优先）
 
 ## 文件与效率
 图像与文件粘贴
@@ -659,6 +661,8 @@ Env & Root Highlight
   SSH / Docker / Herdr tint tabs + 1px border; local sudo/su highlights \"Root\" in red
 Tabs & Sessions
   Pinned tabs, drag reorder, move across windows & session restore
+Headless & Web Gateway
+  tinc serve runs headless keep-alive + $TINC_SOCKET (optional --no-web) and co-attaches with desktop (desktop size priority)
 
 ## Files & Ergonomics
 Image & File Paste

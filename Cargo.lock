@@ -2773,6 +2773,7 @@ version = "0.0.0"
 dependencies = [
  "libc",
  "tinc-md",
+ "tinc-support",
  "tinc-version",
  "winc-pty",
 ]

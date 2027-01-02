@@ -4,6 +4,28 @@ use std::process::{Command, ExitCode, Stdio};
 
 use tinc_support::i18n::{tr, tr_fmt};
 
+/// 执行 `tinc serve`：默认以 `--mode daemon` 启动无头保活服务（支持 `--no-web`、`--ipc-socket` 等参数）。
+pub(crate) fn run_serve(args: &[String]) -> ExitCode {
+    let is_passthrough = matches!(
+        args.first().map(String::as_str),
+        Some("-h" | "--help" | "help" | "-v" | "-V" | "--version" | "version" | "passwd")
+    );
+    if is_passthrough {
+        return run(args);
+    }
+    let has_mode = args
+        .iter()
+        .any(|a| a == "--mode" || a.starts_with("--mode="));
+    if has_mode {
+        return run(args);
+    }
+    let mut forwarded = Vec::with_capacity(args.len() + 2);
+    forwarded.push("--mode".to_owned());
+    forwarded.push("daemon".to_owned());
+    forwarded.extend_from_slice(args);
+    run(&forwarded)
+}
+
 /// 执行 `tinc-web` 网关子进程并透传标准流与退出码。
 pub(crate) fn run(args: &[String]) -> ExitCode {
     let Some(bin) = crate::gui::locate_sibling_binary("TINC_WEB", "tinc-web") else {

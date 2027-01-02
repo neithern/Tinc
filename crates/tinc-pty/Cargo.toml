@@ -30,6 +30,7 @@ md-filter = ["dep:tinc-md"]
 
 [dependencies]
 tinc-md = { workspace = true, optional = true }
+tinc-support.workspace = true
 winc-pty.workspace = true
 winc-version.workspace = true
 libc.workspace = true

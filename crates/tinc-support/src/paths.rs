@@ -123,6 +123,12 @@ pub fn secure_private_temp_dir(prefix: &str) -> Option<PathBuf> {
 /// 原子写入文本文件：先在同目录创建唯一临时文件落盘，再 `rename` 覆盖目标。
 #[cfg(unix)]
 pub fn write_atomic(path: &Path, content: &str, private: bool) -> std::io::Result<()> {
+    write_atomic_bytes(path, content.as_bytes(), private)
+}
+
+/// 原子写入任意字节文件：确保父目录存在 → 同目录唯一临时文件 → `rename` 覆盖目标。
+#[cfg(unix)]
+pub fn write_atomic_bytes(path: &Path, content: &[u8], private: bool) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
 
@@ -153,7 +159,7 @@ pub fn write_atomic(path: &Path, content: &str, private: bool) -> std::io::Resul
             Err(err) => return Err(err),
         }
     };
-    if let Err(err) = file.write_all(content.as_bytes()).and_then(|()| {
+    if let Err(err) = file.write_all(content).and_then(|()| {
         let _ = file.sync_data();
         file.flush()
     }) {

@@ -47,6 +47,8 @@ tinc status [--pane <id>] [--json]
   查看窗格的 OSC 7501 程序状态
 tinc skill [--install | --uninstall]
   输出、安装或卸载统一标准 Agent Skill（~/.agents/skills/tinc/SKILL.md）
+tinc serve [--no-web] [--ipc-socket <p>] [--no-ipc] [--listen 127.0.0.1:7501]
+  启动无头保活服务（daemon 模式 + $TINC_SOCKET IPC，可选纯无头或同时开启 Web）
 tinc web [--mode bridge|daemon] [--listen 127.0.0.1:7501] [--base-path <p>] | passwd
   启动浏览器远程网关（bridge 桌面伴生 / daemon 独立保活，默认端口 7501），或设置访问密码
 
@@ -96,6 +98,8 @@ tinc status [--pane <id>] [--json]
   Inspect OSC 7501 program status of panes
 tinc skill [--install | --uninstall]
   Print, install, or uninstall the unified Agent Skill (~/.agents/skills/tinc/SKILL.md)
+tinc serve [--no-web] [--ipc-socket <p>] [--no-ipc] [--listen 127.0.0.1:7501]
+  Start headless keep-alive service (daemon mode + $TINC_SOCKET IPC, with optional Web UI)
 tinc web [--mode bridge|daemon] [--listen 127.0.0.1:7501] [--base-path <p>] | passwd
   Start the browser gateway (bridge companion / daemon keep-alive, default port 7501) or set password
 

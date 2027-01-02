@@ -3,10 +3,20 @@
 #![allow(missing_docs, clippy::missing_errors_doc, clippy::missing_panics_doc)]
 
 mod client;
+#[cfg(feature = "server")]
+mod request;
+#[cfg(feature = "server")]
+pub mod server;
+#[cfg(feature = "server")]
+mod watch;
 
 pub use client::{
     send_request, send_request_to, send_request_with_timeout, stream_request, stream_request_to,
 };
+#[cfg(feature = "server")]
+pub use request::{IpcRequest, json_error, parse_request};
+#[cfg(feature = "server")]
+pub use watch::WatchBroadcaster;
 pub use winc_json::{Json, JsonWriter, json_string};
 
 use std::path::{Path, PathBuf};

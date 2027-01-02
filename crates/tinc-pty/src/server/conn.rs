@@ -9,7 +9,7 @@ use std::os::unix::net::UnixStream;
 use winc_pty::protocol::{Decoder as PtyDecoder, FromHelper, IDLE_BUFFER, Message as PtyMessage};
 
 use crate::protocol::{
-    CtrlResponse, FrameDecoder, encode_ctrl_response, encode_pty_message,
+    AttachRole, CtrlResponse, FrameDecoder, encode_ctrl_response, encode_pty_message,
 };
 
 enum ClientStream {
@@ -31,6 +31,7 @@ pub(super) struct ClientConn {
     outbox: Vec<u8>,
     out_offset: usize,
     pub(super) closed: bool,
+    pub(super) default_role: AttachRole,
 }
 
 impl ClientConn {
@@ -42,6 +43,7 @@ impl ClientConn {
             outbox: Vec::new(),
             out_offset: 0,
             closed: false,
+            default_role: AttachRole::Desktop,
         }
     }
 

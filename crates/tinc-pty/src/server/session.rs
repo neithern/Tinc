@@ -12,21 +12,33 @@ use winc_pty::Terminal;
 use winc_pty::protocol::{Block, Frame, ProgramStatus, Size, StatusState};
 
 use super::spawn::process_info;
+use crate::protocol::AttachRole;
 
 pub(super) const MAX_RECORD_BYTES: usize = 1024 * 1024;
 pub(super) const HANGUP_GRACE: Duration = Duration::from_millis(500);
+
+/// 会话的单个客户端订阅状态（独立流控 `credit`、慢客户端全量追平标记与尺寸仲裁角色）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Subscriber {
+    pub(super) client_id: u64,
+    pub(super) tab: u16,
+    pub(super) role: AttachRole,
+    pub(super) credit: bool,
+    pub(super) needs_full: bool,
+}
 
 pub(super) struct Session {
     pub(super) session_id: String,
     pub(super) term: Terminal,
     pub(super) master: Option<OwnedFd>,
     pub(super) child_pid: Option<libc::pid_t>,
-    pub(super) attached: Option<(u64, u16)>,
-    pub(super) credit: bool,
+    pub(super) subscribers: Vec<Subscriber>,
     pub(super) eof: bool,
     pub(super) input: VecDeque<u8>,
     /// 当前粘贴批的接纳决定与尚未到达的预留额度；发送端用 `rest` 表示本批还有多少字节未到。
     pub(super) pasting: Option<PasteBatch>,
+    /// 持有当前粘贴批次的客户端编号（防止另一订阅者附加/分离时误清他人的粘贴状态）。
+    pub(super) pasting_owner: Option<u64>,
     pub(super) title: String,
     pub(super) cwd: String,
     pub(super) last_status: Option<ProgramStatus>,
@@ -100,9 +112,95 @@ pub(super) fn admit(
 }
 
 impl Session {
-    /// 使用当前队列长度调用 [`admit`] 的便捷入口。
-    pub(super) fn admit_input(&mut self, len: usize, rest: u64) -> bool {
-        admit(&mut self.pasting, self.input.len(), len, rest)
+    pub(super) fn is_attached(&self) -> bool {
+        !self.subscribers.is_empty()
+    }
+
+    pub(super) fn has_subscriber_tab(&self, client_id: u64, tab: u16) -> bool {
+        self.subscribers
+            .iter()
+            .any(|s| s.client_id == client_id && s.tab == tab)
+    }
+
+    pub(super) fn subscriber(&self, client_id: u64) -> Option<&Subscriber> {
+        self.subscribers.iter().find(|s| s.client_id == client_id)
+    }
+
+    pub(super) fn subscriber_mut(&mut self, client_id: u64) -> Option<&mut Subscriber> {
+        self.subscribers
+            .iter_mut()
+            .find(|s| s.client_id == client_id)
+    }
+
+    pub(super) fn has_desktop_subscriber(&self) -> bool {
+        self.subscribers
+            .iter()
+            .any(|s| s.role == AttachRole::Desktop)
+    }
+
+    /// 尺寸仲裁策略（桌面窗口尺寸优先）：
+    /// - `Desktop` 始终可调整 PTY 尺寸；
+    /// - `Secondary` 仅在无 `Desktop` 订阅者时可调整 PTY 尺寸；
+    /// - `Observer` 永不调整 PTY 尺寸。
+    pub(super) fn can_resize(&self, client_id: u64) -> bool {
+        match self.subscriber(client_id).map(|s| s.role) {
+            Some(AttachRole::Desktop) => true,
+            Some(AttachRole::Secondary) => !self.has_desktop_subscriber(),
+            Some(AttachRole::Observer) | None => false,
+        }
+    }
+
+    /// 输入权限判定：`Observer` 仅只读观察，忽略键盘/粘贴输入。
+    pub(super) fn can_write_input(&self, client_id: u64) -> bool {
+        matches!(
+            self.subscriber(client_id).map(|s| s.role),
+            Some(AttachRole::Desktop | AttachRole::Secondary)
+        )
+    }
+
+    /// 附加或更新指定客户端订阅记录；返回是否为同一客户端变更了绑定。
+    pub(super) fn attach_subscriber(&mut self, client_id: u64, tab: u16, role: AttachRole) {
+        if let Some(sub) = self.subscriber_mut(client_id) {
+            sub.tab = tab;
+            sub.role = role;
+            sub.credit = false;
+            sub.needs_full = false;
+        } else {
+            self.subscribers.push(Subscriber {
+                client_id,
+                tab,
+                role,
+                credit: false,
+                needs_full: false,
+            });
+        }
+        if self.pasting_owner == Some(client_id) {
+            self.pasting = None;
+            self.pasting_owner = None;
+        }
+    }
+
+    /// 移除指定客户端订阅记录；若该客户端持有当前粘贴批次则一并清理。
+    pub(super) fn detach_client(&mut self, client_id: u64) -> bool {
+        let before = self.subscribers.len();
+        self.subscribers.retain(|s| s.client_id != client_id);
+        let removed = self.subscribers.len() != before;
+        if self.pasting_owner == Some(client_id) {
+            self.pasting = None;
+            self.pasting_owner = None;
+        }
+        removed
+    }
+
+    /// 使用当前队列长度调用 [`admit`] 的便捷入口，并绑定粘贴批次属主。
+    pub(super) fn admit_input(&mut self, client_id: u64, len: usize, rest: u64) -> bool {
+        if self.pasting_owner.is_some_and(|owner| owner != client_id) {
+            self.pasting = None;
+            self.pasting_owner = None;
+        }
+        let ok = admit(&mut self.pasting, self.input.len(), len, rest);
+        self.pasting_owner = self.pasting.is_some().then_some(client_id);
+        ok
     }
 
     /// 已接纳且尚未到达的整批输入预留额度，用于在追加终端自动回复时不挤占粘贴容量。
@@ -329,8 +427,9 @@ impl Session {
         }
         self.record_save = false;
         self.record_buf.clear();
-        self.attached = None;
+        self.subscribers.clear();
         self.pasting = None;
+        self.pasting_owner = None;
         self.input.clear();
         if let Some(pid) = self.child_pid {
             // SAFETY: `pid` 是由 `setsid()` 创建的会话首进程，`-pid` 向其整个进程组发送 SIGHUP/SIGTERM。

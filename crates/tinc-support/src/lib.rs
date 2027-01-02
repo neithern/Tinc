@@ -7,6 +7,7 @@
 
 pub mod agent;
 pub mod i18n;
+pub mod lock;
 pub mod manual;
 pub mod paths;
 pub mod theme_tokens;

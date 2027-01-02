@@ -340,6 +340,12 @@ pub struct Config {
     pub socket: Option<PathBuf>,
     /// 可选显式指定 `tinc-pty` 可执行文件路径（`daemon` 模式）。
     pub tinc_pty: Option<PathBuf>,
+    /// 可选显式指定无头 IPC Socket 路径（`daemon` 模式）。
+    pub ipc_socket: Option<PathBuf>,
+    /// 禁用无头 `$TINC_SOCKET` IPC 服务端（`daemon` 模式）。
+    pub no_ipc: bool,
+    /// 纯无头模式：仅运行 `tinc-pty --daemon` 与 `$TINC_SOCKET` IPC，不启动 HTTP/WS 端口。
+    pub no_web: bool,
 }
 
 impl Default for Config {
@@ -355,6 +361,9 @@ impl Default for Config {
             allow_insecure_bind: false,
             socket: None,
             tinc_pty: None,
+            ipc_socket: None,
+            no_ipc: false,
+            no_web: false,
         }
     }
 }
@@ -762,6 +771,19 @@ pub fn parse_args(args: &[String]) -> Result<CommandAction, String> {
                 cfg.tinc_pty = Some(PathBuf::from(val));
                 i += 2;
             }
+            "--ipc-socket" => {
+                let val = args.get(i + 1).ok_or("--ipc-socket 需要指定 Unix Socket 路径")?;
+                cfg.ipc_socket = Some(PathBuf::from(val));
+                i += 2;
+            }
+            "--no-ipc" => {
+                cfg.no_ipc = true;
+                i += 1;
+            }
+            "--no-web" => {
+                cfg.no_web = true;
+                i += 1;
+            }
             "--cookie-secure" => {
                 cfg.cookie_secure = true;
                 i += 1;
@@ -786,6 +808,15 @@ pub fn parse_args(args: &[String]) -> Result<CommandAction, String> {
 ///
 /// 绑定非回环地址且未设置密码也未允许不安全绑定时返回错误。
 pub fn validate_security(cfg: &Config) -> Result<(), String> {
+    if cfg.no_web && cfg.no_ipc {
+        return Err("无效参数：不能同时指定 `--no-web` 和 `--no-ipc`".to_owned());
+    }
+    if cfg.no_web && cfg.mode != RunMode::Daemon {
+        return Err("无效参数：`--no-web` 仅支持 `daemon` 运行模式".to_owned());
+    }
+    if cfg.no_web {
+        return Ok(());
+    }
     if cfg.password_hash.is_none()
         && !is_loopback_listen(&cfg.listen)
         && !cfg.allow_insecure_bind
@@ -801,9 +832,10 @@ pub fn validate_security(cfg: &Config) -> Result<(), String> {
 
 /// 命令行帮助文本。
 pub fn help_text() -> &'static str {
-    "tinc-web — Tinc 浏览器远程网关（桌面伴生 Agent 指挥台）\n\
+    "tinc-web — Tinc 无头保活服务与浏览器远程网关\n\
      \n\
      用法:\n\
+       tinc serve [选项]          （默认以 daemon 保活 + $TINC_SOCKET IPC 模式运行）\n\
        tinc web [选项]\n\
        tinc web passwd [--config <路径>]\n\
      \n\
@@ -811,6 +843,9 @@ pub fn help_text() -> &'static str {
        -l, --listen <ADDR>       监听地址（默认 127.0.0.1:7501）\n\
        -p, --port <PORT>         覆盖监听端口（默认 7501）\n\
            --mode <bridge|daemon> 运行模式（bridge 桌面伴生 / daemon 独立保活）\n\
+           --no-web              纯无头模式：不监听 HTTP/WS，仅托管 PTY 与 $TINC_SOCKET\n\
+           --ipc-socket <PATH>   显式指定无头 IPC Socket 路径（daemon 模式）\n\
+           --no-ipc              禁用无头 $TINC_SOCKET IPC 服务（daemon 模式）\n\
            --base-path <PATH>    反向代理访问路径前缀（如 /tinc）\n\
            --public-origin <URL> 反向代理对外 Origin（用于 WS/写请求校验）\n\
            --socket <PATH>       显式指定桌面 Tinc IPC Socket 路径（bridge 模式）\n\
@@ -825,6 +860,33 @@ pub fn help_text() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_web_requires_daemon_and_ipc_enabled() {
+        let cfg = Config {
+            mode: RunMode::Daemon,
+            listen: "0.0.0.0:7501".to_owned(),
+            password_hash: None,
+            no_web: true,
+            ..Config::default()
+        };
+        assert!(validate_security(&cfg).is_ok());
+
+        let bad_mode = Config {
+            mode: RunMode::Bridge,
+            no_web: true,
+            ..Config::default()
+        };
+        assert!(validate_security(&bad_mode).is_err());
+
+        let bad_combo = Config {
+            mode: RunMode::Daemon,
+            no_web: true,
+            no_ipc: true,
+            ..Config::default()
+        };
+        assert!(validate_security(&bad_combo).is_err());
+    }
 
     #[test]
     fn base_path_normalization_handles_edge_cases() {

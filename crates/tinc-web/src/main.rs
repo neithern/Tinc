@@ -7,6 +7,7 @@ mod config;
 mod daemon;
 mod error;
 mod http;
+mod ipc_headless;
 mod util;
 mod ws;
 
@@ -124,38 +125,66 @@ fn run_passwd(config_path: &Path) -> Result<(), String> {
 }
 
 async fn serve(cfg: Config) -> Result<(), String> {
+    let defaults = config::DesktopDefaults::load_from_desktop_config();
+
+    let (backend, ipc_guard, ipc_claimed) = match cfg.mode {
+        RunMode::Bridge => {
+            let bridge = DesktopBridge::new(cfg.socket.clone());
+            bridge.start_watcher();
+            (Backend::Bridge(bridge), None, false)
+        }
+        RunMode::Daemon => {
+            let hub = DaemonHub::start(cfg.tinc_pty.as_deref(), &defaults)?;
+            let (guard, claimed) = if cfg.no_ipc {
+                (None, false)
+            } else {
+                let (g, c) =
+                    ipc_headless::start_headless_ipc(Arc::clone(&hub), cfg.ipc_socket.clone())?;
+                (Some(g), c)
+            };
+            (Backend::Daemon(hub), guard, claimed)
+        }
+    };
+
+    if cfg.no_web {
+        println!(
+            "tinc serve {} 已启动（模式: daemon，无 Web 端口）",
+            winc_version::VERSION
+        );
+        if let Some(guard) = &ipc_guard {
+            println!(
+                "IPC Socket: {}（全局指针: {}）",
+                guard.socket_path().display(),
+                if ipc_claimed {
+                    "已接管"
+                } else {
+                    "未接管（保持桌面优先或显式路径）"
+                }
+            );
+        }
+        shutdown_signal().await;
+        drop(ipc_guard);
+        backend.shutdown();
+        return Ok(());
+    }
+
     let listen = cfg.listen.clone();
     let listener = tokio::net::TcpListener::bind(&listen)
         .await
         .map_err(|e| format!("绑定监听地址 {listen} 失败：{e}"))?;
     let bound = listener.local_addr().ok();
-    let access_urls = config::resolve_access_urls(
-        &listen,
-        bound,
-        &cfg.base_path,
-        cfg.public_origin.as_deref(),
-    );
-
     if cfg.password_hash.is_none() && cfg.allow_insecure_bind {
         let shown = config::display_listen_addr(&listen, bound);
         eprintln!(
             "警告：正在以【免密 + 非回环】模式监听 {shown}，请确保仅在受控内网或反代认证后使用。"
         );
     }
-
-    let defaults = config::DesktopDefaults::load_from_desktop_config();
-
-    let backend = match cfg.mode {
-        RunMode::Bridge => {
-            let bridge = DesktopBridge::new(cfg.socket.clone());
-            bridge.start_watcher();
-            Backend::Bridge(bridge)
-        }
-        RunMode::Daemon => {
-            let hub = DaemonHub::start(cfg.tinc_pty.as_deref(), &defaults)?;
-            Backend::Daemon(hub)
-        }
-    };
+    let access_urls = config::resolve_access_urls(
+        &listen,
+        bound,
+        &cfg.base_path,
+        cfg.public_origin.as_deref(),
+    );
 
     let auth = AuthState::new(
         cfg.password_hash.clone(),
@@ -183,6 +212,17 @@ async fn serve(cfg: Config) -> Result<(), String> {
             "Argon2id 密码保护"
         }
     );
+    if let Some(guard) = &ipc_guard {
+        println!(
+            "IPC Socket: {}（全局指针: {}）",
+            guard.socket_path().display(),
+            if ipc_claimed {
+                "已接管"
+            } else {
+                "未接管（保持桌面优先或显式路径）"
+            }
+        );
+    }
     for (idx, url) in access_urls.iter().enumerate() {
         if idx == 0 {
             println!("访问地址: {url}");
@@ -197,6 +237,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
         .await
         .map_err(|e| format!("HTTP 服务异常退出：{e}"));
 
+    drop(ipc_guard);
     backend.shutdown();
     res
 }

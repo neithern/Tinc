@@ -50,13 +50,13 @@ use winc_pty::protocol::{
 #[cfg(unix)]
 use self::conn::ClientConn;
 #[cfg(unix)]
-use self::session::{HANGUP_GRACE, Session};
+use self::session::{HANGUP_GRACE, Session, Subscriber};
 #[cfg(unix)]
 use self::spawn::{inject_shell_integration, resolve_executable, spawn_unix_pty, user_login_shell};
 #[cfg(unix)]
 use super::protocol::{
-    AttachError, CtrlRequest, CtrlResponse, PROTOCOL_VERSION, RawFrame, SessionInfo, active_pointer_path,
-    daemon_socket_path, decode_ctrl_request, decode_pty_message,
+    AttachError, AttachRole, CtrlRequest, CtrlResponse, PROTOCOL_VERSION, RawFrame, SessionInfo,
+    active_pointer_path, daemon_socket_path, decode_ctrl_request, decode_pty_message,
 };
 
 #[cfg(unix)]
@@ -301,7 +301,7 @@ impl DaemonServer {
     fn find_session_by_tab(&self, client_id: u64, tab: u16) -> Option<String> {
         self.sessions
             .values()
-            .find(|s| s.closing.is_none() && s.attached == Some((client_id, tab)))
+            .find(|s| s.closing.is_none() && s.has_subscriber_tab(client_id, tab))
             .map(|s| s.session_id.clone())
     }
 
@@ -420,6 +420,7 @@ impl DaemonServer {
             CtrlRequest::Hello {
                 protocol_ver,
                 request_id,
+                default_role,
             } => {
                 if protocol_ver != PROTOCOL_VERSION {
                     self.queue_client_ctrl(
@@ -441,6 +442,7 @@ impl DaemonServer {
                     .filter(|s| s.closing.is_none())
                     .count();
                 if let Some(c) = self.clients.get_mut(&client_id) {
+                    c.default_role = default_role;
                     c.queue_ctrl(&CtrlResponse::HelloAck {
                         request_id,
                         pid: self.pid,
@@ -457,7 +459,7 @@ impl DaemonServer {
                     .map(|s| SessionInfo {
                         session_id: s.session_id.clone(),
                         pid: s.child_pid.map_or(0, |p| p as u32),
-                        attached: s.attached.is_some(),
+                        attached: s.is_attached(),
                         title: s.title.clone(),
                         cwd: s.cwd.clone(),
                         cols: s.cols,
@@ -474,9 +476,8 @@ impl DaemonServer {
                 rows,
                 pixel_w,
                 pixel_h,
+                role,
             } => {
-                // 已在其他客户端上附加的会话不允许被静默抢走：保留原客户端的输入/输出归属，
-                // 明确拒绝本次 Attach；同客户端改挂到新 tab 仍沿用原有移动语义。
                 if let Some(sess) = self.sessions.get(&session_id) {
                     if sess.closing.is_some() {
                         self.queue_client_ctrl(
@@ -485,19 +486,6 @@ impl DaemonServer {
                                 request_id,
                                 session_id,
                                 result: Err(AttachError::SessionClosing),
-                            },
-                        );
-                        return;
-                    }
-                    if let Some((owner, _)) = sess.attached
-                        && owner != client_id
-                    {
-                        self.queue_client_ctrl(
-                            client_id,
-                            &CtrlResponse::AttachResult {
-                                request_id,
-                                session_id,
-                                result: Err(AttachError::AlreadyAttached),
                             },
                         );
                         return;
@@ -518,18 +506,19 @@ impl DaemonServer {
                     && prev_sid != session_id
                     && let Some(prev) = self.sessions.get_mut(&prev_sid)
                 {
-                    prev.attached = None;
-                    prev.pasting = None;
+                    prev.detach_client(client_id);
                 }
                 let Some(sess) = self.sessions.get_mut(&session_id) else {
                     return;
                 };
-                sess.attached = Some((client_id, tab));
-                // 全屏快照是本次附加的初始帧，不消耗 Credit；后续增量帧必须等客户端处理快照后回发 Credit。
-                sess.credit = false;
-                // 新附加/所有者变更视为上一批粘贴被中断，不接受旧批次的残留接纳状态。
-                sess.pasting = None;
-                if cols > 0 && rows > 0 && (cols != sess.cols || rows != sess.rows) {
+                let was_detached = !sess.is_attached();
+                // 登记/更新本客户端订阅记录；全屏快照是初始帧不消耗 Credit，后续增量帧需回发 Credit。
+                sess.attach_subscriber(client_id, tab, role);
+                if cols > 0
+                    && rows > 0
+                    && (cols != sess.cols || rows != sess.rows)
+                    && sess.can_resize(client_id)
+                {
                     sess.resize(Size {
                         cols,
                         rows,
@@ -537,8 +526,10 @@ impl DaemonServer {
                         height: pixel_h,
                     });
                 }
-                // 先消费掉未发出的增量帧，再统一构造全屏快照下发。
-                let _ = sess.term.take_frame();
+                // 仅在由完全未附加转为首个订阅者时清空未消费增量帧，避免中途第二客户端加入时吞掉既有订阅者的脏行。
+                if was_detached {
+                    let _ = sess.term.take_frame();
+                }
                 let snapshot = sess.build_full_snapshot_frame();
                 let title = sess.title.clone();
                 let cwd = sess.cwd.clone();
@@ -603,16 +594,13 @@ impl DaemonServer {
                 request_id,
             } => {
                 let (found, reason) = if let Some(sess) = self.sessions.get_mut(&session_id) {
-                    match sess.attached {
-                        Some((owner, _)) if owner != client_id => (
+                    if sess.detach_client(client_id) || !sess.is_attached() {
+                        (true, None)
+                    } else {
+                        (
                             false,
                             Some("session is attached to another client".to_owned()),
-                        ),
-                        _ => {
-                            sess.attached = None;
-                            sess.pasting = None;
-                            (true, None)
-                        }
+                        )
                     }
                 } else {
                     (false, Some("session not found".to_owned()))
@@ -630,17 +618,26 @@ impl DaemonServer {
                 session_id,
                 request_id,
             } => {
+                let mut peers = Vec::new();
                 let found = if let Some(sess) = self.sessions.get_mut(&session_id) {
+                    for sub in &sess.subscribers {
+                        if sub.client_id != client_id {
+                            peers.push((sub.client_id, sub.tab));
+                        }
+                    }
                     sess.initiate_kill();
                     true
                 } else {
                     false
                 };
+                for (peer_cid, peer_tab) in peers {
+                    self.queue_client_pty(peer_cid, &FromHelper::Disconnected { tab: peer_tab });
+                }
                 self.queue_session_ack(client_id, found, request_id);
             }
             CtrlRequest::PruneDetached { request_id } => {
                 for sess in self.sessions.values_mut() {
-                    if sess.attached.is_none() && sess.closing.is_none() {
+                    if !sess.is_attached() && sess.closing.is_none() {
                         sess.initiate_kill();
                     }
                 }
@@ -651,18 +648,16 @@ impl DaemonServer {
                 keep_sessions,
             } => {
                 for sess in self.sessions.values_mut() {
-                    if !sess
-                        .attached
-                        .is_some_and(|(owner, _)| owner == client_id)
-                    {
+                    if !sess.detach_client(client_id) {
                         continue;
                     }
-                    if sess.closing.is_none()
-                        && keep_sessions.iter().any(|sid| sid == &sess.session_id)
+                    // 若仍有其他客户端（如 tinc-web 或另一桌面窗口）订阅该会话，只解除本客户端订阅，绝不误杀。
+                    if sess.is_attached() {
+                        continue;
+                    }
+                    if sess.closing.is_some()
+                        || !keep_sessions.iter().any(|sid| sid == &sess.session_id)
                     {
-                        sess.attached = None;
-                        sess.pasting = None;
-                    } else {
                         sess.initiate_kill();
                     }
                 }
@@ -674,7 +669,7 @@ impl DaemonServer {
                 kill_busy_unclaimed,
             } => {
                 for sess in self.sessions.values_mut() {
-                    if sess.attached.is_some() || sess.closing.is_some() {
+                    if sess.is_attached() || sess.closing.is_some() {
                         continue;
                     }
                     if keep_sessions.iter().any(|sid| sid == &sess.session_id) {
@@ -769,6 +764,10 @@ impl DaemonServer {
                             .filter(|r| !r.is_empty())
                             .map(|r| PathBuf::from(std::ffi::OsStr::from_bytes(&r)));
                         let record_save = record_path.is_some();
+                        let spawn_role = self
+                            .clients
+                            .get(&client_id)
+                            .map_or(AttachRole::Desktop, |c| c.default_role);
                         self.sessions.insert(
                             sid.clone(),
                             Session {
@@ -776,11 +775,17 @@ impl DaemonServer {
                                 term,
                                 master: Some(master),
                                 child_pid: Some(child_pid),
-                                attached: Some((client_id, tab)),
-                                credit: true,
+                                subscribers: vec![Subscriber {
+                                    client_id,
+                                    tab,
+                                    role: spawn_role,
+                                    credit: true,
+                                    needs_full: false,
+                                }],
                                 eof: false,
                                 input: VecDeque::new(),
                                 pasting: None,
+                                pasting_owner: None,
                                 title: String::new(),
                                 cwd: effective_cwd,
                                 last_status: None,
@@ -819,22 +824,27 @@ impl DaemonServer {
             }
             ToHelper::Input { tab, bytes, rest } => {
                 if let Some(sess) = self.session_for_tab_mut(client_id, tab)
+                    && sess.can_write_input(client_id)
                     && sess.master.is_some()
                     && !sess.eof
-                    && sess.admit_input(bytes.len(), rest)
+                    && sess.admit_input(client_id, bytes.len(), rest)
                 {
                     sess.input.extend(bytes);
                     sess.write_input_nonblocking();
                 }
             }
             ToHelper::Resize { tab, size } => {
-                if let Some(sess) = self.session_for_tab_mut(client_id, tab) {
+                if let Some(sess) = self.session_for_tab_mut(client_id, tab)
+                    && sess.can_resize(client_id)
+                {
                     sess.resize(size);
                 }
             }
             ToHelper::Credit { tab } => {
-                if let Some(sess) = self.session_for_tab_mut(client_id, tab) {
-                    sess.credit = true;
+                if let Some(sess) = self.session_for_tab_mut(client_id, tab)
+                    && let Some(sub) = sess.subscriber_mut(client_id)
+                {
+                    sub.credit = true;
                 }
             }
             ToHelper::History {
@@ -860,12 +870,16 @@ impl DaemonServer {
                 }
             }
             ToHelper::Clear { tab } => {
-                if let Some(sess) = self.session_for_tab_mut(client_id, tab) {
+                if let Some(sess) = self.session_for_tab_mut(client_id, tab)
+                    && sess.can_write_input(client_id)
+                {
                     sess.term.clear();
                 }
             }
             ToHelper::Record { tab, save } => {
-                if let Some(sess) = self.session_for_tab_mut(client_id, tab) {
+                if let Some(sess) = self.session_for_tab_mut(client_id, tab)
+                    && sess.can_write_input(client_id)
+                {
                     if save {
                         sess.record_save = true;
                         sess.flush_record();
@@ -875,12 +889,24 @@ impl DaemonServer {
                 }
             }
             ToHelper::Close { tab } => {
-                if let Some(sess) = self.session_for_tab_mut(client_id, tab) {
+                let mut peers = Vec::new();
+                if let Some(sess) = self.session_for_tab_mut(client_id, tab)
+                    && sess.can_write_input(client_id)
+                {
+                    for sub in &sess.subscribers {
+                        if sub.client_id != client_id {
+                            peers.push((sub.client_id, sub.tab));
+                        }
+                    }
                     sess.initiate_kill();
+                }
+                for (peer_cid, peer_tab) in peers {
+                    self.queue_client_pty(peer_cid, &FromHelper::Disconnected { tab: peer_tab });
                 }
             }
             ToHelper::Stop { tab } => {
                 if let Some(sess) = self.session_for_tab_mut(client_id, tab)
+                    && sess.can_write_input(client_id)
                     && let Some(pid) = sess.child_pid
                 {
                     // SAFETY: 向会话进程组发送 SIGHUP。
@@ -978,10 +1004,10 @@ impl DaemonServer {
             sess.master = None;
             sess.eof = true;
             sess.exited_code = Some(code);
-            if sess.closing.is_none()
-                && let Some((cid, tab)) = sess.attached
-            {
-                notifications.push((cid, tab, code));
+            if sess.closing.is_none() {
+                for sub in &sess.subscribers {
+                    notifications.push((sub.client_id, sub.tab, code));
+                }
             }
         }
         notifications
@@ -999,8 +1025,8 @@ impl DaemonServer {
                     // 再给一个宽限轮次让 waitpid 回收，避免僵尸进程。
                     sess.closing = Some(now + Duration::from_millis(200));
                 }
-            } else if sess.exited_code.is_some() && sess.attached.is_none() {
-                // 已退出且无人附加的空壳会话直接回收，避免阻止守护进程 60s 空闲自退。
+            } else if sess.exited_code.is_some() && !sess.is_attached() {
+                // 已退出且无人附加的空壳会话直接回收，避免阻止守护进程空闲自退。
                 to_remove.push(sid.clone());
             }
         }
@@ -1045,35 +1071,89 @@ impl DaemonServer {
             if let Some(b) = &blocks {
                 sess.last_blocks.clone_from(b);
             }
-            // 退出时最后一批输出不会再触发新的 Credit；即使当前 credit=false 或同步输出未结束，
-            // 也要在 `Exited` 之前把最终增量帧取出来，避免自动关窗前丢失最后输出。
-            let exiting = sess.exited_code.is_some();
-            let frame = if sess.attached.is_some()
-                && (sess.credit || exiting)
-                && (!sess.term.syncing() || exiting)
-            {
-                sess.term.take_frame()
-            } else {
-                // Detached 时保持终端状态最新，但丢弃中间帧 delta（附加时会下发全屏快照）。
-                if sess.attached.is_none() {
-                    let _ = sess.term.take_frame();
-                }
-                None
-            };
 
-            let Some((cid, tab)) = sess.attached else {
+            if !sess.is_attached() {
+                // Detached 时保持终端状态最新，但丢弃中间帧 delta（附加时会下发全屏快照）。
+                let _ = sess.term.take_frame();
                 continue;
-            };
-            for event in events {
-                outgoing.push((cid, FromHelper::Event { tab, event }));
+            }
+
+            for event in &events {
+                for sub in &sess.subscribers {
+                    outgoing.push((
+                        sub.client_id,
+                        FromHelper::Event {
+                            tab: sub.tab,
+                            event: event.clone(),
+                        },
+                    ));
+                }
             }
             if let Some(blocks) = blocks {
                 let early = sess.term.renumbered();
-                outgoing.push((cid, FromHelper::Blocks { tab, blocks, early }));
+                for sub in &sess.subscribers {
+                    outgoing.push((
+                        sub.client_id,
+                        FromHelper::Blocks {
+                            tab: sub.tab,
+                            blocks: blocks.clone(),
+                            early,
+                        },
+                    ));
+                }
             }
-            if let Some(frame) = frame {
-                sess.credit = false;
-                outgoing.push((cid, FromHelper::Frame { tab, frame }));
+
+            // 退出时最后一批输出不会再触发新的 Credit；即使当前 credit=false 或同步输出未结束，
+            // 也要在 `Exited` 之前把最终增量帧取出来，避免自动关窗前丢失最后输出。
+            let exiting = sess.exited_code.is_some();
+            if !sess.term.syncing() || exiting {
+                let any_delta_ready = sess
+                    .subscribers
+                    .iter()
+                    .any(|s| !s.needs_full && (s.credit || exiting));
+                if any_delta_ready && let Some(frame) = sess.term.take_frame() {
+                    for sub in &mut sess.subscribers {
+                        if sub.needs_full {
+                            continue;
+                        }
+                        if sub.credit || exiting {
+                            sub.credit = false;
+                            outgoing.push((
+                                sub.client_id,
+                                FromHelper::Frame {
+                                    tab: sub.tab,
+                                    frame: frame.clone(),
+                                },
+                            ));
+                        } else {
+                            // 慢客户端暂未归还 Credit：不积压历史帧队列，仅标记待全量快照追平（O(1) 内存）。
+                            sub.needs_full = true;
+                        }
+                    }
+                }
+
+                let any_catchup = sess
+                    .subscribers
+                    .iter()
+                    .any(|s| s.needs_full && (s.credit || exiting));
+                if any_catchup {
+                    // `build_full_snapshot_frame` 只读当前终端全屏状态，不消费 `term.take_frame()`，
+                    // 避免吞掉尚未下发给其他订阅者的增量脏行。
+                    let snap = sess.build_full_snapshot_frame();
+                    for sub in &mut sess.subscribers {
+                        if sub.needs_full && (sub.credit || exiting) {
+                            sub.needs_full = false;
+                            sub.credit = false;
+                            outgoing.push((
+                                sub.client_id,
+                                FromHelper::Frame {
+                                    tab: sub.tab,
+                                    frame: snap.clone(),
+                                },
+                            ));
+                        }
+                    }
+                }
             }
         }
         for (cid, msg) in outgoing {
@@ -1101,8 +1181,8 @@ impl DaemonServer {
             if sess.last_process.as_ref() != Some(&found) {
                 let name = crate::protocol::encode_process_name(&found.1, found.2);
                 sess.last_process = Some(found);
-                if let Some((cid, tab)) = sess.attached {
-                    updates.push((cid, tab, name));
+                for sub in &sess.subscribers {
+                    updates.push((sub.client_id, sub.tab, name.clone()));
                 }
             }
         }
@@ -1145,7 +1225,7 @@ impl DaemonServer {
                     sess.write_input_nonblocking();
                 }
                 if pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0 {
-                    let budget = if sess.attached.is_some() && sess.credit {
+                    let budget = if sess.subscribers.iter().any(|s| s.credit) {
                         READ_BUDGET
                     } else {
                         BACKGROUND_BUDGET
@@ -1208,12 +1288,9 @@ impl DaemonServer {
             .collect();
         for cid in closed {
             self.clients.remove(&cid);
-            // 客户端断开仅解除附加，绝不杀掉任何受管终端进程！
+            // 客户端断开仅解除自身订阅，绝不杀掉任何受管终端进程，也不影响其他并发订阅者！
             for sess in self.sessions.values_mut() {
-                if sess.attached.is_some_and(|(c, _)| c == cid) {
-                    sess.attached = None;
-                    sess.pasting = None;
-                }
+                sess.detach_client(cid);
             }
         }
     }

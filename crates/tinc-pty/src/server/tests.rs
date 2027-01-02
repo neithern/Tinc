@@ -11,12 +11,13 @@ use winc_pty::Terminal;
 use winc_pty::client::Poll;
 use winc_pty::protocol::{FromHelper, Size, ToHelper};
 
-use super::session::{MAX_RECORD_BYTES, PasteBatch, Session, admit};
+use super::session::{MAX_RECORD_BYTES, PasteBatch, Session, Subscriber, admit};
 use super::spawn::resolve_spawn_cwd;
 use super::{DaemonServer, ServerConfig, run_server};
 use crate::client::DaemonClient;
 use crate::protocol::{
-    CtrlRequest, CtrlResponse, FrameDecoder, RawFrame, decode_ctrl_response, decode_pty_message,
+    AttachRole, CtrlRequest, CtrlResponse, FrameDecoder, RawFrame, decode_ctrl_response,
+    decode_pty_message,
 };
 
 fn make_test_session(
@@ -26,16 +27,26 @@ fn make_test_session(
     record_path: Option<PathBuf>,
 ) -> Session {
     let record_save = record_path.is_some();
+    let subscribers = attached
+        .map(|(client_id, tab)| Subscriber {
+            client_id,
+            tab,
+            role: AttachRole::Desktop,
+            credit: true,
+            needs_full: false,
+        })
+        .into_iter()
+        .collect();
     Session {
         session_id: sid.to_owned(),
         term: Terminal::new(80, 24, 100),
         master: None,
         child_pid: None,
-        attached,
-        credit: true,
+        subscribers,
         eof: exited_code.is_some(),
         input: VecDeque::new(),
         pasting: None,
+        pasting_owner: None,
         title: String::new(),
         cwd: String::new(),
         last_status: None,
@@ -645,7 +656,7 @@ fn exited_is_queued_after_final_frame_for_short_lived_child() {
     let mut sess = make_test_session("exit-order", Some((1, 1)), None, None);
     sess.child_pid = Some(child.id() as libc::pid_t);
     // 模拟尚未被 Credit 取走的最后一批终端输出：退出末帧也必须先于 Exited 下发。
-    sess.credit = false;
+    sess.subscriber_mut(1).unwrap().credit = false;
     sess.term.feed(b"FINAL_MARKER\r\n");
     srv.sessions.insert("exit-order".to_owned(), sess);
 
@@ -842,7 +853,7 @@ fn attach_and_detach_respect_session_ownership() {
     srv.clients.insert(1, ClientConn::new(s1));
     srv.clients.insert(2, ClientConn::new(s2));
 
-    let attach = |tab: u16| CtrlRequest::Attach {
+    let attach = |tab: u16, role: AttachRole| CtrlRequest::Attach {
         request_id: 100,
         session_id: "own-1".to_owned(),
         tab,
@@ -850,10 +861,11 @@ fn attach_and_detach_respect_session_ownership() {
         rows: 24,
         pixel_w: 0,
         pixel_h: 0,
+        role,
     };
 
     // 客户端 1 先附加会话。
-    srv.handle_ctrl_request(1, attach(1));
+    srv.handle_ctrl_request(1, attach(1, AttachRole::Desktop));
     srv.flush_all_clients();
     let (_pty1, ctrl1) = read_from_peer(&mut p1);
     assert!(
@@ -863,30 +875,25 @@ fn attach_and_detach_respect_session_ownership() {
         ),
         "owner attach should succeed: {ctrl1:?}"
     );
-    assert_eq!(srv.sessions["own-1"].attached, Some((1, 1)));
+    assert_eq!(srv.sessions["own-1"].subscribers.len(), 1);
+    assert!(srv.sessions["own-1"].has_subscriber_tab(1, 1));
 
-    // 客户端 2 不能静默抢走已附加的会话；拒绝且归属保持不变。
-    srv.handle_ctrl_request(2, attach(2));
+    // v6 多客户端并发订阅：客户端 2 可直接以 Secondary 附着，不踢掉客户端 1。
+    srv.handle_ctrl_request(2, attach(2, AttachRole::Secondary));
     srv.flush_all_clients();
     let (_pty2, ctrl2) = read_from_peer(&mut p2);
-    assert_eq!(
-        ctrl2.len(),
-        1,
-        "non-owner attach should produce one response: {ctrl2:?}"
+    assert!(
+        matches!(
+            ctrl2.as_slice(),
+            [CtrlResponse::AttachResult { result: Ok(()), .. }, ..]
+        ),
+        "secondary concurrent attach should succeed: {ctrl2:?}"
     );
-    match &ctrl2[0] {
-        CtrlResponse::AttachResult {
-            session_id,
-            result: Err(crate::protocol::AttachError::AlreadyAttached),
-            ..
-        } => {
-            assert_eq!(session_id, "own-1");
-        }
-        other => panic!("expected rejected AttachResult, got {other:?}"),
-    }
-    assert_eq!(srv.sessions["own-1"].attached, Some((1, 1)));
+    assert_eq!(srv.sessions["own-1"].subscribers.len(), 2);
+    assert!(srv.sessions["own-1"].has_subscriber_tab(1, 1));
+    assert!(srv.sessions["own-1"].has_subscriber_tab(2, 2));
 
-    // 客户端 2 的 Detach 不能清掉客户端 1 的归属。
+    // 客户端 2 的 Detach 仅解绑自身，绝不影响客户端 1。
     srv.handle_ctrl_request(
         2,
         CtrlRequest::Detach {
@@ -897,12 +904,36 @@ fn attach_and_detach_respect_session_ownership() {
     srv.flush_all_clients();
     let (_pty2, ctrl2) = read_from_peer(&mut p2);
     assert!(
-        matches!(ctrl2.as_slice(), [CtrlResponse::Ack { request_id: 41, ok: false, reason: Some(reason) }] if reason.contains("another client")),
-        "non-owner detach should be rejected: {ctrl2:?}"
+        matches!(
+            ctrl2.as_slice(),
+            [CtrlResponse::Ack {
+                request_id: 41,
+                ok: true,
+                ..
+            }]
+        ),
+        "subscribed client detach should succeed: {ctrl2:?}"
     );
-    assert_eq!(srv.sessions["own-1"].attached, Some((1, 1)));
+    assert_eq!(srv.sessions["own-1"].subscribers.len(), 1);
+    assert!(srv.sessions["own-1"].has_subscriber_tab(1, 1));
 
-    // 当前 owner 可以 Detach；之后客户端 2 才可附加。
+    // 未订阅客户端再次 Detach 不得清掉客户端 1。
+    srv.handle_ctrl_request(
+        2,
+        CtrlRequest::Detach {
+            session_id: "own-1".to_owned(),
+            request_id: 410,
+        },
+    );
+    srv.flush_all_clients();
+    let (_pty2, ctrl2) = read_from_peer(&mut p2);
+    assert!(
+        matches!(ctrl2.as_slice(), [CtrlResponse::Ack { request_id: 410, ok: false, reason: Some(reason) }] if reason.contains("another client")),
+        "non-subscriber detach should be rejected: {ctrl2:?}"
+    );
+    assert!(srv.sessions["own-1"].has_subscriber_tab(1, 1));
+
+    // 客户端 1 Detach 后会话变为未附加状态。
     srv.handle_ctrl_request(
         1,
         CtrlRequest::Detach {
@@ -923,31 +954,20 @@ fn attach_and_detach_respect_session_ownership() {
         ),
         "owner detach should succeed: {ctrl1:?}"
     );
-    assert_eq!(srv.sessions["own-1"].attached, None);
-    // 新所有者附加时必须清除上一批残留的粘贴接纳状态。
-    srv.sessions.get_mut("own-1").unwrap().pasting = Some(PasteBatch {
-        admitted: false,
-        remaining: 1,
-    });
+    assert!(!srv.sessions["own-1"].is_attached());
 
-    srv.handle_ctrl_request(2, attach(2));
+    // 粘贴批次属主校验：旧客户端 Detach 不得清除新客户端的活跃粘贴批次。
+    srv.handle_ctrl_request(2, attach(2, AttachRole::Desktop));
     srv.flush_all_clients();
-    let (_pty2, ctrl2) = read_from_peer(&mut p2);
-    assert!(
-        matches!(
-            ctrl2.as_slice(),
-            [CtrlResponse::AttachResult { result: Ok(()), .. }, ..]
-        ),
-        "attach after owner detach should succeed: {ctrl2:?}"
-    );
-    assert_eq!(srv.sessions["own-1"].attached, Some((2, 2)));
-    assert_eq!(srv.sessions["own-1"].pasting, None);
-
-    // 旧 owner 迟到的 Detach 不得清掉新 owner。
-    srv.sessions.get_mut("own-1").unwrap().pasting = Some(PasteBatch {
-        admitted: true,
-        remaining: 7,
-    });
+    let _ = read_from_peer(&mut p2);
+    {
+        let sess = srv.sessions.get_mut("own-1").unwrap();
+        sess.pasting = Some(PasteBatch {
+            admitted: true,
+            remaining: 7,
+        });
+        sess.pasting_owner = Some(2);
+    }
     srv.handle_ctrl_request(
         1,
         CtrlRequest::Detach {
@@ -961,13 +981,13 @@ fn attach_and_detach_respect_session_ownership() {
         matches!(ctrl1.as_slice(), [CtrlResponse::Ack { request_id: 43, ok: false, reason: Some(reason) }] if reason.contains("another client")),
         "stale owner detach should be rejected: {ctrl1:?}"
     );
-    assert_eq!(srv.sessions["own-1"].attached, Some((2, 2)));
+    assert!(srv.sessions["own-1"].has_subscriber_tab(2, 2));
     assert!(
         srv.sessions["own-1"].pasting.is_some(),
         "non-owner detach must not reset the owner's active paste batch"
     );
 
-    // 当前 owner Detach 成功时清除粘贴批次状态。
+    // 当前订阅者 Detach 成功时清除其粘贴批次状态。
     srv.handle_ctrl_request(
         2,
         CtrlRequest::Detach {
@@ -988,20 +1008,24 @@ fn attach_and_detach_respect_session_ownership() {
         ),
         "owner detach should succeed: {ctrl2:?}"
     );
-    assert_eq!(srv.sessions["own-1"].attached, None);
+    assert!(!srv.sessions["own-1"].is_attached());
     assert_eq!(srv.sessions["own-1"].pasting, None);
 
-    // 客户端断开连接同样会清除粘贴批次状态。
-    srv.handle_ctrl_request(2, attach(2));
+    // 客户端断开连接同样会清除其粘贴批次状态。
+    srv.handle_ctrl_request(2, attach(2, AttachRole::Desktop));
     srv.flush_all_clients();
     let _ = read_from_peer(&mut p2);
-    srv.sessions.get_mut("own-1").unwrap().pasting = Some(PasteBatch {
-        admitted: false,
-        remaining: 9,
-    });
+    {
+        let sess = srv.sessions.get_mut("own-1").unwrap();
+        sess.pasting = Some(PasteBatch {
+            admitted: false,
+            remaining: 9,
+        });
+        sess.pasting_owner = Some(2);
+    }
     srv.clients.get_mut(&2).unwrap().closed = true;
     srv.drop_closed_clients();
-    assert_eq!(srv.sessions["own-1"].attached, None);
+    assert!(!srv.sessions["own-1"].is_attached());
     assert_eq!(srv.sessions["own-1"].pasting, None);
 }
 
@@ -1029,6 +1053,7 @@ fn attach_and_resize_clamp_unreasonable_terminal_sizes() {
             rows: u16::MAX,
             pixel_w: 0,
             pixel_h: 0,
+            role: AttachRole::Desktop,
         },
     );
     srv.flush_all_clients();
@@ -1183,6 +1208,7 @@ fn attach_snapshot_requires_credit_before_delta() {
             rows: 24,
             pixel_w: 0,
             pixel_h: 0,
+            role: AttachRole::Desktop,
         },
     );
     srv.flush_all_clients();
@@ -1284,11 +1310,197 @@ fn release_client_detaches_kept_sessions_and_kills_rest_without_touching_other_c
     ));
 
     // 保活清单中的会话已干净分离，未在清单中的同客户端会话已进入 closing，其他客户端会话完全不受影响。
-    assert_eq!(srv.sessions["c1-keep"].attached, None);
+    assert!(!srv.sessions["c1-keep"].is_attached());
     assert!(srv.sessions["c1-keep"].closing.is_none());
     assert!(srv.sessions["c1-idle"].closing.is_some());
-    assert_eq!(srv.sessions["c2-live"].attached, Some((2, 1)));
+    assert!(srv.sessions["c2-live"].has_subscriber_tab(2, 1));
     assert!(srv.sessions["c2-live"].closing.is_none());
+}
+
+#[test]
+fn multi_client_fanout_backpressure_catchup_and_desktop_resize_priority() {
+    use super::conn::ClientConn;
+
+    let (s1, mut p1) = UnixStream::pair().expect("desktop pair");
+    let (s2, mut p2) = UnixStream::pair().expect("web pair");
+    s1.set_nonblocking(true).unwrap();
+    s2.set_nonblocking(true).unwrap();
+    p1.set_nonblocking(true).unwrap();
+    p2.set_nonblocking(true).unwrap();
+
+    let mut srv = DaemonServer::new(Duration::from_secs(60));
+    srv.sessions.insert(
+        "shared-1".to_owned(),
+        make_test_session("shared-1", None, None, None),
+    );
+    srv.clients.insert(1, ClientConn::new(s1));
+    srv.clients.insert(2, ClientConn::new(s2));
+
+    // 1. Desktop (client 1, tab 1) 以 100x30 附着。
+    srv.handle_ctrl_request(
+        1,
+        CtrlRequest::Attach {
+            request_id: 1,
+            session_id: "shared-1".to_owned(),
+            tab: 1,
+            cols: 100,
+            rows: 30,
+            pixel_w: 0,
+            pixel_h: 0,
+            role: AttachRole::Desktop,
+        },
+    );
+    srv.flush_all_clients();
+    let _ = read_from_peer(&mut p1);
+    assert_eq!((srv.sessions["shared-1"].cols, srv.sessions["shared-1"].rows), (100, 30));
+
+    // 2. Secondary (client 2, tab 7) 以 60x20 并发附着：桌面窗口尺寸优先，不改写 PTY 尺寸！
+    srv.handle_ctrl_request(
+        2,
+        CtrlRequest::Attach {
+            request_id: 2,
+            session_id: "shared-1".to_owned(),
+            tab: 7,
+            cols: 60,
+            rows: 20,
+            pixel_w: 0,
+            pixel_h: 0,
+            role: AttachRole::Secondary,
+        },
+    );
+    srv.flush_all_clients();
+    let _ = read_from_peer(&mut p2);
+    assert_eq!(
+        (srv.sessions["shared-1"].cols, srv.sessions["shared-1"].rows),
+        (100, 30),
+        "secondary attach must not resize while desktop subscriber is present"
+    );
+
+    // Secondary 主动发 Resize 也被桌面优先策略拦截。
+    srv.handle_pty_message(
+        2,
+        ToHelper::Resize {
+            tab: 7,
+            size: Size {
+                cols: 50,
+                rows: 15,
+                width: 0,
+                height: 0,
+            },
+        },
+    );
+    assert_eq!((srv.sessions["shared-1"].cols, srv.sessions["shared-1"].rows), (100, 30));
+
+    // 3. 仅客户端 1 归还 Credit（客户端 2 背压未归还）：终端输出后客户端 1 收到增量帧，客户端 2 标记 needs_full。
+    srv.handle_pty_message(1, ToHelper::Credit { tab: 1 });
+    srv.sessions
+        .get_mut("shared-1")
+        .unwrap()
+        .term
+        .feed(b"FAST_DELTA_LINE\r\n");
+    srv.dispatch_session_outputs();
+    srv.flush_all_clients();
+
+    let (pty1, _) = read_from_peer(&mut p1);
+    assert!(
+        pty1.iter().any(|m| matches!(
+            m,
+            FromHelper::Frame { tab: 1, frame }
+                if frame.lines.iter().any(|(_, l)| l.text.contains("FAST_DELTA_LINE"))
+        )),
+        "desktop fast client must receive delta frame: {pty1:?}"
+    );
+    let (pty2_before, _) = read_from_peer(&mut p2);
+    assert!(
+        pty2_before.is_empty(),
+        "backpressured secondary client must not receive frame before Credit"
+    );
+    assert!(srv.sessions["shared-1"].subscriber(2).unwrap().needs_full);
+
+    // 4. 客户端 2 随后归还 Credit（即使此时无新 PTY 输出），立即收到全屏追平快照！
+    srv.handle_pty_message(2, ToHelper::Credit { tab: 7 });
+    srv.dispatch_session_outputs();
+    srv.flush_all_clients();
+    let (pty2_after, _) = read_from_peer(&mut p2);
+    assert!(
+        pty2_after.iter().any(|m| matches!(
+            m,
+            FromHelper::Frame { tab: 7, frame }
+                if frame.full && frame.lines.iter().any(|(_, l)| l.text.contains("FAST_DELTA_LINE"))
+        )),
+        "secondary client must catch up with full snapshot on Credit: {pty2_after:?}"
+    );
+    assert!(!srv.sessions["shared-1"].subscriber(2).unwrap().needs_full);
+
+    // 5. Desktop 客户端退出并发送 ReleaseClient(keep=[])：因 Secondary 仍在订阅，绝不误杀会话！
+    srv.handle_ctrl_request(
+        1,
+        CtrlRequest::ReleaseClient {
+            request_id: 99,
+            keep_sessions: Vec::new(),
+        },
+    );
+    assert!(srv.sessions["shared-1"].closing.is_none());
+    assert!(!srv.sessions["shared-1"].has_subscriber_tab(1, 1));
+    assert!(srv.sessions["shared-1"].has_subscriber_tab(2, 7));
+
+    // 6. Desktop 离场后，Secondary 获得尺寸控制权，Resize 立即生效！
+    srv.handle_pty_message(
+        2,
+        ToHelper::Resize {
+            tab: 7,
+            size: Size {
+                cols: 72,
+                rows: 22,
+                width: 0,
+                height: 0,
+            },
+        },
+    );
+    assert_eq!((srv.sessions["shared-1"].cols, srv.sessions["shared-1"].rows), (72, 22));
+
+    // 7. Observer 只读角色附着后不得关闭会话；显式 Kill 必须向其他订阅者下发 Disconnected。
+    let (s3, mut p3) = UnixStream::pair().expect("observer pair");
+    s3.set_nonblocking(true).unwrap();
+    p3.set_nonblocking(true).unwrap();
+    srv.clients.insert(3, ClientConn::new(s3));
+    srv.handle_ctrl_request(
+        3,
+        CtrlRequest::Attach {
+            request_id: 103,
+            session_id: "shared-1".to_owned(),
+            tab: 9,
+            cols: 40,
+            rows: 10,
+            pixel_w: 0,
+            pixel_h: 0,
+            role: AttachRole::Observer,
+        },
+    );
+    srv.flush_all_clients();
+    let _ = read_from_peer(&mut p3);
+    assert_eq!((srv.sessions["shared-1"].cols, srv.sessions["shared-1"].rows), (72, 22));
+
+    srv.handle_pty_message(3, ToHelper::Close { tab: 9 });
+    assert!(
+        srv.sessions["shared-1"].closing.is_none(),
+        "observer Close must be ignored"
+    );
+
+    srv.handle_ctrl_request(
+        2,
+        CtrlRequest::Kill {
+            session_id: "shared-1".to_owned(),
+            request_id: 104,
+        },
+    );
+    srv.flush_all_clients();
+    let (pty3, _) = read_from_peer(&mut p3);
+    assert!(
+        pty3.iter()
+            .any(|m| matches!(m, FromHelper::Disconnected { tab: 9 })),
+        "peer subscriber must receive Disconnected on Kill: {pty3:?}"
+    );
 }
 
 #[test]

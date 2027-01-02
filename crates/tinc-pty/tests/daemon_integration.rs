@@ -383,3 +383,86 @@ fn stdio_pipe_mode_spawn_and_exit() {
     client.send(&ToHelper::Close { tab: 1 });
     drop(client);
 }
+
+#[test]
+fn daemon_multi_client_concurrent_attach_and_release_isolation() {
+    use tinc_pty::protocol::AttachRole;
+
+    let tmp = TempDirGuard::new("multi");
+    let sock = tmp.path().join("daemon.sock");
+    let daemon = ChildGuard::spawn_daemon(&sock, 0);
+
+    let desktop = connect_with_retry(&sock, Duration::from_secs(3));
+    desktop.hello(Duration::from_secs(2)).expect("desktop hello");
+    let size = Size {
+        cols: 100,
+        rows: 30,
+        width: 0,
+        height: 0,
+    };
+    desktop
+        .send(&spawn_sh_msg(1, tmp.path(), size))
+        .expect("spawn sh");
+    let sid = wait_session_created(&desktop, 1, Duration::from_secs(3));
+
+    // Web (Secondary) 并发附着同一会话（尝试缩小尺寸不得覆盖桌面 100x30）。
+    let web = connect_with_retry(&sock, Duration::from_secs(3));
+    web.hello(Duration::from_secs(2)).expect("web hello");
+    web.attach_with_role(
+        &sid,
+        9,
+        Size {
+            cols: 60,
+            rows: 20,
+            width: 0,
+            height: 0,
+        },
+        AttachRole::Secondary,
+        Duration::from_secs(2),
+    )
+    .expect("secondary attach must succeed concurrently");
+
+    let list = web.list_sessions(Duration::from_secs(2)).expect("list");
+    assert_eq!(list.len(), 1);
+    assert_eq!((list[0].cols, list[0].rows), (100, 30));
+
+    // 从 Web 端发送输入，桌面端和 Web 端都收到实时输出。
+    web.send(&ToHelper::Credit { tab: 9 }).expect("web credit");
+    web.send(&ToHelper::Input {
+        tab: 9,
+        bytes: b"echo TINC_MULTI_SYNC_OK\n".to_vec(),
+        rest: 0,
+    })
+    .expect("web input");
+    assert!(
+        wait_for_frame_containing(&desktop, "TINC_MULTI_SYNC_OK", Duration::from_secs(4)),
+        "desktop client must receive output triggered by web client"
+    );
+    assert!(
+        wait_for_frame_containing(&web, "TINC_MULTI_SYNC_OK", Duration::from_secs(4)),
+        "web client must receive output"
+    );
+
+    // 桌面端退出并发送空 keep_sessions：因 Web 仍在线，会话绝不被杀。
+    desktop
+        .release_client(Vec::new(), Duration::from_secs(2))
+        .expect("desktop release");
+    drop(desktop);
+
+    web.send(&ToHelper::Input {
+        tab: 9,
+        bytes: b"echo TINC_WEB_STILL_ALIVE\n".to_vec(),
+        rest: 0,
+    })
+    .expect("web input after desktop exit");
+    assert!(
+        wait_for_frame_containing(&web, "TINC_WEB_STILL_ALIVE", Duration::from_secs(4)),
+        "session must stay alive for web client after desktop release"
+    );
+
+    web.kill(&sid, Duration::from_secs(2)).expect("kill");
+    drop(web);
+
+    let status = daemon.wait_exit(Duration::from_secs(6));
+    assert!(status.success(), "daemon exited with {status:?}");
+}

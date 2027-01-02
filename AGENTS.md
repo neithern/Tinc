@@ -14,8 +14,8 @@
   - 内置零依赖 stdio MCP Server（`tinc mcp`，9 个带 `readOnlyHint`/`destructiveHint` 注解的工具）与本地 Unix Socket IPC/CLI（`$TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE`、`TERM_PROGRAM=tinc`）。
   - 语义协议：OSC 133（命令块/折叠/耗时）、OSC 7501（状态/进度/通知）、OSC 1337 / Kitty（内联图片）、OSC 10/11/12/4 配色查询、Mode 2031（`CSI ? 996/997 n` 深浅色查询与切换实时推送）与新建窗格 `COLORFGBG` 环境变量（`15;0` / `0;15`，与终端色板 `is_dark()` 同源）。
   - 独立零 GUI 辅助进程与远端协作：
-    - `crates/tinc-pty/`（`tinc-pty`）：直连 stdio 管道 + `--daemon` 单线程 `poll()` 本地后台保活守护进程（`LocalKeepAlive`: `Off` / `BusyOnly`（默认） / `All`，v5 协议支持 `ReleaseClient` 单帧退出移交、`ReconcileDetached` 启动孤儿对账、结构化 `AttachError` 与内核 `flock` 存活锁）。
-    - `crates/tinc-web/`（`tinc-web`）：独立单二进制浏览器远程网关（默认 `127.0.0.1:7501`，由 `tinc web` 转发），内嵌轻量 Preact + TypeScript + `xterm.js` 前端；支持 `--mode daemon`（直连 `tinc-pty --daemon` 多浏览器保活广播、`winc_pty::ansi::FrameAnsiEncoder` 增量 ANSI 二进制流、Shell Integration 注入、8 套精选主题同步与写入锁）与 `--mode bridge`（通过 `tinc-ipc` 伴生桥接活跃桌面 `$TINC_SOCKET` 供手机/远程监控与审批）；采用回环免密 + 非回环 Argon2id 门禁、`Origin`/`Sec-Fetch-Site` 跨站防护、CSRF 与一次性 WS 票据，并通过独立 `[profile.gateway]`（`panic = "unwind"`）与 `build.rs` 占位资产与桌面端彻底解耦。
+    - `crates/tinc-pty/`（`tinc-pty`）：直连 stdio 管道 + `--daemon` 单线程 `poll()` 本地后台保活守护进程（`LocalKeepAlive`: `Off` / `BusyOnly`（默认） / `All`，v6 协议支持 `AttachRole::{Desktop, Secondary, Observer}` 多客户端并发订阅、「桌面窗口尺寸优先」仲裁、`O(1)` 内存背压自愈追平、`ReleaseClient` 单帧退出移交与共享会话保护、`ReconcileDetached` 启动孤儿对账、结构化 `AttachError` 与内核 `flock` 存活锁）。
+    - `crates/tinc-web/`（`tinc-web`）：独立单二进制无头保活服务与浏览器远程网关（默认 `127.0.0.1:7501`，由 `tinc serve` / `tinc web` 转发），内嵌轻量 Preact + TypeScript + `xterm.js` 前端；支持 `--mode daemon`（以 `AttachRole::Secondary` 并发直连 `tinc-pty --daemon` 多浏览器保活广播、内置无头 `$TINC_SOCKET` IPC 服务支持 CLI/MCP/`watch` 与桌面优先/无头兜底指针策略、可选 `--no-web` 纯无头模式、`winc_pty::ansi::FrameAnsiEncoder` 增量 ANSI 二进制流、Shell Integration 注入、8 套精选主题同步与写入锁）与 `--mode bridge`（通过 `tinc-ipc` 伴生桥接活跃桌面 `$TINC_SOCKET` 供手机/远程监控与审批）；采用回环免密 + 非回环 Argon2id 门禁、`Origin`/`Sec-Fetch-Site` 跨站防护、CSRF 与一次性 WS 票据，并通过独立 `[profile.gateway]`（`panic = "unwind"`）与 `build.rs` 占位资产与桌面端彻底解耦。
     - 远端 Tinc 协作：复用 SSH `ControlMaster` 静默探测远端组件与 Agent、SSH 窗格远端路径按需本地预览（≤10 MiB）、行内 `?` 输出本地 `tinc-pty` 进程内 Markdown 渲染（`OSC 7502`），以及 `cargo xtask remote-pack [--with-web]` Headless 远端工具包打包。
 - **后台保活与原生桌面体验（macOS & Linux）**：
   - 本地终端支持直连 `Pipe` 与内置 `tinc-pty --daemon` 后台保活（`Off` / `BusyOnly` / `All`）；顶栏标签零轨道内边距（`TAB_PILL_HEIGHT = 36.0`、`TAB_GAP = 1.0`），统一标题优先级（`tab.name` > 活跃 Agent > OSC 0/2 > `tab.label()`）；外部会话环境（SSH / Docker / Herdr / Podman / kubectl 等，无论菜单或手动启动）由 `ipc_ops::remote_or_container_env_name` 统一归类，按环境名 FNV-1a 哈希复用上游 `Palette.badges` 前 9 个彩色槽位；本机 `sudo`/`su`/`doas`/`pkexec` 提权会话由 `tinc-pty` 按前台进程 UID（`uid == 0 && self_uid != 0`）识别为 `"Root"` 并固定使用主题危险色 `p.error`：标签背景与浮窗格子统一染色（深浅主题均激活 `0.25` / 非激活 `0.15`），窗格外框统一绘制 1px 同色圆角细边框（激活 `0.55` / 非激活 `0.30`；广播条与底部 OSC 7501 进度条均为离边缘 `2px`、圆角 `1px` 的 `2px` 细条，进度条统一 `p.accent`），标签 Tooltip 与浮窗格子右下角统一标注 `"保活"` / `"Keep-Alive"`。
@@ -54,7 +54,7 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
 2. **其次收口 Tinc 自身共享抽象**，避免跨模块复制粘贴。
 
 ### 现有复用结构
-- **多二进制严格分层**：`crates/tinc-cli`（`tinc`）、`crates/tinc-gui`（`tinc-gui`）、`crates/tinc-pty`（`tinc-pty`）与可选 `crates/tinc-web`（`tinc-web`）完全解耦。CLI 只依赖 `tinc-support`（共享 i18n/手册/Skill/安全路径/零 GUI 主题与环境归类表 `theme_tokens`）、`tinc-ipc`（Socket 客户端/协议类型）及 `winc-json`/`winc-version`，不链接 `tinc-app`、`winit`、`cpui-render/icons`、`tinc-pty` 或 `tokio`/`axum`；GUI 唯一持有 `tinc-app` 与 IPC Server；`tokio`/`axum`/`argon2` 仅隔离在 `crates/tinc-web`，绝不渗入桌面端或 CLI 二进制。
+- **多二进制严格分层**：`crates/tinc-cli`（`tinc`）、`crates/tinc-gui`（`tinc-gui`）、`crates/tinc-pty`（`tinc-pty`）与可选 `crates/tinc-web`（`tinc-web`）完全解耦。CLI 只依赖 `tinc-support`（共享 i18n/手册/Skill/安全路径与 `flock` 锁/零 GUI 主题与环境归类表 `theme_tokens`）、`tinc-ipc`（默认仅编译轻量客户端/协议类型；`server` feature 隔离零 GUI IPC 服务端与 `WatchBroadcaster`，供 `tinc-app` 与 `tinc-web` 共享）及 `winc-json`/`winc-version`，不链接 `tinc-app`、`winit`、`cpui-render/icons`、`tinc-pty` 或 `tokio`/`axum`；`tokio`/`axum`/`argon2` 仅隔离在 `crates/tinc-web`，绝不渗入桌面端或 CLI 二进制。
 - **共享终端与主题能力**：`winc_pty::ansi`（`line_to_ansi` 与 `FrameAnsiEncoder`）由桌面端 `tinc capture --ansi` 与 `tinc-web` 共用；`tinc_support::theme_tokens` 提供无 GUI 依赖的 8 套精选主题纯 RGB 色板、外部环境归类 `remote_or_container_env_name`（与 `tinc-app` 同源）与 9 种内置 Agent 元数据。
 - **外部基础依赖**：直接依赖 `cpui-render`、`cpui-icons`。
 - **内化基础 crate（`crates/winc-*`）**：`winc-pty`、`winc-core`、`winc-emoji`（保留与上游一致的目录结构，便于对照 `winc-diff` 移植修复）。
@@ -69,10 +69,10 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
 ## 4. 模块布局
 
 ### 入口与零 GUI 子包模型
-- `crates/tinc-cli`（`tinc` 二进制）→ 轻量 CLI 客户端：控制子命令经 `tinc-ipc` 访问本地 Socket；`mcp` 运行 stdio JSON-RPC；`skill` / `preview` / `--help` / `--version` 纯本地；`web` 经共享 `locate_sibling_binary` 转发到同目录或 `$TINC_WEB` 下的 `tinc-web`；无参数或路径/`ssh://` 时先 IPC `activate` 唤醒已有实例，失败再启动同目录 `tinc-gui`（`TINC_GUI` 可覆盖）。
-- `crates/tinc-gui`（`tinc-gui` 二进制）→ `tinc_app::run()`（`crates/tinc-app/src/lib.rs`）：进入 `shell::run()` 启动多窗口 `winit` 事件循环，并由 GUI 唯一持有 IPC Server、`TincApp`、`tinc-pty` 与平台依赖。
-- `crates/tinc-support` / `crates/tinc-ipc`：无 GUI 依赖的共享纯数据（i18n、CLI 手册、Agent Skill/MCP 文档、安全路径工具、8 套主题与外部环境表 `theme_tokens`）与 IPC 协议类型/客户端层（支持显式 Socket 路径 `send_request_to` / `stream_request_to`）。
-- `crates/tinc-web`（`tinc-web` 二进制）→ 浏览器远程网关：`src/{config,auth,util,error,bridge,daemon,backend,http,ws,main}.rs`、`build.rs`（无 `web/dist` 时自动写入占位资产不阻塞无 Node 环境的 `clippy`/`test`；`--profile gateway` 或 `TINC_WEB_REQUIRE_DIST=1` 强制校验真实产物）、`web/`（Vite + TypeScript + Preact + `@xterm/xterm`）与 `tests/smoke.sh`。
+- `crates/tinc-cli`（`tinc` 二进制）→ 轻量 CLI 客户端：控制子命令经 `tinc-ipc` 访问本地 Socket；`mcp` 运行 stdio JSON-RPC；`skill` / `preview` / `--help` / `--version` 纯本地；`serve`（默认附带 `--mode daemon`）与 `web` 经共享 `locate_sibling_binary` 转发到同目录或 `$TINC_WEB` 下的 `tinc-web`；无参数或路径/`ssh://` 时先 IPC `activate` 唤醒已有实例，失败再启动同目录 `tinc-gui`（`TINC_GUI` 可覆盖）。
+- `crates/tinc-gui`（`tinc-gui` 二进制）→ `tinc_app::run()`（`crates/tinc-app/src/lib.rs`）：进入 `shell::run()` 启动多窗口 `winit` 事件循环，并持有 `TincApp`、桌面 IPC Server（`AlwaysClaim`）与平台依赖。
+- `crates/tinc-support` / `crates/tinc-ipc`：无 GUI 依赖的共享纯数据（i18n、CLI 手册、Agent Skill/MCP 文档、安全路径与 `flock` 存活锁 `lock`、8 套主题与外部环境表 `theme_tokens`）与 IPC 协议类型/客户端/可选 `server` 服务端层（支持显式 Socket 路径 `send_request_to` / `stream_request_to`、`PointerPolicy::{AlwaysClaim, ClaimIfVacant, Never}` 与独立 `WatchBroadcaster`）。
+- `crates/tinc-web`（`tinc-web` 二进制）→ 无头保活服务与浏览器远程网关：`src/{config,auth,util,error,bridge,daemon,ipc_headless,backend,http,ws,main}.rs`、`build.rs`（无 `web/dist` 时自动写入占位资产不阻塞无 Node 环境的 `clippy`/`test`；`--profile gateway` 或 `TINC_WEB_REQUIRE_DIST=1` 强制校验真实产物）、`web/`（Vite + TypeScript + Preact + `@xterm/xterm`）与 `tests/smoke.sh`。
 
 ### `crates/tinc-app/src/`
 - **多窗口外壳（`shell.rs` & `shell/`）**：
@@ -91,7 +91,7 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
   - `app/settings.rs` & `app/settings/{actions,prefs,lifecycle}.rs` & `app/settings/prefs/{agent_probe,persist}.rs` / `app/palette.rs`（统一多模式命令面板与拼音索引）/ `app/popup_menu.rs`（非 macOS 自绘弹出菜单）/ `app/shortcuts.rs` / `app/keyboard.rs` & `app/keyboard/{on_key,encode,ime,inline_agent,link_hints,settings_nav,shortcuts,tab_hints}.rs` / `app/mouse.rs` / `app/menu_ops.rs` / `app/ipc_ops.rs` / `app/update.rs` & `app/update/{macos,linux,tests}.rs`。
 - **视图与平台桥接**：
   - `view.rs` & `view/{text,widgets,card,chrome,terminal,agent_panel,agent_icons,settings,confirm,tooltip,popup_menu,tests}`；所有水平进度条统一复用 `view::draw_progress_bar` / `draw_progress_bar_colored`（支持 `Some(ratio)` 确定进度与 `None` 不确定态滑动加载），设置页操作行统一复用 `view::settings::widgets::draw_settings_row_progress`，并通过 `app/activity.rs` 的活动指示器注册表统一记录精确矩形、按 CPUI 步进节拍（8 步/圈、每步 125ms）与 `spinner_targets()` 可见性驱动动画帧。
-  - `ipc.rs` & `ipc/{server,client,watch}.rs`（复用 `tinc-ipc` 协议/客户端与 `winc_json::JsonWriter`，短请求线程池与独立单线程 `WatchBroadcaster` 隔离，统一承载 CLI / MCP / `tinc watch` / Linux 单实例唤醒）、`worker.rs`（进程级懒启动常驻 worker 封装）、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`linux.rs` & `linux/{chrome,wayland_dnd,wayland_shadow,x11}.rs`、`paths.rs`；GUI 复用 `tinc-support::{i18n, manual, agent}`。
+  - `ipc.rs` & `ipc/{server,client}.rs`（薄封装复用 `tinc-ipc` `server` feature 的请求解析、短请求线程池与 `WatchBroadcaster`，采用 `PointerPolicy::AlwaysClaim` 桌面优先策略，统一承载 CLI / MCP / `tinc watch` / Linux 单实例唤醒）、`worker.rs`（进程级懒启动常驻 worker 封装）、`agent/{mod,command,setup}.rs`、`macos.rs` & `macos/{menus,quick_terminal,quick_look,appearance,announce}.rs`、`linux.rs` & `linux/{chrome,wayland_dnd,wayland_shadow,x11}.rs`、`paths.rs`；GUI 复用 `tinc-support::{i18n, manual, agent}`。
 
 ### `crates/tinc-pty/src/`
 - `server.rs`：`ServerConfig`、`DaemonServer` 调度与 `run_server` / `run_stdio_pipe` 主循环。

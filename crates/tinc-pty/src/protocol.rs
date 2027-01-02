@@ -21,7 +21,9 @@ use winc_pty::protocol::{IDLE_BUFFER, Message};
 /// v4：新增 `ReleaseClient`（窗口关闭/应用退出单帧移交保活清单并清理其余会话）与
 /// `ReconcileDetached`（启动后对账并清理未认领的空闲/已退出孤儿会话）。
 /// v5：`AttachResult` 改为结构化 `AttachError` 错误码，不再依赖字符串原因。
-pub const PROTOCOL_VERSION: u32 = 5;
+/// v6：`Attach` 新增 `AttachRole`（`Desktop` / `Secondary` / `Observer`）并支持多客户端并发订阅，
+/// 采用「桌面窗口尺寸优先」仲裁与 `O(1)` 内存背压自愈追平。
+pub const PROTOCOL_VERSION: u32 = 6;
 /// `FromHelper::Process.name` 中携带本机提权（`uid == 0`）状态的轻量向后兼容后缀标记。
 const ELEVATED_ROOT_MARKER: &str = "\0root";
 
@@ -89,12 +91,44 @@ impl fmt::Display for ProtocolError {
 
 impl std::error::Error for ProtocolError {}
 
+/// 客户端附加到会话时的角色与尺寸仲裁优先级。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub enum AttachRole {
+    /// 桌面 GUI 客户端（最高尺寸控制权：只要存在桌面订阅者，PTY 行列数由桌面决定）。
+    #[default]
+    Desktop = 0,
+    /// 伴生/无头交互客户端（如 `tinc-web`）：无桌面订阅者时可读写并调整尺寸；有桌面订阅者在场时可读写但不改写 PTY 尺寸。
+    Secondary = 1,
+    /// 只读观察者：仅接收输出帧与事件，忽略输入与尺寸调整。
+    Observer = 2,
+}
+
+impl AttachRole {
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Desktop),
+            1 => Some(Self::Secondary),
+            2 => Some(Self::Observer),
+            _ => None,
+        }
+    }
+}
+
 /// 客户端发往守护进程的控制请求。
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(dead_code)]
 pub enum CtrlRequest {
-    /// 版本握手。
-    Hello { protocol_ver: u32, request_id: u32 },
+    /// 版本握手（携带客户端默认角色，供 `Spawn` 继承并参与「桌面窗口尺寸优先」仲裁）。
+    Hello {
+        protocol_ver: u32,
+        request_id: u32,
+        default_role: AttachRole,
+    },
     /// 查询所有受管会话。
     ListSessions,
     /// 将指定会话附加到当前窗口的 `tab` 编号并同步终端尺寸。
@@ -106,6 +140,7 @@ pub enum CtrlRequest {
         rows: u16,
         pixel_w: u16,
         pixel_h: u16,
+        role: AttachRole,
     },
     /// 仅断开当前窗口对指定会话的附加，保留后台终端进程存活。
     Detach { session_id: String, request_id: u32 },
@@ -455,10 +490,12 @@ pub fn encode_ctrl_request(req: &CtrlRequest, out: &mut Vec<u8>) -> Result<(), P
         CtrlRequest::Hello {
             protocol_ver,
             request_id,
+            default_role,
         } => {
             payload.push(req_tag::HELLO);
             put_u32(&mut payload, *protocol_ver);
             put_u32(&mut payload, *request_id);
+            payload.push(default_role.code());
         }
         CtrlRequest::ListSessions => {
             payload.push(req_tag::LIST_SESSIONS);
@@ -471,6 +508,7 @@ pub fn encode_ctrl_request(req: &CtrlRequest, out: &mut Vec<u8>) -> Result<(), P
             rows,
             pixel_w,
             pixel_h,
+            role,
         } => {
             payload.push(req_tag::ATTACH);
             put_u32(&mut payload, *request_id);
@@ -480,6 +518,7 @@ pub fn encode_ctrl_request(req: &CtrlRequest, out: &mut Vec<u8>) -> Result<(), P
             put_u16(&mut payload, *rows);
             put_u16(&mut payload, *pixel_w);
             put_u16(&mut payload, *pixel_h);
+            payload.push(role.code());
         }
         CtrlRequest::Detach {
             session_id,
@@ -531,6 +570,8 @@ pub fn decode_ctrl_request(payload: &[u8]) -> Result<CtrlRequest, ProtocolError>
         req_tag::HELLO => CtrlRequest::Hello {
             protocol_ver: r.u32()?,
             request_id: r.u32()?,
+            default_role: AttachRole::from_code(r.u8()?)
+                .ok_or(ProtocolError("unknown attach role code"))?,
         },
         req_tag::LIST_SESSIONS => CtrlRequest::ListSessions,
         req_tag::ATTACH => CtrlRequest::Attach {
@@ -541,6 +582,8 @@ pub fn decode_ctrl_request(payload: &[u8]) -> Result<CtrlRequest, ProtocolError>
             rows: r.u16()?,
             pixel_w: r.u16()?,
             pixel_h: r.u16()?,
+            role: AttachRole::from_code(r.u8()?)
+                .ok_or(ProtocolError("unknown attach role code"))?,
         },
         req_tag::DETACH => CtrlRequest::Detach {
             session_id: r.string()?,
@@ -735,6 +778,7 @@ mod tests {
             CtrlRequest::Hello {
                 protocol_ver: PROTOCOL_VERSION,
                 request_id: 1,
+                default_role: AttachRole::Desktop,
             },
             CtrlRequest::ListSessions,
             CtrlRequest::Attach {
@@ -745,6 +789,7 @@ mod tests {
                 rows: 32,
                 pixel_w: 900,
                 pixel_h: 576,
+                role: AttachRole::Secondary,
             },
             CtrlRequest::Detach {
                 session_id: "sess-01".to_owned(),

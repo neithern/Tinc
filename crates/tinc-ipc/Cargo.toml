@@ -11,6 +11,10 @@ repository.workspace = true
 name = "tinc_ipc"
 path = "src/lib.rs"
 
+[features]
+default = []
+server = []
+
 [dependencies]
 tinc-support.workspace = true
 winc-json = { package = "tinc-winc-json", path = "../winc-json" }

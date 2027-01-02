@@ -10,13 +10,16 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use tinc_ipc::{
+    DEFAULT_WAIT_TIMEOUT_MS, JsonWriter, MAX_WAIT_TIMEOUT_MS, WaitCondition, WatchBroadcaster,
+    json_error,
+};
 use tinc_pty::client::DaemonClient;
-use tinc_pty::protocol::{CtrlResponse, decode_process_name};
+use tinc_pty::protocol::{AttachRole, CtrlResponse, decode_process_name};
 use tinc_support::theme_tokens::{detect_builtin_agent, remote_or_container_env_name};
 use tokio::sync::broadcast;
-use winc_json::JsonWriter;
 use winc_pty::ansi::FrameAnsiEncoder;
 use winc_pty::client::Poll;
 use winc_pty::protocol::{
@@ -65,6 +68,8 @@ struct ManagedPane {
     ended: Option<i32>,
     screen: Vec<Line>,
     history: VecDeque<Line>,
+    /// `tinc-pty` 报告的绝对行坐标范围 `(history_start, history_end)`（屏幕首行位于 `history_range.1`）。
+    history_range: (u64, u64),
     cursor: Cursor,
     modes: Modes,
     encoder: FrameAnsiEncoder,
@@ -96,6 +101,7 @@ impl ManagedPane {
             ended: None,
             screen: vec![Line::default(); usize::from(rows)],
             history: VecDeque::new(),
+            history_range: (0, 0),
             cursor: Cursor::default(),
             modes: Modes::default(),
             encoder: FrameAnsiEncoder::new(),
@@ -175,7 +181,24 @@ impl ManagedPane {
 
         self.cursor = frame.cursor;
         self.modes = frame.modes;
+        self.history_range = frame.history;
         self.encoder.encode_frame(frame)
+    }
+
+    fn line_at(&self, abs: u64) -> Option<&Line> {
+        let screen_start = self.history_range.1;
+        if abs >= screen_start {
+            return self.screen.get((abs - screen_start) as usize);
+        }
+        let cached_start = screen_start.saturating_sub(self.history.len() as u64);
+        if abs >= cached_start {
+            return self.history.get((abs - cached_start) as usize);
+        }
+        None
+    }
+
+    fn last_finished_block_id(&self) -> Option<u32> {
+        self.blocks.iter().rev().find(|b| b.exit.is_some()).map(|b| b.id)
     }
 
     fn snapshot_ansi(&self) -> Vec<u8> {
@@ -203,11 +226,32 @@ impl ManagedPane {
     }
 }
 
+/// 窗格状态变更事件类型（供无头 `wait` 与 `watch` 使用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WaitEvent {
+    Status,
+    Blocks,
+    Exited,
+    Disconnected,
+    Closed,
+}
+
+struct PaneWaiter {
+    id: u64,
+    pane: u16,
+    until: WaitCondition,
+    baseline_block_id: Option<u32>,
+    deadline: Instant,
+    reply: std::sync::mpsc::Sender<String>,
+}
+
 struct HubState {
     panes: BTreeMap<u16, ManagedPane>,
     next_tab: u16,
     active_pane: Option<u16>,
     history_req_seq: u32,
+    waiters: Vec<PaneWaiter>,
+    next_waiter_id: u64,
 }
 
 impl HubState {
@@ -233,6 +277,10 @@ pub struct DaemonHub {
     default_scrollback: u32,
     /// 当前是否处于深色主题（用于新建窗格注入 `COLORFGBG`）。
     is_dark: AtomicBool,
+    /// 无头 `$TINC_SOCKET` 路径（启用无头 IPC 后写入新派生窗格环境变量）。
+    ipc_socket: Mutex<Option<PathBuf>>,
+    /// 无头 `tinc watch` 事件广播器句柄。
+    watcher: Mutex<Option<WatchBroadcaster>>,
 }
 
 impl DaemonHub {
@@ -258,9 +306,10 @@ impl DaemonHub {
             cv.notify_one();
         });
 
-        let client = Arc::new(DaemonClient::connect_or_spawn_with_wake(
+        let client = Arc::new(DaemonClient::connect_or_spawn_with_wake_and_role(
             &pty_bin,
             Some(wake_fn),
+            AttachRole::Secondary,
         )?);
         let (events, _) = broadcast::channel(256);
 
@@ -271,6 +320,8 @@ impl DaemonHub {
                 next_tab: 1,
                 active_pane: None,
                 history_req_seq: 1,
+                waiters: Vec::new(),
+                next_waiter_id: 1,
             })),
             events,
             wake_pair,
@@ -278,6 +329,8 @@ impl DaemonHub {
             shutdown: AtomicBool::new(false),
             default_scrollback: defaults.scrollback.max(100),
             is_dark: AtomicBool::new(defaults.theme_mode != "light"),
+            ipc_socket: Mutex::new(None),
+            watcher: Mutex::new(None),
         });
 
         let initial_theme = if defaults.theme_mode == "light" {
@@ -286,32 +339,42 @@ impl DaemonHub {
             defaults.dark_theme.as_str()
         };
         hub.apply_theme_by_id(initial_theme);
-        hub.adopt_detached_sessions();
+        hub.adopt_existing_sessions();
         hub.spawn_pump_thread();
         Ok(hub)
     }
 
-    fn adopt_detached_sessions(&self) {
+    fn adopt_existing_sessions(&self) {
         let Ok(list) = self.client.list_sessions(Duration::from_secs(2)) else {
             return;
         };
         for info in list {
-            if info.attached {
-                continue;
-            }
             let tab = {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if st
+                    .panes
+                    .values()
+                    .any(|p| p.session_id.as_deref() == Some(info.session_id.as_str()))
+                {
+                    continue;
+                }
                 st.alloc_tab()
             };
             let size = Size {
-                cols: info.cols.max(80),
-                rows: info.rows.max(24),
+                cols: info.cols.max(1),
+                rows: info.rows.max(1),
                 width: 0,
                 height: 0,
             };
             if self
                 .client
-                .attach(&info.session_id, tab, size, Duration::from_secs(2))
+                .attach_with_role(
+                    &info.session_id,
+                    tab,
+                    size,
+                    AttachRole::Secondary,
+                    Duration::from_secs(2),
+                )
                 .is_ok()
             {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -375,6 +438,8 @@ impl DaemonHub {
             if snapshot_dirty {
                 self.broadcast_snapshot();
             }
+
+            self.expire_timed_out_waiters();
 
             let (lock, cv) = &*self.wake_pair;
             let mut flag = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -453,43 +518,55 @@ impl DaemonHub {
                 false
             }
             FromHelper::Event { tab, event } => {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                let Some(pane) = st.panes.get_mut(&tab) else {
-                    return false;
-                };
-                match event {
-                    Event::Title(title) => {
-                        if pane.title != title {
-                            pane.title = title;
-                            return true;
+                let (dirty, status_changed) = {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let Some(pane) = st.panes.get_mut(&tab) else {
+                        return false;
+                    };
+                    match event {
+                        Event::Title(title) => {
+                            if pane.title != title {
+                                pane.title = title;
+                                (true, false)
+                            } else {
+                                (false, false)
+                            }
                         }
-                        false
-                    }
-                    Event::Cwd(bytes) => {
-                        let cwd = String::from_utf8_lossy(&bytes).into_owned();
-                        if pane.cwd != cwd {
-                            pane.cwd = cwd;
-                            return true;
+                        Event::Cwd(bytes) => {
+                            let cwd = String::from_utf8_lossy(&bytes).into_owned();
+                            if pane.cwd != cwd {
+                                pane.cwd = cwd;
+                                (true, false)
+                            } else {
+                                (false, false)
+                            }
                         }
-                        false
-                    }
-                    Event::Status(status) => {
-                        if pane.status != status {
+                        Event::Status(status) if pane.status != status => {
                             pane.status = status;
-                            return true;
+                            (true, true)
                         }
-                        false
+                        _ => (false, false),
                     }
-                    _ => false,
+                };
+                if status_changed {
+                    self.notify_ipc_waiters(tab, WaitEvent::Status, None);
                 }
+                dirty
             }
             FromHelper::Blocks { tab, blocks, .. } => {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(pane) = st.panes.get_mut(&tab) {
-                    pane.blocks = blocks;
-                    return true;
+                let updated = {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(pane) = st.panes.get_mut(&tab) {
+                        pane.blocks = blocks;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if updated {
+                    self.notify_ipc_waiters(tab, WaitEvent::Blocks, None);
                 }
-                false
+                updated
             }
             FromHelper::Process { tab, name } => {
                 let (clean, elevated) = decode_process_name(&name);
@@ -504,14 +581,21 @@ impl DaemonHub {
                 false
             }
             FromHelper::Exited { tab, code, .. } => {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(pane) = st.panes.get_mut(&tab) {
-                    pane.ended = Some(code);
-                    let notice = format!("\r\n\x1b[2m[进程已退出 ({code})]\x1b[0m\r\n");
-                    let _ = pane.stream_tx.send(notice.into_bytes());
-                    return true;
+                let updated = {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(pane) = st.panes.get_mut(&tab) {
+                        pane.ended = Some(code);
+                        let notice = format!("\r\n\x1b[2m[进程已退出 ({code})]\x1b[0m\r\n");
+                        let _ = pane.stream_tx.send(notice.into_bytes());
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if updated {
+                    self.notify_ipc_waiters(tab, WaitEvent::Exited, None);
                 }
-                false
+                updated
             }
             FromHelper::Failed {
                 tab,
@@ -519,37 +603,65 @@ impl DaemonHub {
                 error,
                 ..
             } => {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(pane) = st.panes.get_mut(&tab) {
-                    pane.ended = Some(127);
-                    let detail = if error.is_empty() {
-                        format!("找不到命令 `{program}`")
+                let updated = {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(pane) = st.panes.get_mut(&tab) {
+                        pane.ended = Some(127);
+                        let detail = if error.is_empty() {
+                            format!("找不到命令 `{program}`")
+                        } else {
+                            format!("{program}: {error}")
+                        };
+                        let notice = format!("\r\n\x1b[31m[启动失败：{detail}]\x1b[0m\r\n");
+                        let _ = pane.stream_tx.send(notice.into_bytes());
+                        true
                     } else {
-                        format!("{program}: {error}")
-                    };
-                    let notice = format!("\r\n\x1b[31m[启动失败：{detail}]\x1b[0m\r\n");
-                    let _ = pane.stream_tx.send(notice.into_bytes());
-                    return true;
+                        false
+                    }
+                };
+                if updated {
+                    self.notify_ipc_waiters(tab, WaitEvent::Exited, None);
                 }
-                false
+                updated
             }
             FromHelper::Disconnected { tab } => {
-                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(pane) = st.panes.get_mut(&tab) {
-                    let _ = pane
-                        .stream_tx
-                        .send(b"\r\n\x1b[33m[PTY \xe8\xbf\x9e\xe6\x8e\xa5\xe5\xb7\xb2\xe6\x96\xad\xe5\xbc\x80]\x1b[0m\r\n".to_vec());
-                    return true;
+                let updated = {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(pane) = st.panes.get_mut(&tab) {
+                        pane.session_id = None;
+                        pane.ended.get_or_insert(0);
+                        let _ = pane
+                            .stream_tx
+                            .send(b"\r\n\x1b[33m[PTY \xe8\xbf\x9e\xe6\x8e\xa5\xe5\xb7\xb2\xe6\x96\xad\xe5\xbc\x80]\x1b[0m\r\n".to_vec());
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if updated {
+                    self.notify_ipc_waiters(tab, WaitEvent::Disconnected, None);
                 }
-                false
+                updated
             }
             FromHelper::Hello { .. } | FromHelper::Remote { .. } => false,
         }
     }
 
+    /// 绑定无头 IPC Socket 路径与 `tinc watch` 事件广播器（启动后新派生的窗格自动注入 `TINC_SOCKET`）。
+    pub fn set_ipc_context(&self, socket_path: PathBuf, watcher: WatchBroadcaster) {
+        *self.ipc_socket.lock().unwrap_or_else(|e| e.into_inner()) = Some(socket_path);
+        *self.watcher.lock().unwrap_or_else(|e| e.into_inner()) = Some(watcher);
+    }
+
     /// 优雅退出：把全部存活会话移交给 `tinc-pty --daemon` 后台保活（绝不杀死用户进程）。
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::Release);
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            for waiter in st.waiters.drain(..) {
+                let _ = waiter.reply.send(json_error("server_shutdown"));
+            }
+        }
         {
             let (lock, cv) = &*self.wake_pair;
             let mut flag = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -677,7 +789,22 @@ impl DaemonHub {
         cmd: Option<&str>,
         tag: Option<&str>,
     ) -> Result<String, ApiError> {
-        let tab = self.create_pane(cwd, cmd, tag)?;
+        self.new_pane_with_env(cwd, cmd, tag, &[])
+    }
+
+    /// 新建一个后台保活终端会话（支持附加自定义环境变量）。
+    ///
+    /// # Errors
+    ///
+    /// 守护进程连接断开时返回 503。
+    pub fn new_pane_with_env(
+        &self,
+        cwd: Option<&str>,
+        cmd: Option<&str>,
+        tag: Option<&str>,
+        extra_env: &[(String, String)],
+    ) -> Result<String, ApiError> {
+        let tab = self.create_pane(cwd, cmd, tag, extra_env)?;
         self.broadcast_snapshot();
         let mut w = JsonWriter::with_capacity(48);
         w.object(|w| {
@@ -723,7 +850,7 @@ impl DaemonHub {
                 pane.session_id.clone(),
             )
         };
-        let tab = match self.create_pane(cwd.as_deref(), cmd.as_deref(), tag.as_deref()) {
+        let tab = match self.create_pane(cwd.as_deref(), cmd.as_deref(), tag.as_deref(), &[]) {
             Ok(tab) => tab,
             Err(err) => {
                 let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -763,6 +890,7 @@ impl DaemonHub {
         cwd: Option<&str>,
         cmd: Option<&str>,
         tag: Option<&str>,
+        extra_env: &[(String, String)],
     ) -> Result<u16, ApiError> {
         let (tab, cols, rows) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -808,8 +936,31 @@ impl DaemonHub {
             (b"TERM_PROGRAM".to_vec(), b"tinc".to_vec()),
             (b"COLORTERM".to_vec(), b"truecolor".to_vec()),
             (b"COLORFGBG".to_vec(), colorfgbg.to_vec()),
+            (b"TINC_WINDOW".to_vec(), b"0".to_vec()),
             (b"TINC_PANE".to_vec(), tab.to_string().into_bytes()),
         ];
+        if let Some(sock) = self
+            .ipc_socket
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            #[cfg(unix)]
+            {
+                use std::os::unix::ffi::OsStrExt;
+                env.push((
+                    b"TINC_SOCKET".to_vec(),
+                    sock.as_os_str().as_bytes().to_vec(),
+                ));
+            }
+            #[cfg(not(unix))]
+            {
+                env.push((
+                    b"TINC_SOCKET".to_vec(),
+                    sock.to_string_lossy().into_owned().into_bytes(),
+                ));
+            }
+        }
         if !has_utf8_locale_env() {
             let locale: &[u8] = if std::path::Path::new("/usr/share/locale/C.UTF-8").is_dir() {
                 b"C.UTF-8"
@@ -817,6 +968,11 @@ impl DaemonHub {
                 b"en_US.UTF-8"
             };
             env.push((b"LANG".to_vec(), locale.to_vec()));
+        }
+        for (k, v) in extra_env {
+            if !k.is_empty() {
+                env.push((k.as_bytes().to_vec(), v.as_bytes().to_vec()));
+            }
         }
 
         let integration = shell_integration_dir_bytes();
@@ -1140,13 +1296,378 @@ impl DaemonHub {
         Ok(w.into_string())
     }
 
+    /// 按 `pane` / `tag` / 活动窗格顺序解析目标窗格编号（供无头 IPC 调度器使用）。
+    pub(crate) fn resolve_target_pane(
+        &self,
+        pane: Option<u16>,
+        tag: Option<&str>,
+    ) -> Result<u16, String> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(id) = pane {
+            return st
+                .panes
+                .contains_key(&id)
+                .then_some(id)
+                .ok_or_else(|| format!("未找到窗格 {id}"));
+        }
+        if let Some(t) = tag.map(str::trim).filter(|s| !s.is_empty()) {
+            let matches: Vec<u16> = st
+                .panes
+                .values()
+                .filter(|p| p.tag.as_deref() == Some(t))
+                .map(|p| p.tab)
+                .collect();
+            return match matches.as_slice() {
+                [] => Err(format!("未找到标签为 `{t}` 的窗格")),
+                [only] => Ok(*only),
+                many => st
+                    .active_pane
+                    .filter(|a| many.contains(a))
+                    .ok_or_else(|| format!("标签 `{t}` 匹配多个窗格，请显式指定 --pane")),
+            };
+        }
+        st.active_pane
+            .filter(|id| st.panes.contains_key(id))
+            .or_else(|| st.panes.keys().next().copied())
+            .ok_or_else(|| "当前没有可用窗格".to_owned())
+    }
+
+    /// 列出所有匹配指定标签的窗格编号（按编号升序）。
+    pub(crate) fn resolve_panes_by_tag(&self, tag: &str) -> Vec<u16> {
+        let t = tag.trim();
+        if t.is_empty() {
+            return Vec::new();
+        }
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.panes
+            .values()
+            .filter(|p| p.tag.as_deref() == Some(t))
+            .map(|p| p.tab)
+            .collect()
+    }
+
+    /// 按 OSC 133 命令块结构化抓取指定窗格最近一条命令的文本、退出码、耗时与输出。
+    pub(crate) fn capture_last_command(
+        &self,
+        pane_id: u16,
+        max_lines: usize,
+        ansi: bool,
+    ) -> Result<String, ApiError> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let pane = st
+            .panes
+            .get(&pane_id)
+            .ok_or_else(|| ApiError::not_found(format!("未找到窗格 {pane_id}")))?;
+        let block = pane
+            .blocks
+            .iter()
+            .rev()
+            .find(|b| b.exit.is_some())
+            .or_else(|| pane.blocks.iter().rev().find(|b| b.output.is_some()));
+        let Some(block) = block else {
+            let text = pane.capture_text(max_lines, ansi);
+            let mut w = JsonWriter::with_capacity(text.len() + 64);
+            w.object(|w| {
+                w.field_bool("ok", true);
+                w.field_display("pane", pane.tab);
+                w.field_bool("has_block", false);
+                w.field_str("text", &text);
+            });
+            return Ok(w.into_string());
+        };
+        let limit = max_lines.clamp(1, 5000) as u64;
+        let screen_end = pane.history_range.1 + pane.screen.len() as u64;
+        let out_start = block.output.unwrap_or(block.command);
+        let out_end = block.end.unwrap_or(screen_end).min(screen_end);
+        let cached_start = pane
+            .history_range
+            .1
+            .saturating_sub(pane.history.len() as u64);
+        let start = out_end
+            .saturating_sub(limit)
+            .max(out_start)
+            .max(cached_start);
+        let mut lines: Vec<String> = Vec::new();
+        for abs in start..out_end {
+            if let Some(line) = pane.line_at(abs) {
+                lines.push(if ansi {
+                    winc_pty::ansi::line_to_ansi(line)
+                } else {
+                    winc_pty::strip_ansi(line.trimmed()).into_owned()
+                });
+            }
+        }
+        while lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        let command = if !block.text.is_empty() {
+            block.text.clone()
+        } else {
+            pane.line_at(block.command)
+                .map(|l| winc_pty::strip_ansi(l.trimmed()).into_owned())
+                .unwrap_or_default()
+        };
+        let cwd = if !block.cwd.is_empty() {
+            String::from_utf8_lossy(&block.cwd).into_owned()
+        } else {
+            pane.cwd.clone()
+        };
+        let text = lines.join("\n");
+        let mut w = JsonWriter::with_capacity(command.len() + cwd.len() + text.len() + 128);
+        w.object(|w| {
+            w.field_bool("ok", true);
+            w.field_display("pane", pane.tab);
+            w.field_bool("has_block", true);
+            w.field_display("block_id", block.id);
+            w.field_str("command", &command);
+            w.field_str("cwd", &cwd);
+            w.field_opt_display_or_null("exit_code", block.exit);
+            w.field_opt_display_or_null("duration_ms", block.duration);
+            w.field_bool("running", block.running());
+            w.field_str("text", &text);
+        });
+        Ok(w.into_string())
+    }
+
+    /// 抓屏并返回带光标位置的完整 IPC JSON（与桌面端 `tinc capture` 字段对齐）。
+    pub(crate) fn capture_pane_ipc(
+        &self,
+        pane_id: u16,
+        lines: usize,
+        ansi: bool,
+    ) -> Result<String, ApiError> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let pane = st
+            .panes
+            .get(&pane_id)
+            .ok_or_else(|| ApiError::not_found(format!("未找到窗格 {pane_id}")))?;
+        let text = pane.capture_text(lines, ansi);
+        let total = pane.history.len() + pane.screen.len();
+        let take = lines.clamp(1, 5000).min(total);
+        let skip = total.saturating_sub(take);
+        let cursor_idx = pane.history.len() + usize::from(pane.cursor.row);
+        let cursor_row = (cursor_idx >= skip && cursor_idx < total).then_some(cursor_idx - skip);
+        let mut w = JsonWriter::with_capacity(text.len() + 96);
+        w.object(|w| {
+            w.field_bool("ok", true);
+            w.field_display("pane", pane_id);
+            w.field_str("text", &text);
+            w.field_opt_display("cursor_row", cursor_row);
+            w.field_display("cursor_col", pane.cursor.col);
+            w.field_bool("cursor_visible", pane.cursor.visible);
+        });
+        Ok(w.into_string())
+    }
+
+    /// 事件驱动等待指定窗格达到目标状态。
+    pub(crate) fn ipc_wait_pane(
+        &self,
+        pane_id: u16,
+        until: WaitCondition,
+        timeout_ms: Option<u64>,
+        reply: std::sync::mpsc::Sender<String>,
+    ) {
+        let ms = timeout_ms
+            .unwrap_or(DEFAULT_WAIT_TIMEOUT_MS)
+            .clamp(100, MAX_WAIT_TIMEOUT_MS);
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        let immediate = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(pane) = st.panes.get(&pane_id) else {
+                drop(st);
+                let _ = reply.send(json_error(&format!("未找到窗格 {pane_id}")));
+                return;
+            };
+            if let Some(reason) = wait_condition_satisfied_now(pane, until) {
+                Some(wait_response_json(pane, reason))
+            } else {
+                let baseline_block_id = pane.last_finished_block_id();
+                let id = st.next_waiter_id;
+                st.next_waiter_id = st.next_waiter_id.wrapping_add(1).max(1);
+                st.waiters.push(PaneWaiter {
+                    id,
+                    pane: pane_id,
+                    until,
+                    baseline_block_id,
+                    deadline,
+                    reply: reply.clone(),
+                });
+                None
+            }
+        };
+        if let Some(resp) = immediate {
+            let _ = reply.send(resp);
+        }
+    }
+
+    /// 原子化发送输入并等待窗格达成目标条件（目标处于 `blocked` 或 `locked` 时拒绝发送）。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn ipc_send_and_wait(
+        &self,
+        pane_id: u16,
+        text: &str,
+        paste: bool,
+        enter: bool,
+        until: WaitCondition,
+        timeout_ms: Option<u64>,
+        reply: std::sync::mpsc::Sender<String>,
+    ) {
+        let ms = timeout_ms
+            .unwrap_or(DEFAULT_WAIT_TIMEOUT_MS)
+            .clamp(100, MAX_WAIT_TIMEOUT_MS);
+        let deadline = Instant::now() + Duration::from_millis(ms);
+        let (waiter_id, modes) = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(pane) = st.panes.get(&pane_id) else {
+                drop(st);
+                let _ = reply.send(json_error(&format!("未找到窗格 {pane_id}")));
+                return;
+            };
+            if pane.locked {
+                drop(st);
+                let _ = reply.send(json_error(&format!(
+                    "pane_locked: 窗格 {pane_id} 已锁定，拒绝外部写入"
+                )));
+                return;
+            }
+            if pane.ended.is_some() {
+                drop(st);
+                let _ = reply.send(json_error(&format!("窗格 {pane_id} 进程已退出")));
+                return;
+            }
+            if pane
+                .status
+                .as_ref()
+                .is_some_and(|s| s.state == StatusState::Blocked)
+            {
+                drop(st);
+                let _ = reply.send(json_error(
+                    "agent_blocked: 目标窗格当前处于等待处理状态，已取消发送",
+                ));
+                return;
+            }
+            let modes = pane.modes;
+            let baseline_block_id = pane.last_finished_block_id();
+            let id = st.next_waiter_id;
+            st.next_waiter_id = st.next_waiter_id.wrapping_add(1).max(1);
+            st.waiters.push(PaneWaiter {
+                id,
+                pane: pane_id,
+                until,
+                baseline_block_id,
+                deadline,
+                reply: reply.clone(),
+            });
+            (id, modes)
+        };
+
+        let mut bytes = if paste {
+            let mut buf = Vec::with_capacity(text.len() + 16);
+            winc_pty::input::paste(text, modes, &mut buf);
+            buf
+        } else {
+            text.as_bytes().to_vec()
+        };
+        if enter {
+            bytes.push(b'\r');
+        }
+        if let Err(err) = self.write_raw_bytes(pane_id, &bytes) {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.waiters.retain(|w| w.id != waiter_id);
+            drop(st);
+            let _ = reply.send(json_error(&err.message));
+        }
+    }
+
+    fn expire_timed_out_waiters(&self) {
+        let now = Instant::now();
+        let expired: Vec<std::sync::mpsc::Sender<String>> = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.waiters.is_empty() {
+                return;
+            }
+            let mut timed_out = Vec::new();
+            let mut i = 0;
+            while i < st.waiters.len() {
+                if now >= st.waiters[i].deadline {
+                    timed_out.push(st.waiters.swap_remove(i).reply);
+                } else {
+                    i += 1;
+                }
+            }
+            timed_out
+        };
+        for tx in expired {
+            let _ = tx.send(json_error("wait_timeout"));
+        }
+    }
+
+    fn notify_ipc_waiters(&self, pane_id: u16, event: WaitEvent, closed_tag: Option<String>) {
+        let watcher = self
+            .watcher
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let watch_payload = if let Some(w) = &watcher
+            && w.has_watchers()
+        {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            build_watch_event_payload(&st, pane_id, event, closed_tag.as_deref())
+        } else {
+            None
+        };
+        if let Some((w, (tag, json))) = watcher.zip(watch_payload) {
+            w.publish(pane_id, tag.as_deref(), &json);
+        }
+
+        let responses: Vec<(std::sync::mpsc::Sender<String>, String)> = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if st.waiters.is_empty() {
+                return;
+            }
+            let mut ready = Vec::new();
+            let mut i = 0;
+            while i < st.waiters.len() {
+                if st.waiters[i].pane != pane_id {
+                    i += 1;
+                    continue;
+                }
+                if matches!(event, WaitEvent::Closed) {
+                    let waiter = st.waiters.swap_remove(i);
+                    ready.push((waiter.reply, json_error("pane_closed")));
+                    continue;
+                }
+                let matched = st.panes.get(&pane_id).and_then(|pane| {
+                    let waiter = &st.waiters[i];
+                    wait_condition_matched_event(
+                        pane,
+                        waiter.until,
+                        waiter.baseline_block_id,
+                        event,
+                    )
+                    .map(|reason| wait_response_json(pane, reason))
+                });
+                if let Some(resp) = matched {
+                    let waiter = st.waiters.swap_remove(i);
+                    ready.push((waiter.reply, resp));
+                } else {
+                    i += 1;
+                }
+            }
+            ready
+        };
+        for (tx, resp) in responses {
+            let _ = tx.send(resp);
+        }
+    }
+
     /// 显式关闭并终止指定窗格及其后台 PTY 进程。
     ///
     /// # Errors
     ///
     /// 窗格不存在时返回 404。
     pub fn close_pane(&self, pane_id: u16) -> Result<String, ApiError> {
-        let session_id = {
+        let (session_id, tag) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let pane = st
                 .panes
@@ -1155,8 +1676,9 @@ impl DaemonHub {
             if st.active_pane == Some(pane_id) {
                 st.active_pane = st.panes.keys().next().copied();
             }
-            pane.session_id
+            (pane.session_id, pane.tag)
         };
+        self.notify_ipc_waiters(pane_id, WaitEvent::Closed, tag);
         if let Some(sid) = session_id {
             let _ = self.client.kill(&sid, Duration::from_secs(2));
         } else {
@@ -1189,6 +1711,126 @@ impl DaemonHub {
             palette,
         }));
     }
+}
+
+fn match_status_condition(until: WaitCondition, state: StatusState) -> Option<&'static str> {
+    match (until, state) {
+        (WaitCondition::Done, StatusState::Done) => Some("done"),
+        (WaitCondition::Done, StatusState::Idle) => Some("idle"),
+        (WaitCondition::Done, StatusState::Blocked) => Some("blocked"),
+        (WaitCondition::Done, StatusState::Error) => Some("error"),
+        (WaitCondition::Blocked, StatusState::Blocked) => Some("blocked"),
+        (WaitCondition::Error, StatusState::Error) => Some("error"),
+        (WaitCondition::Idle, StatusState::Idle) => Some("idle"),
+        (WaitCondition::Idle, StatusState::Done) => Some("done"),
+        (WaitCondition::Any, StatusState::Blocked) => Some("blocked"),
+        (WaitCondition::Any, StatusState::Error) => Some("error"),
+        (WaitCondition::Any, StatusState::Done) => Some("done"),
+        (WaitCondition::Any, StatusState::Idle) => Some("idle"),
+        _ => None,
+    }
+}
+
+fn wait_condition_satisfied_now(pane: &ManagedPane, until: WaitCondition) -> Option<&'static str> {
+    if pane.ended.is_some() {
+        return Some("exited");
+    }
+    let status = pane.status.as_ref()?;
+    match_status_condition(until, status.state)
+}
+
+fn wait_condition_matched_event(
+    pane: &ManagedPane,
+    until: WaitCondition,
+    baseline_block_id: Option<u32>,
+    event: WaitEvent,
+) -> Option<&'static str> {
+    match event {
+        WaitEvent::Exited => Some("exited"),
+        WaitEvent::Disconnected => Some("disconnected"),
+        WaitEvent::Closed => None,
+        WaitEvent::Blocks => {
+            let block = pane.blocks.iter().rev().find(|b| b.exit.is_some())?;
+            if Some(block.id) == baseline_block_id {
+                return None;
+            }
+            let failed = block.exit != Some(0);
+            match until {
+                WaitCondition::Done | WaitCondition::Idle | WaitCondition::Any => {
+                    Some(if failed { "command_error" } else { "command_done" })
+                }
+                WaitCondition::Error if failed => Some("command_error"),
+                _ => None,
+            }
+        }
+        WaitEvent::Status => {
+            let status = pane.status.as_ref()?;
+            match_status_condition(until, status.state)
+        }
+    }
+}
+
+fn wait_response_json(pane: &ManagedPane, event: &str) -> String {
+    let mut w = JsonWriter::with_capacity(128);
+    w.object(|w| {
+        w.field_bool("ok", true);
+        w.field_display("pane", pane.tab);
+        w.field_str("event", event);
+        w.field_bool("ended", pane.ended.is_some());
+        w.field_opt_str("agent", pane.agent_name());
+        if let Some(status) = &pane.status {
+            w.field_object("status", |w| write_status_json(w, status));
+        }
+    });
+    w.into_string()
+}
+
+fn build_watch_event_payload(
+    st: &HubState,
+    pane_id: u16,
+    event: WaitEvent,
+    closed_tag: Option<&str>,
+) -> Option<(Option<String>, String)> {
+    if matches!(event, WaitEvent::Closed) {
+        let mut w = JsonWriter::with_capacity(64);
+        w.object(|w| {
+            w.field_bool("ok", true);
+            w.field_display("pane", pane_id);
+            w.field_str("event", "closed");
+            w.field_opt_str("tag", closed_tag);
+        });
+        return Some((closed_tag.map(str::to_owned), w.into_string()));
+    }
+    let pane = st.panes.get(&pane_id)?;
+    let tag = pane.tag.as_deref();
+    let (event_name, exit_code) = match event {
+        WaitEvent::Exited => ("exited", None),
+        WaitEvent::Disconnected => ("disconnected", None),
+        WaitEvent::Status => ("status", None),
+        WaitEvent::Blocks => {
+            let b = pane.blocks.last()?;
+            match b.exit {
+                Some(0) => ("command_done", Some(0)),
+                Some(code) => ("command_error", Some(code)),
+                None => ("command_start", None),
+            }
+        }
+        WaitEvent::Closed => return None,
+    };
+    let mut w = JsonWriter::with_capacity(160);
+    w.object(|w| {
+        w.field_bool("ok", true);
+        w.field_display("pane", pane.tab);
+        w.field_str("event", event_name);
+        w.field_opt_str("tag", tag);
+        w.field_opt_display("exit", exit_code);
+        w.field_bool("ended", pane.ended.is_some());
+        w.field_opt_str("agent", pane.agent_name());
+        if let Some(status) = &pane.status {
+            w.field_object("status", |w| write_status_json(w, status));
+        }
+    });
+    Some((tag.map(str::to_owned), w.into_string()))
 }
 
 fn write_status_json(w: &mut JsonWriter, status: &ProgramStatus) {
@@ -1344,5 +1986,64 @@ mod tests {
         let summary = block_cmd_summary(&long).expect("non-empty command");
         assert_eq!(summary.chars().count(), 201);
         assert!(summary.ends_with('…'));
+    }
+
+    #[test]
+    fn line_at_wait_conditions_and_watch_payloads_match_desktop_semantics() {
+        let mut pane = ManagedPane::new(3, Some("sess-3".to_owned()), 80, 2, Some("build".to_owned()));
+        pane.history.push_back(Line {
+            text: "hist-0".to_owned(),
+            ..Line::default()
+        });
+        let frame = Frame {
+            cols: 80,
+            rows: 2,
+            full: true,
+            history: (10, 11),
+            lines: vec![
+                (0, Line { text: "out-1".to_owned(), ..Line::default() }),
+                (1, Line { text: "out-2".to_owned(), ..Line::default() }),
+            ],
+            ..Frame::default()
+        };
+        let _ = pane.apply_frame(&frame);
+        assert_eq!(pane.line_at(10).map(Line::trimmed), Some("hist-0"));
+        assert_eq!(pane.line_at(11).map(Line::trimmed), Some("out-1"));
+        assert_eq!(pane.line_at(12).map(Line::trimmed), Some("out-2"));
+        assert!(pane.line_at(9).is_none());
+
+        pane.blocks.push(Block {
+            id: 42,
+            command: 10,
+            output: Some(11),
+            end: Some(13),
+            exit: Some(0),
+            duration: Some(125),
+            text: "echo ok".to_owned(),
+            cwd: b"/tmp".to_vec(),
+            ..Block::default()
+        });
+        assert_eq!(
+            wait_condition_matched_event(&pane, WaitCondition::Done, Some(41), WaitEvent::Blocks),
+            Some("command_done")
+        );
+        assert_eq!(
+            wait_condition_matched_event(&pane, WaitCondition::Done, Some(42), WaitEvent::Blocks),
+            None
+        );
+
+        let st = HubState {
+            panes: BTreeMap::from([(3, pane)]),
+            next_tab: 4,
+            active_pane: Some(3),
+            history_req_seq: 1,
+            waiters: Vec::new(),
+            next_waiter_id: 1,
+        };
+        let (tag, payload) =
+            build_watch_event_payload(&st, 3, WaitEvent::Blocks, None).expect("watch payload");
+        assert_eq!(tag.as_deref(), Some("build"));
+        assert!(payload.contains(r#""event":"command_done""#));
+        assert!(payload.contains(r#""exit":0"#));
     }
 }
