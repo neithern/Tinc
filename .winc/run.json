@@ -35,6 +35,20 @@
       "args": [],
       "cwd": ".",
       "env": {}
+    },
+    {
+      "name": "web-daemon",
+      "command": "cargo build -p tinc-pty && cargo run -p tinc-web -- --mode daemon",
+      "args": [],
+      "cwd": ".",
+      "env": {}
+    },
+    {
+      "name": "web-bridge",
+      "command": "cargo run -p tinc-web -- --mode bridge",
+      "args": [],
+      "cwd": ".",
+      "env": {}
     }
   ],
   // 调试配置：每项需要 name 和 type（Rust 使用内置 "lldb"，自动调用 xcrun lldb-dap）；request、build、program、args、cwd、env 为可选项。

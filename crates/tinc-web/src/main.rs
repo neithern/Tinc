@@ -1,8 +1,10 @@
 //! `tinc-web` 入口：解析 CLI 参数、执行密码设置或启动桌面伴生 Web 网关。
 
 mod auth;
+mod backend;
 mod bridge;
 mod config;
+mod daemon;
 mod error;
 mod http;
 mod util;
@@ -14,8 +16,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use crate::auth::{AuthState, TicketStore, hash_password};
+use crate::backend::Backend;
 use crate::bridge::DesktopBridge;
-use crate::config::{CommandAction, Config, load_config_file, parse_args, save_config_file};
+use crate::config::{CommandAction, Config, RunMode, load_config_file, parse_args, save_config_file};
+use crate::daemon::DaemonHub;
 use crate::http::{AppState, router};
 
 fn main() -> ExitCode {
@@ -63,8 +67,37 @@ fn main() -> ExitCode {
 }
 
 fn read_secret_line(prompt: &str) -> Result<String, String> {
+    use std::io::IsTerminal;
+
     eprint!("{prompt}");
     let _ = io::stderr().flush();
+
+    #[cfg(unix)]
+    struct EchoRestore(bool);
+    #[cfg(unix)]
+    impl Drop for EchoRestore {
+        fn drop(&mut self) {
+            if self.0 {
+                let _ = std::process::Command::new("stty")
+                    .arg("echo")
+                    .stdin(std::process::Stdio::inherit())
+                    .status();
+                eprintln!();
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    let _guard = {
+        let hidden = io::stdin().is_terminal()
+            && std::process::Command::new("stty")
+                .arg("-echo")
+                .stdin(std::process::Stdio::inherit())
+                .status()
+                .is_ok_and(|s| s.success());
+        EchoRestore(hidden)
+    };
+
     let mut line = String::new();
     io::stdin()
         .lock()
@@ -98,8 +131,17 @@ async fn serve(cfg: Config) -> Result<(), String> {
         );
     }
 
-    let bridge = DesktopBridge::new(cfg.socket.clone());
-    bridge.start_watcher();
+    let backend = match cfg.mode {
+        RunMode::Bridge => {
+            let bridge = DesktopBridge::new(cfg.socket.clone());
+            bridge.start_watcher();
+            Backend::Bridge(bridge)
+        }
+        RunMode::Daemon => {
+            let hub = DaemonHub::start(cfg.tinc_pty.as_deref())?;
+            Backend::Daemon(hub)
+        }
+    };
 
     let auth = AuthState::new(
         cfg.password_hash.clone(),
@@ -115,7 +157,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
         config: cfg,
         auth,
         tickets: TicketStore::default(),
-        bridge: Arc::clone(&bridge),
+        backend: backend.clone(),
     });
 
     let listener = tokio::net::TcpListener::bind(&listen)
@@ -144,7 +186,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
         .await
         .map_err(|e| format!("HTTP 服务异常退出：{e}"));
 
-    bridge.shutdown();
+    backend.shutdown();
     res
 }
 

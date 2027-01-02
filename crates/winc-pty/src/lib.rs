@@ -7,6 +7,7 @@
 //! - [`msys`]：识别 Git for Windows 和 MSYS2 中的 shell，换算它们使用的路径。
 //! - [`input`]、[`client`]：编码按键与粘贴，启动辅助进程并收发消息。
 
+pub mod ansi;
 mod host;
 pub mod msys;
 pub mod protocol;

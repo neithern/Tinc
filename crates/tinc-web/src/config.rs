@@ -15,6 +15,8 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:7501";
 pub enum RunMode {
     /// 桌面伴生模式：桥接本机活跃 `$TINC_SOCKET`（`tinc-ipc`）。
     Bridge,
+    /// Headless 保活模式：直连或拉起 `tinc-pty --daemon` 独立托管持久化终端会话。
+    Daemon,
 }
 
 impl RunMode {
@@ -22,6 +24,7 @@ impl RunMode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Bridge => "bridge",
+            Self::Daemon => "daemon",
         }
     }
 }
@@ -61,8 +64,10 @@ pub struct Config {
     pub cookie_secure: bool,
     /// 是否显式允许无密码绑定非回环地址。
     pub allow_insecure_bind: bool,
-    /// 可选覆盖 `$TINC_SOCKET` 的显式 Unix Socket 路径。
+    /// 可选覆盖 `$TINC_SOCKET` 的显式 Unix Socket 路径（`bridge` 模式）。
     pub socket: Option<PathBuf>,
+    /// 可选显式指定 `tinc-pty` 可执行文件路径（`daemon` 模式）。
+    pub tinc_pty: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -77,6 +82,7 @@ impl Default for Config {
             cookie_secure: false,
             allow_insecure_bind: false,
             socket: None,
+            tinc_pty: None,
         }
     }
 }
@@ -105,8 +111,12 @@ pub fn normalize_base_path(raw: &str) -> Result<String, String> {
     if trimmed.is_empty() || trimmed == "/" {
         return Ok(String::new());
     }
-    if trimmed.contains(['?', '#', '\\']) || trimmed.chars().any(char::is_whitespace) {
-        return Err(format!("无效的 base_path：`{raw}`（不能包含空白、?、# 或反斜杠）"));
+    if trimmed.contains(['?', '#', '\\', '"', '\'', '<', '>'])
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return Err(format!(
+            "无效的 base_path：`{raw}`（不能包含空白、?、#、引号、尖括号或反斜杠）"
+        ));
     }
     let with_slash = if trimmed.starts_with('/') {
         trimmed.to_owned()
@@ -302,9 +312,10 @@ pub fn parse_args(args: &[String]) -> Result<CommandAction, String> {
                 let val = args.get(i + 1).ok_or("--mode 需要指定运行模式")?;
                 match val.trim() {
                     "bridge" => cfg.mode = RunMode::Bridge,
+                    "daemon" => cfg.mode = RunMode::Daemon,
                     other => {
                         return Err(format!(
-                            "不支持的运行模式 `{other}`（当前仅支持 `bridge` 桌面伴生模式）"
+                            "不支持的运行模式 `{other}`（支持 `bridge` 桌面伴生 或 `daemon` 独立保活）"
                         ));
                     }
                 }
@@ -313,6 +324,11 @@ pub fn parse_args(args: &[String]) -> Result<CommandAction, String> {
             "--socket" => {
                 let val = args.get(i + 1).ok_or("--socket 需要指定 Unix Socket 路径")?;
                 cfg.socket = Some(PathBuf::from(val));
+                i += 2;
+            }
+            "--tinc-pty" => {
+                let val = args.get(i + 1).ok_or("--tinc-pty 需要指定可执行文件路径")?;
+                cfg.tinc_pty = Some(PathBuf::from(val));
                 i += 2;
             }
             "--cookie-secure" => {
@@ -363,10 +379,11 @@ pub fn help_text() -> &'static str {
      选项:\n\
        -l, --listen <ADDR>       监听地址（默认 127.0.0.1:7501）\n\
        -p, --port <PORT>         覆盖监听端口（默认 7501）\n\
-           --mode <bridge>       运行模式（默认 bridge 桌面伴生）\n\
+           --mode <bridge|daemon> 运行模式（bridge 桌面伴生 / daemon 独立保活）\n\
            --base-path <PATH>    反向代理访问路径前缀（如 /tinc）\n\
            --public-origin <URL> 反向代理对外 Origin（用于 WS/写请求校验）\n\
-           --socket <PATH>       显式指定桌面 Tinc IPC Socket 路径\n\
+           --socket <PATH>       显式指定桌面 Tinc IPC Socket 路径（bridge 模式）\n\
+           --tinc-pty <PATH>     显式指定 tinc-pty 可执行文件路径（daemon 模式）\n\
            --cookie-secure       为 Session Cookie 启用 Secure 标记\n\
            --allow-insecure-bind 允许免密绑定非回环地址（仅限受控内网）\n\
        -c, --config <PATH>       配置文件路径（默认 ~/.config/tinc/web.json）\n\
@@ -410,5 +427,29 @@ mod tests {
         cfg.allow_insecure_bind = false;
         cfg.password_hash = Some("$argon2id$dummy".to_owned());
         assert!(validate_security(&cfg).is_ok());
+    }
+
+    #[test]
+    fn parse_args_supports_daemon_mode_and_tinc_pty_override() {
+        let args: Vec<String> = [
+            "--mode",
+            "daemon",
+            "--port",
+            "7502",
+            "--tinc-pty",
+            "/tmp/fake-tinc-pty",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let CommandAction::Serve(cfg) = parse_args(&args).unwrap() else {
+            panic!("expected Serve");
+        };
+        assert_eq!(cfg.mode, RunMode::Daemon);
+        assert_eq!(cfg.listen, "127.0.0.1:7502");
+        assert_eq!(
+            cfg.tinc_pty.as_deref(),
+            Some(Path::new("/tmp/fake-tinc-pty"))
+        );
     }
 }

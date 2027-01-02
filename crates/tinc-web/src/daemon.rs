@@ -1,0 +1,1167 @@
+//! Headless 保活终端后端（M1/M2）：直连并复用 `tinc-pty --daemon`。
+//!
+//! - 网关进程作为唯一 `DaemonClient` 接入 `tinc-pty --daemon`，在内存中维护多浏览器广播 Hub，
+//!   使多个浏览器设备/标签可同时观看与操作同一个后台保活会话，不触发 `AlreadyAttached`；
+//! - 复用 `winc_pty::ansi::FrameAnsiEncoder` 将 `FromHelper::Frame` 编码为标准 ANSI 增量流，
+//!   实现断线重连 0 闪烁恢复（含 TUI 备选屏与回滚历史）与服务端 `Credit` 背压合并；
+//! - 网关优雅退出时发送 `ReleaseClient` 移交全部存活会话，确保重启网关不中断任何终端或 Agent。
+
+use std::collections::{BTreeMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use tinc_pty::client::DaemonClient;
+use tinc_pty::protocol::{CtrlResponse, decode_process_name};
+use tinc_support::theme_tokens::{detect_builtin_agent, remote_or_container_env_name};
+use tokio::sync::broadcast;
+use winc_json::JsonWriter;
+use winc_pty::ansi::FrameAnsiEncoder;
+use winc_pty::client::Poll;
+use winc_pty::protocol::{
+    Block, Cursor, Event, Frame, FromHelper, Line, Modes, ProgramStatus, Size, StatusKind,
+    StatusState, Theme, ToHelper,
+};
+
+use crate::error::ApiError;
+
+/// 单个窗格在网关内存缓存的最大主屏回滚历史行数（供新连入浏览器灌入 scrollback）。
+const MAX_CACHED_HISTORY: usize = 1500;
+/// 每个窗格的增量 ANSI 广播队列容量。
+const PANE_STREAM_CAP: usize = 128;
+/// 单次 `ToHelper::Input` 切片上限（与桌面端一致）。
+const INPUT_CHUNK: usize = 32 * 1024;
+/// 终端默认回滚行数。
+const DEFAULT_SCROLLBACK: u32 = 10_000;
+
+struct ManagedPane {
+    tab: u16,
+    session_id: Option<String>,
+    cols: u16,
+    rows: u16,
+    name: String,
+    tag: Option<String>,
+    locked: bool,
+    title: String,
+    cwd: String,
+    process: String,
+    elevated_root: bool,
+    status: Option<ProgramStatus>,
+    blocks: Vec<Block>,
+    ended: Option<i32>,
+    screen: Vec<Line>,
+    history: VecDeque<Line>,
+    cursor: Cursor,
+    modes: Modes,
+    encoder: FrameAnsiEncoder,
+    stream_tx: broadcast::Sender<Vec<u8>>,
+    /// 认领已存活后台会话后待拉取最近回滚历史（等首帧拿到 `frame.history` 后再按精确尾部区间请求）。
+    pending_history_fetch: bool,
+}
+
+impl ManagedPane {
+    fn new(tab: u16, session_id: Option<String>, cols: u16, rows: u16, tag: Option<String>) -> Self {
+        let (stream_tx, _) = broadcast::channel(PANE_STREAM_CAP);
+        let rows = rows.max(1);
+        Self {
+            tab,
+            session_id,
+            cols: cols.max(1),
+            rows,
+            name: String::new(),
+            tag,
+            locked: false,
+            title: String::new(),
+            cwd: String::new(),
+            process: String::new(),
+            elevated_root: false,
+            status: None,
+            blocks: Vec::new(),
+            ended: None,
+            screen: vec![Line::default(); usize::from(rows)],
+            history: VecDeque::new(),
+            cursor: Cursor::default(),
+            modes: Modes::default(),
+            encoder: FrameAnsiEncoder::new(),
+            stream_tx,
+            pending_history_fetch: false,
+        }
+    }
+
+    fn env_name(&self) -> Option<&'static str> {
+        if self.elevated_root {
+            return Some("Root");
+        }
+        remote_or_container_env_name(&self.process)
+    }
+
+    fn agent_name(&self) -> Option<&'static str> {
+        if self.ended.is_some() {
+            return None;
+        }
+        detect_builtin_agent(
+            &self.process,
+            self.status.as_ref().and_then(|s| s.app.as_deref()),
+            &self.title,
+        )
+    }
+
+    fn display_label(&self) -> String {
+        if !self.name.is_empty() {
+            return self.name.clone();
+        }
+        if let Some(agent) = self.agent_name() {
+            return agent.to_owned();
+        }
+        if !self.title.is_empty() {
+            return self.title.clone();
+        }
+        if !self.process.is_empty() {
+            return self.process.clone();
+        }
+        format!("Shell #{}", self.tab)
+    }
+
+    fn apply_frame(&mut self, frame: &Frame) -> Vec<u8> {
+        self.cols = frame.cols.max(1);
+        self.rows = frame.rows.max(1);
+        let target_rows = usize::from(self.rows);
+
+        if frame.full {
+            self.screen.clear();
+            self.screen.resize_with(target_rows, Line::default);
+        } else {
+            if self.screen.len() != target_rows {
+                self.screen.resize_with(target_rows, Line::default);
+            }
+            if frame.scroll > 0 && !frame.modes.has(Modes::ALT_SCREEN) {
+                let shift = usize::from(frame.scroll).min(self.screen.len());
+                for line in self.screen.drain(..shift) {
+                    if self.history.len() >= MAX_CACHED_HISTORY {
+                        self.history.pop_front();
+                    }
+                    self.history.push_back(line);
+                }
+                self.screen.resize_with(target_rows, Line::default);
+            } else if frame.scroll > 0 {
+                let shift = usize::from(frame.scroll).min(self.screen.len());
+                self.screen.drain(..shift);
+                self.screen.resize_with(target_rows, Line::default);
+            }
+        }
+
+        for (row, line) in &frame.lines {
+            let idx = usize::from(*row);
+            if idx < self.screen.len() {
+                self.screen[idx] = line.clone();
+            }
+        }
+
+        self.cursor = frame.cursor;
+        self.modes = frame.modes;
+        self.encoder.encode_frame(frame)
+    }
+
+    fn snapshot_ansi(&self) -> Vec<u8> {
+        let mut enc = FrameAnsiEncoder::new();
+        let hist: Vec<Line> = self.history.iter().cloned().collect();
+        enc.encode_snapshot(&hist, &self.screen, self.cursor, self.modes)
+    }
+
+    fn capture_text(&self, max_lines: usize, ansi: bool) -> String {
+        let total = self.history.len() + self.screen.len();
+        let take = max_lines.clamp(1, 5000).min(total);
+        let skip = total.saturating_sub(take);
+        let mut out = Vec::with_capacity(take);
+        for line in self.history.iter().chain(self.screen.iter()).skip(skip) {
+            if ansi {
+                out.push(winc_pty::ansi::line_to_ansi(line));
+            } else {
+                out.push(winc_pty::strip_ansi(line.trimmed()).into_owned());
+            }
+        }
+        while out.last().is_some_and(|l| l.is_empty()) {
+            out.pop();
+        }
+        out.join("\n")
+    }
+}
+
+struct HubState {
+    panes: BTreeMap<u16, ManagedPane>,
+    next_tab: u16,
+    active_pane: Option<u16>,
+    history_req_seq: u32,
+}
+
+impl HubState {
+    fn alloc_tab(&mut self) -> u16 {
+        let mut id = self.next_tab.max(1);
+        while self.panes.contains_key(&id) {
+            id = id.wrapping_add(1).max(1);
+        }
+        self.next_tab = id.wrapping_add(1).max(1);
+        id
+    }
+}
+
+/// 面向浏览器多端共享的 `tinc-pty --daemon` 保活枢纽。
+pub struct DaemonHub {
+    client: Arc<DaemonClient>,
+    state: Arc<Mutex<HubState>>,
+    events: broadcast::Sender<String>,
+    wake_pair: Arc<(Mutex<bool>, Condvar)>,
+    connected: AtomicBool,
+    shutdown: AtomicBool,
+}
+
+impl DaemonHub {
+    /// 连接已有 `tinc-pty --daemon` 或自动拉起新守护进程，并认领所有未附加的后台保活会话。
+    ///
+    /// # Errors
+    ///
+    /// 未找到 `tinc-pty` 可执行文件或连接守护进程失败时返回错误。
+    pub fn start(explicit_pty_bin: Option<&Path>) -> Result<Arc<Self>, String> {
+        let pty_bin = locate_tinc_pty(explicit_pty_bin).ok_or_else(|| {
+            "未找到 `tinc-pty` 可执行文件，请先构建/安装 `tinc-pty`，或通过 `--tinc-pty` / `$TINC_PTY` 指定路径".to_owned()
+        })?;
+
+        let wake_pair = Arc::new((Mutex::new(false), Condvar::new()));
+        let wake_ref = Arc::clone(&wake_pair);
+        let wake_fn: tinc_pty::client::WakeFn = Arc::new(move || {
+            let (lock, cv) = &*wake_ref;
+            let mut flag = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *flag = true;
+            cv.notify_one();
+        });
+
+        let client = Arc::new(DaemonClient::connect_or_spawn_with_wake(
+            &pty_bin,
+            Some(wake_fn),
+        )?);
+        let (events, _) = broadcast::channel(256);
+
+        let hub = Arc::new(Self {
+            client,
+            state: Arc::new(Mutex::new(HubState {
+                panes: BTreeMap::new(),
+                next_tab: 1,
+                active_pane: None,
+                history_req_seq: 1,
+            })),
+            events,
+            wake_pair,
+            connected: AtomicBool::new(true),
+            shutdown: AtomicBool::new(false),
+        });
+
+        hub.adopt_detached_sessions();
+        hub.spawn_pump_thread();
+        Ok(hub)
+    }
+
+    fn adopt_detached_sessions(&self) {
+        let Ok(list) = self.client.list_sessions(Duration::from_secs(2)) else {
+            return;
+        };
+        for info in list {
+            if info.attached {
+                continue;
+            }
+            let tab = {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.alloc_tab()
+            };
+            let size = Size {
+                cols: info.cols.max(80),
+                rows: info.rows.max(24),
+                width: 0,
+                height: 0,
+            };
+            if self
+                .client
+                .attach(&info.session_id, tab, size, Duration::from_secs(2))
+                .is_ok()
+            {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut pane = ManagedPane::new(
+                    tab,
+                    Some(info.session_id.clone()),
+                    size.cols,
+                    size.rows,
+                    None,
+                );
+                pane.title = info.title;
+                pane.cwd = info.cwd;
+                pane.pending_history_fetch = true;
+                st.panes.insert(tab, pane);
+                if st.active_pane.is_none() {
+                    st.active_pane = Some(tab);
+                }
+            }
+        }
+    }
+
+    fn spawn_pump_thread(self: &Arc<Self>) {
+        let hub = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("tinc-web-daemon-pump".to_owned())
+            .spawn(move || hub.run_pump_loop());
+    }
+
+    fn run_pump_loop(&self) {
+        while !self.shutdown.load(Ordering::Acquire) {
+            let mut snapshot_dirty = false;
+
+            while let Some(ctrl) = self.client.poll_ctrl() {
+                if let CtrlResponse::SessionCreated { tab, session_id } = ctrl {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(pane) = st.panes.get_mut(&tab) {
+                        pane.session_id = Some(session_id);
+                        snapshot_dirty = true;
+                    }
+                }
+            }
+
+            loop {
+                match self.client.poll() {
+                    Poll::Message(msg) => {
+                        if self.handle_pty_message(msg) {
+                            snapshot_dirty = true;
+                        }
+                    }
+                    Poll::Empty => break,
+                    Poll::Closed => {
+                        self.connected.store(false, Ordering::Release);
+                        let _ = self
+                            .events
+                            .send(r#"{"type":"desktop.state","connected":false}"#.to_owned());
+                        return;
+                    }
+                }
+            }
+
+            if snapshot_dirty {
+                self.broadcast_snapshot();
+            }
+
+            let (lock, cv) = &*self.wake_pair;
+            let mut flag = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if !*flag && !self.shutdown.load(Ordering::Acquire) {
+                let (guard, _) = cv
+                    .wait_timeout(flag, Duration::from_millis(50))
+                    .unwrap_or_else(|e| e.into_inner());
+                flag = guard;
+            }
+            *flag = false;
+        }
+    }
+
+    fn handle_pty_message(&self, msg: FromHelper) -> bool {
+        match msg {
+            FromHelper::Frame { tab, frame } => {
+                let (bytes, hist_req) = {
+                    let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                    let next_req_id = st.history_req_seq;
+                    let mut used_req_id = false;
+                    let res = st.panes.get_mut(&tab).map(|pane| {
+                        let bytes = pane.apply_frame(&frame);
+                        let tx = pane.stream_tx.clone();
+                        let req = if pane.pending_history_fetch {
+                            pane.pending_history_fetch = false;
+                            let (hist_start, hist_end) = frame.history;
+                            if hist_end > hist_start {
+                                used_req_id = true;
+                                let start = hist_end
+                                    .saturating_sub(MAX_CACHED_HISTORY as u64)
+                                    .max(hist_start);
+                                Some(ToHelper::History {
+                                    tab,
+                                    id: next_req_id,
+                                    start,
+                                    end: hist_end,
+                                })
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        ((bytes, tx), req)
+                    });
+                    if used_req_id {
+                        st.history_req_seq = st.history_req_seq.wrapping_add(1).max(1);
+                    }
+                    match res {
+                        Some((stream, req)) => (Some(stream), req),
+                        None => (None, None),
+                    }
+                };
+                if let Some((bytes, tx)) = bytes
+                    && !bytes.is_empty()
+                {
+                    let _ = tx.send(bytes);
+                }
+                if let Some(req) = hist_req {
+                    let _ = self.client.send(&req);
+                }
+                let _ = self.client.send(&ToHelper::Credit { tab });
+                false
+            }
+            FromHelper::History { tab, lines, .. } => {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(pane) = st.panes.get_mut(&tab) {
+                    // 将拉取到的历史行前置到已实时滚出的行之前，保持严格时间顺序。
+                    for line in lines.into_iter().rev() {
+                        if pane.history.len() >= MAX_CACHED_HISTORY {
+                            break;
+                        }
+                        pane.history.push_front(line);
+                    }
+                }
+                false
+            }
+            FromHelper::Event { tab, event } => {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(pane) = st.panes.get_mut(&tab) else {
+                    return false;
+                };
+                match event {
+                    Event::Title(title) => {
+                        if pane.title != title {
+                            pane.title = title;
+                            return true;
+                        }
+                        false
+                    }
+                    Event::Cwd(bytes) => {
+                        let cwd = String::from_utf8_lossy(&bytes).into_owned();
+                        if pane.cwd != cwd {
+                            pane.cwd = cwd;
+                            return true;
+                        }
+                        false
+                    }
+                    Event::Status(status) => {
+                        if pane.status != status {
+                            pane.status = status;
+                            return true;
+                        }
+                        false
+                    }
+                    _ => false,
+                }
+            }
+            FromHelper::Blocks { tab, blocks, .. } => {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(pane) = st.panes.get_mut(&tab) {
+                    pane.blocks = blocks;
+                    return true;
+                }
+                false
+            }
+            FromHelper::Process { tab, name } => {
+                let (clean, elevated) = decode_process_name(&name);
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(pane) = st.panes.get_mut(&tab)
+                    && (pane.process != clean || pane.elevated_root != elevated)
+                {
+                    pane.process = clean.to_owned();
+                    pane.elevated_root = elevated;
+                    return true;
+                }
+                false
+            }
+            FromHelper::Exited { tab, code, .. } => {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(pane) = st.panes.get_mut(&tab) {
+                    pane.ended = Some(code);
+                    let notice = format!("\r\n\x1b[2m[进程已退出 ({code})]\x1b[0m\r\n");
+                    let _ = pane.stream_tx.send(notice.into_bytes());
+                    return true;
+                }
+                false
+            }
+            FromHelper::Failed {
+                tab,
+                program,
+                error,
+                ..
+            } => {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(pane) = st.panes.get_mut(&tab) {
+                    pane.ended = Some(127);
+                    let detail = if error.is_empty() {
+                        format!("找不到命令 `{program}`")
+                    } else {
+                        format!("{program}: {error}")
+                    };
+                    let notice = format!("\r\n\x1b[31m[启动失败：{detail}]\x1b[0m\r\n");
+                    let _ = pane.stream_tx.send(notice.into_bytes());
+                    return true;
+                }
+                false
+            }
+            FromHelper::Disconnected { tab } => {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(pane) = st.panes.get_mut(&tab) {
+                    let _ = pane
+                        .stream_tx
+                        .send(b"\r\n\x1b[33m[PTY \xe8\xbf\x9e\xe6\x8e\xa5\xe5\xb7\xb2\xe6\x96\xad\xe5\xbc\x80]\x1b[0m\r\n".to_vec());
+                    return true;
+                }
+                false
+            }
+            FromHelper::Hello { .. } | FromHelper::Remote { .. } => false,
+        }
+    }
+
+    /// 优雅退出：把全部存活会话移交给 `tinc-pty --daemon` 后台保活（绝不杀死用户进程）。
+    pub fn shutdown(&self) {
+        self.shutdown.store(true, Ordering::Release);
+        {
+            let (lock, cv) = &*self.wake_pair;
+            let mut flag = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *flag = true;
+            cv.notify_all();
+        }
+        let keep_sessions: Vec<String> = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.panes
+                .values()
+                .filter(|p| p.ended.is_none())
+                .filter_map(|p| p.session_id.clone())
+                .collect()
+        };
+        let _ = self
+            .client
+            .release_client(keep_sessions, Duration::from_secs(2));
+    }
+
+    /// 守护进程当前是否处于连接状态。
+    pub fn is_connected(&self) -> bool {
+        self.connected.load(Ordering::Acquire)
+    }
+
+    /// 订阅网关全局事件流。
+    pub fn subscribe_events(&self) -> broadcast::Receiver<String> {
+        self.events.subscribe()
+    }
+
+    /// 订阅指定窗格的实时 ANSI 二进制流，并原子返回当前全屏 + 历史回滚快照。
+    ///
+    /// # Errors
+    ///
+    /// 窗格不存在时返回 404。
+    pub fn subscribe_pane(
+        &self,
+        pane_id: u16,
+    ) -> Result<(Vec<u8>, broadcast::Receiver<Vec<u8>>), ApiError> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let pane = st
+            .panes
+            .get(&pane_id)
+            .ok_or_else(|| ApiError::not_found(format!("未找到窗格 {pane_id}")))?;
+        let rx = pane.stream_tx.subscribe();
+        let snapshot = pane.snapshot_ansi();
+        Ok((snapshot, rx))
+    }
+
+    /// 生成全部窗格的 JSON 列表（结构与桌面端 `tinc ls` 兼容，附加 `env` / `keep_alive` / `session_id`）。
+    pub fn list_panes_json(&self) -> String {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut w = JsonWriter::with_capacity(512);
+        w.object(|w| {
+            w.field_bool("ok", true);
+            w.field_array("panes", |w| {
+                for (idx, pane) in st.panes.values().enumerate() {
+                    let is_active = st.active_pane == Some(pane.tab);
+                    w.object(|w| {
+                        w.field_display("window", 0u32);
+                        w.field_display("tab", idx);
+                        w.field_display("pane", pane.tab);
+                        w.field_bool("active", is_active);
+                        w.field_bool("focused", is_active);
+                        w.field_str("title", &pane.title);
+                        w.field_str("label", &pane.display_label());
+                        w.field_str("cwd", &pane.cwd);
+                        w.field_str("process", &pane.process);
+                        w.field_display("cols", pane.cols);
+                        w.field_display("rows", pane.rows);
+                        w.field_bool("ended", pane.ended.is_some());
+                        w.field_bool("locked", pane.locked);
+                        w.field_bool("keep_alive", pane.session_id.is_some() && pane.ended.is_none());
+                        w.field_opt_str("session_id", pane.session_id.as_deref());
+                        w.field_opt_str("env", pane.env_name());
+                        w.field_opt_str("tag", pane.tag.as_deref());
+                        w.field_opt_str("agent", pane.agent_name());
+                        if let Some(status) = &pane.status {
+                            w.field_object("status", |w| write_status_json(w, status));
+                        }
+                    });
+                }
+            });
+        });
+        w.into_string()
+    }
+
+    fn broadcast_snapshot(&self) {
+        let raw = self.list_panes_json();
+        let envelope = format!(r#"{{"type":"panes.snapshot","connected":true,"data":{raw}}}"#);
+        let _ = self.events.send(envelope);
+    }
+
+    /// 新建一个后台保活终端会话（可选 `cwd`、`cmd`、`tag`）。
+    ///
+    /// # Errors
+    ///
+    /// 守护进程连接断开时返回 503。
+    pub fn new_pane(
+        &self,
+        cwd: Option<&str>,
+        cmd: Option<&str>,
+        tag: Option<&str>,
+    ) -> Result<String, ApiError> {
+        let (tab, cols, rows) = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let tab = st.alloc_tab();
+            let cleaned_tag = tag
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            st.panes
+                .insert(tab, ManagedPane::new(tab, None, 100, 30, cleaned_tag));
+            st.active_pane = Some(tab);
+            (tab, 100u16, 30u16)
+        };
+
+        let cwd_bytes = cwd
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.as_bytes().to_vec())
+            .unwrap_or_else(default_cwd_bytes);
+
+        let (program, args, login) = match cmd.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(c) => {
+                let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned());
+                (
+                    Some(shell.into_bytes()),
+                    vec![b"-lc".to_vec(), c.as_bytes().to_vec()],
+                    false,
+                )
+            }
+            None => (None, Vec::new(), true),
+        };
+
+        let env = vec![
+            (b"TERM_PROGRAM".to_vec(), b"tinc".to_vec()),
+            (b"COLORTERM".to_vec(), b"truecolor".to_vec()),
+            (b"TINC_PANE".to_vec(), tab.to_string().into_bytes()),
+        ];
+
+        let integration = shell_integration_dir_bytes();
+
+        if let Err(err) = self.client.send(&ToHelper::Spawn {
+            tab,
+            program,
+            args,
+            login,
+            cwd: cwd_bytes,
+            env,
+            scrollback: DEFAULT_SCROLLBACK,
+            size: Size {
+                cols,
+                rows,
+                width: 0,
+                height: 0,
+            },
+            integration,
+            banner: Vec::new(),
+            replay: Vec::new(),
+            record: None,
+        }) {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            st.panes.remove(&tab);
+            return Err(ApiError::unavailable(format!("启动终端会话失败：{err}")));
+        }
+
+        self.broadcast_snapshot();
+        let mut w = JsonWriter::with_capacity(48);
+        w.object(|w| {
+            w.field_bool("ok", true);
+            w.field_display("pane", tab);
+        });
+        Ok(w.into_string())
+    }
+
+    /// 写入原始输入或括号粘贴文本到指定保活会话。
+    ///
+    /// # Errors
+    ///
+    /// 窗格不存在、已锁定、已退出或守护进程断开时返回错误。
+    pub fn send_input(
+        &self,
+        pane_id: u16,
+        text: &str,
+        paste: bool,
+        enter: bool,
+    ) -> Result<String, ApiError> {
+        let modes = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let pane = st
+                .panes
+                .get(&pane_id)
+                .ok_or_else(|| ApiError::not_found(format!("未找到窗格 {pane_id}")))?;
+            if pane.locked {
+                return Err(ApiError::forbidden(format!(
+                    "pane_locked: 窗格 {pane_id} 已锁定，拒绝外部写入"
+                )));
+            }
+            if pane.ended.is_some() {
+                return Err(ApiError::bad_request(format!("窗格 {pane_id} 进程已退出")));
+            }
+            pane.modes
+        };
+
+        let mut bytes = if paste {
+            let mut buf = Vec::with_capacity(text.len() + 16);
+            winc_pty::input::paste(text, modes, &mut buf);
+            buf
+        } else {
+            text.as_bytes().to_vec()
+        };
+        if enter {
+            bytes.push(b'\r');
+        }
+        self.write_raw_bytes(pane_id, &bytes)?;
+
+        let mut w = JsonWriter::with_capacity(48);
+        w.object(|w| {
+            w.field_bool("ok", true);
+            w.field_display("pane", pane_id);
+        });
+        Ok(w.into_string())
+    }
+
+    /// 直接把原始字节分片写入指定会话。
+    ///
+    /// # Errors
+    ///
+    /// 窗格锁定/不存在或守护进程不可达时返回错误。
+    pub fn write_raw_bytes(&self, pane_id: u16, bytes: &[u8]) -> Result<(), ApiError> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let pane = st
+                .panes
+                .get(&pane_id)
+                .ok_or_else(|| ApiError::not_found(format!("未找到窗格 {pane_id}")))?;
+            if pane.locked {
+                return Err(ApiError::forbidden(format!(
+                    "pane_locked: 窗格 {pane_id} 已锁定"
+                )));
+            }
+            if pane.ended.is_some() {
+                return Err(ApiError::bad_request(format!("窗格 {pane_id} 已退出")));
+            }
+        }
+
+        let mut rest = bytes.len() as u64;
+        for chunk in bytes.chunks(INPUT_CHUNK) {
+            rest -= chunk.len() as u64;
+            self.client
+                .send(&ToHelper::Input {
+                    tab: pane_id,
+                    bytes: chunk.to_vec(),
+                    rest,
+                })
+                .map_err(|e| ApiError::unavailable(format!("写入 PTY 失败：{e}")))?;
+        }
+        Ok(())
+    }
+
+    /// 同步调整指定会话的终端尺寸。
+    ///
+    /// # Errors
+    ///
+    /// 窗格不存在或发送失败时返回错误。
+    pub fn resize_pane(&self, pane_id: u16, cols: u16, rows: u16) -> Result<(), ApiError> {
+        let cols = cols.clamp(2, 1000);
+        let rows = rows.clamp(2, 400);
+        let changed = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let pane = st
+                .panes
+                .get_mut(&pane_id)
+                .ok_or_else(|| ApiError::not_found(format!("未找到窗格 {pane_id}")))?;
+            if pane.cols == cols && pane.rows == rows {
+                false
+            } else {
+                pane.cols = cols;
+                pane.rows = rows;
+                true
+            }
+        };
+        if changed {
+            self.client
+                .send(&ToHelper::Resize {
+                    tab: pane_id,
+                    size: Size {
+                        cols,
+                        rows,
+                        width: 0,
+                        height: 0,
+                    },
+                })
+                .map_err(|e| ApiError::unavailable(format!("调整终端尺寸失败：{e}")))?;
+        }
+        Ok(())
+    }
+
+    /// 抓取指定窗格的最近文本（支持 ANSI 颜色）。
+    ///
+    /// # Errors
+    ///
+    /// 窗格不存在时返回 404。
+    pub fn capture_pane(&self, pane_id: u16, lines: usize, ansi: bool) -> Result<String, ApiError> {
+        let text = {
+            let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let pane = st
+                .panes
+                .get(&pane_id)
+                .ok_or_else(|| ApiError::not_found(format!("未找到窗格 {pane_id}")))?;
+            pane.capture_text(lines, ansi)
+        };
+        let mut w = JsonWriter::with_capacity(text.len() + 64);
+        w.object(|w| {
+            w.field_bool("ok", true);
+            w.field_display("pane", pane_id);
+            w.field_str("text", &text);
+        });
+        Ok(w.into_string())
+    }
+
+    /// 返回指定窗格的 OSC 133 命令块摘要列表（最新 20 条）。
+    ///
+    /// # Errors
+    ///
+    /// 窗格不存在时返回 404。
+    pub fn list_blocks_json(&self, pane_id: u16) -> Result<String, ApiError> {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let pane = st
+            .panes
+            .get(&pane_id)
+            .ok_or_else(|| ApiError::not_found(format!("未找到窗格 {pane_id}")))?;
+        let mut w = JsonWriter::with_capacity(256);
+        w.object(|w| {
+            w.field_bool("ok", true);
+            w.field_display("pane", pane_id);
+            w.field_array("blocks", |w| {
+                let start = pane.blocks.len().saturating_sub(20);
+                for b in &pane.blocks[start..] {
+                    w.object(|w| {
+                        w.field_display("id", b.id);
+                        w.field_str("cmd", b.text.trim());
+                        w.field_bool("running", b.running());
+                        w.field_opt_display("exit", b.exit);
+                        w.field_opt_display("duration_ms", b.duration);
+                    });
+                }
+            });
+        });
+        Ok(w.into_string())
+    }
+
+    /// 切换指定窗格的写入锁状态。
+    ///
+    /// # Errors
+    ///
+    /// 窗格不存在时返回 404。
+    pub fn toggle_lock(&self, pane_id: u16, explicit: Option<bool>) -> Result<String, ApiError> {
+        let locked = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let pane = st
+                .panes
+                .get_mut(&pane_id)
+                .ok_or_else(|| ApiError::not_found(format!("未找到窗格 {pane_id}")))?;
+            pane.locked = explicit.unwrap_or(!pane.locked);
+            pane.locked
+        };
+        self.broadcast_snapshot();
+        let mut w = JsonWriter::with_capacity(64);
+        w.object(|w| {
+            w.field_bool("ok", true);
+            w.field_display("pane", pane_id);
+            w.field_bool("locked", locked);
+        });
+        Ok(w.into_string())
+    }
+
+    /// 聚焦指定窗格。
+    ///
+    /// # Errors
+    ///
+    /// 窗格不存在时返回 404。
+    pub fn focus_pane(&self, pane_id: u16) -> Result<String, ApiError> {
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if !st.panes.contains_key(&pane_id) {
+                return Err(ApiError::not_found(format!("未找到窗格 {pane_id}")));
+            }
+            st.active_pane = Some(pane_id);
+        }
+        self.broadcast_snapshot();
+        Ok(format!(r#"{{"ok":true,"pane":{pane_id}}}"#))
+    }
+
+    /// 清空指定窗格屏幕与回滚历史。
+    ///
+    /// # Errors
+    ///
+    /// 窗格不存在或发送失败时返回错误。
+    pub fn clear_pane(&self, pane_id: u16) -> Result<String, ApiError> {
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let pane = st
+                .panes
+                .get_mut(&pane_id)
+                .ok_or_else(|| ApiError::not_found(format!("未找到窗格 {pane_id}")))?;
+            pane.history.clear();
+        }
+        self.client
+            .send(&ToHelper::Clear { tab: pane_id })
+            .map_err(|e| ApiError::unavailable(format!("清屏失败：{e}")))?;
+        Ok(format!(r#"{{"ok":true,"pane":{pane_id}}}"#))
+    }
+
+    /// 重命名指定窗格标签。
+    ///
+    /// # Errors
+    ///
+    /// 窗格不存在时返回 404。
+    pub fn rename_pane(&self, pane_id: u16, name: &str) -> Result<String, ApiError> {
+        let cleaned = name.trim().to_owned();
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let pane = st
+                .panes
+                .get_mut(&pane_id)
+                .ok_or_else(|| ApiError::not_found(format!("未找到窗格 {pane_id}")))?;
+            pane.name.clone_from(&cleaned);
+        }
+        self.broadcast_snapshot();
+        let mut w = JsonWriter::with_capacity(cleaned.len() + 64);
+        w.object(|w| {
+            w.field_bool("ok", true);
+            w.field_display("pane", pane_id);
+            w.field_str("name", &cleaned);
+        });
+        Ok(w.into_string())
+    }
+
+    /// 为指定窗格设置或清除语义标签。
+    ///
+    /// # Errors
+    ///
+    /// 窗格不存在时返回 404。
+    pub fn tag_pane(&self, pane_id: u16, tag: &str) -> Result<String, ApiError> {
+        let cleaned = tag.trim();
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let pane = st
+                .panes
+                .get_mut(&pane_id)
+                .ok_or_else(|| ApiError::not_found(format!("未找到窗格 {pane_id}")))?;
+            pane.tag = (!cleaned.is_empty()).then(|| cleaned.to_owned());
+        }
+        self.broadcast_snapshot();
+        let mut w = JsonWriter::with_capacity(cleaned.len() + 64);
+        w.object(|w| {
+            w.field_bool("ok", true);
+            w.field_display("pane", pane_id);
+            w.field_str("tag", cleaned);
+        });
+        Ok(w.into_string())
+    }
+
+    /// 显式关闭并终止指定窗格及其后台 PTY 进程。
+    ///
+    /// # Errors
+    ///
+    /// 窗格不存在时返回 404。
+    pub fn close_pane(&self, pane_id: u16) -> Result<String, ApiError> {
+        let session_id = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let pane = st
+                .panes
+                .remove(&pane_id)
+                .ok_or_else(|| ApiError::not_found(format!("未找到窗格 {pane_id}")))?;
+            if st.active_pane == Some(pane_id) {
+                st.active_pane = st.panes.keys().next().copied();
+            }
+            pane.session_id
+        };
+        if let Some(sid) = session_id {
+            let _ = self.client.kill(&sid, Duration::from_secs(2));
+        } else {
+            let _ = self.client.send(&ToHelper::Close { tab: pane_id });
+        }
+        self.broadcast_snapshot();
+        Ok(format!(r#"{{"ok":true,"pane":{pane_id}}}"#))
+    }
+
+    /// 向 `tinc-pty` 推送当前主题色板（用于 OSC 10/11/12 配色查询与 Mode 2031 深浅色推送）。
+    pub fn apply_theme_by_id(&self, theme_id: &str) {
+        let Some(t) = tinc_support::theme_tokens::CURATED_THEMES
+            .iter()
+            .find(|t| t.id == theme_id)
+        else {
+            return;
+        };
+        let to_rgb = |hex: u32| -> [u8; 3] {
+            [((hex >> 16) & 0xff) as u8, ((hex >> 8) & 0xff) as u8, (hex & 0xff) as u8]
+        };
+        let mut palette = [[0u8; 3]; 16];
+        for (dst, &src) in palette.iter_mut().zip(t.ansi.iter()) {
+            *dst = to_rgb(src);
+        }
+        let _ = self.client.send(&ToHelper::Theme(Theme {
+            fg: to_rgb(t.text),
+            bg: to_rgb(t.card),
+            cursor: to_rgb(t.accent),
+            palette,
+        }));
+    }
+}
+
+fn write_status_json(w: &mut JsonWriter, status: &ProgramStatus) {
+    let state_str = match status.state {
+        StatusState::Idle => "idle",
+        StatusState::Done => "done",
+        StatusState::Working => "working",
+        StatusState::Error => "error",
+        StatusState::Blocked => "blocked",
+    };
+    w.field_str("state", state_str);
+    if let Some(kind) = status.kind {
+        let kind_str = match kind {
+            StatusKind::Permission => "permission",
+            StatusKind::Question => "question",
+            StatusKind::Auth => "auth",
+        };
+        w.field_str("kind", kind_str);
+    }
+    w.field_opt_display("progress", status.progress);
+    w.field_opt_str("app", status.app.as_deref().filter(|s| !s.is_empty()));
+    w.field_opt_str("title", status.title.as_deref().filter(|s| !s.is_empty()));
+    w.field_opt_str("msg", status.msg.as_deref().filter(|s| !s.is_empty()));
+}
+
+fn default_cwd_bytes() -> Vec<u8> {
+    if let Some(home) = std::env::var_os("HOME").filter(|v| !v.is_empty()) {
+        return PathBuf::from(home).to_string_lossy().into_owned().into_bytes();
+    }
+    std::env::current_dir()
+        .map(|p| p.to_string_lossy().into_owned().into_bytes())
+        .unwrap_or_else(|_| b"/".to_vec())
+}
+
+/// 返回用于注入 OSC 133 / OSC 7 Shell Integration 脚本的用户私有目录字节路径。
+fn shell_integration_dir_bytes() -> Option<Vec<u8>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        tinc_support::paths::secure_private_temp_dir("tinc-shell-int")
+            .map(|dir| dir.into_os_string().as_bytes().to_vec())
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// 定位 `tinc-pty` 可执行文件：优先显式路径 / `$TINC_PTY`，其次同目录，最后 `$PATH`。
+pub fn locate_tinc_pty(explicit: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = explicit
+        && p.is_file()
+    {
+        return Some(p.to_path_buf());
+    }
+    if let Some(env) = std::env::var_os("TINC_PTY").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(env);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let name = format!("tinc-pty{}", std::env::consts::EXE_SUFFIX);
+    if let Ok(exe) = std::env::current_exe() {
+        let real = std::fs::canonicalize(&exe).unwrap_or(exe);
+        if let Some(parent) = real.parent() {
+            let sibling = parent.join(&name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(&name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn managed_pane_tracks_scroll_history_env_and_agent_metadata() {
+        let mut pane = ManagedPane::new(1, Some("sess-1".to_owned()), 80, 2, Some("work".to_owned()));
+        let first = Frame {
+            cols: 80,
+            rows: 2,
+            full: true,
+            scroll: 0,
+            lines: vec![
+                (0, Line { text: "line-0".to_owned(), ..Line::default() }),
+                (1, Line { text: "line-1".to_owned(), ..Line::default() }),
+            ],
+            ..Frame::default()
+        };
+        let bytes = pane.apply_frame(&first);
+        assert!(!bytes.is_empty());
+
+        let scrolled = Frame {
+            cols: 80,
+            rows: 2,
+            full: false,
+            scroll: 1,
+            lines: vec![(1, Line { text: "line-2".to_owned(), ..Line::default() })],
+            ..Frame::default()
+        };
+        let _ = pane.apply_frame(&scrolled);
+        assert_eq!(pane.history.len(), 1);
+        assert_eq!(pane.history[0].trimmed(), "line-0");
+        assert_eq!(pane.capture_text(10, false), "line-0\nline-1\nline-2");
+
+        let snap = String::from_utf8(pane.snapshot_ansi()).unwrap();
+        assert!(snap.contains("line-0\x1b[K\r\n"));
+        assert!(snap.contains("line-2"));
+
+        pane.process = "ssh".to_owned();
+        assert_eq!(pane.env_name(), Some("SSH"));
+        pane.elevated_root = true;
+        assert_eq!(pane.env_name(), Some("Root"));
+
+        pane.elevated_root = false;
+        pane.process = "claude".to_owned();
+        assert_eq!(pane.agent_name(), Some("Claude Code"));
+    }
+}

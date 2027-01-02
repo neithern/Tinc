@@ -62,7 +62,12 @@ pub(crate) fn activation_token() -> Option<String> {
 
 /// 定位 `tinc-gui`：优先 `$TINC_GUI`，其次当前 `tinc`（穿透符号链接）同目录的 `tinc-gui`。
 pub(crate) fn locate_gui_binary() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("TINC_GUI").filter(|v| !v.is_empty()) {
+    locate_sibling_binary("TINC_GUI", "tinc-gui")
+}
+
+/// 定位与当前 `tinc` CLI 配套的同目录可执行文件（优先读取 `env_var` 环境变量覆盖）。
+pub(crate) fn locate_sibling_binary(env_var: &str, name: &str) -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os(env_var).filter(|v| !v.is_empty()) {
         let path = PathBuf::from(path);
         if path.is_file() {
             return Some(path);
@@ -72,6 +77,6 @@ pub(crate) fn locate_gui_binary() -> Option<PathBuf> {
     let real = std::fs::canonicalize(&exe).unwrap_or(exe);
     let sibling = real
         .parent()?
-        .join(format!("tinc-gui{}", std::env::consts::EXE_SUFFIX));
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     sibling.is_file().then_some(sibling)
 }

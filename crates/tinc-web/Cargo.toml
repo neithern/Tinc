@@ -13,8 +13,10 @@ path = "src/main.rs"
 
 [dependencies]
 tinc-ipc.workspace = true
+tinc-pty = { workspace = true, default-features = false }
 tinc-support.workspace = true
 winc-json = { package = "tinc-winc-json", path = "../winc-json" }
+winc-pty.workspace = true
 winc-version.workspace = true
 
 argon2 = { version = "0.5", features = ["std"] }
@@ -23,6 +25,8 @@ rand_core = { version = "0.6", features = ["getrandom"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
 
 [dev-dependencies]
+futures-util = "0.3"
+tokio-tungstenite = "0.29"
 tower = { version = "0.5", features = ["util"] }
 
 [lints]

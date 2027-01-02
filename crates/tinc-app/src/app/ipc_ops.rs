@@ -539,107 +539,9 @@ impl TincApp {
     }
 }
 
-/// 将终端行的 `runs` 样式段重建为携带 ANSI SGR 转义序列的文本。
+/// 将终端行的 `runs` 样式段重建为携带 ANSI SGR 转义序列的文本（复用 `winc_pty::ansi`）。
 pub(super) fn line_to_ansi(line: &winc_pty::protocol::Line) -> String {
-    use std::fmt::Write;
-    use winc_pty::protocol::{Attrs, Color, Style, Underline};
-
-    let text = line.trimmed();
-    if text.is_empty()
-        || line.runs.is_empty()
-        || line.runs.iter().all(|r| r.style == Style::default())
-    {
-        return text.to_owned();
-    }
-
-    let push_color = |params: &mut Vec<String>, c: Color, is_fg: bool| match c {
-        Color::Default => {}
-        Color::Indexed(n) if n < 8 => {
-            params.push(((if is_fg { 30 } else { 40 }) + n).to_string());
-        }
-        Color::Indexed(n) if n < 16 => {
-            params.push(((if is_fg { 90 } else { 100 }) + (n - 8)).to_string());
-        }
-        Color::Indexed(n) => {
-            params.push(if is_fg {
-                format!("38;5;{n}")
-            } else {
-                format!("48;5;{n}")
-            });
-        }
-        Color::Rgb(r, g, b) => {
-            params.push(if is_fg {
-                format!("38;2;{r};{g};{b}")
-            } else {
-                format!("48;2;{r};{g};{b}")
-            });
-        }
-    };
-
-    let push_sgr = |out: &mut String, style: Style| {
-        if style == Style::default() {
-            out.push_str("\x1b[0m");
-            return;
-        }
-        let mut params: Vec<String> = vec!["0".to_owned()];
-        if style.attrs.has(Attrs::BOLD) {
-            params.push("1".to_owned());
-        }
-        if style.attrs.has(Attrs::DIM) {
-            params.push("2".to_owned());
-        }
-        if style.attrs.has(Attrs::ITALIC) {
-            params.push("3".to_owned());
-        }
-        match style.attrs.underline() {
-            Underline::None => {}
-            Underline::Single => params.push("4".to_owned()),
-            Underline::Double => params.push("4:2".to_owned()),
-            Underline::Curly => params.push("4:3".to_owned()),
-            Underline::Dotted => params.push("4:4".to_owned()),
-            Underline::Dashed => params.push("4:5".to_owned()),
-        }
-        if style.attrs.has(Attrs::BLINK) {
-            params.push("5".to_owned());
-        }
-        if style.attrs.has(Attrs::INVERSE) {
-            params.push("7".to_owned());
-        }
-        if style.attrs.has(Attrs::HIDDEN) {
-            params.push("8".to_owned());
-        }
-        if style.attrs.has(Attrs::STRIKE) {
-            params.push("9".to_owned());
-        }
-        push_color(&mut params, style.fg, true);
-        push_color(&mut params, style.bg, false);
-        let _ = write!(out, "\x1b[{}m", params.join(";"));
-    };
-
-    let mut out = String::with_capacity(text.len() + 32);
-    let mut col = 0usize;
-    let mut run_idx = 0usize;
-    let mut active = Style::default();
-    for (ch, w) in winc_pty::width::cells(text) {
-        while run_idx + 1 < line.runs.len() && usize::from(line.runs[run_idx + 1].start) <= col {
-            run_idx += 1;
-        }
-        let desired = if usize::from(line.runs[run_idx].start) <= col {
-            line.runs[run_idx].style
-        } else {
-            Style::default()
-        };
-        if desired != active {
-            push_sgr(&mut out, desired);
-            active = desired;
-        }
-        out.push(ch);
-        col += w;
-    }
-    if active != Style::default() {
-        out.push_str("\x1b[0m");
-    }
-    out
+    winc_pty::ansi::line_to_ansi(line)
 }
 
 fn ipc_cmd_shell(cmd: &str) -> (String, Vec<String>) {
@@ -668,27 +570,9 @@ fn contains_ci(haystack: &str, needle: &str) -> bool {
     h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
 }
 
-/// 返回进程名所属的外部会话环境规范名（如 `"SSH"`、`"Docker"`、`"Herdr"` 等）；
-/// 既作为 `is_remote_or_container_process` 的单一来源，也用于标签背景哈希着色与工具提示。
+/// 返回进程名所属的外部会话环境规范名（复用 `tinc_support::theme_tokens`）。
 pub(crate) fn remote_or_container_env_name(process: &str) -> Option<&'static str> {
-    const TABLE: &[(&[&str], &str)] = &[
-        (&["ssh", "mosh", "mosh-client", "ssm-session-manager-plugin"], "SSH"),
-        (&["docker", "docker-cli", "com.docker.cli"], "Docker"),
-        (&["hc", "herdr", "herdr-core"], "Herdr"),
-        (&["podman"], "Podman"),
-        (&["nerdctl"], "nerdctl"),
-        (&["kubectl"], "kubectl"),
-        (&["tmux"], "tmux"),
-        (&["screen"], "screen"),
-        (&["vagrant"], "Vagrant"),
-        (&["limactl"], "Lima"),
-        (&["orb", "orbctl", "orbstack"], "OrbStack"),
-    ];
-    let base = process.trim().rsplit('/').next().unwrap_or("");
-    TABLE
-        .iter()
-        .find(|(bins, _)| bins.iter().any(|b| base.eq_ignore_ascii_case(b)))
-        .map(|(_, env)| *env)
+    tinc_support::theme_tokens::remote_or_container_env_name(process)
 }
 
 /// 判断进程名是否属于远程连接、容器或终端复用器（用于启用远端屏幕指纹兜底识别）。

@@ -1,4 +1,5 @@
-//! WebSocket 端点：`/ws/events`（全局桌面状态与 Agent 语义事件）与 `/ws/pane/{id}`（单窗格实时 ANSI 画面与交互输入）。
+//! WebSocket 端点：`/ws/events`（全局状态与 Agent 语义事件）与 `/ws/pane/{id}`
+//! （`daemon` 模式为原生二进制增量 ANSI 流 + Resize 同步；`bridge` 模式为增量抓屏流）。
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -9,7 +10,9 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use winc_json::{Json, JsonWriter};
 
+use crate::backend::Backend;
 use crate::bridge::extract_capture_text;
+use crate::daemon::DaemonHub;
 use crate::error::ApiError;
 use crate::http::{AppState, check_ws_auth};
 use crate::util::{json_bool, json_str};
@@ -20,10 +23,17 @@ const HEARTBEAT: Duration = Duration::from_secs(30);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 /// 单帧上行最大输入字节数（512 KiB）。
 const MAX_WS_MESSAGE: usize = 512 * 1024;
-/// 窗格默认抓取的最大行数。
+/// `bridge` 模式默认抓取的最大行数。
 const DEFAULT_CAPTURE_LINES: usize = 400;
 
-/// `GET /ws/events`：全局桌面状态、窗格快照与 Agent 语义事件流。
+fn extract_ticket(params: &[(String, String)]) -> Option<&str> {
+    params
+        .iter()
+        .find(|(k, _)| k == "ticket")
+        .map(|(_, v)| v.as_str())
+}
+
+/// `GET /ws/events`：全局连接状态、窗格快照与 Agent 语义事件流。
 ///
 /// # Errors
 ///
@@ -34,11 +44,7 @@ pub async fn events_ws(
     Query(params): Query<Vec<(String, String)>>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let ticket = params
-        .iter()
-        .find(|(k, _)| k == "ticket")
-        .map(|(_, v)| v.as_str());
-    check_ws_auth(&state, &headers, ticket)?;
+    check_ws_auth(&state, &headers, extract_ticket(&params))?;
     let upgrade = ws
         .max_message_size(64 * 1024)
         .max_frame_size(64 * 1024)
@@ -46,7 +52,7 @@ pub async fn events_ws(
     Ok(upgrade.into_response())
 }
 
-/// `GET /ws/pane/{id}`：单窗格实时屏幕同步与远程键盘/快捷回复输入。
+/// `GET /ws/pane/{id}`：单窗格实时屏幕同步与远程键盘/Resize/快捷回复输入。
 ///
 /// # Errors
 ///
@@ -58,11 +64,7 @@ pub async fn pane_ws(
     Query(params): Query<Vec<(String, String)>>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let ticket = params
-        .iter()
-        .find(|(k, _)| k == "ticket")
-        .map(|(_, v)| v.as_str());
-    check_ws_auth(&state, &headers, ticket)?;
+    check_ws_auth(&state, &headers, extract_ticket(&params))?;
     let upgrade = ws
         .max_message_size(MAX_WS_MESSAGE)
         .max_frame_size(MAX_WS_MESSAGE)
@@ -71,10 +73,9 @@ pub async fn pane_ws(
 }
 
 async fn handle_events(mut socket: WebSocket, state: Arc<AppState>) {
-    let mut rx = state.bridge.subscribe();
+    let mut rx = state.backend.subscribe_events();
     let mut last_snapshot = String::new();
 
-    // 首次建连立即推送桌面连接态与最新窗格快照。
     if !push_snapshot(&mut socket, &state, &mut last_snapshot, true).await {
         return;
     }
@@ -116,8 +117,9 @@ async fn handle_events(mut socket: WebSocket, state: Arc<AppState>) {
                         if socket.send(Message::Text(msg.into())).await.is_err() {
                             break;
                         }
-                        // 收到 watch 事件后顺带做一次快照同步，确保列表与状态点严格一致。
-                        if !push_snapshot(&mut socket, &state, &mut last_snapshot, false).await {
+                        if !state.backend.is_daemon()
+                            && !push_snapshot(&mut socket, &state, &mut last_snapshot, false).await
+                        {
                             break;
                         }
                         last_activity = Instant::now();
@@ -131,7 +133,10 @@ async fn handle_events(mut socket: WebSocket, state: Arc<AppState>) {
                 }
             }
             _ = reconcile.tick() => {
-                if !push_snapshot(&mut socket, &state, &mut last_snapshot, false).await {
+                // `daemon` 模式完全由 `DaemonHub` 事件驱动推送，无需定时重拉快照。
+                if !state.backend.is_daemon()
+                    && !push_snapshot(&mut socket, &state, &mut last_snapshot, false).await
+                {
                     break;
                 }
             }
@@ -154,8 +159,8 @@ async fn push_snapshot(
     last_snapshot: &mut String,
     force: bool,
 ) -> bool {
-    let bridge = Arc::clone(&state.bridge);
-    let res = tokio::task::spawn_blocking(move || bridge.list_panes()).await;
+    let backend = state.backend.clone();
+    let res = tokio::task::spawn_blocking(move || backend.list_panes()).await;
     match res {
         Ok(Ok(raw)) => {
             if !force && *last_snapshot == raw {
@@ -176,12 +181,147 @@ async fn push_snapshot(
     }
 }
 
-async fn handle_pane(mut socket: WebSocket, state: Arc<AppState>, pane_id: u16) {
-    let mut rx = state.bridge.subscribe();
+async fn handle_pane(socket: WebSocket, state: Arc<AppState>, pane_id: u16) {
+    match &state.backend {
+        Backend::Daemon(hub) => handle_daemon_pane(socket, Arc::clone(hub), pane_id).await,
+        Backend::Bridge(_) => handle_bridge_pane(socket, state, pane_id).await,
+    }
+}
+
+/// `daemon` 模式单窗格处理：首发完整 ANSI 快照，随后实时推增量二进制 ANSI 帧，支持 Resize 与多端共享。
+async fn handle_daemon_pane(mut socket: WebSocket, hub: Arc<DaemonHub>, pane_id: u16) {
+    let (snapshot, mut rx) = match hub.subscribe_pane(pane_id) {
+        Ok(pair) => pair,
+        Err(err) => {
+            send_pane_error(&mut socket, pane_id, &err).await;
+            let _ = socket.send(Message::Close(None)).await;
+            return;
+        }
+    };
+
+    if socket
+        .send(Message::Text(
+            format!(r#"{{"type":"pane.ready","pane":{pane_id},"stream":"binary"}}"#).into(),
+        ))
+        .await
+        .is_err()
+    {
+        return;
+    }
+
+    if !snapshot.is_empty() && socket.send(Message::Binary(snapshot.into())).await.is_err() {
+        return;
+    }
+
+    let mut ping = tokio::time::interval(HEARTBEAT);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ping.tick().await;
+    let mut last_activity = Instant::now();
+
+    loop {
+        tokio::select! {
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Binary(bytes))) => {
+                        last_activity = Instant::now();
+                        if bytes.len() > MAX_WS_MESSAGE {
+                            break;
+                        }
+                        let hub_ref = Arc::clone(&hub);
+                        let data = bytes.to_vec();
+                        let res = tokio::task::spawn_blocking(move || hub_ref.write_raw_bytes(pane_id, &data)).await;
+                        if let Ok(Err(err)) = res {
+                            send_pane_error(&mut socket, pane_id, &err).await;
+                        }
+                    }
+                    Some(Ok(Message::Text(text))) => {
+                        last_activity = Instant::now();
+                        if let Some(json) = Json::parse(&text) {
+                            match json_str(&json, "type") {
+                                Some("resize") => {
+                                    let cols = json_u16_field(&json, "cols").unwrap_or(80);
+                                    let rows = json_u16_field(&json, "rows").unwrap_or(24);
+                                    let hub_ref = Arc::clone(&hub);
+                                    let _ = tokio::task::spawn_blocking(move || hub_ref.resize_pane(pane_id, cols, rows)).await;
+                                }
+                                Some("input") => {
+                                    let payload = json_str(&json, "text").unwrap_or("").to_owned();
+                                    let paste = json_bool(&json, "paste").unwrap_or(false);
+                                    let enter = json_bool(&json, "enter").unwrap_or(false);
+                                    let hub_ref = Arc::clone(&hub);
+                                    let res = tokio::task::spawn_blocking(move || hub_ref.send_input(pane_id, &payload, paste, enter)).await;
+                                    if let Ok(Err(err)) = res {
+                                        send_pane_error(&mut socket, pane_id, &err).await;
+                                    }
+                                }
+                                Some("approve") => {
+                                    let reply = json_str(&json, "text").unwrap_or("y").to_owned();
+                                    let hub_ref = Arc::clone(&hub);
+                                    let res = tokio::task::spawn_blocking(move || hub_ref.send_input(pane_id, &reply, false, true)).await;
+                                    if let Ok(Err(err)) = res {
+                                        send_pane_error(&mut socket, pane_id, &err).await;
+                                    }
+                                }
+                                Some("refresh") => {
+                                    if let Ok((snap, next_rx)) = hub.subscribe_pane(pane_id) {
+                                        rx = next_rx;
+                                        if !snap.is_empty() && socket.send(Message::Binary(snap.into())).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {
+                        last_activity = Instant::now();
+                    }
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
+                }
+            }
+            chunk = rx.recv() => {
+                match chunk {
+                    Ok(bytes) => {
+                        if socket.send(Message::Binary(bytes.into())).await.is_err() {
+                            break;
+                        }
+                        last_activity = Instant::now();
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        // 慢客户端落后时直接重发一帧干净的全屏快照，零残影自愈。
+                        if let Ok((snap, next_rx)) = hub.subscribe_pane(pane_id) {
+                            rx = next_rx;
+                            if !snap.is_empty() && socket.send(Message::Binary(snap.into())).await.is_err() {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            _ = ping.tick() => {
+                if last_activity.elapsed() > IDLE_TIMEOUT {
+                    break;
+                }
+                if socket.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+    let _ = socket.send(Message::Close(None)).await;
+}
+
+/// `bridge` 模式单窗格处理：事件加速 + 差量抓屏，不抢占桌面 GUI 的 PTY 独占附加权。
+async fn handle_bridge_pane(mut socket: WebSocket, state: Arc<AppState>, pane_id: u16) {
+    let mut rx = state.backend.subscribe_events();
     let mut last_screen = String::new();
     let mut burst_until: Option<Instant> = None;
 
-    if !push_pane_screen(&mut socket, &state, pane_id, &mut last_screen, true).await {
+    if !push_bridge_screen(&mut socket, &state, pane_id, &mut last_screen, true).await {
         return;
     }
 
@@ -207,7 +347,7 @@ async fn handle_pane(mut socket: WebSocket, state: Arc<AppState>, pane_id: u16) 
                         if let Ok(text) = std::str::from_utf8(&bytes)
                             && !text.is_empty()
                         {
-                            send_to_desktop(&mut socket, &state, pane_id, text.to_owned(), false, false).await;
+                            send_to_backend(&mut socket, &state, pane_id, text.to_owned(), false, false).await;
                             burst_until = Some(Instant::now() + Duration::from_secs(3));
                         }
                     }
@@ -219,16 +359,16 @@ async fn handle_pane(mut socket: WebSocket, state: Arc<AppState>, pane_id: u16) 
                                     let payload = json_str(&json, "text").unwrap_or("").to_owned();
                                     let paste = json_bool(&json, "paste").unwrap_or(false);
                                     let enter = json_bool(&json, "enter").unwrap_or(false);
-                                    send_to_desktop(&mut socket, &state, pane_id, payload, paste, enter).await;
+                                    send_to_backend(&mut socket, &state, pane_id, payload, paste, enter).await;
                                     burst_until = Some(Instant::now() + Duration::from_secs(3));
                                 }
                                 Some("approve") => {
                                     let reply = json_str(&json, "text").unwrap_or("y").to_owned();
-                                    send_to_desktop(&mut socket, &state, pane_id, reply, false, true).await;
+                                    send_to_backend(&mut socket, &state, pane_id, reply, false, true).await;
                                     burst_until = Some(Instant::now() + Duration::from_secs(3));
                                 }
                                 Some("refresh") => {
-                                    if !push_pane_screen(&mut socket, &state, pane_id, &mut last_screen, true).await {
+                                    if !push_bridge_screen(&mut socket, &state, pane_id, &mut last_screen, true).await {
                                         break;
                                     }
                                     last_poll = Instant::now();
@@ -244,15 +384,14 @@ async fn handle_pane(mut socket: WebSocket, state: Arc<AppState>, pane_id: u16) 
                 }
             }
             event = rx.recv() => {
-                if let Ok(msg) = event {
-                    // 收到桌面事件时短暂开启高频刷新窗口，尽快呈现新输出。
-                    if msg.contains(&format!(r#""pane":{pane_id}"#)) || msg.contains("desktop.state") {
-                        burst_until = Some(Instant::now() + Duration::from_secs(2));
-                        if !push_pane_screen(&mut socket, &state, pane_id, &mut last_screen, false).await {
-                            break;
-                        }
-                        last_poll = Instant::now();
+                if let Ok(msg) = event
+                    && (msg.contains(&format!(r#""pane":{pane_id}"#)) || msg.contains("desktop.state"))
+                {
+                    burst_until = Some(Instant::now() + Duration::from_secs(2));
+                    if !push_bridge_screen(&mut socket, &state, pane_id, &mut last_screen, false).await {
+                        break;
                     }
+                    last_poll = Instant::now();
                 }
             }
             _ = tick.tick() => {
@@ -264,7 +403,7 @@ async fn handle_pane(mut socket: WebSocket, state: Arc<AppState>, pane_id: u16) 
                     Duration::from_secs(1)
                 };
                 if now.duration_since(last_poll) >= interval {
-                    if !push_pane_screen(&mut socket, &state, pane_id, &mut last_screen, false).await {
+                    if !push_bridge_screen(&mut socket, &state, pane_id, &mut last_screen, false).await {
                         break;
                     }
                     last_poll = now;
@@ -283,7 +422,24 @@ async fn handle_pane(mut socket: WebSocket, state: Arc<AppState>, pane_id: u16) 
     let _ = socket.send(Message::Close(None)).await;
 }
 
-async fn send_to_desktop(
+fn json_u16_field(json: &Json, key: &str) -> Option<u16> {
+    json.get(key)
+        .and_then(Json::as_number)
+        .and_then(|n| (n.is_finite() && n >= 0.0 && n <= f64::from(u16::MAX)).then_some(n as u16))
+}
+
+async fn send_pane_error(socket: &mut WebSocket, pane_id: u16, err: &ApiError) {
+    let mut w = JsonWriter::with_capacity(err.message.len() + 64);
+    w.object(|w| {
+        w.field_str("type", "pane.error");
+        w.field_display("pane", pane_id);
+        w.field_str("code", err.code);
+        w.field_str("error", &err.message);
+    });
+    let _ = socket.send(Message::Text(w.into_string().into())).await;
+}
+
+async fn send_to_backend(
     socket: &mut WebSocket,
     state: &Arc<AppState>,
     pane_id: u16,
@@ -291,31 +447,24 @@ async fn send_to_desktop(
     paste: bool,
     enter: bool,
 ) {
-    let bridge = Arc::clone(&state.bridge);
-    let res = tokio::task::spawn_blocking(move || bridge.send_input(pane_id, &text, paste, enter))
+    let backend = state.backend.clone();
+    let res = tokio::task::spawn_blocking(move || backend.send_input(pane_id, &text, paste, enter))
         .await;
     if let Ok(Err(err)) = res {
-        let mut w = JsonWriter::with_capacity(err.message.len() + 64);
-        w.object(|w| {
-            w.field_str("type", "pane.error");
-            w.field_display("pane", pane_id);
-            w.field_str("code", err.code);
-            w.field_str("error", &err.message);
-        });
-        let _ = socket.send(Message::Text(w.into_string().into())).await;
+        send_pane_error(socket, pane_id, &err).await;
     }
 }
 
-async fn push_pane_screen(
+async fn push_bridge_screen(
     socket: &mut WebSocket,
     state: &Arc<AppState>,
     pane_id: u16,
     last_screen: &mut String,
     force: bool,
 ) -> bool {
-    let bridge = Arc::clone(&state.bridge);
+    let backend = state.backend.clone();
     let res = tokio::task::spawn_blocking(move || {
-        bridge.capture_pane(pane_id, DEFAULT_CAPTURE_LINES, true, false)
+        backend.capture_pane(pane_id, DEFAULT_CAPTURE_LINES, true, false)
     })
     .await;
     match res {
@@ -334,14 +483,8 @@ async fn push_pane_screen(
             socket.send(Message::Text(w.into_string().into())).await.is_ok()
         }
         Ok(Err(err)) => {
-            let mut w = JsonWriter::with_capacity(err.message.len() + 64);
-            w.object(|w| {
-                w.field_str("type", "pane.error");
-                w.field_display("pane", pane_id);
-                w.field_str("code", err.code);
-                w.field_str("error", &err.message);
-            });
-            socket.send(Message::Text(w.into_string().into())).await.is_ok()
+            send_pane_error(socket, pane_id, &err).await;
+            true
         }
         Err(_) => false,
     }

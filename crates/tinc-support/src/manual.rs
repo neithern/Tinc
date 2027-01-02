@@ -47,8 +47,8 @@ tinc status [--pane <id>] [--json]
   查看窗格的 OSC 7501 程序状态
 tinc skill [--install | --uninstall]
   输出、安装或卸载统一标准 Agent Skill（~/.agents/skills/tinc/SKILL.md）
-tinc web [--listen 127.0.0.1:7501] [--base-path <p>] | passwd
-  启动桌面伴生浏览器远程网关（默认端口 7501），或设置访问密码
+tinc web [--mode bridge|daemon] [--listen 127.0.0.1:7501] [--base-path <p>] | passwd
+  启动浏览器远程网关（bridge 桌面伴生 / daemon 独立保活，默认端口 7501），或设置访问密码
 
 ## 环境变量（在 Tinc 终端内自动注入）
 TERM_PROGRAM=tinc   TINC_SOCKET   TINC_WINDOW   TINC_PANE
@@ -96,8 +96,8 @@ tinc status [--pane <id>] [--json]
   Inspect OSC 7501 program status of panes
 tinc skill [--install | --uninstall]
   Print, install, or uninstall the unified Agent Skill (~/.agents/skills/tinc/SKILL.md)
-tinc web [--listen 127.0.0.1:7501] [--base-path <p>] | passwd
-  Start the desktop companion web gateway (default port 7501) or set login password
+tinc web [--mode bridge|daemon] [--listen 127.0.0.1:7501] [--base-path <p>] | passwd
+  Start the browser gateway (bridge companion / daemon keep-alive, default port 7501) or set password
 
 ## Environment variables (auto-injected inside Tinc terminals)
 TERM_PROGRAM=tinc   TINC_SOCKET   TINC_WINDOW   TINC_PANE

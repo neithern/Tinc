@@ -3,7 +3,7 @@ export interface MeResponse {
   authenticated: boolean;
   auth: "none" | "password";
   csrf?: string;
-  mode: string;
+  mode: "bridge" | "daemon" | string;
   version: string;
   base_path: string;
   desktop_connected: boolean;
@@ -32,6 +32,9 @@ export interface PaneInfo {
   rows: number;
   ended: boolean;
   locked: boolean;
+  keep_alive?: boolean;
+  session_id?: string;
+  env?: string;
   tag?: string;
   agent?: string;
   status?: ProgramStatus;
@@ -42,4 +45,43 @@ export interface PanesListResponse {
   panes: PaneInfo[];
 }
 
-export type ThemeMode = "dark" | "light";
+export interface CommandBlockInfo {
+  id: number;
+  cmd: string;
+  running: boolean;
+  exit?: number;
+  duration_ms?: number;
+}
+
+export interface ThemeSpec {
+  id: string;
+  name_zh: string;
+  name_en: string;
+  dark: boolean;
+  frame: string;
+  card: string;
+  popup: string;
+  text: string;
+  text_muted: string;
+  text_dim: string;
+  accent: string;
+  accent_fill: string;
+  selection: string;
+  error: string;
+  warning: string;
+  done: string;
+  ansi: string[];
+}
+
+export interface BuiltinAgentSpec {
+  name: string;
+  cmd: string;
+}
+
+export interface ThemesCatalog {
+  ok: boolean;
+  badges_dark: string[];
+  badges_light: string[];
+  agents: BuiltinAgentSpec[];
+  themes: ThemeSpec[];
+}

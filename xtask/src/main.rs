@@ -38,7 +38,7 @@ fn main() -> ExitCode {
         Some("e2e") => e2e::parse_options(&args[1..])
             .and_then(|opts| e2e::run(&root(), opts)),
         Some("check-links") => check_links(),
-        _ => Err("用法: cargo xtask <tinc-app [--target <triple>] [--no-build] | tinc-dmg [--app <Tinc.app>] [--output <path>] | linux-install [--prefix <dir> | --system] [--target <triple>] [--no-build] | linux-uninstall [--prefix <dir> | --system] | remote-pack [--target <triple>] [--no-build] [--output <path>] | agent-icons | winc-check [--markdown] [--no-fetch] | winc-diff [--no-fetch] <sha...> | winc-mark [sha] | perf-check [--from-log <path> | --live] [--tinc <bin>] [--socket <sock>] [--log <path>] [--scenarios <list>] [--max-draw-p95 <ms>] [--max-redraw-p95 <ms>] [--max-slow <n>] [--max-skip <n>] [--min-partial-ratio <f>] [--markdown] | e2e [--tinc <bin>] [--socket <sock>] [--mcp-only] [--case <name>] | check-links>".into()),
+        _ => Err("用法: cargo xtask <tinc-app [--target <triple>] [--no-build] | tinc-dmg [--app <Tinc.app>] [--output <path>] | linux-install [--prefix <dir> | --system] [--target <triple>] [--no-build] | linux-uninstall [--prefix <dir> | --system] | remote-pack [--target <triple>] [--with-web] [--skip-web-assets] [--no-build] [--output <path>] | agent-icons | winc-check [--markdown] [--no-fetch] | winc-diff [--no-fetch] <sha...> | winc-mark [sha] | perf-check [--from-log <path> | --live] [--tinc <bin>] [--socket <sock>] [--log <path>] [--scenarios <list>] [--max-draw-p95 <ms>] [--max-redraw-p95 <ms>] [--max-slow <n>] [--max-skip <n>] [--min-partial-ratio <f>] [--markdown] | e2e [--tinc <bin>] [--socket <sock>] [--mcp-only] [--case <name>] | check-links>".into()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -200,6 +200,12 @@ fn check_links() -> Result<(), String> {
             if meta.file_type().is_symlink() {
                 symlinks.push(path);
             } else if meta.is_dir() {
+                if matches!(
+                    path.file_name().and_then(|n| n.to_str()),
+                    Some("node_modules" | "dist")
+                ) {
+                    continue;
+                }
                 dirs.push(path);
             } else if is_checkable_source(&path) {
                 scan_vendor_ref(&root_dir, &path, &mut vendor_refs)?;

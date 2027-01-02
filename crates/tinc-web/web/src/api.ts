@@ -1,4 +1,4 @@
-import type { MeResponse, PanesListResponse } from "./types";
+import type { CommandBlockInfo, MeResponse, PanesListResponse, ThemesCatalog } from "./types";
 
 let csrfToken: string | null = null;
 
@@ -57,6 +57,17 @@ export async function fetchMe(): Promise<MeResponse> {
   return res;
 }
 
+export async function fetchThemes(): Promise<ThemesCatalog> {
+  return apiFetch<ThemesCatalog>("/api/themes");
+}
+
+export async function applyBackendTheme(id: string): Promise<void> {
+  await apiFetch("/api/theme", {
+    method: "POST",
+    body: JSON.stringify({ id }),
+  }).catch(() => {});
+}
+
 export async function login(password: string): Promise<void> {
   const res = await apiFetch<{ ok: boolean; csrf: string }>("/api/login", {
     method: "POST",
@@ -81,6 +92,13 @@ export async function fetchPanes(): Promise<PanesListResponse> {
   return apiFetch<PanesListResponse>("/api/panes");
 }
 
+export async function fetchPaneBlocks(pane: number): Promise<CommandBlockInfo[]> {
+  const res = await apiFetch<{ ok: boolean; blocks: CommandBlockInfo[] }>(
+    `/api/panes/${pane}/blocks`,
+  );
+  return res.blocks ?? [];
+}
+
 export async function approvePane(pane: number, text?: string): Promise<void> {
   await apiFetch(`/api/panes/${pane}/approve`, {
     method: "POST",
@@ -88,33 +106,32 @@ export async function approvePane(pane: number, text?: string): Promise<void> {
   });
 }
 
-export async function sendPaneInput(
+export async function togglePaneLock(pane: number, locked?: boolean): Promise<boolean> {
+  const res = await apiFetch<{ ok: boolean; locked: boolean }>(`/api/panes/${pane}/lock`, {
+    method: "POST",
+    body: JSON.stringify(locked !== undefined ? { locked } : {}),
+  });
+  return res.locked;
+}
+
+export async function createPane(cwd?: string, cmd?: string, tag?: string): Promise<number | null> {
+  const res = await apiFetch<{ ok: boolean; pane?: number }>("/api/panes", {
+    method: "POST",
+    body: JSON.stringify({ cwd, cmd, tag }),
+  });
+  return typeof res.pane === "number" ? res.pane : null;
+}
+
+export async function splitPane(
   pane: number,
-  text: string,
-  options: { paste?: boolean; enter?: boolean } = {},
-): Promise<void> {
-  await apiFetch(`/api/panes/${pane}/send`, {
+  direction: "h" | "v" = "h",
+  cwd?: string,
+): Promise<number | null> {
+  const res = await apiFetch<{ ok: boolean; pane?: number }>(`/api/panes/${pane}/split`, {
     method: "POST",
-    body: JSON.stringify({
-      text,
-      paste: options.paste ?? false,
-      enter: options.enter ?? false,
-    }),
+    body: JSON.stringify({ direction, cwd }),
   });
-}
-
-export async function createPane(cwd?: string, cmd?: string): Promise<void> {
-  await apiFetch("/api/panes", {
-    method: "POST",
-    body: JSON.stringify({ cwd, cmd }),
-  });
-}
-
-export async function splitPane(pane: number, direction: "h" | "v" = "h"): Promise<void> {
-  await apiFetch(`/api/panes/${pane}/split`, {
-    method: "POST",
-    body: JSON.stringify({ direction }),
-  });
+  return typeof res.pane === "number" ? res.pane : null;
 }
 
 export async function focusPane(pane: number): Promise<void> {
@@ -123,6 +140,13 @@ export async function focusPane(pane: number): Promise<void> {
 
 export async function clearPane(pane: number): Promise<void> {
   await apiFetch(`/api/panes/${pane}/clear`, { method: "POST" });
+}
+
+export async function renamePane(pane: number, name: string): Promise<void> {
+  await apiFetch(`/api/panes/${pane}/rename`, {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
 }
 
 export async function closePane(pane: number): Promise<void> {
