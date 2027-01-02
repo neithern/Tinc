@@ -14,8 +14,9 @@
   - 内置零依赖 stdio MCP Server（`tinc mcp`，9 个带 `readOnlyHint`/`destructiveHint` 注解的工具）与本地 Unix Socket IPC/CLI（`$TINC_SOCKET`、`TINC_WINDOW`、`TINC_PANE`、`TERM_PROGRAM=tinc`）。
   - 语义协议：OSC 133（命令块/折叠/耗时）、OSC 7501（状态/进度/通知）、OSC 1337 / Kitty（内联图片）、OSC 10/11/12/4 配色查询、Mode 2031（`CSI ? 996/997 n` 深浅色查询与切换实时推送）与新建窗格 `COLORFGBG` 环境变量（`15;0` / `0;15`，与终端色板 `is_dark()` 同源）。
   - 独立零 GUI 辅助进程与远端协作：
-    - `crates/tinc-pty/`（`tinc-pty`）：直连 stdio 管道 + `--daemon` 单线程 `poll()` 本地后台保活守护进程（`LocalKeepAlive`: `Off` / `BusyOnly`（默认） / `All`，v4 协议支持 `ReleaseClient` 单帧退出移交、`ReconcileDetached` 启动孤儿对账与内核 `flock` 存活锁）。
-      - 远端 Tinc 协作：复用 SSH `ControlMaster` 静默探测远端组件与 Agent、SSH 窗格远端路径按需本地预览（≤10 MiB）、行内 `?` 输出本地 `tinc-pty` 进程内 Markdown 渲染（`OSC 7502`），以及 `cargo xtask remote-pack` Headless 远端工具包打包。
+    - `crates/tinc-pty/`（`tinc-pty`）：直连 stdio 管道 + `--daemon` 单线程 `poll()` 本地后台保活守护进程（`LocalKeepAlive`: `Off` / `BusyOnly`（默认） / `All`，v5 协议支持 `ReleaseClient` 单帧退出移交、`ReconcileDetached` 启动孤儿对账、结构化 `AttachError` 与内核 `flock` 存活锁）。
+    - `crates/tinc-web/`（`tinc-web`）：独立单二进制浏览器远程网关（默认 `127.0.0.1:7501`，由 `tinc web` 转发），内嵌轻量 Preact + TypeScript + `xterm.js` 前端；支持 `--mode daemon`（直连 `tinc-pty --daemon` 多浏览器保活广播、`winc_pty::ansi::FrameAnsiEncoder` 增量 ANSI 二进制流、Shell Integration 注入、8 套精选主题同步与写入锁）与 `--mode bridge`（通过 `tinc-ipc` 伴生桥接活跃桌面 `$TINC_SOCKET` 供手机/远程监控与审批）；采用回环免密 + 非回环 Argon2id 门禁、`Origin`/`Sec-Fetch-Site` 跨站防护、CSRF 与一次性 WS 票据，并通过独立 `[profile.gateway]`（`panic = "unwind"`）与 `build.rs` 占位资产与桌面端彻底解耦。
+    - 远端 Tinc 协作：复用 SSH `ControlMaster` 静默探测远端组件与 Agent、SSH 窗格远端路径按需本地预览（≤10 MiB）、行内 `?` 输出本地 `tinc-pty` 进程内 Markdown 渲染（`OSC 7502`），以及 `cargo xtask remote-pack [--with-web]` Headless 远端工具包打包。
 - **后台保活与原生桌面体验（macOS & Linux）**：
   - 本地终端支持直连 `Pipe` 与内置 `tinc-pty --daemon` 后台保活（`Off` / `BusyOnly` / `All`）；顶栏标签零轨道内边距（`TAB_PILL_HEIGHT = 36.0`、`TAB_GAP = 1.0`），统一标题优先级（`tab.name` > 活跃 Agent > OSC 0/2 > `tab.label()`）；外部会话环境（SSH / Docker / Herdr / Podman / kubectl 等，无论菜单或手动启动）由 `ipc_ops::remote_or_container_env_name` 统一归类，按环境名 FNV-1a 哈希复用上游 `Palette.badges` 前 9 个彩色槽位；本机 `sudo`/`su`/`doas`/`pkexec` 提权会话由 `tinc-pty` 按前台进程 UID（`uid == 0 && self_uid != 0`）识别为 `"Root"` 并固定使用主题危险色 `p.error`：标签背景与浮窗格子统一染色（深浅主题均激活 `0.25` / 非激活 `0.15`），窗格外框统一绘制 1px 同色圆角细边框（激活 `0.55` / 非激活 `0.30`；广播条与底部 OSC 7501 进度条均为离边缘 `2px`、圆角 `1px` 的 `2px` 细条，进度条统一 `p.accent`），标签 Tooltip 与浮窗格子右下角统一标注 `"保活"` / `"Keep-Alive"`。
   - 双维度状态模型与统一视觉符号：**会话活跃维度**（`helper::PaneSessionActivity` / `classify_pane_session_activity`）决定 `BusyOnly` 保活（未退出的运行任务、Agent 会话含空闲、外部/提权会话含空闲均为 `Active`）；**任务忙闲维度**（`AgentVisualState` 与 `ipc_ops::pane_effective_busy` / `pane_effective_mark`）决定状态圆点、呼吸动画与关窗确认（空闲 Agent 不回退至 `TabMark::Busy`，停在外部会话提示符时不亮 Busy 圆点）。全局状态语义色统一（`agent_panel::agent_state_dot_color`、`tab_bar::resolve_status_dot`）：运行中 / 忙碌（`Working` / `Busy`）=`p.accent`（蓝/主题主色）、等待 / 阻塞（`Blocked`）=`p.warning`（黄）、已完成未读（`DoneUnread` / `Finished`）=`p.git_added`（绿）、出错 / 失败（`Error` / `Failed`）=`p.error`（红）；除顶栏 Agent 图标右上角标外，各处状态点统一为 `view::STATUS_DOT_D = 7.0`，Agent Logo 下方不绘微进度条。
@@ -53,7 +54,8 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
 2. **其次收口 Tinc 自身共享抽象**，避免跨模块复制粘贴。
 
 ### 现有复用结构
-- **双二进制分层**：`crates/tinc-cli`（`tinc`）与 `crates/tinc-gui`（`tinc-gui`）分离，CLI 只依赖 `tinc-support`（共享 i18n/手册/Skill/安全路径）、`tinc-ipc`（Socket 客户端/协议类型）及 `winc-json`/`winc-version`，不链接 `tinc-app`、`winit`、`cpui-render/icons`、`tinc-pty` 或平台 GUI 框架；GUI 唯一持有 `tinc-app` 与 IPC Server。
+- **多二进制严格分层**：`crates/tinc-cli`（`tinc`）、`crates/tinc-gui`（`tinc-gui`）、`crates/tinc-pty`（`tinc-pty`）与可选 `crates/tinc-web`（`tinc-web`）完全解耦。CLI 只依赖 `tinc-support`（共享 i18n/手册/Skill/安全路径/零 GUI 主题与环境归类表 `theme_tokens`）、`tinc-ipc`（Socket 客户端/协议类型）及 `winc-json`/`winc-version`，不链接 `tinc-app`、`winit`、`cpui-render/icons`、`tinc-pty` 或 `tokio`/`axum`；GUI 唯一持有 `tinc-app` 与 IPC Server；`tokio`/`axum`/`argon2` 仅隔离在 `crates/tinc-web`，绝不渗入桌面端或 CLI 二进制。
+- **共享终端与主题能力**：`winc_pty::ansi`（`line_to_ansi` 与 `FrameAnsiEncoder`）由桌面端 `tinc capture --ansi` 与 `tinc-web` 共用；`tinc_support::theme_tokens` 提供无 GUI 依赖的 8 套精选主题纯 RGB 色板、外部环境归类 `remote_or_container_env_name`（与 `tinc-app` 同源）与 9 种内置 Agent 元数据。
 - **外部基础依赖**：直接依赖 `cpui-render`、`cpui-icons`。
 - **内化基础 crate（`crates/winc-*`）**：`winc-pty`、`winc-core`、`winc-emoji`（保留与上游一致的目录结构，便于对照 `winc-diff` 移植修复）。
 - **精简封装与轻量替代（`crates/winc-*`）**：
@@ -66,10 +68,11 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
 
 ## 4. 模块布局
 
-### 双入口模型
-- `crates/tinc-cli`（`tinc` 二进制）→ 轻量 CLI 客户端：控制子命令经 `tinc-ipc` 访问本地 Socket；`mcp` 运行 stdio JSON-RPC；`skill` / `preview` / `--help` / `--version` 纯本地；无参数或路径/`ssh://` 时先 IPC `activate` 唤醒已有实例，失败再启动同目录 `tinc-gui`（`TINC_GUI` 可覆盖）。
+### 入口与零 GUI 子包模型
+- `crates/tinc-cli`（`tinc` 二进制）→ 轻量 CLI 客户端：控制子命令经 `tinc-ipc` 访问本地 Socket；`mcp` 运行 stdio JSON-RPC；`skill` / `preview` / `--help` / `--version` 纯本地；`web` 经共享 `locate_sibling_binary` 转发到同目录或 `$TINC_WEB` 下的 `tinc-web`；无参数或路径/`ssh://` 时先 IPC `activate` 唤醒已有实例，失败再启动同目录 `tinc-gui`（`TINC_GUI` 可覆盖）。
 - `crates/tinc-gui`（`tinc-gui` 二进制）→ `tinc_app::run()`（`crates/tinc-app/src/lib.rs`）：进入 `shell::run()` 启动多窗口 `winit` 事件循环，并由 GUI 唯一持有 IPC Server、`TincApp`、`tinc-pty` 与平台依赖。
-- `crates/tinc-support` / `crates/tinc-ipc`：无 GUI 依赖的共享纯数据（i18n、CLI 手册、Agent Skill/MCP 文档、安全路径工具）与 IPC 协议类型/客户端层。
+- `crates/tinc-support` / `crates/tinc-ipc`：无 GUI 依赖的共享纯数据（i18n、CLI 手册、Agent Skill/MCP 文档、安全路径工具、8 套主题与外部环境表 `theme_tokens`）与 IPC 协议类型/客户端层（支持显式 Socket 路径 `send_request_to` / `stream_request_to`）。
+- `crates/tinc-web`（`tinc-web` 二进制）→ 浏览器远程网关：`src/{config,auth,util,error,bridge,daemon,backend,http,ws,main}.rs`、`build.rs`（无 `web/dist` 时自动写入占位资产不阻塞无 Node 环境的 `clippy`/`test`；`--profile gateway` 或 `TINC_WEB_REQUIRE_DIST=1` 强制校验真实产物）、`web/`（Vite + TypeScript + Preact + `@xterm/xterm`）与 `tests/smoke.sh`。
 
 ### `crates/tinc-app/src/`
 - **多窗口外壳（`shell.rs` & `shell/`）**：
@@ -145,9 +148,10 @@ Tinc 已脱离 `vendor/winc/` Git Submodule，所有内化的 Winc 源码均直�
 - **必跑验证命令**：
   ```bash
   cargo xtask check-links
-  cargo clippy --offline -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app -p tinc-gui -p xtask -- -D warnings
-  cargo test --offline -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app -p xtask
+  cargo clippy --offline -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app -p tinc-gui -p tinc-web -p xtask -- -D warnings
+  cargo test --offline -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-md -p tinc-pty -p tinc-app -p tinc-web -p xtask
   ```
+  > 注：`cargo xtask check-links` 会自动跳过前端本地构建目录 `node_modules` / `dist`；修改 `crates/tinc-web/web/` 后需运行 `npm run typecheck && npm run build`。
 - **版本升级与发版规范**：
   - 版本号唯一来源为根目录 `VERSION`（由 `crates/winc-version` 编译期读取）。
   - 第 3 位补丁号等于自当前次版本基线提交以来的累计非 merge 提交数（不含本次 `bump version` 提交本身；`0.4.x` 基线为 `de73297` `chore(tinc): bump version to 0.4.0`），通过 `git rev-list --count --no-merges de73297..HEAD` 计算。

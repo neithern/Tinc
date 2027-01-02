@@ -47,6 +47,7 @@ Tinc 的终端与渲染实现基于 [DEEIX-AI/Winc](https://github.com/DEEIX-AI/
 - **本地后台保活**：内置守护进程，提供「关闭」、「仅活跃」（默认：未退出的运行任务、Agent 会话（含空闲）及远端/容器/Root 会话关窗或重启均自动保留）与「全部」三种策略，并在标签 Tooltip 与分屏浮窗右下角标注「保活」。
 - **SSH 远端增强**：自动探测远端工具与 Agent、远端文件按需预览（`⌘/Ctrl+点击`，≤10 MiB）、截图/文件粘贴自动上传，以及行内 `?` 输出的本地进程内流式 Markdown 渲染（OSC 7502）。
 - **外部环境与 Root 标识**：处于 SSH、Docker、Herdr、Podman、kubectl 等外部会话时，标签背景自动按环境名稳定哈希染色并绘 1px 同色圆角细边框；本机 `sudo` / `su` 提权会话自动以危险色标红「Root」，停在提示符时不误亮忙碌圆点，退出回到本地 Shell 后自动恢复默认样式。
+- **浏览器远程网关（`tinc-web`）**：可选独立单二进制 Web 网关（`crates/tinc-web`，默认端口 `7501`），内嵌轻量 Preact + `xterm.js` 前端，支持 **Headless 后台保活（`--mode daemon`）**（直连 `tinc-pty --daemon`，多浏览器共享同屏、8 套桌面同源主题、左右分屏、OSC 133 命令块、写入锁与命令面板）与 **桌面伴生（`--mode bridge`）**（桥接 `$TINC_SOCKET`，手机/平板随时查看 Agent 状态与一键批准）。内置回环免密门禁、Argon2id 密码、Cookie + CSRF、`Origin`/`Sec-Fetch-Site` 防护、一次性 WS 票据及 `--base-path` 反代前缀，详见 [`crates/tinc-web/README.md`](./crates/tinc-web/README.md)。
 
 ### 原生 macOS 与 Linux 体验
 - **高刷清晰渲染**：原生宽字符与 Emoji、矢量制表符与 Powerline 精准衔接、4 套深色 + 4 套浅色内置主题（支持自定义 JSON 主题）与窗口透明度调节。
@@ -105,6 +106,7 @@ hc machine add user@host
 | `tinc preview [--close] <file...>` | macOS 进程内 Quick Look 速览（支持 `-` 标准输入） |
 | `tinc mcp [--print-config]` | 启动内置 stdio MCP Server 或打印客户端配置 |
 | `tinc skill` | 安装或导出 Agent Skill |
+| `tinc web [--mode bridge\|daemon] [--listen <addr>] \| passwd` | 启动浏览器远程网关（默认 `127.0.0.1:7501`），或设置访问密码 |
 | `tinc focus` / `close` / `clear` / `zoom` / `rename` / `tag` / `status` | 窗格焦点、生命周期、布局与标签状态控制 |
 
 ### 语义终端协议
@@ -137,7 +139,7 @@ cargo test -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-
 ### 打包与安装
 - **macOS**：`cargo xtask tinc-app`（`.app`） / `cargo xtask tinc-dmg`（`.dmg`）
 - **Linux**：`cargo xtask linux-install`（安装到 `~/.local`，加 `--system` 安装到 `/usr/local`） / `cargo xtask linux-uninstall`；[GitHub Releases](https://github.com/neithern/Tinc/releases) 亦提供 `x86_64` 与 `aarch64` 的 `.tar.gz`、`.rpm` 与 `.deb` 预构建包
-- **Headless 远端工具包**：`cargo xtask remote-pack`（打包零 GUI 的 `tinc-pty`，用于远端服务器）
+- **Headless 远端工具包**：`cargo xtask remote-pack`（打包零 GUI 的 `tinc-pty`，用于远端服务器；加 `--with-web` 可一并构建前端并以 `--profile gateway` 打入 `tinc-web`）
 
 ---
 

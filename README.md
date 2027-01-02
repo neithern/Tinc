@@ -47,6 +47,7 @@ Tinc is built on the terminal and rendering engine of [DEEIX-AI/Winc](https://gi
 - **Local Background Keep-Alive**: Built-in daemon with `"Off"`, `"Active Only"` (default — keeps unexited running tasks, Agent sessions even when idle, and remote/container/Root sessions alive across close/restart), and `"All"` policies, labeled `"Keep-Alive"` in tab tooltips and floating pane previews.
 - **SSH Remote Enhancements**: Automatic remote probing, remote file preview (`⌘/Ctrl+Click`, ≤10 MiB), clipboard screenshot/file auto-upload over SSH, and in-process streaming Markdown rendering in the local `tinc-pty` (OSC 7502).
 - **Environment & Root Highlighting**: Sessions running SSH, Docker, Herdr, Podman, kubectl, etc. receive a deterministic tab tint and matching 1px rounded pane border; local `sudo` / `su` sessions highlight `"Root"` in the theme danger color. Idle external prompts never show spurious busy dots and revert automatically on exit.
+- **Browser Remote Gateway (`tinc-web`)**: Optional single-binary web gateway (`crates/tinc-web`, default port `7501`) with embedded Preact + `xterm.js` UI, supporting both **Headless Keep-Alive (`--mode daemon`)** backed by `tinc-pty --daemon` (multi-browser sync, 8 desktop-aligned themes, split panes, OSC 133 command blocks, write lock, Command Palette) and **Desktop Companion (`--mode bridge`)** over `$TINC_SOCKET` for mobile/remote Agent monitoring and one-click approval. Protected by loopback-only passwordless defaults, Argon2id auth, HttpOnly Cookie + CSRF, `Origin`/`Sec-Fetch-Site` guards, single-use WS tickets, and `--base-path` reverse-proxy prefixes. See [`crates/tinc-web/README.md`](./crates/tinc-web/README.md).
 
 ### Native macOS & Linux Desktop
 - **High-Refresh Rendering**: Crisp CJK & Emoji rendering, vector box-drawing/Powerline glyphs, 4 dark + 4 light built-in themes (plus custom JSON themes), and adjustable window translucency.
@@ -105,6 +106,7 @@ Once `hc` is installed, **Connect → Herdr** and Command Palette **`~`** automa
 | `tinc preview [--close] <file...>` | Quick Look preview on macOS (supports `-` stdin) |
 | `tinc mcp [--print-config]` | Run built-in stdio MCP Server or print client config |
 | `tinc skill` | Install or print Agent Skills |
+| `tinc web [--mode bridge\|daemon] [--listen <addr>] \| passwd` | Launch the browser remote gateway (default `127.0.0.1:7501`) or configure its password |
 | `tinc focus` / `close` / `clear` / `zoom` / `rename` / `tag` / `status` | Pane focus, lifecycle, layout, and metadata control |
 
 ### Semantic Terminal Protocols
@@ -137,7 +139,7 @@ cargo test -p tinc-stub-preview -p tinc-support -p tinc-ipc -p tinc-cli -p tinc-
 ### Packaging
 - **macOS**: `cargo xtask tinc-app` (`.app`) / `cargo xtask tinc-dmg` (`.dmg`)
 - **Linux**: `cargo xtask linux-install` (`~/.local`, add `--system` for `/usr/local`) / `cargo xtask linux-uninstall` — prebuilt `.tar.gz`, `.rpm`, and `.deb` packages (`x86_64` & `aarch64`) are also available on [GitHub Releases](https://github.com/neithern/Tinc/releases)
-- **Headless Remote Toolkit**: `cargo xtask remote-pack` (packages `tinc-pty` for Linux/macOS servers)
+- **Headless Remote Toolkit**: `cargo xtask remote-pack` (packages `tinc-pty` for Linux/macOS servers; add `--with-web` to build and bundle `tinc-web` using `--profile gateway`)
 
 ---
 
