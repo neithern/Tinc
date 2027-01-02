@@ -10,7 +10,7 @@ use tokio::sync::broadcast;
 use winc_json::{Json, JsonWriter};
 
 use crate::error::ApiError;
-use crate::util::json_str;
+use crate::util::{json_bool, json_str};
 
 /// 桌面伴生 IPC 桥接器。
 pub struct DesktopBridge {
@@ -297,10 +297,44 @@ pub fn check_ipc_response(raw: &str) -> Result<(), ApiError> {
     Err(ApiError::bad_request(msg))
 }
 
-/// 从 `capture` JSON 响应中提取终端文本内容。
-pub fn extract_capture_text(raw: &str) -> Option<String> {
+/// `bridge` 模式抓屏快照（文本 + 可选光标坐标与可见性）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CapturedScreen {
+    /// 抓取的终端文本（可含 ANSI SGR 序列）。
+    pub text: String,
+    /// 光标相对 `text` 首行的 0-based 逻辑行号。
+    pub cursor_row: Option<usize>,
+    /// 光标 0-based 单元格列号。
+    pub cursor_col: Option<u16>,
+    /// 光标是否可见。
+    pub cursor_visible: Option<bool>,
+}
+
+/// 从 `capture` JSON 响应中提取终端文本与光标元数据。
+pub fn extract_capture_screen(raw: &str) -> Option<CapturedScreen> {
     let json = Json::parse(raw)?;
-    json_str(&json, "text").map(str::to_owned)
+    let text = json_str(&json, "text")?.to_owned();
+    let cursor_row = json
+        .get("cursor_row")
+        .and_then(Json::as_number)
+        .and_then(|n| (n.is_finite() && n >= 0.0).then_some(n as usize));
+    let cursor_col = json
+        .get("cursor_col")
+        .and_then(Json::as_number)
+        .and_then(|n| (n.is_finite() && n >= 0.0 && n <= f64::from(u16::MAX)).then_some(n as u16));
+    let cursor_visible = json_bool(&json, "cursor_visible");
+    Some(CapturedScreen {
+        text,
+        cursor_row,
+        cursor_col,
+        cursor_visible,
+    })
+}
+
+/// 从 `capture` JSON 响应中提取终端文本内容。
+#[cfg(test)]
+pub fn extract_capture_text(raw: &str) -> Option<String> {
+    extract_capture_screen(raw).map(|s| s.text)
 }
 
 #[cfg(test)]
@@ -325,5 +359,15 @@ mod tests {
             extract_capture_text(raw).as_deref(),
             Some("\x1b[32mhello\x1b[0m\nworld")
         );
+    }
+
+    #[test]
+    fn extract_capture_screen_parses_cursor_metadata() {
+        let raw = r#"{"ok":true,"pane":1,"text":"nanling ~ >        16:40:38","cursor_row":0,"cursor_col":12,"cursor_visible":true}"#;
+        let screen = extract_capture_screen(raw).unwrap();
+        assert_eq!(screen.text, "nanling ~ >        16:40:38");
+        assert_eq!(screen.cursor_row, Some(0));
+        assert_eq!(screen.cursor_col, Some(12));
+        assert_eq!(screen.cursor_visible, Some(true));
     }
 }

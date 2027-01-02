@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use winc_json::{Json, JsonWriter};
 
 use crate::backend::Backend;
-use crate::bridge::extract_capture_text;
+use crate::bridge::{CapturedScreen, extract_capture_screen};
 use crate::daemon::DaemonHub;
 use crate::error::ApiError;
 use crate::http::{AppState, check_ws_auth};
@@ -318,14 +318,14 @@ async fn handle_daemon_pane(mut socket: WebSocket, hub: Arc<DaemonHub>, pane_id:
 /// `bridge` 模式单窗格处理：事件加速 + 差量抓屏，不抢占桌面 GUI 的 PTY 独占附加权。
 async fn handle_bridge_pane(mut socket: WebSocket, state: Arc<AppState>, pane_id: u16) {
     let mut rx = state.backend.subscribe_events();
-    let mut last_screen = String::new();
+    let mut last_screen: Option<CapturedScreen> = None;
     let mut burst_until: Option<Instant> = None;
 
     if !push_bridge_screen(&mut socket, &state, pane_id, &mut last_screen, true).await {
         return;
     }
 
-    let mut tick = tokio::time::interval(Duration::from_millis(250));
+    let mut tick = tokio::time::interval(Duration::from_millis(80));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tick.tick().await;
     let mut last_poll = Instant::now();
@@ -348,7 +348,7 @@ async fn handle_bridge_pane(mut socket: WebSocket, state: Arc<AppState>, pane_id
                             && !text.is_empty()
                         {
                             send_to_backend(&mut socket, &state, pane_id, text.to_owned(), false, false).await;
-                            burst_until = Some(Instant::now() + Duration::from_secs(3));
+                            arm_bridge_burst(&mut burst_until, &mut last_poll);
                         }
                     }
                     Some(Ok(Message::Text(text))) => {
@@ -360,12 +360,12 @@ async fn handle_bridge_pane(mut socket: WebSocket, state: Arc<AppState>, pane_id
                                     let paste = json_bool(&json, "paste").unwrap_or(false);
                                     let enter = json_bool(&json, "enter").unwrap_or(false);
                                     send_to_backend(&mut socket, &state, pane_id, payload, paste, enter).await;
-                                    burst_until = Some(Instant::now() + Duration::from_secs(3));
+                                    arm_bridge_burst(&mut burst_until, &mut last_poll);
                                 }
                                 Some("approve") => {
                                     let reply = json_str(&json, "text").unwrap_or("y").to_owned();
                                     send_to_backend(&mut socket, &state, pane_id, reply, false, true).await;
-                                    burst_until = Some(Instant::now() + Duration::from_secs(3));
+                                    arm_bridge_burst(&mut burst_until, &mut last_poll);
                                 }
                                 Some("refresh") => {
                                     if !push_bridge_screen(&mut socket, &state, pane_id, &mut last_screen, true).await {
@@ -385,7 +385,7 @@ async fn handle_bridge_pane(mut socket: WebSocket, state: Arc<AppState>, pane_id
             }
             event = rx.recv() => {
                 if let Ok(msg) = event
-                    && (msg.contains(&format!(r#""pane":{pane_id}"#)) || msg.contains("desktop.state"))
+                    && (watch_event_matches_pane(&msg, pane_id) || msg.contains("desktop.state"))
                 {
                     burst_until = Some(Instant::now() + Duration::from_secs(2));
                     if !push_bridge_screen(&mut socket, &state, pane_id, &mut last_screen, false).await {
@@ -398,7 +398,7 @@ async fn handle_bridge_pane(mut socket: WebSocket, state: Arc<AppState>, pane_id
                 let now = Instant::now();
                 let in_burst = burst_until.is_some_and(|until| now < until);
                 let interval = if in_burst {
-                    Duration::from_millis(250)
+                    Duration::from_millis(80)
                 } else {
                     Duration::from_secs(1)
                 };
@@ -420,6 +420,27 @@ async fn handle_bridge_pane(mut socket: WebSocket, state: Arc<AppState>, pane_id
         }
     }
     let _ = socket.send(Message::Close(None)).await;
+}
+
+fn arm_bridge_burst(burst_until: &mut Option<Instant>, last_poll: &mut Instant) {
+    let now = Instant::now();
+    *burst_until = Some(now + Duration::from_secs(3));
+    *last_poll = now.checked_sub(Duration::from_millis(40)).unwrap_or(now);
+}
+
+/// 精确匹配事件 JSON 中的 `"pane":<pane_id>`（避免 `"pane":1` 误命中 `"pane":10`）。
+fn watch_event_matches_pane(msg: &str, pane_id: u16) -> bool {
+    let needle = format!(r#""pane":{pane_id}"#);
+    let bytes = msg.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = msg[start..].find(&needle) {
+        let after = start + pos + needle.len();
+        if !bytes.get(after).is_some_and(u8::is_ascii_digit) {
+            return true;
+        }
+        start = after;
+    }
+    false
 }
 
 fn json_u16_field(json: &Json, key: &str) -> Option<u16> {
@@ -459,7 +480,7 @@ async fn push_bridge_screen(
     socket: &mut WebSocket,
     state: &Arc<AppState>,
     pane_id: u16,
-    last_screen: &mut String,
+    last_screen: &mut Option<CapturedScreen>,
     force: bool,
 ) -> bool {
     let backend = state.backend.clone();
@@ -469,17 +490,22 @@ async fn push_bridge_screen(
     .await;
     match res {
         Ok(Ok(raw)) => {
-            let text = extract_capture_text(&raw).unwrap_or_default();
-            if !force && *last_screen == text {
+            let screen = extract_capture_screen(&raw).unwrap_or_default();
+            if !force && last_screen.as_ref() == Some(&screen) {
                 return true;
             }
-            *last_screen = text.clone();
-            let mut w = JsonWriter::with_capacity(text.len() + 64);
+            let mut w = JsonWriter::with_capacity(screen.text.len() + 112);
             w.object(|w| {
                 w.field_str("type", "pane.screen");
                 w.field_display("pane", pane_id);
-                w.field_str("text", &text);
+                w.field_str("text", &screen.text);
+                w.field_opt_display("cursor_row", screen.cursor_row);
+                w.field_opt_display("cursor_col", screen.cursor_col);
+                if let Some(vis) = screen.cursor_visible {
+                    w.field_bool("cursor_visible", vis);
+                }
             });
+            *last_screen = Some(screen);
             socket.send(Message::Text(w.into_string().into())).await.is_ok()
         }
         Ok(Err(err)) => {
@@ -487,5 +513,19 @@ async fn push_bridge_screen(
             true
         }
         Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::watch_event_matches_pane;
+
+    #[test]
+    fn watch_event_pane_matching_avoids_prefix_collisions() {
+        assert!(watch_event_matches_pane(r#"{"pane":1,"event":"done"}"#, 1));
+        assert!(watch_event_matches_pane(r#"{"pane":1}"#, 1));
+        assert!(!watch_event_matches_pane(r#"{"pane":10,"event":"done"}"#, 1));
+        assert!(!watch_event_matches_pane(r#"{"pane":12,"event":"done"}"#, 1));
+        assert!(watch_event_matches_pane(r#"{"pane":10,"event":"done"}"#, 10));
     }
 }

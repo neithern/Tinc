@@ -269,6 +269,9 @@ pub(crate) struct TermTab {
     pub size: Size,
     /// 收到了一帧还没给额度。
     pub credit_due: bool,
+    /// Bridge / IPC 活跃抓屏或输入续租截止时刻：在桌面窗口被遮挡、最小化或处于非活动标签期间，
+    /// 仍允许立即返还 `ToHelper::Credit`，避免 `tinc-pty` 因 0 额度阻塞导致浏览器端画面停滞。
+    pub(crate) ipc_credit_until: Option<Instant>,
     /// 回滚缓冲里的行号范围（帧里报的）。
     pub history: (u64, u64),
     /// 最近一次清屏时回滚缓冲末尾的行号（帧里报的）：此前的行改尺寸时不拉回屏幕。
@@ -433,6 +436,7 @@ impl TermTab {
             stopped: false,
             size,
             credit_due: false,
+            ipc_credit_until: None,
             history: (0, 0),
             cleared: 0,
             scroll: 0,

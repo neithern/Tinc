@@ -15,7 +15,7 @@ use winc_json::{Json, JsonWriter};
 
 use crate::auth::{AuthState, COOKIE_NAME, TicketStore};
 use crate::backend::Backend;
-use crate::config::Config;
+use crate::config::{Config, DesktopDefaults};
 use crate::error::ApiError;
 use crate::util::{constant_time_eq, json_bool, json_str};
 
@@ -36,6 +36,10 @@ pub struct AppState {
     pub tickets: TicketStore,
     /// 统一后端（桌面伴生 `bridge` 或 Headless 保活 `daemon`）。
     pub backend: Backend,
+    /// 面向用户展示的实际访问 URL 列表（监听 `0.0.0.0`/`[::]` 时已解析为实际 IP）。
+    pub access_urls: Vec<String>,
+    /// 与桌面端对齐的默认主题与终端选项（含同机桌面 `config.json` 继承）。
+    pub defaults: DesktopDefaults,
 }
 
 /// 已通过认证与 CSRF 校验的请求提取器。
@@ -206,6 +210,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route(&p("/api/panes/{id}/send"), post(api_send_pane))
         .route(&p("/api/panes/{id}/approve"), post(api_approve_pane))
         .route(&p("/api/panes/{id}/lock"), post(api_lock_pane))
+        .route(&p("/api/panes/{id}/restart"), post(api_restart_pane))
         .route(&p("/api/panes/{id}/split"), post(api_split_pane))
         .route(&p("/api/panes/{id}/focus"), post(api_focus_pane))
         .route(&p("/api/panes/{id}/clear"), post(api_clear_pane))
@@ -355,6 +360,18 @@ async fn api_me(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Respo
         w.field_str("version", winc_version::VERSION);
         w.field_str("base_path", &state.config.base_path);
         w.field_bool("desktop_connected", state.backend.is_connected());
+        if authenticated {
+            w.field_opt_str(
+                "access_url",
+                state.access_urls.first().map(String::as_str),
+            );
+            w.field_array("access_urls", |w| {
+                for url in &state.access_urls {
+                    w.val_str(url);
+                }
+            });
+            w.field_object("defaults", |w| state.defaults.write_json_fields(w));
+        }
     });
     json_ok_response(w.into_string())
 }
@@ -517,6 +534,16 @@ async fn api_lock_pane(
     Ok(json_ok_response(raw))
 }
 
+async fn api_restart_pane(
+    State(state): State<Arc<AppState>>,
+    _authed: Authed,
+    Path(pane_id): Path<u16>,
+) -> Result<Response, ApiError> {
+    let backend = state.backend.clone();
+    let raw = blocking(move || backend.restart_pane(pane_id)).await?;
+    Ok(json_ok_response(raw))
+}
+
 async fn api_split_pane(
     State(state): State<Arc<AppState>>,
     _authed: Authed,
@@ -612,10 +639,18 @@ mod tests {
             password_hash: hash.clone(),
             ..Config::default()
         };
+        let access_urls = crate::config::resolve_access_urls(
+            &cfg.listen,
+            None,
+            &cfg.base_path,
+            cfg.public_origin.as_deref(),
+        );
         Arc::new(AppState {
             auth: AuthState::new(hash, false, base_path),
             tickets: TicketStore::default(),
             backend: Backend::Bridge(crate::bridge::DesktopBridge::new(None)),
+            access_urls,
+            defaults: DesktopDefaults::default(),
             config: cfg,
         })
     }
@@ -894,7 +929,7 @@ mod tests {
                                 r#"{"ok":true,"panes":[{"window":0,"tab":0,"pane":7,"active":true,"focused":true,"title":"Claude Code","label":"claude","cwd":"/tmp","process":"claude","cols":100,"rows":30,"ended":false,"locked":false,"agent":"Claude Code","status":{"state":"blocked","kind":"permission","msg":"Run cargo test?"}}]}"#
                                     .to_owned()
                             } else if req.contains(r#""op":"capture""#) {
-                                r#"{"ok":true,"pane":7,"text":"\u001b[32mready>\u001b[0m"}"#.to_owned()
+                                r#"{"ok":true,"pane":7,"text":"\u001b[32mready>\u001b[0m        16:40:38","cursor_row":0,"cursor_col":7,"cursor_visible":true}"#.to_owned()
                             } else if req.contains(r#""op":"send""#) {
                                 sends_ref.lock().unwrap().push(req.to_owned());
                                 r#"{"ok":true,"pane":7}"#.to_owned()
@@ -921,10 +956,18 @@ mod tests {
             socket: Some(sock_path.clone()),
             ..Config::default()
         };
+        let access_urls = crate::config::resolve_access_urls(
+            &cfg.listen,
+            None,
+            &cfg.base_path,
+            cfg.public_origin.as_deref(),
+        );
         let state = Arc::new(AppState {
             auth: AuthState::new(Some(hash), false, "/tinc"),
             tickets: TicketStore::default(),
             backend: Backend::Bridge(crate::bridge::DesktopBridge::new(Some(sock_path.clone()))),
+            access_urls,
+            defaults: DesktopDefaults::default(),
             config: cfg,
         });
         let (sid, _csrf) = state.auth.login("e2e-pass").unwrap();
@@ -1008,6 +1051,9 @@ mod tests {
         let screen_text = screen_msg.into_text().unwrap();
         assert!(screen_text.contains(r#""type":"pane.screen""#));
         assert!(screen_text.contains("ready>"));
+        assert!(screen_text.contains(r#""cursor_row":0"#));
+        assert!(screen_text.contains(r#""cursor_col":7"#));
+        assert!(screen_text.contains(r#""cursor_visible":true"#));
 
         pane_ws
             .send(WsMsg::Text(r#"{"type":"approve","text":"y"}"#.into()))

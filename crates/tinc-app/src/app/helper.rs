@@ -9,6 +9,17 @@ pub(crate) use tail::{
     helper_path, integration_dir, os_bytes, pty_msg_meta, pty_theme,
 };
 
+/// 判断 `FromHelper::Frame` 是否应立即放行后台 IPC/Bridge 额度（不等待前台重绘）。
+pub(in crate::app) const fn should_grant_ipc_credit(
+    has_transport: bool,
+    is_hidden: bool,
+    active: bool,
+    ended: bool,
+    ipc_leased: bool,
+) -> bool {
+    has_transport && (is_hidden || !active) && ipc_leased && !ended
+}
+
 /// 单轮 `poll_terminal` 消费辅助进程/守护进程消息的时间片预算（所有传输共享）。
 const POLL_BUDGET: Duration = Duration::from_millis(5);
 /// 辅助进程 `Frame` 触发的 Agent 面板缓存失效最小间隔。
@@ -1203,7 +1214,7 @@ impl TincApp {
     }
 
     /// 处理单条辅助进程消息；仅当消息影响当前可见界面或顶栏展示时返回 `true`。
-    fn handle_message(&mut self, msg: FromHelper) -> bool {
+    pub(in crate::app) fn handle_message(&mut self, msg: FromHelper) -> bool {
         match msg {
             FromHelper::Hello { magic, version, .. } => {
                 if magic == MAGIC && version == VERSION {
@@ -1235,8 +1246,11 @@ impl TincApp {
                     .as_ref()
                     .is_some_and(|f| f.tab == id);
                 let has_inline_on_pane = self.pane_has_inline_agent(id);
+                let is_hidden = self.is_hidden();
+                let has_transport = self.has_any_transport();
                 let mut clean_pty_ranges: Option<super::scroll_blit::LineRanges> = None;
                 let mut invalidate_scroll_blit = false;
+                let mut grant_ipc_credit = false;
                 if let Some(tab) = self.pane_by_id_mut(id) {
                     if active {
                         let clean_frame = !frame.full
@@ -1284,10 +1298,36 @@ impl TincApp {
                             invalidate_scroll_blit = true;
                         }
                     }
-                    tab.credit_due = true;
+                    // 当桌面窗口被完全遮挡/最小化，或该窗格不在当前活动标签，且存在活跃 Bridge/IPC 租约时，
+                    // 立即返还 `Credit` 以保持终端状态实时更新，同时桌面 GUI 仍保持 0 FPS 停绘。
+                    let ipc_leased = if let Some(until) = tab.ipc_credit_until {
+                        if Instant::now() < until {
+                            true
+                        } else {
+                            tab.ipc_credit_until = None;
+                            false
+                        }
+                    } else {
+                        false
+                    };
+                    if should_grant_ipc_credit(
+                        has_transport,
+                        is_hidden,
+                        active,
+                        tab.ended.is_some(),
+                        ipc_leased,
+                    ) {
+                        tab.credit_due = false;
+                        grant_ipc_credit = true;
+                    } else {
+                        tab.credit_due = true;
+                    }
                     if check_remote_probe {
                         has_remote_signal |= !tab.cwd.is_empty() || !tab.title.is_empty();
                     }
+                }
+                if grant_ipc_credit {
+                    self.send_to_pane_transport(id, &ToHelper::Credit { tab: id });
                 }
                 if invalidate_scroll_blit {
                     self.runtime_caches.render_cache.scroll_blit.invalidate_content();

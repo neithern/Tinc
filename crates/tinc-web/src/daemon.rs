@@ -24,7 +24,18 @@ use winc_pty::protocol::{
     StatusState, Theme, ToHelper,
 };
 
+use crate::config::DesktopDefaults;
 use crate::error::ApiError;
+
+/// 取命令块首行命令摘要（用于窗格列表中的运行/最近命令胶囊，截断到 200 字符）。
+fn block_cmd_summary(block: &Block) -> Option<String> {
+    let line = block.text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let mut out: String = line.chars().take(200).collect();
+    if line.chars().count() > 200 {
+        out.push('…');
+    }
+    Some(out)
+}
 
 /// 单个窗格在网关内存缓存的最大主屏回滚历史行数（供新连入浏览器灌入 scrollback）。
 const MAX_CACHED_HISTORY: usize = 1500;
@@ -32,8 +43,6 @@ const MAX_CACHED_HISTORY: usize = 1500;
 const PANE_STREAM_CAP: usize = 128;
 /// 单次 `ToHelper::Input` 切片上限（与桌面端一致）。
 const INPUT_CHUNK: usize = 32 * 1024;
-/// 终端默认回滚行数。
-const DEFAULT_SCROLLBACK: u32 = 10_000;
 
 struct ManagedPane {
     tab: u16,
@@ -42,7 +51,11 @@ struct ManagedPane {
     rows: u16,
     name: String,
     tag: Option<String>,
+    /// 新建窗格时使用的启动命令（重启时沿用；认领的保活会话为 `None`）。
+    launch_cmd: Option<String>,
     locked: bool,
+    /// 正在执行 `restart_pane` 期间的并发防重入锁。
+    restarting: bool,
     title: String,
     cwd: String,
     process: String,
@@ -71,7 +84,9 @@ impl ManagedPane {
             rows,
             name: String::new(),
             tag,
+            launch_cmd: None,
             locked: false,
+            restarting: false,
             title: String::new(),
             cwd: String::new(),
             process: String::new(),
@@ -214,6 +229,10 @@ pub struct DaemonHub {
     wake_pair: Arc<(Mutex<bool>, Condvar)>,
     connected: AtomicBool,
     shutdown: AtomicBool,
+    /// 新建窗格默认回滚行数（与桌面 `DesktopDefaults::scrollback` 一致）。
+    default_scrollback: u32,
+    /// 当前是否处于深色主题（用于新建窗格注入 `COLORFGBG`）。
+    is_dark: AtomicBool,
 }
 
 impl DaemonHub {
@@ -222,7 +241,10 @@ impl DaemonHub {
     /// # Errors
     ///
     /// 未找到 `tinc-pty` 可执行文件或连接守护进程失败时返回错误。
-    pub fn start(explicit_pty_bin: Option<&Path>) -> Result<Arc<Self>, String> {
+    pub fn start(
+        explicit_pty_bin: Option<&Path>,
+        defaults: &DesktopDefaults,
+    ) -> Result<Arc<Self>, String> {
         let pty_bin = locate_tinc_pty(explicit_pty_bin).ok_or_else(|| {
             "未找到 `tinc-pty` 可执行文件，请先构建/安装 `tinc-pty`，或通过 `--tinc-pty` / `$TINC_PTY` 指定路径".to_owned()
         })?;
@@ -254,8 +276,16 @@ impl DaemonHub {
             wake_pair,
             connected: AtomicBool::new(true),
             shutdown: AtomicBool::new(false),
+            default_scrollback: defaults.scrollback.max(100),
+            is_dark: AtomicBool::new(defaults.theme_mode != "light"),
         });
 
+        let initial_theme = if defaults.theme_mode == "light" {
+            defaults.light_theme.as_str()
+        } else {
+            defaults.dark_theme.as_str()
+        };
+        hub.apply_theme_by_id(initial_theme);
         hub.adopt_detached_sessions();
         hub.spawn_pump_thread();
         Ok(hub)
@@ -568,7 +598,8 @@ impl DaemonHub {
         Ok((snapshot, rx))
     }
 
-    /// 生成全部窗格的 JSON 列表（结构与桌面端 `tinc ls` 兼容，附加 `env` / `keep_alive` / `session_id`）。
+    /// 生成全部窗格的 JSON 列表（结构与桌面端 `tinc ls` 兼容，附加 `env` / `keep_alive` /
+    /// `session_id` / 运行中与最近完成的命令块摘要）。
     pub fn list_panes_json(&self) -> String {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let mut w = JsonWriter::with_capacity(512);
@@ -585,17 +616,40 @@ impl DaemonHub {
                         w.field_bool("focused", is_active);
                         w.field_str("title", &pane.title);
                         w.field_str("label", &pane.display_label());
+                        w.field_str("name", &pane.name);
                         w.field_str("cwd", &pane.cwd);
                         w.field_str("process", &pane.process);
                         w.field_display("cols", pane.cols);
                         w.field_display("rows", pane.rows);
                         w.field_bool("ended", pane.ended.is_some());
+                        w.field_opt_display("exit_code", pane.ended);
                         w.field_bool("locked", pane.locked);
                         w.field_bool("keep_alive", pane.session_id.is_some() && pane.ended.is_none());
                         w.field_opt_str("session_id", pane.session_id.as_deref());
                         w.field_opt_str("env", pane.env_name());
                         w.field_opt_str("tag", pane.tag.as_deref());
                         w.field_opt_str("agent", pane.agent_name());
+                        if let Some(block) = pane.blocks.iter().rev().find(|b| b.running()) {
+                            let cmd = block_cmd_summary(block).unwrap_or_default();
+                            w.field_object("running_block", |w| {
+                                w.field_display("id", block.id);
+                                w.field_str("cmd", &cmd);
+                            });
+                        }
+                        if let Some(block) = pane
+                            .blocks
+                            .iter()
+                            .rev()
+                            .find(|b| b.output.is_some() && b.exit.is_some())
+                        {
+                            let cmd = block_cmd_summary(block).unwrap_or_default();
+                            w.field_object("last_block", |w| {
+                                w.field_display("id", block.id);
+                                w.field_str("cmd", &cmd);
+                                w.field_opt_display("exit", block.exit);
+                                w.field_opt_display("duration_ms", block.duration);
+                            });
+                        }
                         if let Some(status) = &pane.status {
                             w.field_object("status", |w| write_status_json(w, status));
                         }
@@ -623,6 +677,93 @@ impl DaemonHub {
         cmd: Option<&str>,
         tag: Option<&str>,
     ) -> Result<String, ApiError> {
+        let tab = self.create_pane(cwd, cmd, tag)?;
+        self.broadcast_snapshot();
+        let mut w = JsonWriter::with_capacity(48);
+        w.object(|w| {
+            w.field_bool("ok", true);
+            w.field_display("pane", tab);
+        });
+        Ok(w.into_string())
+    }
+
+    /// 重启已结束的窗格：沿用原工作目录、启动命令、自定义名称与标签新建会话并移除旧窗格，返回新窗格编号。
+    ///
+    /// # Errors
+    ///
+    /// 窗格不存在、窗格未结束或已锁定、守护进程连接断开或启动新会话失败时返回错误。
+    pub fn restart_pane(&self, pane_id: u16) -> Result<String, ApiError> {
+        let (cwd, cmd, tag, name, session_id) = {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let pane = st
+                .panes
+                .get_mut(&pane_id)
+                .ok_or_else(|| ApiError::not_found(format!("未找到窗格 {pane_id}")))?;
+            if pane.locked {
+                return Err(ApiError::forbidden(format!(
+                    "pane_locked: 窗格 {pane_id} 已锁定，拒绝重启"
+                )));
+            }
+            if pane.ended.is_none() {
+                return Err(ApiError::bad_request(format!(
+                    "窗格 {pane_id} 仍在运行中，无需重启"
+                )));
+            }
+            if pane.restarting {
+                return Err(ApiError::bad_request(format!(
+                    "窗格 {pane_id} 正在重启中，请勿重复操作"
+                )));
+            }
+            pane.restarting = true;
+            (
+                (!pane.cwd.is_empty()).then(|| pane.cwd.clone()),
+                pane.launch_cmd.clone(),
+                pane.tag.clone(),
+                pane.name.clone(),
+                pane.session_id.clone(),
+            )
+        };
+        let tab = match self.create_pane(cwd.as_deref(), cmd.as_deref(), tag.as_deref()) {
+            Ok(tab) => tab,
+            Err(err) => {
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(old) = st.panes.get_mut(&pane_id) {
+                    old.restarting = false;
+                }
+                return Err(err);
+            }
+        };
+        {
+            let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(new_pane) = st.panes.get_mut(&tab) {
+                new_pane.name = name;
+            }
+            st.panes.remove(&pane_id);
+            if st.active_pane == Some(pane_id) {
+                st.active_pane = Some(tab);
+            }
+        }
+        if let Some(sid) = session_id {
+            let _ = self.client.kill(&sid, Duration::from_secs(2));
+        } else {
+            let _ = self.client.send(&ToHelper::Close { tab: pane_id });
+        }
+        self.broadcast_snapshot();
+        let mut w = JsonWriter::with_capacity(64);
+        w.object(|w| {
+            w.field_bool("ok", true);
+            w.field_display("pane", tab);
+            w.field_display("replaced", pane_id);
+        });
+        Ok(w.into_string())
+    }
+
+    fn create_pane(
+        &self,
+        cwd: Option<&str>,
+        cmd: Option<&str>,
+        tag: Option<&str>,
+    ) -> Result<u16, ApiError> {
         let (tab, cols, rows) = {
             let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
             let tab = st.alloc_tab();
@@ -630,8 +771,12 @@ impl DaemonHub {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned);
-            st.panes
-                .insert(tab, ManagedPane::new(tab, None, 100, 30, cleaned_tag));
+            let mut pane = ManagedPane::new(tab, None, 100, 30, cleaned_tag);
+            pane.launch_cmd = cmd
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            st.panes.insert(tab, pane);
             st.active_pane = Some(tab);
             (tab, 100u16, 30u16)
         };
@@ -654,11 +799,25 @@ impl DaemonHub {
             None => (None, Vec::new(), true),
         };
 
-        let env = vec![
+        let colorfgbg: &[u8] = if self.is_dark.load(Ordering::Acquire) {
+            b"15;0"
+        } else {
+            b"0;15"
+        };
+        let mut env = vec![
             (b"TERM_PROGRAM".to_vec(), b"tinc".to_vec()),
             (b"COLORTERM".to_vec(), b"truecolor".to_vec()),
+            (b"COLORFGBG".to_vec(), colorfgbg.to_vec()),
             (b"TINC_PANE".to_vec(), tab.to_string().into_bytes()),
         ];
+        if !has_utf8_locale_env() {
+            let locale: &[u8] = if std::path::Path::new("/usr/share/locale/C.UTF-8").is_dir() {
+                b"C.UTF-8"
+            } else {
+                b"en_US.UTF-8"
+            };
+            env.push((b"LANG".to_vec(), locale.to_vec()));
+        }
 
         let integration = shell_integration_dir_bytes();
 
@@ -669,7 +828,7 @@ impl DaemonHub {
             login,
             cwd: cwd_bytes,
             env,
-            scrollback: DEFAULT_SCROLLBACK,
+            scrollback: self.default_scrollback,
             size: Size {
                 cols,
                 rows,
@@ -685,14 +844,7 @@ impl DaemonHub {
             st.panes.remove(&tab);
             return Err(ApiError::unavailable(format!("启动终端会话失败：{err}")));
         }
-
-        self.broadcast_snapshot();
-        let mut w = JsonWriter::with_capacity(48);
-        w.object(|w| {
-            w.field_bool("ok", true);
-            w.field_display("pane", tab);
-        });
-        Ok(w.into_string())
+        Ok(tab)
     }
 
     /// 写入原始输入或括号粘贴文本到指定保活会话。
@@ -862,9 +1014,10 @@ impl DaemonHub {
             w.field_array("blocks", |w| {
                 let start = pane.blocks.len().saturating_sub(20);
                 for b in &pane.blocks[start..] {
+                    let cmd = block_cmd_summary(b).unwrap_or_default();
                     w.object(|w| {
                         w.field_display("id", b.id);
-                        w.field_str("cmd", b.text.trim());
+                        w.field_str("cmd", &cmd);
                         w.field_bool("running", b.running());
                         w.field_opt_display("exit", b.exit);
                         w.field_opt_display("duration_ms", b.duration);
@@ -1021,6 +1174,7 @@ impl DaemonHub {
         else {
             return;
         };
+        self.is_dark.store(t.dark, Ordering::Release);
         let to_rgb = |hex: u32| -> [u8; 3] {
             [((hex >> 16) & 0xff) as u8, ((hex >> 8) & 0xff) as u8, (hex & 0xff) as u8]
         };
@@ -1058,6 +1212,15 @@ fn write_status_json(w: &mut JsonWriter, status: &ProgramStatus) {
     w.field_opt_str("app", status.app.as_deref().filter(|s| !s.is_empty()));
     w.field_opt_str("title", status.title.as_deref().filter(|s| !s.is_empty()));
     w.field_opt_str("msg", status.msg.as_deref().filter(|s| !s.is_empty()));
+}
+
+fn has_utf8_locale_env() -> bool {
+    ["LC_ALL", "LC_CTYPE", "LANG"].into_iter().any(|k| {
+        std::env::var(k).ok().is_some_and(|v| {
+            let lower = v.to_ascii_lowercase();
+            lower.contains("utf-8") || lower.contains("utf8")
+        })
+    })
 }
 
 fn default_cwd_bytes() -> Vec<u8> {
@@ -1163,5 +1326,23 @@ mod tests {
         pane.elevated_root = false;
         pane.process = "claude".to_owned();
         assert_eq!(pane.agent_name(), Some("Claude Code"));
+    }
+
+    #[test]
+    fn block_cmd_summary_uses_first_non_empty_line_and_truncates() {
+        let block = Block {
+            text: "\n  echo hello  \nsecond line".to_owned(),
+            ..Block::default()
+        };
+        assert_eq!(block_cmd_summary(&block).as_deref(), Some("echo hello"));
+        assert_eq!(block_cmd_summary(&Block::default()), None);
+
+        let long = Block {
+            text: "x".repeat(260),
+            ..Block::default()
+        };
+        let summary = block_cmd_summary(&long).expect("non-empty command");
+        assert_eq!(summary.chars().count(), 201);
+        assert!(summary.ends_with('…'));
     }
 }

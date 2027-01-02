@@ -54,6 +54,28 @@ pub const BADGES_LIGHT: [u32; 9] = [
     0xD9475D, 0xDE7333, 0xB98618, 0x3E9C58, 0x1F948C, 0x2E86C7, 0x4767DB, 0x8454D4, 0xC14596,
 ];
 
+/// 桌面与 Web 端共享的默认深色内置主题 ID（与 `winc-theme` 默认深色一致）。
+pub const DEFAULT_DARK_THEME_ID: &str = "winc-night";
+
+/// 桌面与 Web 端共享的默认浅色内置主题 ID（与 `winc-theme` 默认浅色一致）。
+pub const DEFAULT_LIGHT_THEME_ID: &str = "winc-day";
+
+/// 桌面与 Web 端共享的精选深色内置主题 ID 列表（顺序即 UI 展示顺序，首项为默认深色）。
+pub const CURATED_DARK_THEME_IDS: &[&str] = &[
+    DEFAULT_DARK_THEME_ID,
+    "ember",
+    "veil-night",
+    "veil-umber",
+];
+
+/// 桌面与 Web 端共享的精选浅色内置主题 ID 列表（顺序即 UI 展示顺序，首项为默认浅色）。
+pub const CURATED_LIGHT_THEME_IDS: &[&str] = &[
+    DEFAULT_LIGHT_THEME_ID,
+    "winc-paper",
+    "vermilion",
+    "veil-snow",
+];
+
 /// Tinc 精选的 8 套内置主题（4 深 + 4 浅，色值直接与 `crates/winc-theme/src/{winc,palettes,veil}.rs` 对齐）。
 pub const CURATED_THEMES: &[CuratedTheme] = &[
     CuratedTheme {
@@ -259,14 +281,19 @@ pub fn remote_or_container_env_name(process: &str) -> Option<&'static str> {
         .map(|(_, env)| *env)
 }
 
-/// 按环境名使用 FNV-1a 哈希映射到前 9 个彩色徽章槽位（与桌面端一致）。
-pub fn env_badge_slot(env_name: &str) -> usize {
+/// 按环境名使用 ASCII 小写 FNV-1a 哈希映射到指定数量的彩色徽章槽位（桌面与 Web 唯一实现）。
+pub fn env_badge_slot_in(env_name: &str, chromatic_slots: usize) -> usize {
     let mut hash: u32 = 0x811c_9dc5;
     for b in env_name.as_bytes() {
-        hash ^= u32::from(*b);
+        hash ^= u32::from(b.to_ascii_lowercase());
         hash = hash.wrapping_mul(0x0100_0193);
     }
-    (hash as usize) % BADGES_DARK.len()
+    (hash as usize) % chromatic_slots.max(1)
+}
+
+/// 按环境名使用 ASCII 小写 FNV-1a 哈希映射到前 9 个彩色徽章槽位（与桌面端一致）。
+pub fn env_badge_slot(env_name: &str) -> usize {
+    env_badge_slot_in(env_name, BADGES_DARK.len())
 }
 
 /// 内置 9 种 AI Coding Agent 的精简静态描述（用于 Web 端快速识别与命令面板快捷启动）。
@@ -357,18 +384,58 @@ pub fn detect_builtin_agent(
             }
         }
     }
-    let title_lower = title.to_ascii_lowercase();
-    for agent in BUILTIN_AGENTS {
-        if title_lower.contains(&agent.display_name.to_ascii_lowercase())
-            || agent
-                .aliases
-                .iter()
-                .any(|a| a.len() >= 4 && title_lower.contains(a))
-        {
-            return Some(agent.display_name);
+    let title_trimmed = title.trim();
+    if !title_trimmed.is_empty() {
+        let title_lower = title_trimmed.to_ascii_lowercase();
+        let lead = title_lower
+            .split(['·', '—', '–', '|', ':', '-'])
+            .next()
+            .map(str::trim)
+            .unwrap_or("");
+        for agent in BUILTIN_AGENTS {
+            let display_lower = agent.display_name.to_ascii_lowercase();
+            let display_matches = if display_lower.contains(' ') {
+                contains_ascii_word(&title_lower, &display_lower)
+            } else {
+                lead == display_lower
+            };
+            if display_matches
+                || agent
+                    .aliases
+                    .iter()
+                    .any(|a| a.len() >= 4 && lead == *a)
+            {
+                return Some(agent.display_name);
+            }
         }
     }
     None
+}
+
+/// 检查 `haystack` 中是否以 ASCII 词边界包含 `needle`（避免误命中目录/文件名或长词子串）。
+fn contains_ascii_word(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() || h.len() < n.len() {
+        return false;
+    }
+    let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+    let mut start = 0;
+    while start + n.len() <= h.len() {
+        if let Some(pos) = haystack[start..].find(needle) {
+            let idx = start + pos;
+            let left_ok = idx == 0 || !is_word(h[idx - 1]);
+            let end = idx + n.len();
+            let right_ok = end == h.len() || !is_word(h[end]);
+            if left_ok && right_ok {
+                return true;
+            }
+            start = idx + 1;
+        } else {
+            break;
+        }
+    }
+    false
 }
 
 fn hex_str(rgb: u32) -> String {
@@ -436,12 +503,22 @@ mod tests {
     #[test]
     fn curated_themes_has_four_dark_and_four_light() {
         assert_eq!(CURATED_THEMES.len(), 8);
-        assert_eq!(CURATED_THEMES.iter().filter(|t| t.dark).count(), 4);
-        assert_eq!(CURATED_THEMES.iter().filter(|t| !t.dark).count(), 4);
+        let dark_ids: Vec<&str> = CURATED_THEMES
+            .iter()
+            .filter(|t| t.dark)
+            .map(|t| t.id)
+            .collect();
+        let light_ids: Vec<&str> = CURATED_THEMES
+            .iter()
+            .filter(|t| !t.dark)
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(dark_ids.as_slice(), CURATED_DARK_THEME_IDS);
+        assert_eq!(light_ids.as_slice(), CURATED_LIGHT_THEME_IDS);
         let json = themes_catalog_json();
         assert!(winc_json::Json::parse(&json).is_some());
-        assert!(json.contains("winc-night"));
-        assert!(json.contains("veil-snow"));
+        assert!(json.contains(DEFAULT_DARK_THEME_ID));
+        assert!(json.contains(DEFAULT_LIGHT_THEME_ID));
     }
 
     #[test]
@@ -451,6 +528,9 @@ mod tests {
         assert_eq!(remote_or_container_env_name("hc"), Some("Herdr"));
         assert_eq!(remote_or_container_env_name("zsh"), None);
         assert!(env_badge_slot("SSH") < BADGES_DARK.len());
+        // 大小写无关，与桌面端 `session_env_tint_index` 严格一致
+        assert_eq!(env_badge_slot("SSH"), env_badge_slot("ssh"));
+        assert_eq!(env_badge_slot("Docker"), env_badge_slot("docker"));
 
         assert_eq!(
             detect_builtin_agent("claude", None, ""),
@@ -464,5 +544,13 @@ mod tests {
             detect_builtin_agent("node", None, "OpenCode - project"),
             Some("OpenCode")
         );
+        assert_eq!(
+            detect_builtin_agent("zsh", None, "✳ Claude Code — Tinc"),
+            Some("Claude Code")
+        );
+        // 普通目录/文件名或模型名不应误判为运行中的 Agent
+        assert_eq!(detect_builtin_agent("zsh", None, "~/work/claude-docs"), None);
+        assert_eq!(detect_builtin_agent("vim", None, "gemini.rs - vim"), None);
+        assert_eq!(detect_builtin_agent("zsh", None, "~/codex-demo"), None);
     }
 }

@@ -122,14 +122,9 @@ pub(in crate::view) fn tab_surface_bg(p: &Palette, active: bool, hovered: bool) 
 pub(in crate::view) const TAB_CORNER_RADIUS: f32 = RADIUS_ISLAND;
 
 /// 按外部会话环境名（如 `"SSH"`、`"Docker"`、`"Herdr"`）的稳定 FNV-1a 哈希
-/// 从 `Palette.badges` 的彩色色槽中确定性选出柔和标签背景染色。
+/// 从 `Palette.badges` 的彩色色槽中确定性选出柔和标签背景染色（复用 `tinc_support::theme_tokens`）。
 pub(in crate::view) fn session_env_tint_index(env_name: &str, chromatic_slots: usize) -> usize {
-    let mut h: u32 = 0x811c_9dc5;
-    for b in env_name.bytes() {
-        h ^= u32::from(b.to_ascii_lowercase());
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    (h as usize) % chromatic_slots.max(1)
+    tinc_support::theme_tokens::env_badge_slot_in(env_name, chromatic_slots)
 }
 
 /// 返回外部会话或提权环境对应的基础色：`"Root"` 固定使用主题危险色 `p.error`，

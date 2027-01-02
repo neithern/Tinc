@@ -616,11 +616,6 @@ impl TincShell {
         }
     }
 
-    pub(super) fn terminal_window(&self) -> Option<&TincApp> {
-        let pos = self.terminal_window_index()?;
-        Some(&self.windows[pos].app)
-    }
-
     pub(super) fn is_slot_visible(slot: &WindowSlot) -> bool {
         #[cfg(target_os = "macos")]
         {

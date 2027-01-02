@@ -86,22 +86,6 @@ impl TincShell {
             .ok_or_else(|| crate::i18n::tr("未找到目标窗格", "Target pane not found").to_owned())
     }
 
-    fn resolve_ipc_target(
-        &self,
-        pane: Option<u16>,
-        tag: Option<&str>,
-    ) -> Result<(Option<u16>, &TincApp), String> {
-        let resolved = self.resolve_ipc_pane(pane, tag)?;
-        let target = if let Some(id) = resolved {
-            self.pane_window(id)
-        } else {
-            self.terminal_window()
-        };
-        target
-            .map(|app| (resolved, app))
-            .ok_or_else(|| crate::i18n::tr("未找到目标窗格", "Target pane not found").to_owned())
-    }
-
     pub(super) fn handle_ipc(
         &mut self,
         req: IpcRequest,
@@ -356,7 +340,7 @@ impl TincShell {
                 last_command,
                 ansi,
             } => {
-                let (resolved, app) = match self.resolve_ipc_target(pane, tag.as_deref()) {
+                let (resolved, app) = match self.resolve_ipc_target_mut(pane, tag.as_deref()) {
                     Ok(v) => v,
                     Err(err) => {
                         let _ = reply.send(crate::ipc::json_error(&err));
@@ -370,10 +354,18 @@ impl TincShell {
                     }
                 } else {
                     match app.ipc_capture(resolved, lines, ansi) {
-                        Ok((id, text)) => format!(
-                            r#"{{"ok":true,"pane":{id},"text":{}}}"#,
-                            crate::ipc::json_string(&text)
-                        ),
+                        Ok(cap) => {
+                            let mut w = crate::ipc::JsonWriter::with_capacity(cap.text.len() + 96);
+                            w.object(|w| {
+                                w.field_bool("ok", true);
+                                w.field_display("pane", cap.pane);
+                                w.field_str("text", &cap.text);
+                                w.field_opt_display("cursor_row", cap.cursor_row);
+                                w.field_display("cursor_col", cap.cursor_col);
+                                w.field_bool("cursor_visible", cap.cursor_visible);
+                            });
+                            w.into_string()
+                        }
                         Err(err) => crate::ipc::json_error(&err),
                     }
                 };

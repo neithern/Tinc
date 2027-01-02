@@ -1,14 +1,286 @@
 //! 网关配置、CLI 参数解析、`base_path` 归一化与配置文件持久化（JSON 格式，零额外解析依赖）。
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::path::{Path, PathBuf};
 
+use tinc_support::theme_tokens::{
+    CURATED_THEMES, DEFAULT_DARK_THEME_ID, DEFAULT_LIGHT_THEME_ID,
+};
 use winc_json::{Json, JsonWriter};
 
 use crate::util::{json_bool, json_str};
 
 /// 默认监听地址（仅回环、呼应 Tinc OSC 7501）。
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7501";
+
+/// 与桌面版对齐的界面与终端默认选项（可自动继承同机桌面 `config.json` 中已配置的对应字段）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct DesktopDefaults {
+    /// 主题明暗策略：`"auto"`（跟随系统，桌面默认）/ `"dark"` / `"light"`。
+    pub theme_mode: String,
+    /// 深色模式下默认精选主题 ID（桌面默认 `"winc-night"`）。
+    pub dark_theme: String,
+    /// 浅色模式下默认精选主题 ID（桌面默认 `"winc-day"`）。
+    pub light_theme: String,
+    /// 终端字号（桌面 `winc_theme::CODE_FONT = 12.0`）。
+    pub font_size: f32,
+    /// 终端行高倍率（桌面 `winc_theme::LINE_HEIGHT_RATIO = 20.0 / 13.0` × `terminalLineHeight%`）。
+    pub line_height: f32,
+    /// 光标形状：`"block"`（桌面默认）/ `"bar"` / `"underline"`。
+    pub cursor_style: String,
+    /// 光标是否闪烁（桌面默认 `true`）。
+    pub cursor_blinking: bool,
+    /// 终端回滚行数（桌面默认 `10_000`）。
+    pub scrollback: u32,
+    /// 终端最小对比度保护（桌面默认 `3.0`）。
+    pub minimum_contrast: f32,
+    /// 终端窗格内边距（像素，桌面 `TincPrefs::default().terminal_padding = 8`）。
+    pub terminal_padding: u8,
+    /// 左侧 Agent 总览边栏默认展开状态（桌面 `AgentPanelUi::default().open = false`）。
+    pub sidebar_open: bool,
+}
+
+impl Default for DesktopDefaults {
+    fn default() -> Self {
+        Self {
+            theme_mode: "auto".to_owned(),
+            dark_theme: DEFAULT_DARK_THEME_ID.to_owned(),
+            light_theme: DEFAULT_LIGHT_THEME_ID.to_owned(),
+            font_size: 12.0,
+            line_height: 20.0 / 13.0,
+            cursor_style: "block".to_owned(),
+            cursor_blinking: true,
+            scrollback: 10_000,
+            minimum_contrast: 3.0,
+            terminal_padding: 8,
+            sidebar_open: false,
+        }
+    }
+}
+
+impl DesktopDefaults {
+    /// 读取本机桌面版 Tinc 的 `config.json`（若存在），缺失或非法字段回退到桌面版内置默认值。
+    pub fn load_from_desktop_config() -> Self {
+        let Some(path) = desktop_config_path() else {
+            return Self::default();
+        };
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        Self::from_desktop_config_str(&raw)
+    }
+
+    /// 从桌面 `config.json`（支持 JSONC 注释与尾逗号）提取默认外观与终端选项。
+    pub fn from_desktop_config_str(raw: &str) -> Self {
+        let mut defaults = Self::default();
+        let cleaned = strip_jsonc_comments_and_trailing_commas(raw);
+        let Some(root) = Json::parse(&cleaned) else {
+            return defaults;
+        };
+
+        if let Some(mode) = json_str(&root, "theme")
+            && matches!(mode, "auto" | "dark" | "light")
+        {
+            defaults.theme_mode = mode.to_owned();
+        }
+        if let Some(id) = json_str(&root, "darkTheme")
+            && CURATED_THEMES.iter().any(|t| t.id == id && t.dark)
+        {
+            defaults.dark_theme = id.to_owned();
+        }
+        if let Some(id) = json_str(&root, "lightTheme")
+            && CURATED_THEMES.iter().any(|t| t.id == id && !t.dark)
+        {
+            defaults.light_theme = id.to_owned();
+        }
+
+        let term_obj = root.get("terminal");
+        if let Some(size) = term_obj
+            .and_then(|t| t.get("size"))
+            .and_then(Json::as_number)
+            .filter(|v| v.is_finite() && (8.0..=36.0).contains(v))
+        {
+            defaults.font_size = size as f32;
+        }
+        if let Some(lh) = term_obj
+            .and_then(|t| t.get("lineHeight"))
+            .and_then(Json::as_number)
+            .filter(|v| v.is_finite() && (1.0..=2.5).contains(v))
+        {
+            defaults.line_height = lh as f32;
+        }
+        let pref_line_height = root
+            .get("terminalLineHeight")
+            .or_else(|| root.get("tinc").and_then(|t| t.get("terminalLineHeight")))
+            .and_then(Json::as_number)
+            .filter(|v| v.is_finite() && (90.0..=160.0).contains(v));
+        if let Some(pct) = pref_line_height {
+            defaults.line_height = (defaults.line_height * (pct as f32) / 100.0).clamp(1.0, 2.5);
+        }
+        if let Some(style) = term_obj.and_then(|t| json_str(t, "cursorStyle"))
+            && matches!(style, "block" | "bar" | "underline")
+        {
+            defaults.cursor_style = style.to_owned();
+        }
+        if let Some(blink) = term_obj.and_then(|t| json_bool(t, "cursorBlinking")) {
+            defaults.cursor_blinking = blink;
+        }
+        if let Some(sb) = term_obj
+            .and_then(|t| t.get("scrollback"))
+            .and_then(Json::as_number)
+            .filter(|v| v.is_finite() && (100.0..=100_000.0).contains(v))
+        {
+            defaults.scrollback = sb.round() as u32;
+        }
+        if let Some(mc) = term_obj
+            .and_then(|t| t.get("minimumContrast"))
+            .and_then(Json::as_number)
+            .filter(|v| v.is_finite() && (0.0..=21.0).contains(v))
+        {
+            defaults.minimum_contrast = mc as f32;
+        }
+        let pref_padding = root
+            .get("terminalPadding")
+            .or_else(|| root.get("tinc").and_then(|t| t.get("terminalPadding")))
+            .and_then(Json::as_number)
+            .filter(|v| v.is_finite() && (0.0..=32.0).contains(v));
+        if let Some(pad) = pref_padding {
+            defaults.terminal_padding = pad.round() as u8;
+        }
+
+        defaults
+    }
+
+    /// 序列化为 `/api/me` 中 `defaults` 对象的内部字段。
+    pub fn write_json_fields(&self, w: &mut JsonWriter) {
+        w.field_str("theme_mode", &self.theme_mode);
+        w.field_str("dark_theme", &self.dark_theme);
+        w.field_str("light_theme", &self.light_theme);
+        w.field_display("font_size", (self.font_size * 100.0).round() / 100.0);
+        w.field_display("line_height", (self.line_height * 100.0).round() / 100.0);
+        w.field_str("cursor_style", &self.cursor_style);
+        w.field_bool("cursor_blinking", self.cursor_blinking);
+        w.field_display("scrollback", self.scrollback);
+        w.field_display(
+            "minimum_contrast",
+            (self.minimum_contrast * 100.0).round() / 100.0,
+        );
+        w.field_display("terminal_padding", self.terminal_padding);
+        w.field_bool("sidebar_open", self.sidebar_open);
+    }
+}
+
+/// 返回桌面版 Tinc 的 `config.json` 路径（与 `tinc-app::paths::config_path` 一致）。
+fn desktop_config_path() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
+        Some(
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("tinc")
+                .join("config.json"),
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(xdg).join("tinc").join("config.json"));
+        }
+        let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
+        Some(
+            PathBuf::from(home)
+                .join(".config")
+                .join("tinc")
+                .join("config.json"),
+        )
+    }
+}
+
+/// 剥离 JSONC 行/块注释与尾逗号，供轻量 `winc_json::Json::parse` 解析桌面配置文件。
+fn strip_jsonc_comments_and_trailing_commas(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut no_comments = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    let mut in_str = false;
+    let mut escaped = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            no_comments.push(b);
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            no_comments.push(b);
+            i += 1;
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if b == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            no_comments.push(b' ');
+        } else {
+            no_comments.push(b);
+            i += 1;
+        }
+    }
+
+    // 去除对象/数组中的尾逗号（如 `{"a": 1,}`）。
+    let mut out = Vec::with_capacity(no_comments.len());
+    let mut j = 0;
+    in_str = false;
+    escaped = false;
+    while j < no_comments.len() {
+        let b = no_comments[j];
+        if in_str {
+            out.push(b);
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_str = false;
+            }
+            j += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            out.push(b);
+            j += 1;
+            continue;
+        }
+        if b == b',' {
+            let mut k = j + 1;
+            while k < no_comments.len() && no_comments[k].is_ascii_whitespace() {
+                k += 1;
+            }
+            if k < no_comments.len() && matches!(no_comments[k], b'}' | b']') {
+                j += 1;
+                continue;
+            }
+        }
+        out.push(b);
+        j += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
 
 /// 网关运行模式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,6 +421,165 @@ pub fn is_loopback_listen(listen: &str) -> bool {
         return true;
     }
     host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
+/// 探测本机实际可达的非回环 IP 地址（利用 UDP 路由查表，零网络发包、零外部依赖）。
+///
+/// 按优先级依次探测默认路由出口（局域网 IP）、Tailscale/CGNAT 网段及私网网段，
+/// 去重后返回全部有效非回环、非链路本地地址。
+pub fn detect_local_ips(include_ipv6: bool) -> Vec<IpAddr> {
+    let mut ips = Vec::new();
+    let push_unique = |list: &mut Vec<IpAddr>, ip: IpAddr| {
+        if !is_usable_local_ip(ip) || list.contains(&ip) {
+            return;
+        }
+        list.push(ip);
+    };
+
+    // 通过 UDP connect 查询内核路由表（不会实际发送数据包）。
+    for probe in [
+        "8.8.8.8:80",
+        "1.1.1.1:80",
+        "192.168.0.1:80",
+        "172.16.0.1:80",
+        "10.255.255.255:80",
+        "100.100.100.100:80",
+    ] {
+        if let Ok(sock) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+            && sock.connect(probe).is_ok()
+            && let Ok(local) = sock.local_addr()
+        {
+            push_unique(&mut ips, local.ip());
+        }
+    }
+
+    if include_ipv6 {
+        for probe in ["[2001:4860:4860::8888]:80", "[2606:4700:4700::1111]:80"] {
+            if let Ok(sock) = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0))
+                && sock.connect(probe).is_ok()
+                && let Ok(local) = sock.local_addr()
+            {
+                push_unique(&mut ips, local.ip());
+            }
+        }
+    }
+
+    ips
+}
+
+fn is_usable_local_ip(ip: IpAddr) -> bool {
+    if ip.is_loopback() || ip.is_unspecified() {
+        return false;
+    }
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            // 排除 RFC 2544 基准/代理 TUN 虚拟网段（198.18.0.0/15，如 Clash/Mihomo/Surge FakeIP）
+            let is_benchmarking_or_tun = o[0] == 198 && (o[1] & 0xfe) == 18;
+            !v4.is_link_local()
+                && !v4.is_multicast()
+                && !v4.is_broadcast()
+                && !v4.is_documentation()
+                && !is_benchmarking_or_tun
+        }
+        IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            !is_link_local && !v6.is_multicast()
+        }
+    }
+}
+
+/// 格式化 `host:port`（IPv6 自动加方括号）。
+pub fn format_host_port(ip: IpAddr, port: u16) -> String {
+    SocketAddr::new(ip, port).to_string()
+}
+
+/// 将监听地址（含 `0.0.0.0` / `[::]` 通配地址）解析为可供界面与终端展示的实际访问 URL 列表。
+///
+/// - 当监听 `0.0.0.0:<port>` 或 `[::]:<port>` 时，自动替换为本机实际非回环 IP（探测不到时回退至本机回环），
+///   不再向用户输出 `0.0.0.0` 或 `[::]`；
+/// - 若配置了 `public_origin`，将其放在首位。
+pub fn resolve_access_urls(
+    listen: &str,
+    bound: Option<SocketAddr>,
+    base_path: &str,
+    public_origin: Option<&str>,
+) -> Vec<String> {
+    let suffix = if base_path.is_empty() {
+        "/".to_owned()
+    } else {
+        format!("{base_path}/")
+    };
+    let mut urls = Vec::new();
+    let push_unique = |list: &mut Vec<String>, url: String| {
+        if !list.contains(&url) {
+            list.push(url);
+        }
+    };
+
+    if let Some(origin) = public_origin
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        push_unique(
+            &mut urls,
+            format!("{}{suffix}", origin.trim_end_matches('/')),
+        );
+    }
+
+    let addr = bound.or_else(|| listen.parse::<SocketAddr>().ok());
+    match addr {
+        Some(sock) if sock.ip().is_unspecified() => {
+            let detected = detect_local_ips(sock.is_ipv6());
+            if detected.is_empty() {
+                let fallback = if sock.is_ipv6() {
+                    IpAddr::V6(Ipv6Addr::LOCALHOST)
+                } else {
+                    IpAddr::V4(Ipv4Addr::LOCALHOST)
+                };
+                push_unique(
+                    &mut urls,
+                    format!("http://{}{suffix}", format_host_port(fallback, sock.port())),
+                );
+            } else {
+                for ip in detected {
+                    push_unique(
+                        &mut urls,
+                        format!("http://{}{suffix}", format_host_port(ip, sock.port())),
+                    );
+                }
+            }
+        }
+        Some(sock) => {
+            push_unique(&mut urls, format!("http://{sock}{suffix}"));
+        }
+        None => {
+            push_unique(&mut urls, format!("http://{listen}{suffix}"));
+        }
+    }
+
+    urls
+}
+
+/// 返回用于日志展示的实际 `host:port`（当绑定 `0.0.0.0` / `[::]` 时替换为本机实际 IP）。
+pub fn display_listen_addr(listen: &str, bound: Option<SocketAddr>) -> String {
+    let addr = bound.or_else(|| listen.parse::<SocketAddr>().ok());
+    if let Some(sock) = addr
+        && sock.ip().is_unspecified()
+    {
+        if let Some(ip) = detect_local_ips(sock.is_ipv6()).into_iter().next() {
+            return format_host_port(ip, sock.port());
+        }
+        let fallback = if sock.is_ipv6() {
+            IpAddr::V6(Ipv6Addr::LOCALHOST)
+        } else {
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        };
+        return format_host_port(fallback, sock.port());
+    }
+    addr.map(|s| s.to_string())
+        .unwrap_or_else(|| listen.to_owned())
 }
 
 /// 从 JSON 文件加载配置（文件不存在时返回默认配置）。
@@ -450,6 +881,94 @@ mod tests {
         assert_eq!(
             cfg.tinc_pty.as_deref(),
             Some(Path::new("/tmp/fake-tinc-pty"))
+        );
+    }
+
+    #[test]
+    fn desktop_defaults_match_desktop_baseline_and_parse_jsonc_overrides() {
+        let def = DesktopDefaults::default();
+        assert_eq!(def.theme_mode, "auto");
+        assert_eq!(def.dark_theme, "winc-night");
+        assert_eq!(def.light_theme, "winc-day");
+        assert_eq!(def.font_size, 12.0);
+        assert_eq!(def.cursor_style, "block");
+        assert!(def.cursor_blinking);
+        assert_eq!(def.scrollback, 10_000);
+        assert_eq!(def.minimum_contrast, 3.0);
+        assert_eq!(def.terminal_padding, 8);
+        assert!(!def.sidebar_open);
+
+        let parsed = DesktopDefaults::from_desktop_config_str(
+            r#"{
+                // 桌面 JSONC 配置示例
+                "theme": "light",
+                "darkTheme": "ember",
+                "lightTheme": "winc-paper",
+                "terminalPadding": 12,
+                "terminalLineHeight": 110,
+                "terminal": {
+                    "size": 14,
+                    "cursorStyle": "bar",
+                    "cursorBlinking": false,
+                    "scrollback": 20000,
+                    "minimumContrast": 4.5,
+                },
+            }"#,
+        );
+        assert_eq!(parsed.theme_mode, "light");
+        assert_eq!(parsed.dark_theme, "ember");
+        assert_eq!(parsed.light_theme, "winc-paper");
+        assert_eq!(parsed.font_size, 14.0);
+        assert_eq!(parsed.cursor_style, "bar");
+        assert!(!parsed.cursor_blinking);
+        assert_eq!(parsed.scrollback, 20_000);
+        assert_eq!(parsed.minimum_contrast, 4.5);
+        assert_eq!(parsed.terminal_padding, 12);
+        assert!(parsed.line_height > 1.65 && parsed.line_height < 1.72);
+    }
+
+    #[test]
+    fn usable_local_ip_filters_tun_fakeip_and_loopback() {
+        assert!(!is_usable_local_ip(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert!(!is_usable_local_ip(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+        assert!(!is_usable_local_ip(IpAddr::V4(Ipv4Addr::new(198, 18, 0, 1))));
+        assert!(!is_usable_local_ip(IpAddr::V4(Ipv4Addr::new(198, 19, 255, 1))));
+        assert!(!is_usable_local_ip(IpAddr::V4(Ipv4Addr::new(169, 254, 1, 1))));
+        assert!(is_usable_local_ip(IpAddr::V4(Ipv4Addr::new(192, 168, 0, 16))));
+        assert!(is_usable_local_ip(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))));
+        assert!(is_usable_local_ip(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1))));
+    }
+
+    #[test]
+    fn resolve_access_urls_replaces_unspecified_ip_with_real_address() {
+        let bound: SocketAddr = "0.0.0.0:7501".parse().unwrap();
+        let urls = resolve_access_urls("0.0.0.0:7501", Some(bound), "/tinc", None);
+        assert!(!urls.is_empty());
+        for url in &urls {
+            assert!(
+                !url.contains("0.0.0.0"),
+                "unspecified 0.0.0.0 should never be exposed in access URL: {url}"
+            );
+            assert!(url.ends_with(":7501/tinc/"));
+        }
+
+        let display = display_listen_addr("0.0.0.0:7501", Some(bound));
+        assert!(!display.contains("0.0.0.0"));
+        assert!(display.ends_with(":7501"));
+
+        // 指定具体 IP 时保持原样，public_origin 置顶
+        let with_origin = resolve_access_urls(
+            "127.0.0.1:7501",
+            Some("127.0.0.1:7501".parse().unwrap()),
+            "",
+            Some("https://tinc.example.com/"),
+        );
+        assert_eq!(
+            with_origin,
+            vec![
+                "https://tinc.example.com/".to_owned(),
+                "http://127.0.0.1:7501/".to_owned()
+            ]
         );
     }
 }

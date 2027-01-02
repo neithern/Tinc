@@ -124,12 +124,26 @@ fn run_passwd(config_path: &Path) -> Result<(), String> {
 }
 
 async fn serve(cfg: Config) -> Result<(), String> {
+    let listen = cfg.listen.clone();
+    let listener = tokio::net::TcpListener::bind(&listen)
+        .await
+        .map_err(|e| format!("绑定监听地址 {listen} 失败：{e}"))?;
+    let bound = listener.local_addr().ok();
+    let access_urls = config::resolve_access_urls(
+        &listen,
+        bound,
+        &cfg.base_path,
+        cfg.public_origin.as_deref(),
+    );
+
     if cfg.password_hash.is_none() && cfg.allow_insecure_bind {
+        let shown = config::display_listen_addr(&listen, bound);
         eprintln!(
-            "警告：正在以【免密 + 非回环】模式监听 {}，请确保仅在受控内网或反代认证后使用。",
-            cfg.listen
+            "警告：正在以【免密 + 非回环】模式监听 {shown}，请确保仅在受控内网或反代认证后使用。"
         );
     }
+
+    let defaults = config::DesktopDefaults::load_from_desktop_config();
 
     let backend = match cfg.mode {
         RunMode::Bridge => {
@@ -138,7 +152,7 @@ async fn serve(cfg: Config) -> Result<(), String> {
             Backend::Bridge(bridge)
         }
         RunMode::Daemon => {
-            let hub = DaemonHub::start(cfg.tinc_pty.as_deref())?;
+            let hub = DaemonHub::start(cfg.tinc_pty.as_deref(), &defaults)?;
             Backend::Daemon(hub)
         }
     };
@@ -148,8 +162,6 @@ async fn serve(cfg: Config) -> Result<(), String> {
         cfg.cookie_secure,
         &cfg.base_path,
     );
-    let listen = cfg.listen.clone();
-    let base_path = cfg.base_path.clone();
     let mode = cfg.mode.as_str();
     let passwordless = auth.is_passwordless();
 
@@ -158,17 +170,10 @@ async fn serve(cfg: Config) -> Result<(), String> {
         auth,
         tickets: TicketStore::default(),
         backend: backend.clone(),
+        access_urls: access_urls.clone(),
+        defaults,
     });
 
-    let listener = tokio::net::TcpListener::bind(&listen)
-        .await
-        .map_err(|e| format!("绑定监听地址 {listen} 失败：{e}"))?;
-
-    let url_suffix = if base_path.is_empty() {
-        "/".to_owned()
-    } else {
-        format!("{base_path}/")
-    };
     println!(
         "tinc-web {} 已启动（模式: {mode}，认证: {}）",
         winc_version::VERSION,
@@ -178,7 +183,13 @@ async fn serve(cfg: Config) -> Result<(), String> {
             "Argon2id 密码保护"
         }
     );
-    println!("访问地址: http://{listen}{url_suffix}");
+    for (idx, url) in access_urls.iter().enumerate() {
+        if idx == 0 {
+            println!("访问地址: {url}");
+        } else {
+            println!("          {url}");
+        }
+    }
 
     let app = router(state);
     let res = axum::serve(listener, app)

@@ -211,6 +211,20 @@ impl Backend {
         }
     }
 
+    /// 重启已结束的窗格（`daemon` 模式沿用工作目录新建会话并移除旧窗格）。
+    ///
+    /// # Errors
+    ///
+    /// `bridge` 模式或窗格不存在时返回错误。
+    pub fn restart_pane(&self, pane: u16) -> Result<String, ApiError> {
+        match self {
+            Self::Daemon(d) => d.restart_pane(pane),
+            Self::Bridge(_) => Err(ApiError::bad_request(
+                "桌面伴生模式下请在桌面端重新启动窗格",
+            )),
+        }
+    }
+
     /// 通知后端切换终端配色（`daemon` 模式同步 OSC 10/11/12 与 Mode 2031）。
     pub fn apply_theme(&self, theme_id: &str) {
         if let Self::Daemon(d) = self {

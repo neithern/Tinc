@@ -114,6 +114,13 @@ export async function togglePaneLock(pane: number, locked?: boolean): Promise<bo
   return res.locked;
 }
 
+export async function restartPane(pane: number): Promise<number | null> {
+  const res = await apiFetch<{ ok: boolean; pane?: number }>(`/api/panes/${pane}/restart`, {
+    method: "POST",
+  });
+  return typeof res.pane === "number" ? res.pane : null;
+}
+
 export async function createPane(cwd?: string, cmd?: string, tag?: string): Promise<number | null> {
   const res = await apiFetch<{ ok: boolean; pane?: number }>("/api/panes", {
     method: "POST",

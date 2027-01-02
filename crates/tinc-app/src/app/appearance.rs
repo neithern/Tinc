@@ -875,19 +875,11 @@ pub(super) fn configured_fonts(configured: &Option<String>) -> Vec<FontSpec> {
         .collect()
 }
 
-/// Tinc 精选的 4 深 + 4 浅内置主题（风格差异最大化：现代默认冷灰、经典开发、高对比极简、暖调纸感）。
-pub(crate) const CURATED_DARK_THEMES: &[&str] = &[
-    "winc-night",
-    "ember",
-    "veil-night",
-    "veil-umber",
-];
-pub(crate) const CURATED_LIGHT_THEMES: &[&str] = &[
-    "winc-day",
-    "winc-paper",
-    "vermilion",
-    "veil-snow",
-];
+/// Tinc 精选的 4 深 + 4 浅内置主题（与 `tinc-support` / `tinc-web` 共享同一来源）。
+pub(crate) use tinc_support::theme_tokens::{
+    CURATED_DARK_THEME_IDS as CURATED_DARK_THEMES,
+    CURATED_LIGHT_THEME_IDS as CURATED_LIGHT_THEMES,
+};
 
 /// 按明暗模式读取当前配置的主题 ID。
 pub(crate) fn configured_theme_id(config: &Config, dark: bool) -> Option<&str> {

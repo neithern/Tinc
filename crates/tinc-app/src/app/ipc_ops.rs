@@ -11,6 +11,15 @@ fn pane_locked_err(id: u16) -> String {
     crate::i18n::tr_fmt!("pane_locked: 窗格 {id} 已锁定，拒绝外部写入", "pane_locked: pane {id} is locked; external write rejected")
 }
 
+/// IPC `capture` 抓取结果（含相对文本首行的光标坐标与可见性，供 Web 伴生桥接精确还原光标）。
+pub(crate) struct IpcCaptureResult {
+    pub pane: u16,
+    pub text: String,
+    pub cursor_row: Option<usize>,
+    pub cursor_col: u16,
+    pub cursor_visible: bool,
+}
+
 impl TincApp {
     fn resolve_target_pane_id(&self, pane: Option<u16>) -> Result<u16, String> {
         if let Some(id) = pane {
@@ -25,10 +34,6 @@ impl TincApp {
         }
     }
 
-    fn resolve_target_pane(&self, pane: Option<u16>) -> Result<&TermTab, String> {
-        let id = self.resolve_target_pane_id(pane)?;
-        self.pane_by_id(id).ok_or_else(|| pane_not_found_err(id))
-    }
     /// 检查本窗口是否包含指定窗格编号（供本地 IPC 路由使用）。
     pub(crate) fn ipc_has_pane(&self, pane: u16) -> bool {
         self.tab_index_for_pane(pane).is_some()
@@ -271,46 +276,68 @@ impl TincApp {
             }
             self.tabs_state.pane_ui.external_writes.insert(target_id, Instant::now());
         }
+        self.arm_ipc_credit_lease(target_id);
         self.request_redraw();
         Ok(target_id)
     }
 
+    /// IPC 抓屏前统一先消费已到达的终端帧、解析目标窗格并续租后台额度。
+    fn prepare_ipc_capture(&mut self, pane: Option<u16>) -> Result<u16, String> {
+        self.poll_terminal();
+        let target_id = self.resolve_target_pane_id(pane)?;
+        self.arm_ipc_credit_lease(target_id);
+        Ok(target_id)
+    }
+
+    /// 注册 IPC 等待者并按等待时长续租该窗格的后台额度，防止窗口遮挡/最小化期间停帧超时。
+    fn register_ipc_waiter(
+        &mut self,
+        pane_id: u16,
+        until: crate::ipc::WaitCondition,
+        baseline_block_id: Option<u32>,
+        timeout_ms: Option<u64>,
+        reply: std::sync::mpsc::Sender<String>,
+    ) {
+        let ms = timeout_ms
+            .unwrap_or(crate::ipc::DEFAULT_WAIT_TIMEOUT_MS)
+            .clamp(100, crate::ipc::MAX_WAIT_TIMEOUT_MS);
+        let wait_dur = Duration::from_millis(ms);
+        self.arm_ipc_credit_lease_for(pane_id, wait_dur);
+        self.runtime_caches.request_state.ipc_waiters.push(IpcWaiter {
+            pane: pane_id,
+            until,
+            baseline_block_id,
+            deadline: Instant::now() + wait_dur,
+            reply,
+        });
+    }
+
     /// 通过 IPC 抓取指定窗格（或当前活动窗格）最近的已缓存回滚与屏幕文本（可选保留 SGR ANSI 转义）。
     pub(crate) fn ipc_capture(
-        &self,
+        &mut self,
         pane: Option<u16>,
         max_lines: usize,
         ansi: bool,
-    ) -> Result<(u16, String), String> {
-        let target = self.resolve_target_pane(pane)?;
-        let limit = max_lines.clamp(1, 5000) as u64;
-        let end = target.history.1 + target.rows.len() as u64;
-        let start = end.saturating_sub(limit).max(target.history.0);
-        let mut lines: Vec<String> = Vec::new();
-        for l in start..end {
-            if let Some(line) = target.line(l) {
-                lines.push(if ansi {
-                    line_to_ansi(line)
-                } else {
-                    line.trimmed().to_owned()
-                });
-            }
-        }
-        while lines.last().is_some_and(|s| s.is_empty()) {
-            lines.pop();
-        }
-        Ok((target.id, lines.join("\n")))
+    ) -> Result<IpcCaptureResult, String> {
+        let target_id = self.prepare_ipc_capture(pane)?;
+        let target = self
+            .pane_by_id(target_id)
+            .ok_or_else(|| pane_not_found_err(target_id))?;
+        Ok(capture_pane_result(target, max_lines, ansi))
     }
 
     /// 按 OSC 133 命令块结构化抓取指定窗格最近一条命令的文本、退出码、耗时与输出（可选保留 ANSI SGR 样式）。
     pub(crate) fn ipc_capture_last_command(
-        &self,
+        &mut self,
         pane: Option<u16>,
         max_lines: usize,
         ansi: bool,
     ) -> Result<String, String> {
         use crate::ipc::JsonWriter;
-        let target = self.resolve_target_pane(pane)?;
+        let target_id = self.prepare_ipc_capture(pane)?;
+        let target = self
+            .pane_by_id(target_id)
+            .ok_or_else(|| pane_not_found_err(target_id))?;
         let block = target
             .blocks
             .iter()
@@ -318,13 +345,13 @@ impl TincApp {
             .find(|b| b.exit.is_some())
             .or_else(|| target.blocks.iter().rev().find(|b| b.output.is_some()));
         let Some(block) = block else {
-            let (id, fallback) = self.ipc_capture(Some(target.id), max_lines, ansi)?;
-            let mut w = JsonWriter::with_capacity(fallback.len() + 64);
+            let fallback = capture_pane_result(target, max_lines, ansi);
+            let mut w = JsonWriter::with_capacity(fallback.text.len() + 64);
             w.object(|w| {
                 w.field_bool("ok", true);
-                w.field_display("pane", id);
+                w.field_display("pane", fallback.pane);
                 w.field_bool("has_block", false);
-                w.field_str("text", &fallback);
+                w.field_str("text", &fallback.text);
             });
             return Ok(w.into_string());
         };
@@ -424,16 +451,7 @@ impl TincApp {
             return;
         }
         let baseline_block_id = last_finished_block_id(target);
-        let ms = timeout_ms
-            .unwrap_or(crate::ipc::DEFAULT_WAIT_TIMEOUT_MS)
-            .clamp(100, crate::ipc::MAX_WAIT_TIMEOUT_MS);
-        self.runtime_caches.request_state.ipc_waiters.push(IpcWaiter {
-            pane: target_id,
-            until,
-            baseline_block_id,
-            deadline: Instant::now() + Duration::from_millis(ms),
-            reply,
-        });
+        self.register_ipc_waiter(target_id, until, baseline_block_id, timeout_ms, reply);
     }
 
     /// 原子化发送输入并等待窗格完成/阻塞/出错（若目标已处于 `blocked` 则拒绝发送）。
@@ -479,16 +497,7 @@ impl TincApp {
             let _ = reply.send(crate::ipc::json_error(&err));
             return;
         }
-        let ms = timeout_ms
-            .unwrap_or(crate::ipc::DEFAULT_WAIT_TIMEOUT_MS)
-            .clamp(100, crate::ipc::MAX_WAIT_TIMEOUT_MS);
-        self.runtime_caches.request_state.ipc_waiters.push(IpcWaiter {
-            pane: target_id,
-            until,
-            baseline_block_id,
-            deadline: Instant::now() + Duration::from_millis(ms),
-            reply,
-        });
+        self.register_ipc_waiter(target_id, until, baseline_block_id, timeout_ms, reply);
     }
 
     /// 当指定窗格发生状态、命令块或退出变化时，唤醒所有满足条件的等待者并广播给 `tinc watch` 订阅者。
@@ -536,6 +545,37 @@ impl TincApp {
                 i += 1;
             }
         }
+    }
+}
+
+fn capture_pane_result(target: &TermTab, max_lines: usize, ansi: bool) -> IpcCaptureResult {
+    let limit = max_lines.clamp(1, 5000) as u64;
+    let end = target.history.1 + target.rows.len() as u64;
+    let start = end.saturating_sub(limit).max(target.history.0);
+    let cursor_abs = target.history.1 + u64::from(target.cursor.row);
+    let mut lines: Vec<String> = Vec::new();
+    let mut cursor_row: Option<usize> = None;
+    for l in start..end {
+        if let Some(line) = target.line(l) {
+            if l == cursor_abs {
+                cursor_row = Some(lines.len());
+            }
+            lines.push(if ansi {
+                line_to_ansi(line)
+            } else {
+                line.trimmed().to_owned()
+            });
+        }
+    }
+    while lines.last().is_some_and(|s| s.is_empty()) {
+        lines.pop();
+    }
+    IpcCaptureResult {
+        pane: target.id,
+        text: lines.join("\n"),
+        cursor_row,
+        cursor_col: target.cursor.col,
+        cursor_visible: target.cursor.visible,
     }
 }
 

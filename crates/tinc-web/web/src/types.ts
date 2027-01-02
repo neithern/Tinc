@@ -1,3 +1,17 @@
+export interface DesktopDefaults {
+  theme_mode: "auto" | "dark" | "light";
+  dark_theme: string;
+  light_theme: string;
+  font_size: number;
+  line_height: number;
+  cursor_style: "block" | "bar" | "underline";
+  cursor_blinking: boolean;
+  scrollback: number;
+  minimum_contrast: number;
+  terminal_padding: number;
+  sidebar_open: boolean;
+}
+
 export interface MeResponse {
   ok: boolean;
   authenticated: boolean;
@@ -7,6 +21,9 @@ export interface MeResponse {
   version: string;
   base_path: string;
   desktop_connected: boolean;
+  access_url?: string;
+  access_urls?: string[];
+  defaults?: DesktopDefaults;
 }
 
 export interface ProgramStatus {
@@ -26,11 +43,13 @@ export interface PaneInfo {
   focused: boolean;
   title: string;
   label: string;
+  name?: string;
   cwd: string;
   process: string;
   cols: number;
   rows: number;
   ended: boolean;
+  exit_code?: number;
   locked: boolean;
   keep_alive?: boolean;
   session_id?: string;
@@ -38,6 +57,8 @@ export interface PaneInfo {
   tag?: string;
   agent?: string;
   status?: ProgramStatus;
+  running_block?: { id: number; cmd: string };
+  last_block?: { id: number; cmd: string; exit: number; duration_ms?: number };
 }
 
 export interface PanesListResponse {

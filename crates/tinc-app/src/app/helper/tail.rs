@@ -200,6 +200,33 @@ impl TincApp {
         }
     }
 
+    /// 为通过 IPC / Bridge 活跃读写中的窗格续租 5 秒后台额度，并在存在挂起 `credit_due` 时立即放行。
+    pub(in crate::app) fn arm_ipc_credit_lease(&mut self, pane_id: u16) {
+        self.arm_ipc_credit_lease_for(pane_id, Duration::from_secs(5));
+    }
+
+    /// 为通过 IPC / Bridge 活跃读写或等待中的窗格续租指定时长后台额度（仅延长不缩短），
+    /// 并在传输已连接且存在挂起 `credit_due` 时立即放行。
+    pub(in crate::app) fn arm_ipc_credit_lease_for(&mut self, pane_id: u16, duration: Duration) {
+        let has_transport = self.has_any_transport();
+        let until = Instant::now() + duration;
+        let credit_due = {
+            let Some(pane) = self.pane_by_id_mut(pane_id) else {
+                return;
+            };
+            let next = pane.ipc_credit_until.map_or(until, |prev| prev.max(until));
+            pane.ipc_credit_until = Some(next);
+            if has_transport && pane.ended.is_none() {
+                std::mem::take(&mut pane.credit_due)
+            } else {
+                false
+            }
+        };
+        if credit_due {
+            self.send_to_pane_transport(pane_id, &ToHelper::Credit { tab: pane_id });
+        }
+    }
+
     pub(in crate::app) fn send_bytes_to_pane(&mut self, pane_id: u16, bytes: Vec<u8>) {
         if bytes.is_empty() || !self.has_any_transport() {
             return;

@@ -324,6 +324,46 @@ fn next_wake_pipeline_hidden_window_stops_driver_and_restores_blink() {
 }
 
 #[test]
+fn occluded_window_grants_ipc_credit_when_leased_and_holds_without_lease() {
+    use crate::app::helper::should_grant_ipc_credit;
+    use winc_pty::protocol::{Frame, FromHelper};
+
+    // 1. 判定规则：仅在有传输连接、存在租约、未退出且窗口隐藏或窗格非当前活动标签时立即放行额度。
+    assert!(should_grant_ipc_credit(true, true, true, false, true));
+    assert!(should_grant_ipc_credit(true, false, false, false, true));
+    assert!(!should_grant_ipc_credit(true, false, true, false, true));
+    assert!(!should_grant_ipc_credit(true, true, true, false, false));
+    assert!(!should_grant_ipc_credit(true, true, true, true, true));
+    assert!(!should_grant_ipc_credit(false, true, true, false, true));
+
+    // 2. 端到端状态检查：无传输连接时 `ipc_capture` 应续租但不误清空挂起的 `credit_due`。
+    let mut app = test_app_with_tab();
+    app.runtime_caches.render_cache.window_cache.occluded = true;
+    let pane_id = app.tabs_state.tabs[0].id;
+
+    let _ = app.handle_message(FromHelper::Frame {
+        tab: pane_id,
+        frame: Frame::default(),
+    });
+    assert!(app.tabs_state.tabs[0].credit_due);
+
+    let _ = app.ipc_capture(Some(pane_id), 100, false);
+    assert!(app.tabs_state.tabs[0].ipc_credit_until.is_some());
+    assert!(
+        app.tabs_state.tabs[0].credit_due,
+        "must not drop pending credit_due when no transport is attached"
+    );
+
+    // 3. 租约过期后收到 Frame 应顺手清理 `ipc_credit_until` 为 None。
+    app.tabs_state.tabs[0].ipc_credit_until = Some(Instant::now() - Duration::from_secs(1));
+    let _ = app.handle_message(FromHelper::Frame {
+        tab: pane_id,
+        frame: Frame::default(),
+    });
+    assert!(app.tabs_state.tabs[0].ipc_credit_until.is_none());
+}
+
+#[test]
 fn next_wake_pipeline_expires_multi_domain_timers_and_picks_earliest_due() {
     let mut app = test_app_with_tab();
     app.config = SharedConfig::new(winc_config::Config {
