@@ -157,3 +157,119 @@ pub(crate) fn read_cli_image_png_with_timeout(timeout: std::time::Duration) -> O
     }
     run_cmd("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"])
 }
+
+impl super::TincApp {
+    pub(super) fn paste_clipboard(&mut self) {
+        use super::{ConfirmAction, input};
+
+        let Some((pane, modes, ended)) = self
+            .tabs_state
+            .tabs
+            .get(self.tabs_state.active)
+            .map(|t| (t.id, t.modes, t.ended.is_some()))
+        else {
+            return;
+        };
+        if self.window_host.flags.crashed || ended {
+            return;
+        }
+        let Some(cb) = self.clipboard_mut() else {
+            return;
+        };
+        // 剪贴板里没有文字时（比如刚截的图）仍然走粘贴编码：开了括号粘贴的程序会收到空括号
+        // 粘贴，借此知道用户按了粘贴并自己读系统剪贴板（如 Claude Code、Codex）；未开括号粘贴
+        // 时编码为空，不会往终端写任何字节。
+        let text = cb.get_text().unwrap_or_default();
+        if self.paste_files_or_image(pane, text.is_empty()) {
+            return;
+        }
+        let needs_confirm = if self.active_tab_broadcast().is_some() {
+            self.tabs_state
+                .tabs
+                .get(self.tabs_state.active)
+                .is_some_and(|t| t.panes().any(|p| input::paste_needs_confirm(&text, p.modes)))
+        } else {
+            input::paste_needs_confirm(&text, modes)
+        };
+        if needs_confirm {
+            let lines = text.lines().count().max(2);
+            // 换行可能直接执行命令：标记 destructive 让默认焦点落在「取消」，防止回车/空格误确认粘贴。
+            self.open_confirm(
+                crate::i18n::tr("确认粘贴多行内容？", "Paste multi-line content?").to_owned(),
+                crate::i18n::tr_fmt!("剪贴板内容包含 {lines} 行，直接粘贴到终端可能会立即执行其中的命令。", "Clipboard contains {lines} lines. Pasting directly into the terminal may immediately execute commands."),
+                crate::i18n::tr("粘贴", "Paste").to_owned(),
+                true,
+                ConfirmAction::Paste { pane, text },
+            );
+            return;
+        }
+        self.paste_text_to_active(&text);
+    }
+
+    pub(super) fn copy_selection(&mut self, clear: bool) {
+        use super::ReqKind;
+
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
+            return;
+        };
+        let tab_id = tab.id;
+        match self.selected_text_for(tab, false) {
+            Ok(Some(text)) => {
+                if let Some(cb) = self.clipboard_mut() {
+                    let _ = cb.set_text(text);
+                }
+                if clear {
+                    if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
+                        tab.selection = None;
+                        tab.clear_after_copy = false;
+                    }
+                    self.request_redraw();
+                }
+            }
+            Ok(None) => {
+                if clear {
+                    if let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
+                        tab.selection = None;
+                        tab.clear_after_copy = false;
+                    }
+                    self.request_redraw();
+                }
+            }
+            Err(range) => {
+                if clear && let Some(tab) = self.tabs_state.tabs.get_mut(self.tabs_state.active) {
+                    tab.clear_after_copy = true;
+                }
+                self.request_history(tab_id, range, ReqKind::Copy);
+            }
+        }
+    }
+
+    /// 将当前终端选区同步写入 Linux Primary Selection（供鼠标中键粘贴）。
+    #[cfg(target_os = "linux")]
+    pub(super) fn sync_primary_selection(&mut self) {
+        let Some(tab) = self.tabs_state.tabs.get(self.tabs_state.active) else {
+            return;
+        };
+        if let Ok(Some(text)) = self.selected_text_for(tab, false)
+            && !text.is_empty()
+            && let Some(cb) = self.clipboard_mut()
+        {
+            let _ = cb.set_primary_text(text);
+        }
+    }
+
+    /// 从 Linux Primary Selection 粘贴文本到当前终端（鼠标中键）。
+    #[cfg(target_os = "linux")]
+    pub(super) fn paste_primary_selection(&mut self) {
+        if self.settings.open || self.window_host.confirm.is_some() {
+            return;
+        }
+        let text = self
+            .clipboard_mut()
+            .and_then(|cb| cb.get_primary_text().ok())
+            .unwrap_or_default();
+        if !text.is_empty() {
+            self.paste_text_to_active(&text);
+        }
+    }
+}

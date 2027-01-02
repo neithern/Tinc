@@ -88,30 +88,56 @@ impl Drop for PrewarmNotifyGuard {
 /// 窗口向 `TincShell` 事件循环发送异步通知的统一轻量桥接器（替代原先 12 个 `Arc<dyn Fn>` 回调）。
 #[derive(Clone)]
 pub(crate) struct ShellBridge {
+    #[cfg(not(test))]
     proxy: EventLoopProxy<TincEvent>,
+    #[cfg(test)]
+    proxy: Option<EventLoopProxy<TincEvent>>,
     window_key: u32,
 }
 
 impl ShellBridge {
     pub(crate) fn new(proxy: EventLoopProxy<TincEvent>, window_key: u32) -> Self {
-        Self { proxy, window_key }
+        Self {
+            #[cfg(not(test))]
+            proxy,
+            #[cfg(test)]
+            proxy: Some(proxy),
+            window_key,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn dummy() -> Self {
+        Self {
+            proxy: None,
+            window_key: 0,
+        }
+    }
+
+    fn send(&self, event: TincEvent) {
+        #[cfg(not(test))]
+        let _ = self.proxy.send_event(event);
+        #[cfg(test)]
+        if let Some(proxy) = &self.proxy {
+            let _ = proxy.send_event(event);
+        }
     }
 
     pub(crate) fn open_window(&self) {
-        let _ = self.proxy.send_event(TincEvent::NewWindow);
+        self.send(TincEvent::NewWindow);
     }
 
     pub(crate) fn open_settings(&self, page: Option<crate::app::settings::Page>) {
-        let _ = self.proxy.send_event(TincEvent::OpenSettings(page));
+        self.send(TincEvent::OpenSettings(page));
     }
 
     pub(crate) fn notify_settings(&self, change: Box<SettingsChange>) {
-        let _ = self.proxy.send_event(TincEvent::SettingsChanged(change));
+        self.send(TincEvent::SettingsChanged(change));
     }
 
     /// 后台读完崩溃回放后通知对应窗口发出延迟的 Spawn。
     pub(crate) fn notify_replay_ready(&self, pane_id: u16, bytes: Vec<u8>) {
-        let _ = self.proxy.send_event(TincEvent::ReplayReady {
+        self.send(TincEvent::ReplayReady {
             window_key: self.window_key,
             pane_id,
             bytes,
@@ -119,59 +145,49 @@ impl ShellBridge {
     }
 
     pub(crate) fn save_state(&self) {
-        let _ = self.proxy.send_event(TincEvent::SaveState);
+        self.send(TincEvent::SaveState);
     }
 
     pub(crate) fn quit(&self) {
-        let _ = self.proxy.send_event(TincEvent::Quit);
+        self.send(TincEvent::Quit);
     }
 
     pub(crate) fn check_updates(&self) {
-        let _ = self
-            .proxy
-            .send_event(TincEvent::MenuCommand(MenuCommand::CheckForUpdates));
+        self.send(TincEvent::MenuCommand(MenuCommand::CheckForUpdates));
     }
 
     pub(crate) fn install_update(&self, version: String, release_url: String) {
-        let _ = self
-            .proxy
-            .send_event(TincEvent::InstallUpdate(version, release_url));
+        self.send(TincEvent::InstallUpdate(version, release_url));
     }
 
     pub(crate) fn notify_update_state(&self, state: crate::app::update::UpdateUiState) {
-        let _ = self.proxy.send_event(TincEvent::UpdateStateChanged(state));
+        self.send(TincEvent::UpdateStateChanged(state));
     }
 
     pub(crate) fn relaunch(&self, app_path: PathBuf) {
-        let _ = self.proxy.send_event(TincEvent::RelaunchApp(app_path));
+        self.send(TincEvent::RelaunchApp(app_path));
     }
 
     pub(crate) fn request_agents_probe(&self, force: bool) {
-        let _ = self
-            .proxy
-            .send_event(TincEvent::ProbeInstalledAgents(force));
+        self.send(TincEvent::ProbeInstalledAgents(force));
     }
 
     pub(crate) fn request_connect_probe(&self) {
-        let _ = self.proxy.send_event(TincEvent::ProbeConnectMenu);
+        self.send(TincEvent::ProbeConnectMenu);
     }
 
     pub(crate) fn request_shells_probe(&self) {
-        let _ = self.proxy.send_event(TincEvent::ProbeShells);
+        self.send(TincEvent::ProbeShells);
     }
 
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn notify_start_folder_picked(&self, path: Option<PathBuf>) {
-        let _ = self
-            .proxy
-            .send_event(TincEvent::StartFolderPicked(self.window_key, path));
+        self.send(TincEvent::StartFolderPicked(self.window_key, path));
     }
 
     #[cfg(target_os = "macos")]
     pub(crate) fn notify_shell_command(&self, done: crate::shell_command::Done) {
-        let _ = self
-            .proxy
-            .send_event(TincEvent::ShellCommandDone(self.window_key, done));
+        self.send(TincEvent::ShellCommandDone(self.window_key, done));
     }
 }
 

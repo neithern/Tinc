@@ -1115,4 +1115,113 @@ impl TincApp {
         }
     }
 
+    pub(super) fn report_mouse(
+        &mut self,
+        button: TermButton,
+        action: MouseAction,
+        cell: (u16, u16),
+    ) -> bool {
+        let Some(pane_id) = self.tabs_state.tabs.get(self.tabs_state.active).map(|t| t.id) else {
+            return false;
+        };
+        self.report_mouse_to(pane_id, button, action, cell)
+    }
+
+    pub(super) fn report_mouse_to(
+        &mut self,
+        pane_id: u16,
+        button: TermButton,
+        action: MouseAction,
+        cell: (u16, u16),
+    ) -> bool {
+        let Some(modes) = self.pane_by_id(pane_id).map(|t| t.modes) else {
+            return false;
+        };
+        let mods = Mods {
+            shift: self.pointer.input_state.modifiers.shift_key(),
+            alt: self.pointer.input_state.modifiers.alt_key(),
+            ctrl: self.pointer.input_state.modifiers.control_key(),
+        };
+        let mut bytes = Vec::new();
+        if input::mouse(button, action, cell, mods, modes, &mut bytes) {
+            self.send_bytes_to_pane(pane_id, bytes);
+            self.request_redraw_with(perf::RedrawCause::Input);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 将当前普通 Shell 命令行（含软折行多行命令）内的光标移动到点击位置 `point`。
+    ///
+    /// 在替代屏幕、进程已退出、程序已开启鼠标上报，或 OSC 133 显示命令正在运行/点击在命令行之前时跳过。
+    pub(super) fn move_shell_cursor_to(&mut self, point: Point) -> bool {
+        let bytes = self.tabs_state.tabs.get(self.tabs_state.active).and_then(|tab| {
+            if tab.modes.has(Modes::ALT_SCREEN)
+                || tab.ended.is_some()
+                || input::wants_mouse(tab.modes)
+            {
+                return None;
+            }
+            let min_line = if let Some(last) = tab.blocks.last() {
+                if last.running() || point.line < last.command {
+                    return None;
+                }
+                last.command
+            } else {
+                0
+            };
+            let cursor_line = tab.history.1 + u64::from(tab.cursor.row);
+            let mut logical_start = cursor_line;
+            while logical_start > min_line
+                && tab.line(logical_start - 1).is_some_and(|l| l.wrapped)
+            {
+                logical_start -= 1;
+            }
+            let mut logical_end = cursor_line;
+            while tab.line(logical_end).is_some_and(|l| l.wrapped)
+                && tab.line(logical_end + 1).is_some()
+            {
+                logical_end += 1;
+            }
+            if point.line < logical_start || point.line > logical_end {
+                return None;
+            }
+            let (key, steps) = if point.line == cursor_line {
+                let line = tab.line(cursor_line)?;
+                input::cursor_steps(&line.text, usize::from(tab.cursor.col), point.col)
+            } else {
+                let offset = |target_line: u64, target_col: usize| -> Option<usize> {
+                    let mut chars = 0usize;
+                    for lno in logical_start..target_line {
+                        let line = tab.line(lno)?;
+                        chars += input::cursor_steps(&line.text, 0, usize::MAX).1;
+                    }
+                    let line = tab.line(target_line)?;
+                    chars += input::cursor_steps(&line.text, 0, target_col).1;
+                    Some(chars)
+                };
+                let from = offset(cursor_line, usize::from(tab.cursor.col))?;
+                let to = offset(point.line, point.col)?;
+                if to > from {
+                    (TermKey::Right, to - from)
+                } else {
+                    (TermKey::Left, from - to)
+                }
+            };
+            if steps == 0 {
+                return None;
+            }
+            let mut out = Vec::new();
+            for _ in 0..steps {
+                input::encode(key, Mods::default(), tab.modes, tab.keyboard, &mut out);
+            }
+            (!out.is_empty()).then_some(out)
+        });
+        let Some(bytes) = bytes else {
+            return false;
+        };
+        self.send_input(bytes);
+        true
+    }
 }

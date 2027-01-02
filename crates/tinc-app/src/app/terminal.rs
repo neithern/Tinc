@@ -3,6 +3,9 @@
 /// 终端光标形状与闪烁规则（内化自 Winc `winc-app`）。
 pub(crate) mod cursor;
 
+/// 命令块折叠、复制与重跑操作（从 `app/keyboard.rs` 迁回）。
+mod blocks;
+
 /// 终端内联图片（Kitty 图形协议）解码与放置状态模块（内化自 Winc `winc-app`）。
 pub(crate) mod images;
 

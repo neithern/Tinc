@@ -36,9 +36,11 @@ impl TincApp {
         let mut fonts = ViewFonts::of(&config);
         apply_terminal_line_height(&mut fonts, prefs.terminal_line_height);
         let metrics = TextMetrics::placeholder(&fonts);
-        #[cfg(target_os = "macos")]
+        #[cfg(test)]
+        let system_dark = true;
+        #[cfg(all(not(test), target_os = "macos"))]
         let system_dark = crate::macos::system_is_dark();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(not(test), not(target_os = "macos")))]
         let system_dark = crate::linux_chrome::current_system_theme()
             .is_none_or(|t| t == winit::window::Theme::Dark);
         let dark = match config.theme.unwrap_or(ThemeChoice::Auto) {
@@ -438,5 +440,51 @@ impl TincApp {
         if let Some(renderer) = &mut self.window_host.renderer {
             renderer.window_changed();
         }
+    }
+
+    /// 创建不挂接系统窗口、不访问主线程 AppKit/Wayland 服务的轻量测试用 `TincApp`。
+    #[cfg(test)]
+    pub(crate) fn new_for_test() -> Self {
+        use std::cell::OnceCell;
+
+        thread_local! {
+            static TEST_FONT_SYSTEM: OnceCell<FontSystem> = const { OnceCell::new() };
+        }
+        let config = SharedConfig::new(Config {
+            theme: Some(ThemeChoice::Dark),
+            ..Default::default()
+        });
+        let font_system = TEST_FONT_SYSTEM.with(|cell| {
+            cell.get_or_init(|| {
+                FontSystem::new(&appearance::build_font_set(&Config::default()))
+                    .expect("test FontSystem")
+            })
+            .clone()
+        });
+        let prefs = settings::TincPrefs::default();
+        let shortcuts = Arc::new(shortcuts::ShortcutMap::from_prefs(&prefs));
+        let mut app = Self::new(TincAppInit {
+            window_key: 1,
+            settings_rev: 0,
+            config,
+            themes: Arc::new(Themes::built_in()),
+            font_system,
+            wake: Arc::new(|| {}),
+            shell: crate::shell::ShellBridge::dummy(),
+            restore_state: None,
+            shared_state: state::SharedUiState::default(),
+            shells: Vec::new(),
+            prefs,
+            shortcuts,
+            is_settings_window: false,
+            prewarmed_client: None,
+            prewarm_pending: false,
+        });
+        app.tabs_state.session_lifecycle.pending_spawns.clear();
+        #[cfg(target_os = "macos")]
+        app.runtime_caches
+            .reduce_motion_cache
+            .set(Some((Instant::now() + Duration::from_secs(60), false)));
+        app
     }
 }

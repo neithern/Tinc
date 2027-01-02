@@ -16,6 +16,36 @@ pub(crate) const SPINNER_SPOKES: u64 = 8;
 /// 转菊花每步纳秒数（CPUI `TURNS_PER_SECOND = 1.0` × 8 步/圈 → 每步 125ms）。
 const SPINNER_STEP_NANOS: u128 = 125_000_000;
 
+/// 当前可见的转菊花/不确定进度条来源分类，供动画驱动判定与
+/// 局部脏区判定共享同一套来源判断，避免两处条件漂移。
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SpinnerTargets {
+    /// 顶栏按钮上的转菊花（连接到… / 新建 Agent 探测）。
+    pub(crate) header: bool,
+    /// 右上角 Toast / 上传进度卡片上的不确定态进度条。
+    pub(crate) toast: bool,
+    /// 行内 Agent 快捷指令首次探测转菊花。
+    pub(crate) inline: bool,
+    /// 设置页忙碌/更新不确定进度条。
+    pub(crate) settings: bool,
+}
+
+impl SpinnerTargets {
+    pub(crate) fn any(self) -> bool {
+        self.header || self.toast || self.inline || self.settings
+    }
+
+    /// 是否存在需要步进节拍的转菊花图标。
+    pub(crate) fn spinner_icon(self) -> bool {
+        self.header || self.inline
+    }
+
+    /// 是否存在连续扫过的不确定进度条。
+    pub(crate) fn indeterminate_bar(self) -> bool {
+        self.toast || self.settings
+    }
+}
+
 /// 活动指示器槽位（固定容量，稳定排序，便于调度/脏区与视图共享）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]

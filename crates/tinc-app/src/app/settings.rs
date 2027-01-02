@@ -20,6 +20,7 @@ use crate::field::TextField;
 use crate::menu::{MenuCommand, PopupEntry};
 use crate::theme::{CODE_FONT, Themes, UI_FONT};
 mod key_impl;
+mod lifecycle;
 
 
 /// 界面缩放档位（百分比）。
