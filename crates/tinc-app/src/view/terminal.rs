@@ -652,7 +652,7 @@ fn draw_pane(
     let mut cursor_y = None;
     marks.clear();
 
-    if !tab.images.is_empty() {
+    if tab.images.has_anchored() {
         draw_images(frame, tab, view, view, (cell, lh), (first, origin), true);
     }
 
@@ -745,7 +745,7 @@ fn draw_pane(
             }
 
             let baseline = baseline_in(row, ascent, descent, frame.scale());
-            draw_line(app, frame, &colors, line, row, baseline, marks, view);
+            draw_line(app, frame, &colors, tab, line, row, baseline, marks, view);
 
             // 按住 ⌘ 悬停在 OSC 8 或纯文本网址链接上时画强调色下划线（支持折行多段）。
             if let Some(link) = app.tabs_state.header_state.hover_state.hover_link.as_ref().filter(|l| l.tab == tab.id) {
@@ -777,7 +777,7 @@ fn draw_pane(
         }
     }
 
-    if !tab.images.is_empty() {
+    if tab.images.has_anchored() {
         draw_images(frame, tab, view, view, (cell, lh), (first, origin), false);
     }
 
@@ -1348,7 +1348,7 @@ fn draw_sticky(
     );
     match tab.sticky_line(index) {
         Some(line) => {
-            draw_line(app, frame, colors, line, row, baseline, &[], clip);
+            draw_line(app, frame, colors, tab, line, row, baseline, &[], clip);
             draw_outcome(app, frame, block, line, row, clip);
         }
         None => {

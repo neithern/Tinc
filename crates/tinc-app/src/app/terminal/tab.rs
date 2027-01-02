@@ -1317,10 +1317,22 @@ impl TermTab {
             let (start, end) = range.columns(l);
             let wrapped = line.wrapped && l != bottom && !range.block;
             let selected = covered_cells(logical_text(line), start, end).1;
-            if wrapped {
-                text.push_str(selected);
+            let before = text.len();
+            if selected.contains('\u{10eeee}') {
+                let mut skip = false;
+                for (ch, w) in cells(selected) {
+                    if w > 0 {
+                        skip = ch == '\u{10eeee}';
+                    }
+                    if !skip {
+                        text.push(ch);
+                    }
+                }
             } else {
-                text.push_str(selected.trim_end_matches(' '));
+                text.push_str(selected);
+            }
+            if !wrapped {
+                text.truncate(before + text[before..].trim_end_matches(' ').len());
                 if l != bottom {
                     text.push('\n');
                 }

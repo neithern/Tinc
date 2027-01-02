@@ -8,8 +8,10 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+
 use crate::protocol::{Event, GraphicsEvent, ImageDelete, ImageFormat, ImagePlacement};
 
+use super::placeholder::{MAX_PLACEMENTS, VirtualPlacements};
 use super::Emulator;
 
 /// 单张图片原始载荷上限（字节，16 MiB）。
@@ -30,6 +32,8 @@ pub(super) struct Graphics {
     next_id: u32,
     /// 已传图片的像素宽高 `(width, height)`，供 `a=p` 计算占格。
     dims: HashMap<u32, (u32, u32)>,
+    /// 由占位格定位的虚拟放置，按 `(图片编号, 放置编号)` 索引。
+    virtuals: VirtualPlacements,
 }
 
 #[derive(Debug)]
@@ -49,6 +53,7 @@ impl Graphics {
     pub(super) fn clear(&mut self) {
         self.chunk = None;
         self.dims.clear();
+        self.virtuals.clear();
     }
 
     fn alloc_id(&mut self) -> u32 {
@@ -111,6 +116,7 @@ struct Params {
     rows: u16,
     z: i32,
     no_cursor_move: bool,
+    virtual_placement: bool,
     delete: u8,
     has_action: bool,
     has_quiet: bool,
@@ -142,6 +148,7 @@ impl Default for Params {
             rows: 0,
             z: 0,
             no_cursor_move: false,
+            virtual_placement: false,
             delete: b'a',
             has_action: false,
             has_quiet: false,
@@ -214,6 +221,7 @@ fn parse_params(control: &[u8]) -> Option<Params> {
             "c" => p.cols = v.parse().ok()?,
             "r" => p.rows = v.parse().ok()?,
             "z" => p.z = v.parse().ok()?,
+            "U" => p.virtual_placement = v == "1",
             "C" => p.no_cursor_move = v == "1",
             "d" => {
                 if let Some(&b) = v.as_bytes().first() {
@@ -608,7 +616,8 @@ impl Emulator {
         }
         self.graphics.record_dims(params.id, width, height);
 
-        let placement = display.then(|| self.build_placement(params, (width, height)));
+        let placement =
+            (display && !params.virtual_placement).then(|| self.build_placement(params, (width, height)));
         self.events.push(Event::Graphics(GraphicsEvent::Transmit {
             id: params.id,
             format,
@@ -618,6 +627,9 @@ impl Emulator {
             data,
             placement,
         }));
+        if display && params.virtual_placement {
+            self.place_virtual(params, (width, height));
+        }
         // 客户端显式指定了 `i=` 或 `I=` 时才回写应答（未指定 `i` 但指定了 `I` 时附带分配的 `i`）。
         if reply_params.id != 0 || reply_params.number != 0 {
             self.reply_graphics(params, None);
@@ -635,9 +647,16 @@ impl Emulator {
             .get(&params.id)
             .copied()
             .unwrap_or((0, 0));
-        let placement = self.build_placement(params, dims);
-        self.events
-            .push(Event::Graphics(GraphicsEvent::Place(placement)));
+        if params.virtual_placement {
+            self.place_virtual(params, dims);
+        } else {
+            if params.placement_id != 0 {
+                self.graphics.virtuals.remove(&(params.id, params.placement_id));
+            }
+            let placement = self.build_placement(params, dims);
+            self.events
+                .push(Event::Graphics(GraphicsEvent::Place(placement)));
+        }
         self.reply_graphics(params, None);
     }
 
@@ -702,8 +721,104 @@ impl Emulator {
         if matches!(del, ImageDelete::All { free: true, .. }) {
             self.graphics.dims.clear();
         }
+        self.delete_virtual(del, free);
         self.events
             .push(Event::Graphics(GraphicsEvent::Delete(del)));
+    }
+
+    /// 登记一个由占位格定位的虚拟放置；不移动光标，只在占位格渲染时出现。
+    fn place_virtual(&mut self, params: Params, dims: (u32, u32)) {
+        let mut p = self.build_placement(params, dims);
+        (p.line, p.col, p.alt, p.cell_x, p.cell_y, p.fit_cells) = (0, 0, false, 0, 0, true);
+        let key = (p.image_id, p.placement_id);
+        if !self.graphics.virtuals.contains_key(&key)
+            && self.graphics.virtuals.len() >= MAX_PLACEMENTS
+            && let Some(((id, placement_id), _)) = self.graphics.virtuals.pop_first()
+        {
+            let free = id != p.image_id;
+            self.events.push(Event::Graphics(GraphicsEvent::Delete(
+                ImageDelete::Virtual {
+                    id,
+                    placement_id,
+                    free,
+                },
+            )));
+        }
+        self.graphics.virtuals.insert(key, p);
+        self.events
+            .push(Event::Graphics(GraphicsEvent::Virtual(p)));
+    }
+
+    /// 在删除普通放置时同步清理虚拟放置；空间删除只移除占位格命中的条目。
+    fn delete_virtual(&mut self, del: ImageDelete, free: bool) {
+        let mut removed = Vec::new();
+        match del {
+            ImageDelete::All { .. } => {
+                self.graphics.virtuals.clear();
+                return;
+            }
+            ImageDelete::ById {
+                id,
+                placement_id,
+                ..
+            } => {
+                self.graphics
+                    .virtuals
+                    .retain(|&(i, p), _| i != id || (placement_id != 0 && p != placement_id));
+                return;
+            }
+            ImageDelete::ByZ { z, .. } => {
+                for (&key, p) in &self.graphics.virtuals {
+                    if p.z == z {
+                        removed.push(key);
+                    }
+                }
+            }
+            ImageDelete::ClearScreen { .. } | ImageDelete::Virtual { .. } => return,
+            _ if self.graphics.virtuals.is_empty() => return,
+            _ => {
+                let (line, col, z) = match del {
+                    ImageDelete::AtCursor { line, col, .. } => (Some(line), Some(col), None),
+                    ImageDelete::AtCell { line, col, z, .. } => (Some(line), Some(col), z),
+                    ImageDelete::ByCol { col, .. } => (None, Some(col), None),
+                    ImageDelete::ByRow { line, .. } => (Some(line), None, None),
+                    _ => return,
+                };
+                for (index, row) in self.screen().rows.iter().enumerate() {
+                    if line.is_some_and(|l| l != self.current_line(index)) {
+                        continue;
+                    }
+                    row.to_line().image_runs(|run| {
+                        let Some(p) = run.placement(&self.graphics.virtuals) else {
+                            return;
+                        };
+                        let width = run.len.min(usize::from(p.cols) - run.col);
+                        if col.is_none_or(|c| {
+                            (run.start..run.start + width).contains(&usize::from(c))
+                        }) && z.is_none_or(|z| p.z == z)
+                        {
+                            removed.push((p.image_id, p.placement_id));
+                        }
+                    });
+                }
+            }
+        }
+        for (id, placement_id) in removed {
+            if self
+                .graphics
+                .virtuals
+                .remove(&(id, placement_id))
+                .is_some()
+            {
+                self.events.push(Event::Graphics(GraphicsEvent::Delete(
+                    ImageDelete::Virtual {
+                        id,
+                        placement_id,
+                        free,
+                    },
+                )));
+            }
+        }
     }
 
     fn current_line(&self, screen_row: usize) -> u64 {
@@ -722,7 +837,7 @@ impl Emulator {
         let mut line = self.current_line(start_row);
         let (cols, rows) = self.placement_cells(params, dims);
 
-        if !params.no_cursor_move && rows > 0 {
+        if !params.virtual_placement && !params.no_cursor_move && rows > 0 {
             let advance = rows.saturating_sub(1);
             for _ in 0..advance {
                 self.linefeed();
@@ -822,6 +937,9 @@ impl Emulator {
                 }
             }
         };
+        if params.virtual_placement {
+            return (c, r);
+        }
         (c.clamp(1, self.cols.max(1)), r.clamp(1, MAX_PLACEMENT_ROWS))
     }
 
@@ -947,6 +1065,59 @@ mod tests {
             other => panic!("unexpected event: {other:?}"),
         }
         assert_eq!(events[1], Event::Title("ok".into()));
+    }
+
+    #[test]
+    fn virtual_placement_stays_at_cursor_position_and_deletes_by_z() {
+        let mut term = Terminal::new(40, 10, 100);
+        term.resize(Size {
+            cols: 40,
+            rows: 10,
+            width: 320,
+            height: 160,
+        });
+        // 2x2 RGBA：16 个零字节的 base64。
+        term.feed(
+            b"\x1b_Ga=T,U=1,i=7,p=3,f=32,s=2,v=2,c=2,r=2,z=5;AAAAAAAAAAAAAAAAAAAAAA==\x1b\\",
+        );
+        let events = term.take_events();
+        assert_eq!(events.len(), 2);
+        match &events[0] {
+            Event::Graphics(GraphicsEvent::Transmit {
+                id: 7,
+                placement: None,
+                ..
+            }) => {}
+            other => panic!("unexpected transmit event: {other:?}"),
+        }
+        match &events[1] {
+            Event::Graphics(GraphicsEvent::Virtual(p)) => {
+                assert_eq!(
+                    (p.image_id, p.placement_id, p.alt, p.line, p.col, p.cols, p.rows, p.fit_cells),
+                    (7, 3, false, 0, 0, 2, 2, true)
+                );
+            }
+            other => panic!("unexpected virtual event: {other:?}"),
+        }
+        // 虚拟放置不移动光标。
+        assert_eq!(term.cursor(), (0, 0));
+
+        term.feed(b"\x1b_Ga=d,d=Z,z=5\x1b\\");
+        assert_eq!(
+            term.take_events(),
+            [
+                Event::Graphics(GraphicsEvent::Delete(ImageDelete::Virtual {
+                    id: 7,
+                    placement_id: 3,
+                    free: true,
+                })),
+                Event::Graphics(GraphicsEvent::Delete(ImageDelete::ByZ {
+                    alt: false,
+                    z: 5,
+                    free: true,
+                })),
+            ]
+        );
     }
 
     /// 临时文件介质只删除临时目录里名字合规的文件，带 `..` 的路径不得删到目录之外的文件。

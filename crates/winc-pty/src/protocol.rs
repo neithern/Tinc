@@ -530,6 +530,15 @@ pub enum ImageDelete {
         /// 是否同时释放图片数据。
         free: bool,
     },
+    /// 删除由占位格定位的虚拟放置。
+    Virtual {
+        /// 图片编号。
+        id: u32,
+        /// 放置编号，零仅匹配匿名虚拟放置。
+        placement_id: u32,
+        /// 是否释放不再引用的图片。
+        free: bool,
+    },
     /// 清屏或切换备用屏时清空对应屏幕的全部放置。
     ClearScreen {
         /// 是否作用于备用屏。
@@ -561,6 +570,8 @@ pub enum GraphicsEvent {
     Place(ImagePlacement),
     /// 删除图片或放置（`a=d` 或清屏）。
     Delete(ImageDelete),
+    /// 登记由占位格指定位置的图片。
+    Virtual(ImagePlacement),
 }
 
 /// 是否为打开请求接受的远端路径：绝对路径，不含 `..` 段和控制字符。
