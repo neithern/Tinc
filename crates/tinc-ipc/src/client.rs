@@ -4,7 +4,8 @@
 use std::io::{BufRead, BufReader, Read as _, Write};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+#[cfg(unix)]
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use tinc_support::i18n::{tr, tr_fmt};
@@ -21,7 +22,17 @@ pub fn send_request(payload: &str) -> Result<String, String> {
 /// 客户端向运行中的 Tinc GUI 发送一条 JSON 请求并指定读取超时。
 #[cfg(unix)]
 pub fn send_request_with_timeout(payload: &str, read_timeout: Duration) -> Result<String, String> {
-    let mut stream = connect_client_socket()?;
+    send_request_to(None, payload, read_timeout)
+}
+
+/// 向指定（或自动发现的）Tinc GUI Socket 发送单条 JSON 请求并读取单行响应。
+#[cfg(unix)]
+pub fn send_request_to(
+    socket: Option<&Path>,
+    payload: &str,
+    read_timeout: Duration,
+) -> Result<String, String> {
+    let mut stream = connect_client_socket(socket)?;
     let _ = stream.set_read_timeout(Some(read_timeout));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     stream
@@ -46,8 +57,18 @@ pub fn send_request_with_timeout(payload: &str, read_timeout: Duration) -> Resul
 
 /// 客户端向运行中的 Tinc GUI 发送订阅请求并持续流式读取 NDJSON 事件行，直到断开或回调返回 `false`。
 #[cfg(unix)]
-pub fn stream_request(payload: &str, mut on_line: impl FnMut(&str) -> bool) -> Result<(), String> {
-    let mut stream = connect_client_socket()?;
+pub fn stream_request(payload: &str, on_line: impl FnMut(&str) -> bool) -> Result<(), String> {
+    stream_request_to(None, payload, on_line)
+}
+
+/// 向指定（或自动发现的）Tinc GUI Socket 发送订阅请求并持续流式读取 NDJSON 事件行。
+#[cfg(unix)]
+pub fn stream_request_to(
+    socket: Option<&Path>,
+    payload: &str,
+    mut on_line: impl FnMut(&str) -> bool,
+) -> Result<(), String> {
+    let mut stream = connect_client_socket(socket)?;
     let _ = stream.set_read_timeout(None);
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     stream
@@ -101,6 +122,19 @@ pub fn send_request_with_timeout(_payload: &str, _read_timeout: Duration) -> Res
 }
 
 #[cfg(not(unix))]
+pub fn send_request_to(
+    _socket: Option<&std::path::Path>,
+    _payload: &str,
+    _read_timeout: Duration,
+) -> Result<String, String> {
+    Err(tr(
+        "当前平台暂不支持本地 IPC 控制",
+        "Local IPC control is not supported on this platform",
+    )
+    .to_owned())
+}
+
+#[cfg(not(unix))]
 pub fn stream_request(
     _payload: &str,
     _on_line: impl FnMut(&str) -> bool,
@@ -112,9 +146,31 @@ pub fn stream_request(
     .to_owned())
 }
 
+#[cfg(not(unix))]
+pub fn stream_request_to(
+    _socket: Option<&std::path::Path>,
+    _payload: &str,
+    _on_line: impl FnMut(&str) -> bool,
+) -> Result<(), String> {
+    Err(tr(
+        "当前平台暂不支持本地 IPC 控制",
+        "Local IPC control is not supported on this platform",
+    )
+    .to_owned())
+}
+
 #[cfg(unix)]
-fn connect_client_socket() -> Result<UnixStream, String> {
+fn connect_client_socket(explicit: Option<&Path>) -> Result<UnixStream, String> {
     let mut last_err: Option<(PathBuf, std::io::Error)> = None;
+    if let Some(p) = explicit {
+        return UnixStream::connect(p).map_err(|err| {
+            tr_fmt!(
+                "无法连接到指定的 Tinc Socket（{}）：{err}",
+                "Failed to connect to specified Tinc socket ({}): {err}";
+                p.display()
+            )
+        });
+    }
     if let Some(env) = std::env::var_os("TINC_SOCKET") {
         let p = PathBuf::from(env);
         if p.exists() {

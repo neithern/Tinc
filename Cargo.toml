@@ -73,6 +73,12 @@ codegen-units = 1
 strip = true
 panic = "abort"
 
+# 网关专用发布 profile：在 release 基础上改为 panic = "unwind"，
+# 避免长驻 HTTP/WS 服务里单个请求或后台任务的 panic 带走全部连接。
+[profile.gateway]
+inherits = "release"
+panic = "unwind"
+
 [profile.release.package."*"]
 opt-level = "s"
 

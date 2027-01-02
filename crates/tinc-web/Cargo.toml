@@ -1,0 +1,29 @@
+[package]
+name = "tinc-web"
+description = "Tinc 浏览器远程网关：桌面伴生 IPC 桥接与 Agent 远程指挥台（零 GUI 依赖）。"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "tinc-web"
+path = "src/main.rs"
+
+[dependencies]
+tinc-ipc.workspace = true
+tinc-support.workspace = true
+winc-json = { package = "tinc-winc-json", path = "../winc-json" }
+winc-version.workspace = true
+
+argon2 = { version = "0.5", features = ["std"] }
+axum = { version = "0.8", features = ["ws"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+
+[lints]
+workspace = true

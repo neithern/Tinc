@@ -34,6 +34,7 @@ pub fn try_run(args: &[String]) -> Option<ExitCode> {
         "preview" => Some(cmd_preview(&args[1..])),
         "status" => Some(cmd_status(&args[1..])),
         "skill" => Some(cmd_skill(&args[1..])),
+        "web" => Some(crate::web::run(&args[1..])),
         "--version" | "-v" | "-V" | "version" => {
             println!("tinc {}", winc_version::VERSION);
             Some(ExitCode::SUCCESS)

@@ -4,7 +4,9 @@
 
 mod client;
 
-pub use client::{send_request, send_request_with_timeout, stream_request};
+pub use client::{
+    send_request, send_request_to, send_request_with_timeout, stream_request, stream_request_to,
+};
 pub use winc_json::{Json, JsonWriter, json_string};
 
 use std::path::{Path, PathBuf};

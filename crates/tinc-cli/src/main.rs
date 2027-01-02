@@ -6,6 +6,7 @@ pub(crate) use tinc_support::{agent, i18n, paths};
 mod cli;
 mod gui;
 mod mcp;
+mod web;
 
 use std::process::ExitCode;
 
